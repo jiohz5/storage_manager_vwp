@@ -64,8 +64,8 @@ from .scan_pages import (
     LargeFilesPage,
     SummaryPage,
     status_text,
-    OwnersPage,
 )
+from .people_page import PeoplePage
 from .scan_progress_dialog import ScanProgressDialog
 from . import stall_watch
 
@@ -367,7 +367,8 @@ class ScanTab(QFrame):
         self.growth_page = GrowthPage()
         self.large_page = LargeFilesPage()
         self.dirs_page = LargeDirsPage()
-        self.owners_page = OwnersPage()
+        # 상세 스캔 탭의 사람별은 모든 계정을 사람으로 모은다 (계정 하나는 계정 상세 창).
+        self.owners_page = PeoplePage()
         self._pages = (
             self.overview_page, self.summary_page, self.accounts_page, self.growth_page,
             self.large_page, self.dirs_page, self.owners_page,
@@ -590,7 +591,7 @@ class ScanTab(QFrame):
         self._refresh_overview()
 
     # -- 쪽 그리기 ------------------------------------------------------------
-    ACCOUNT_PAGES = (TAB_GROWTH, TAB_LARGE, TAB_DIRS, TAB_OWNERS)
+    ACCOUNT_PAGES = (TAB_GROWTH, TAB_LARGE, TAB_DIRS)
 
     def _page_input(self, index: int):
         """그 쪽이 그리는 데 쓰는 것 전부. 지난번과 같으면 다시 그릴 까닭이 없다."""
@@ -675,8 +676,6 @@ class ScanTab(QFrame):
 
     def _refresh_large_files(self) -> None:
         self.large_page.show_account(self._scan_snapshot, self._selected_account())
-        # 사람별도 계정을 따라간다 (큰 파일과 같은 때 다시 그린다).
-        self.owners_page.show_account(self._scan_snapshot, self._selected_account())
 
     def _refresh_growth_table(self) -> None:
         self.growth_page.show_account(self._scan_snapshot, self._selected_account())

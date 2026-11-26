@@ -2631,6 +2631,122 @@ class OwnersPageTests(_GuiCase):
         self.assertIs(window._scan_tab.detail_stack.widget(TAB_OWNERS), window._scan_tab.owners_page)
 
 
+class PeoplePageTests(_GuiCase):
+    """상세 스캔 탭의 사람별 - 모든 계정을 사람으로, 고른 사람의 정리 대상과 리포트."""
+
+    TB = 1024 ** 3
+
+    def setUp(self):
+        super().setUp()
+        import time
+        from types import SimpleNamespace
+
+        from smvwp.detail_scan import owner_name
+        from smvwp.gui import path_actions
+        from smvwp.gui.people_page import PeoplePage
+
+        path_actions.OwnerLookup._known.clear()
+        proj, bak = (Path(account.path) for account in self.config.accounts)
+        self.big = proj / "big.bin"
+        self.big.write_bytes(b"x")
+        self.old_dir = bak / "old"
+        self.old_dir.mkdir()
+        stamp = time.time() - 400 * 86400
+        os.utime(self.old_dir, (stamp, stamp))
+        self.me = owner_name(os.lstat(self.big).st_uid)
+        tb = self.TB
+        self.accounts = [
+            SimpleNamespace(account_name="proj", large_dirs=[], large_files=[(str(self.big), 3 * tb, None, True)],
+                            owners=[{"uid": 1, "name": self.me, "size_kb": 5 * tb, "file_count": 1,
+                                     "previous_kb": 4 * tb},
+                                    {"uid": 2, "name": "zz-other", "size_kb": tb, "file_count": 1,
+                                     "previous_kb": None}]),
+            SimpleNamespace(account_name="bak", large_files=[],
+                            large_dirs=[[str(self.old_dir), 2 * tb, 10, None, True]],
+                            owners=[{"uid": 1, "name": self.me, "size_kb": 2 * tb, "file_count": 1,
+                                     "previous_kb": None}]),
+        ]
+        self.page = PeoplePage()
+        self.page.retranslate()
+        self.addCleanup(self.page.close)
+
+    def wait(self):
+        import time
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            _app().processEvents()
+            if self.page.people and not self.page.pending and any(
+                    who.spots for who in self.page.people):
+                return
+            time.sleep(0.02)
+        self.fail("주인을 다 보지 못했다")
+
+    def test_people_are_summed_over_accounts_and_the_pick_shows_targets(self):
+        from smvwp import formatting, i18n
+        from smvwp.gui.people_page import (PEOPLE_ACCOUNTS, PEOPLE_DELTA, PEOPLE_NAME,
+                                           PEOPLE_OLD, PEOPLE_TOTAL, SPOT_ACCOUNT, SPOT_AGE,
+                                           SPOT_PATH)
+        from smvwp.gui.widgets import CellDelegate
+
+        i18n.set_language("ko")
+        self.page.show_people(self.accounts)
+        self.wait()
+        table = self.page.table
+        self.assertEqual([table.item(r, PEOPLE_NAME).text() for r in range(2)], [self.me, "zz-other"])
+        self.assertEqual(table.item(0, PEOPLE_TOTAL).text(), formatting.format_kb(7 * self.TB))
+        self.assertEqual(table.item(0, PEOPLE_DELTA).data(CellDelegate.VALUE_ROLE), self.TB)
+        self.assertIn("proj", table.item(0, PEOPLE_ACCOUNTS).text())
+        self.assertEqual(table.item(0, PEOPLE_OLD).data(CellDelegate.CHIP_ROLE)[1], "stale")
+        self.assertEqual(self.page.band.value.text(), self.me)
+
+        spots = self.page.spots
+        self.assertEqual(spots.rowCount(), 2)
+        rows = {spots.item(r, SPOT_PATH).text(): r for r in range(2)}
+        old_row = rows[str(self.old_dir)]
+        self.assertEqual(spots.item(old_row, SPOT_ACCOUNT).text(), "bak")
+        self.assertEqual(spots.item(old_row, SPOT_AGE).data(CellDelegate.CHIP_ROLE)[1], "stale")
+
+        table.setCurrentCell(1, PEOPLE_NAME)
+        self.assertEqual(spots.rowCount(), 0)
+        self.assertIn("zz-other", self.page.spots_caption.text())
+
+    def test_the_report_buttons_open_the_text_and_are_counted(self):
+        from smvwp import usage_log
+
+        self.page.show_people(self.accounts)
+        self.wait()
+        with patch("smvwp.usage_log.note") as noted:
+            self.page.one_btn.click()
+        self.addCleanup(lambda: self.page.viewer and self.page.viewer.close())
+        text = self.page.viewer.text.toPlainText()
+        self.assertIn(f"■ {self.me}", text)
+        self.assertIn(str(self.old_dir), text)
+        self.assertNotIn("zz-other", text)
+        self.assertEqual(noted.call_args[0], (usage_log.PEOPLE_REPORTED, "one"))
+        self.page.all_btn.click()
+        self.assertIn("■ zz-other", self.page.viewer.text.toPlainText())
+
+    def test_nothing_yet_says_so_and_the_buttons_wait(self):
+        from smvwp import i18n
+
+        self.page.show_people([])
+        self.assertEqual(self.page.caption.text(), i18n.t("people.none"))
+        self.assertFalse(self.page.one_btn.isEnabled())
+        self.assertIsNone(self.page.show_report())
+
+    def test_the_scan_tab_uses_it_for_every_account(self):
+        from smvwp.gui.main_window import MainWindow
+        from smvwp.gui.people_page import PeoplePage
+        from smvwp.gui.scan_pages import TAB_OWNERS
+
+        window = MainWindow(self.data_dir, self.config)
+        self.addCleanup(window.close)
+        tab = window._scan_tab
+        self.assertIsInstance(tab.owners_page, PeoplePage)
+        self.assertNotIn(TAB_OWNERS, tab.ACCOUNT_PAGES, "계정을 바꿔도 다시 그릴 까닭이 없다")
+
+
 class HomeHeaderTests(_GuiCase):
     """머리줄의 '마지막 수집' - 수집이 멈췄으면 그 경고가 그 자리에 먼저 온다."""
 
@@ -3656,6 +3772,28 @@ class PathTableTests(_GuiCase):
         self.addCleanup(self.page.paths.viewer.close)
         self.assertEqual(self.page.paths.viewer.text.toPlainText(), self.page.paths.owners_text())
         self.assertEqual(noted.call_args[0][0], usage_log.OWNERS_ASKED)
+
+    def test_last_modified_comes_with_the_owner_and_old_ones_get_a_chip(self):
+        """주인과 같은 stat 에서 수정 시각 - 오래 안 건드린 것은 알약으로 (무엇부터 볼지)."""
+
+        import time
+
+        from smvwp import i18n
+        from smvwp.gui.scan_pages import LARGE_AGE
+        from smvwp.gui.widgets import CellDelegate
+
+        i18n.set_language("ko")
+        old = time.time() - 400 * 86400
+        os.utime(self.file, (old, old))
+        self.show((str(self.root / "gone.bin"), self.TB, self.TB))
+        self.wait_owners()
+        table = self.page.table
+        by_path = {self.page.paths.path_at(row): table.item(row, LARGE_AGE) for row in range(2)}
+        aged = by_path[str(self.file)]
+        self.assertEqual(aged.text(), "13개월 전")
+        self.assertEqual(aged.data(CellDelegate.CHIP_ROLE), ("13개월 전", "stale"))
+        self.assertEqual(by_path[str(self.root / "gone.bin")].text(), "-")
+        self.assertIn("마지막 수정", self.page.paths.report_text())
 
     def test_an_owner_arriving_after_the_table_is_gone_is_dropped(self):
         """주인을 찾는 동안 표가 지워졌다 - 늦게 온 주인이 지워진 표를 만지면 PyQt 가

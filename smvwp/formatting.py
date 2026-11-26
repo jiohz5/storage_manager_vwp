@@ -434,3 +434,11 @@ def scan_cpu_text(latest_run) -> str:
             percent=f"{mem_pct:.1f}" if mem_pct is not None else "-",
         )
     return text
+
+
+def text_width(text: str) -> int:
+    """고정폭 글꼴에서 차지하는 칸 수 - 한글은 두 칸이다 (붙여 넣은 목록의 줄 맞춤)."""
+
+    import unicodedata
+
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)

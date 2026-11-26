@@ -29,7 +29,6 @@ import logging
 import os
 import shutil
 import subprocess
-import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
@@ -116,15 +115,24 @@ def open_terminal(path: str, is_file: bool, parent=None) -> bool:
 def stat_owner(path: str) -> str:
     """그 경로의 주인 이름. 없어졌으면 '없음', 못 읽으면 '?'."""
 
+    return stat_facts(path)[0]
+
+
+def stat_facts(path: str):
+    """`(주인 이름, 수정 시각 epoch)` - stat 한 번으로. 못 보면 시각은 None.
+
+    수정 시각은 '오래 안 건드림' 을 가리는 데 쓴다 - 무엇부터 정리할지 고르기 쉽게.
+    폴더는 그 폴더의 항목이 마지막으로 바뀐 때다 (바로 든 파일을 넣거나 뺀 때)."""
+
     from ..detail_scan import owner_name
 
     try:
-        uid = os.lstat(path).st_uid
+        info = os.lstat(path)
     except FileNotFoundError:
-        return i18n.t("paths.owner.gone")
+        return i18n.t("paths.owner.gone"), None
     except OSError:
-        return "?"
-    return owner_name(uid)
+        return "?", None
+    return owner_name(info.st_uid), info.st_mtime
 
 
 class OwnerLookup(ThreadWorker):
@@ -137,9 +145,20 @@ class OwnerLookup(ThreadWorker):
     COALESCE = True
     found = pyqtSignal(str, str)
     _known: Dict[str, str] = {}
+    # 같은 stat 의 수정 시각 (`stat_facts`). 주인과 함께 남는다.
+    _mtimes: Dict[str, Optional[float]] = {}
 
     def known(self, path: str) -> Optional[str]:
         return self._known.get(path)
+
+    def mtime(self, path: str) -> Optional[float]:
+        return self._mtimes.get(path)
+
+    def facts(self, paths: Iterable[str]) -> Dict[str, tuple]:
+        """아는 것만 `{경로: (주인, 수정 시각)}`."""
+
+        return {path: (self._known[path], self._mtimes.get(path))
+                for path in paths if path in self._known}
 
     def request(self, paths: Iterable[str]) -> bool:
         wanted = [path for path in dict.fromkeys(paths) if path not in self._known]
@@ -149,9 +168,11 @@ class OwnerLookup(ThreadWorker):
         for path in paths:
             if path not in self._known:
                 try:
-                    self._known[path] = stat_owner(path)
+                    owner, mtime = stat_facts(path)
                 except Exception:   # 주인 하나 못 봐도 나머지는 본다
-                    self._known[path] = "?"
+                    owner, mtime = "?", None
+                self._mtimes[path] = mtime
+                self._known[path] = owner
             emit_safely(self, "found", path, self._known[path])
         return len(paths)
 
@@ -164,12 +185,15 @@ class PathTable:
     - `owner_column` 칸은 주인이 오는 대로 채운다.
     - `bar()` 가 돌려주는 줄: 목록 복사·파일로 저장 단추와 짧은 안내."""
 
-    def __init__(self, table, path_column: int, owner_column: int,
+    def __init__(self, table, path_column: int, owner_column: Optional[int],
                  title: Callable[[], str], file_stem: Callable[[], str],
-                 size_column: Optional[int] = None):
+                 size_column: Optional[int] = None, age_column: Optional[int] = None):
         self.table = table
         self.path_column = path_column
+        # 주인 칸. None 이면 주인을 찾지 않는다 (이미 한 사람 것만 모은 표).
         self.owner_column = owner_column
+        # '마지막 수정' 칸 - 주인과 같은 stat 에서 온다.
+        self.age_column = age_column
         # 크기 칸 (`widgets.NumericItem`, 값은 KB) - 있으면 '주인별 정리 부탁' 단추가 선다.
         self.size_column = size_column
         self._title = title
@@ -198,6 +222,8 @@ class PathTable:
         """주인 칸을 아는 것은 바로, 모르는 것은 '…' 로 두고 작업 스레드에 맡긴다."""
 
         table = self.table
+        if self.owner_column is None:
+            return
         sorting = table.isSortingEnabled()
         table.setSortingEnabled(False)
         missing = []
@@ -209,6 +235,9 @@ class PathTable:
             item = QTableWidgetItem(known if known is not None else "…")
             item.setData(FULL_PATH_ROLE, path)
             table.setItem(row, self.owner_column, item)
+            if self.age_column is not None:
+                table.setItem(row, self.age_column, age_item(
+                    path, self.owners.mtime(path), known is not None))
             if known is None:
                 missing.append(path)
         table.setSortingEnabled(sorting)
@@ -223,12 +252,19 @@ class PathTable:
         다시 그린 직후 주인을 찾던 중이면). 표가 없으면 할 일도 없다."""
 
         table = self.table
-        if sip.isdeleted(table):
+        if sip.isdeleted(table) or self.owner_column is None:
             return
+        # 칸을 바꾸는 동안 줄이 다시 정렬되면 남은 줄을 건너뛴다.
+        sorting = table.isSortingEnabled()
+        table.setSortingEnabled(False)
         for row in range(table.rowCount()):
             item = table.item(row, self.owner_column)
             if item is not None and item.data(FULL_PATH_ROLE) == path:
                 item.setText(name)
+                if self.age_column is not None:
+                    table.setItem(row, self.age_column,
+                                  age_item(path, self.owners.mtime(path), True))
+        table.setSortingEnabled(sorting)
 
     # -- 동작 --
     def _on_double_click(self, row: int, _column: int) -> None:
@@ -485,9 +521,35 @@ class ListViewer(QDialog):
 
 
 def text_width(text: str) -> int:
-    """고정폭 글꼴에서 차지하는 칸 수 - 한글은 두 칸이다 (붙여 넣은 목록의 줄 맞춤)."""
+    """고정폭 글꼴에서 차지하는 칸 수 - 한글은 두 칸이다 (`formatting.text_width`)."""
 
-    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
+    from .. import formatting
+
+    return formatting.text_width(text)
+
+
+def age_item(path: str, mtime: Optional[float], looked: bool = True) -> QTableWidgetItem:
+    """'마지막 수정' 칸 - '8개월 전', 오래 안 건드렸으면 알약. 정렬은 지난 날 수로.
+
+    아직 보는 중이면 '…', 봤는데 모르면(없어짐·못 읽음) '-'."""
+
+    from .. import people
+    from . import widgets
+
+    if not looked:
+        item = widgets.NumericItem("…", None)
+    elif mtime is None:
+        item = widgets.NumericItem(i18n.t("common.none"), None)
+    else:
+        spot = people.Spot(people.KIND_FILE, path, "", 0, mtime)
+        item = widgets.NumericItem(people.age_text(spot), spot.age_days())
+        item.setToolTip(datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M"))
+        if spot.is_old():
+            item.setData(widgets.CellDelegate.CHIP_ROLE, (item.text(), "stale"))
+            item.setToolTip(item.toolTip() + "\n" + i18n.t("people.old_tip", days=people.OLD_DAYS))
+    item.setData(FULL_PATH_ROLE, path)
+    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+    return item
 
 
 def path_item(text: str, full_path: str, is_file: bool = False) -> QTableWidgetItem:

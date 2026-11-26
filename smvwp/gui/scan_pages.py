@@ -76,8 +76,9 @@ LARGE_COLUMN_KEYS = [
     "large.col.share",
     "large.col.change",
     "paths.col.owner",
+    "paths.col.age",
 ]
-(LARGE_PATH, LARGE_SIZE, LARGE_SHARE, LARGE_CHANGE, LARGE_OWNER) = range(5)
+(LARGE_PATH, LARGE_SIZE, LARGE_SHARE, LARGE_CHANGE, LARGE_OWNER, LARGE_AGE) = range(6)
 
 # 화면에 띄우는 줄 수. 반쪽 폭을 나눠 쓸 때는 12 줄로 묶었는데, 탭을 통째로
 # 쓰게 된 뒤로는 묶을 까닭이 없다. 저장소가 계정마다 20 개쯤 남기므로 사실상
@@ -93,8 +94,9 @@ DIR_COLUMN_KEYS = [
     "large.col.share",
     "large.col.change",
     "paths.col.owner",
+    "paths.col.age",
 ]
-(DIR_PATH, DIR_SIZE, DIR_FILES, DIR_AVG, DIR_SHARE, DIR_CHANGE, DIR_OWNER) = range(7)
+(DIR_PATH, DIR_SIZE, DIR_FILES, DIR_AVG, DIR_SHARE, DIR_CHANGE, DIR_OWNER, DIR_AGE) = range(8)
 
 # 계정별 현황 표.
 #
@@ -1070,6 +1072,7 @@ class LargeFilesPage(QWidget):
             header.setSectionResizeMode(column, QHeaderView.Interactive)
             table.setColumnWidth(column, width)
         header.setSectionResizeMode(LARGE_OWNER, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(LARGE_AGE, QHeaderView.ResizeToContents)
         self.cells = widgets.ChangeBarDelegate(table)
         table.setItemDelegate(self.cells)
         self.table = table
@@ -1077,7 +1080,8 @@ class LargeFilesPage(QWidget):
         # 두 번 누르면 그 파일이 든 폴더에서 터미널, 주인 칸, 목록 복사·저장.
         self.paths = path_actions.PathTable(
             table, LARGE_PATH, LARGE_OWNER, title=self.caption.text,
-            file_stem=lambda: f"smvwp_{self._account_name}_large", size_column=LARGE_SIZE)
+            file_stem=lambda: f"smvwp_{self._account_name}_large", size_column=LARGE_SIZE,
+            age_column=LARGE_AGE)
         at = layout.indexOf(self.caption)
         layout.removeWidget(self.caption)
         layout.insertLayout(at, self.paths.bar(self.caption))
@@ -1251,7 +1255,7 @@ class LargeDirsPage(QWidget):
         for column, width in ((DIR_SIZE, 160), (DIR_SHARE, 130), (DIR_CHANGE, 150)):
             header.setSectionResizeMode(column, QHeaderView.Interactive)
             table.setColumnWidth(column, width)
-        for column in (DIR_FILES, DIR_AVG, DIR_OWNER):
+        for column in (DIR_FILES, DIR_AVG, DIR_OWNER, DIR_AGE):
             header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
         self.cells = widgets.ChangeBarDelegate(table)
         table.setItemDelegate(self.cells)
@@ -1260,7 +1264,8 @@ class LargeDirsPage(QWidget):
         self._account_name = ""
         self.paths = path_actions.PathTable(
             table, DIR_PATH, DIR_OWNER, title=self.caption.text,
-            file_stem=lambda: f"smvwp_{self._account_name}_dirs", size_column=DIR_SIZE)
+            file_stem=lambda: f"smvwp_{self._account_name}_dirs", size_column=DIR_SIZE,
+            age_column=DIR_AGE)
         at = layout.indexOf(self.caption)
         layout.removeWidget(self.caption)
         layout.insertLayout(at, self.paths.bar(self.caption))

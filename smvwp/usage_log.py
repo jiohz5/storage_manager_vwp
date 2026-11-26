@@ -71,6 +71,8 @@ LIST_VIEWED = "paths.list"
 LIST_SAVED = "paths.save"
 # 주인별 정리 부탁 목록을 만든 것 (detail 에 주인 수).
 OWNERS_ASKED = "paths.owners"
+# 사람별(모든 계정) 리포트를 연 것 (detail: one / all).
+PEOPLE_REPORTED = "people.report"
 
 # `diagnose` 가 보여 줄 이름. 여기 없는 행동도 세지만, 여기 있는데 한 번도 안 쓰인 것은
 # "안 쓰임" 으로 따로 보인다 - 화제에 오르지 않는 것이 가장 알고 싶은 것이다.
@@ -84,6 +86,7 @@ LABELS = {
     LIST_VIEWED: "목록 보기",
     LIST_SAVED: "목록 저장",
     OWNERS_ASKED: "주인별 정리 부탁",
+    PEOPLE_REPORTED: "사람별 리포트",
     SCAN_STARTED: "스캔 손으로 시작",
     SCAN_STOPPED: "스캔 멈춤",
     REPORT_VIEWED: "보고서",
