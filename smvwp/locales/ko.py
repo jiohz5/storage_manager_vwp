@@ -56,10 +56,22 @@ STRINGS = {
     "detail.no_rows": "보여 줄 것이 없습니다 (상세 스캔이 한 번 돌아야 채워집니다).",
     "detail.btn.trend": "추세 자세히",
     "detail.btn.scan": "상세 스캔에서 보기",
+    "detail.health_unseen": "BACKUP 여부를 알 수 없음 {count}건 (다음 야간 스캔부터 보입니다)",
+    "health.tip.backed_up": "백업 계정에서 같은 이름을 비슷한 크기로 찾았습니다. 정리 후보입니다 (지우기 전에 사람이 확인).",
+    "health.tip.missing": "BACKUP 은 있는데 백업 계정에서 같은 이름을 찾지 못했습니다. 지금 없어지면 복구할 곳이 없습니다.",
+    "health.tip.partial": "백업 계정에 일부만 있거나 크기가 모자랍니다.",
+    "health.tip.unseen": "run 폴더 안쪽이 스캔 기록에 없어 BACKUP 이 있는지 모릅니다 (예전 스캔·du 엔진).",
+    "health.tip.no_backup_dir": "run 폴더 안에 BACKUP 이 아직 없습니다. 진행 중인 과제의 정상 상태입니다.",
+    "health.tip.no_link": "연결된 백업 계정이 없어 판정하지 않았습니다.",
+    "health.tip.found": "찾은 곳: {path}",
+    "health.tip.coverage": "덮은 비율 {pct}% (백업 쪽 {mirror} / 이쪽 BACKUP {mine})",
+    "health.tip.missing_items": "백업 계정에 없는 항목: {items}",
+    "health.tip.coarse": "BACKUP 안의 항목 없이 run 폴더 이름과 크기로만 맞췄습니다.",
     "health.status.backed_up": "확인됨",
     "health.status.missing": "백업 없음",
     "health.status.partial": "일부만",
     "health.status.no_backup_dir": "BACKUP 전",
+    "health.status.unseen": "알 수 없음",
     "health.status.no_link": "연결 없음",
     "scan.tab.summary": "요약",
     "scan.tab.accounts": "계정별",
@@ -295,19 +307,19 @@ STRINGS = {
     "guide.unscanned.step3": "급하면 `지금 상세 스캔 실행`으로 바로 돌릴 수 있습니다.",
     "guide.coarse.situation": "과제 {count}개는 BACKUP 폴더 안쪽을 못 보고 판정했습니다.",
     "guide.coarse.why": (
-        "스캔 깊이가 3이면 BACKUP 폴더까지만 기록되고 그 안의 폴더 이름은 모릅니다. "
+        "이 스캔 기록에는 BACKUP 안의 폴더 이름이 없습니다 (예전 스캔이거나 du 엔진). "
         "그래서 run 폴더 이름과 전체 크기로만 비교했습니다 - '확인됨'이 실제보다 "
         "강하게 읽힐 수 있습니다."
     ),
-    "guide.coarse.step1": "`계정 관리` → 설정에서 스캔 깊이를 4로 올리세요.",
-    "guide.coarse.step2": "다음 야간 스캔부터 BACKUP 안의 폴더 이름까지 하나하나 대조합니다.",
+    "guide.coarse.step1": "순회 엔진(기본)이면 다음 야간 스캔부터 BACKUP 안의 폴더 이름까지 하나하나 대조합니다.",
+    "guide.coarse.step2": "du 엔진을 쓴다면 설정에서 스캔 깊이를 run 폴더 깊이 + 2 (보통 5) 로 올려야 합니다.",
     "guide.coarse.step3": "그 전까지는 정리를 요청하기 전에 백업 쪽을 직접 열어 확인하세요.",
     "priority.heading": "무엇부터 할까",
     "priority.summary": "할 일 {count}건 · 지금 조치 {critical}건 · 정리하면 {freeable} 빕니다",
     "priority.nothing": "지금 먼저 손댈 것이 없습니다.",
     "priority.unavailable": "우선순위를 계산하지 못했습니다. 아래 표는 그대로 볼 수 있습니다.",
     "priority.unscanned": "아직 상세 스캔이 끝나지 않은 계정 {count}개는 판단에 넣지 못했습니다 ({names})",
-    "priority.coarse": "과제 {count}개는 BACKUP 안쪽까지 못 보고 판정했습니다 (설정의 `스캔 깊이`를 4로 올리면 정확해집니다)",
+    "priority.coarse": "과제 {count}개는 BACKUP 안쪽까지 못 보고 판정했습니다 (다음 야간 스캔부터 정확해집니다)",
     "priority.item.full_shared_with_fix": (
         "{mount} · 계정 {accounts}개 {pct}% - 정리하면 {freeable} 빕니다 (백업 확인된 과제 {count}개)"
     ),

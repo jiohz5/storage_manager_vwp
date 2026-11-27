@@ -50,12 +50,15 @@ BACKED_UP_RATIO = 0.95
 # 상태값.
 NO_LINK = "no_link"              # 연결된 백업 계정이 없다 - 판정할 수 없다
 NO_BACKUP_DIR = "no_backup_dir"  # 아직 BACKUP 단계 전 (정상)
+# run 아래가 기록에 하나도 없다 - BACKUP 이 없는지 못 본 것인지 모른다 (예전 스캔·du 엔진
+# 에서 깊이 3 의 run 이 늘 이랬다). 'BACKUP 전' 이라고 하면 백업된 과제가 할 것 없음으로 읽힌다.
+UNSEEN = "unseen"
 MISSING = "missing"              # BACKUP 은 있는데 백업 계정에서 못 찾았다
 PARTIAL = "partial"              # 찾았는데 크기가 많이 모자란다
 BACKED_UP = "backed_up"          # 확인됨 - 정리 후보
 
 # 사람이 먼저 봐야 하는 순서. 위험한 것이 위다.
-STATUS_ORDER = (MISSING, PARTIAL, BACKED_UP, NO_BACKUP_DIR, NO_LINK)
+STATUS_ORDER = (MISSING, PARTIAL, BACKED_UP, UNSEEN, NO_BACKUP_DIR, NO_LINK)
 
 # 위험으로 볼 상태들.
 RISKY = (MISSING, PARTIAL)
@@ -65,8 +68,9 @@ RISKY = (MISSING, PARTIAL)
 # 백업 계정에 그대로 남는 이름은 **`BACKUP` 아래 항목들**이다. 그것으로 맞추면
 # 항목 단위로 "이건 갔고 이건 안 갔다"까지 말할 수 있다.
 MATCH_ITEMS = "items"
-# 그런데 그 항목들은 계정 루트 기준 깊이 4다 (`과제명/LAYOUT/run/BACKUP/항목`).
-# `detail_scan_max_depth` 기본값이 3이라 **기록에 없다.** 그때는 run 디렉터리
+# 그 항목들은 계정 루트 기준 깊이 5다 (`과제명/LAYOUT/run/BACKUP/항목`) - 기본 깊이(3)
+# 아래다. 순회 엔진은 run 바로 아래와 `run/BACKUP` 바로 아래를 깊이와 무관하게 남긴다
+# (`walker._keeps_for_backup_match`). 그래도 없으면(du 엔진, 예전 스캔) run 디렉터리
 # 이름으로 성기게 맞춘다 - 판정은 되지만 항목 단위로는 말할 수 없다.
 MATCH_RUN_NAME = "run"
 
@@ -111,8 +115,8 @@ class RunHealth:
         """성긴 판정인가 - `BACKUP` 아래 항목이 기록에 없어서.
 
         화면이 이 사실을 밝혀야 한다. 성긴 판정을 정밀한 것처럼 내놓으면
-        "확인됨"이 실제보다 강하게 읽힌다. 정밀하게 보려면
-        `detail_scan_max_depth` 를 4 이상으로 둔다."""
+        "확인됨"이 실제보다 강하게 읽힌다. 순회 엔진은 다음 스캔부터 정밀하다
+        (du 엔진이면 `detail_scan_max_depth` 를 run 깊이 + 2 로)."""
 
         return self.match_by == MATCH_RUN_NAME and self.backup_size_kb is not None
 
@@ -195,6 +199,9 @@ def check_account(
 
     results: List[RunHealth] = []
     mirror_index = _index_by_name(list(backup_sizes)) if backup_sizes else {}
+    # 자식 줄이 하나라도 기록된 폴더들 - run 아래를 봤는지 (없으면 BACKUP 이 없다고 말할
+    # 수 없다). 경로마다 run 을 훑지 않게 한 번에 모은다.
+    has_inside = {workflow.normalize(path).rsplit("/", 1)[0] for path in project_sizes}
 
     for path, size_kb in project_sizes.items():
         if not workflow.is_run_path(path):
@@ -212,6 +219,8 @@ def check_account(
 
         if backup_sizes is None:
             item.status = NO_LINK
+        elif item.backup_size_kb is None and workflow.normalize(path) not in has_inside:
+            item.status = UNSEEN
         elif item.backup_size_kb is None:
             # 아직 BACKUP 을 만들지 않았다. 진행 중인 과제의 정상 상태다.
             item.status = NO_BACKUP_DIR
@@ -346,7 +355,7 @@ def _sizes_for(conn, account_id: str, generation) -> Optional[Dict[str, int]]:
 
 # 남겨 둔 대조 결과의 형식. `RunHealth` 의 열이나 대조 규칙을 바꾸면 올린다 - 옛 것은
 # 쓰지 않고 다시 대조한다. 깜빡해도 다음 야간 스캔이 새 규칙으로 다시 남긴다.
-STORED_FORMAT = 1
+STORED_FORMAT = 2
 
 
 def check_all(data_dir, config, cache: Optional[dict] = None) -> HealthSummary:

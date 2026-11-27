@@ -59,6 +59,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import List, Optional, Set
 
+from . import workflow
+
 # `st_blocks`(512바이트 단위 실제 점유)는 POSIX 전용이다. 반입 대상은 리눅스라
 # 실전에서는 항상 있지만, 개발 PC(Windows)에서 구조를 확인할 수 있어야 하므로
 # 없으면 파일 크기를 블록 경계로 올림해 흉내 낸다. 그 값은 `du`와 일치하지
@@ -143,6 +145,7 @@ class _Node:
     pending_children: int = 0
     scanned: bool = False        # 자기 디렉터리를 읽었는가
     complete: bool = False
+    kept: bool = False           # 결과로 낼 줄인가 (`_kept` 에 들었는가)
 
 
 @dataclass
@@ -219,7 +222,7 @@ class ParallelWalker:
         self._deadline: Optional[float] = None
         self._stop = threading.Event()
 
-        self._root_node = _Node(path=self.root, depth=0, parent=None)
+        self._root_node = _Node(path=self.root, depth=0, parent=None, kept=True)
         # **결과로 낼 깊이까지의** 노드. 결과를 낼 때 한 번 훑으면 되므로 목록이면
         # 충분하다 (경로를 키로 하는 사전은 노드 수만큼 해시 비용만 더한다).
         #
@@ -312,7 +315,8 @@ class ParallelWalker:
                 return
             current.complete = True
             if (current.depth > self.max_depth and self._deep_min_blocks is not None
-                    and current.blocks >= self._deep_min_blocks):
+                    and current.blocks >= self._deep_min_blocks and not current.kept):
+                current.kept = True
                 self._kept.append(current)
             parent = current.parent
             if parent is None:
@@ -461,11 +465,32 @@ class ParallelWalker:
             node.scanned = True
             if node.depth > self._deepest:
                 self._deepest = node.depth
-            if node.depth < self.max_depth:
+            if node.depth < self.max_depth or self._keeps_for_backup_match(node):
+                for child in children:
+                    child.kept = True
                 self._kept.extend(children)
             self._settle(node)
 
         return files, 1, unreadable, children
+
+    def _keeps_for_backup_match(self, node: _Node) -> bool:
+        """깊이 제한 아래라도 이 폴더의 자식을 남기나 - 백업 대조(`health`)가 쓰는 줄.
+
+        대조는 `run/BACKUP` 이 있는지와 그 바로 아래 항목 이름을 본다. 그런데
+        `과제/LAYOUT/01_run_0908` 이 이미 깊이 3 이라, 기본 깊이에서는 둘 다 남지 않아
+        백업이 다 된 run 도 'BACKUP 전' 으로 보였다. 남기는 것은 결과로 내는 run 의
+        바로 아래와 그 `BACKUP` 의 바로 아래뿐이다 - run 하나에 몇 줄이다. 백업 계정도
+        같은 모양이면 같은 줄이 남는다 (그 이름으로 맞춘다)."""
+
+        if not node.kept or node.depth < self.max_depth:
+            return False
+        name = os.path.basename(node.path)
+        if workflow.is_run_dir(name):
+            return node.depth <= self.max_depth
+        parent = node.parent
+        return (name == workflow.BACKUP_STAGE_DIR and parent is not None
+                and parent.depth <= self.max_depth
+                and workflow.is_run_dir(os.path.basename(parent.path)))
 
     def _offer_large(self, candidate: tuple) -> None:
         """큰 파일 후보 하나를 넣는다 (`_tree_lock` 안에서 부를 것).

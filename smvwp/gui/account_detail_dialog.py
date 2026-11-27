@@ -52,6 +52,12 @@ logger = logging.getLogger(__name__)
 TAB_KEYS = ("detail.tab.large", "detail.tab.growth", "detail.tab.health")
 (TAB_LARGE, TAB_GROWTH, TAB_HEALTH) = range(3)
 
+# 백업 판정 알약 - 안 간 것은 짙게, 알 수 없는 것은 돌빛(자료가 모자람), 할 것 없는 것은 옅게.
+HEALTH_CHIPS = {
+    "backed_up": "tier_normal", "missing": "tier_alert", "partial": "tier_warn",
+    "unseen": "stale", "no_backup_dir": "soft", "no_link": "soft",
+}
+
 HEALTH_COLUMN_KEYS = ("detail.health.col.task", "detail.health.col.status",
                       "detail.health.col.size", "detail.health.col.reclaim")
 
@@ -286,6 +292,7 @@ class AccountDetailDialog(QDialog):
         self.large_table = self.large_page.table
         self.growth_table = self.growth_page.table
         self.health_table = self._table(HEALTH_COLUMN_KEYS, TAB_KEYS[TAB_HEALTH])
+        self.health_table.setItemDelegate(widgets.CellDelegate(self.health_table))
         # 사람별 - 상세 스캔 탭의 쪽을 그대로.
         self.owners_page = scan_pages.OwnersPage(compact=True)
         self.owners_page.retranslate()
@@ -475,6 +482,9 @@ class AccountDetailDialog(QDialog):
                 done=len(detail.backed_up), risky=len(detail.at_risk),
             )
         ]
+        unseen = sum(1 for item in detail.health if item.status == "unseen")
+        if unseen:
+            parts.append(i18n.t("detail.health_unseen", count=unseen))
         if detail.reclaimable_kb:
             parts.append(
                 i18n.t(
@@ -548,7 +558,10 @@ class AccountDetailDialog(QDialog):
             label = QTableWidgetItem(item.label)
             label.setToolTip(item.run_path)
             table.setItem(index, 0, label)
-            status = QTableWidgetItem(i18n.t(f"health.status.{item.status}"))
+            word = i18n.t(f"health.status.{item.status}")
+            status = QTableWidgetItem(word)
+            status.setData(widgets.CellDelegate.CHIP_ROLE, (word, HEALTH_CHIPS.get(item.status, "soft")))
+            status.setToolTip(health_tip(item))
             if item.risky:
                 status.setForeground(QColor(theme.tier_text(tiers.WARN)))
             table.setItem(index, 1, status)
@@ -581,3 +594,23 @@ class AccountDetailDialog(QDialog):
     def _go_to_scan(self) -> None:
         self.open_scan_requested.emit(self._account_id)
         self.accept()
+
+
+def health_tip(item) -> str:
+    """백업 판정 칸의 툴팁 - 어디서 찾았나, 얼마나 덮나, 무엇이 안 갔나, 왜 모르나."""
+
+    lines = [i18n.t(f"health.tip.{item.status}")]
+    if item.mirror_path:
+        lines.append(i18n.t("health.tip.found", path=item.mirror_path))
+    if item.coverage is not None and item.status in ("backed_up", "partial"):
+        lines.append(i18n.t("health.tip.coverage", pct=int(item.coverage * 100),
+                            mirror=formatting.format_kb(item.mirror_size_kb or 0),
+                            mine=formatting.format_kb(item.backup_size_kb or 0)))
+    if item.missing_items:
+        shown = ", ".join(item.missing_items[:6])
+        if len(item.missing_items) > 6:
+            shown += i18n.t("guide.more", count=len(item.missing_items) - 6)
+        lines.append(i18n.t("health.tip.missing_items", items=shown))
+    if item.coarse:
+        lines.append(i18n.t("health.tip.coarse"))
+    return "\n".join(lines)

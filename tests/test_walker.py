@@ -221,6 +221,44 @@ class BigFoldersBelowTheDepthTests(unittest.TestCase):
         self.assertEqual(self._names(deep_min_kb=100), ["a", "a/b", "a/b/c", "a/b/c/big"])
 
 
+class BackupMatchRowsTests(unittest.TestCase):
+    """백업 대조에 드는 줄은 깊이와 무관하게 남긴다.
+
+    `과제/LAYOUT/01_run_0908` 이 깊이 3 이라 기본 깊이(3)에서는 그 아래 `BACKUP` 도,
+    그 안의 항목도 남지 않았다. 그래서 백업이 다 된 run 이 전부 'BACKUP 전' 으로 보였다.
+    run 바로 아래와 `run/BACKUP` 바로 아래만 더 남긴다 - run 하나에 몇 줄이다."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "acct"
+        run = self.root / "taskA" / "LAYOUT" / "01_run_0908"
+        make_file(run / "BACKUP" / "gds_v1" / "deep" / "a.gds", 3000)
+        make_file(run / "BACKUP" / "lvs" / "b.txt", 2000)
+        make_file(run / "SIGNOFF" / "inner" / "x.txt", 1000)
+        make_file(self.root / "taskA" / "LAYOUT" / "notes" / "sub" / "y.txt", 1000)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _names(self, **kwargs):
+        outcome = walker.walk_tree(str(self.root), max_depth=3, **kwargs)
+        names = [str(Path(p).relative_to(self.root)).replace("\\", "/")
+                 for p, _ in outcome.entries if Path(p) != self.root]
+        self.assertEqual(len(names), len(set(names)), "같은 줄이 두 번 나오면 안 된다")
+        return sorted(names)
+
+    def test_the_backup_dir_and_its_items_are_kept_below_the_depth(self):
+        run = "taskA/LAYOUT/01_run_0908"
+        self.assertEqual(self._names(), sorted([
+            "taskA", "taskA/LAYOUT", run, "taskA/LAYOUT/notes",
+            f"{run}/BACKUP", f"{run}/SIGNOFF",
+            f"{run}/BACKUP/gds_v1", f"{run}/BACKUP/lvs",
+        ]))
+
+    def test_a_big_folder_kept_by_both_rules_is_listed_once(self):
+        self.assertIn("taskA/LAYOUT/01_run_0908/BACKUP/gds_v1", self._names(deep_min_kb=1))
+
+
 class OwnersTests(unittest.TestCase):
     """같은 stat 에서 파일 주인(uid)별 크기와 파일 수 - "누가 채웠나".
 

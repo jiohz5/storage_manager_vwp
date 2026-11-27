@@ -113,9 +113,21 @@ class StageTests(unittest.TestCase):
     def test_a_run_without_a_backup_dir_is_not_a_problem(self):
         """아직 백업 단계 전이다. 진행 중인 과제의 정상 상태다."""
 
-        items = check(project(), {"/bak/아무것": 1})
+        items = check(project(**{"/proj/과제A/LAYOUT/01_run_0908/SIGNOFF": 10 * GB}),
+                      {"/bak/아무것": 1})
         self.assertEqual(items[0].status, health.NO_BACKUP_DIR)
         self.assertFalse(items[0].risky)
+
+    def test_a_run_whose_inside_was_not_recorded_is_unknown_not_before_backup(self):
+        """run 아래가 기록에 하나도 없으면 BACKUP 이 없는지 못 본 것인지 모른다.
+
+        깊이 3 의 run 은 예전 스캔(과 du 엔진)에서 늘 이랬다 - 그것을 'BACKUP 전'
+        이라고 하면 백업이 다 된 과제도 '아직 할 것 없음' 으로 읽힌다."""
+
+        items = check(project(), {"/bak/과제A/01_run_0908": 700 * GB})
+        self.assertEqual(items[0].status, health.UNSEEN)
+        self.assertFalse(items[0].risky)
+        self.assertEqual(items[0].reclaimable_kb, 0)
 
     def test_without_a_linked_account_no_judgement_is_made(self):
         """연결이 없는 것과 백업이 없는 것은 다른 이야기다."""
@@ -135,6 +147,43 @@ class StageTests(unittest.TestCase):
     def test_paths_that_are_not_run_dirs_are_ignored(self):
         items = check({"/proj/과제A": 900 * GB, "/proj/과제A/LAYOUT": 800 * GB}, {})
         self.assertEqual(items, [])
+
+
+class ScanToVerdictTests(unittest.TestCase):
+    """실제 순회가 남긴 줄로 대조한다 - 기본 깊이(3)에서 백업이 된 run 이 보이는가."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        for root in ("proj", "bak"):
+            run = base / root / "taskA" / "LAYOUT" / "01_run_0908"
+            for item, size in (("gds_v1", 8000), ("lvs", 4000)):
+                (run / "BACKUP" / item).mkdir(parents=True)
+                (run / "BACKUP" / item / "f.bin").write_bytes(b"x" * size)
+        signoff = base / "proj" / "taskA" / "LAYOUT" / "02_run_1001" / "SIGNOFF"
+        signoff.mkdir(parents=True)
+        (signoff / "f.txt").write_bytes(b"x")
+        self.proj, self.bak = str(base / "proj"), str(base / "bak")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_default_depth_gives_a_precise_verdict(self):
+        from smvwp import walker
+        from smvwp.config import DEFAULT_DETAIL_SCAN_MAX_DEPTH
+
+        def sizes(root):
+            outcome = walker.walk_tree(root, max_depth=DEFAULT_DETAIL_SCAN_MAX_DEPTH)
+            return {path.replace("\\", "/"): kb for path, kb in outcome.entries}
+
+        items = health.check_account("a1", "proj", self.proj.replace("\\", "/"),
+                                     sizes(self.proj), sizes(self.bak))
+        verdict = {item.label: (item.status, item.match_by) for item in items}
+        self.assertEqual(verdict["taskA / 01_run_0908"], (health.BACKED_UP, health.MATCH_ITEMS))
+        self.assertEqual(verdict["taskA / 02_run_1001"][0], health.NO_BACKUP_DIR)
 
 
 class ReclaimTests(unittest.TestCase):

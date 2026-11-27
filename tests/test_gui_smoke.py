@@ -1282,6 +1282,42 @@ class AccountDetailDialogTests(_GuiCase):
         text = self.dialog.health_label.text()
         self.assertIn("300", text)
 
+    def test_the_backup_table_shows_the_verdict_as_a_chip_and_says_where(self):
+        """백업 표가 글자뿐이라 무엇이 위험한지, 어디서 찾았는지, 무엇이 안 갔는지
+        보이지 않았다. 판정은 알약으로, 찾은 곳·덮은 비율·안 간 항목은 툴팁으로."""
+
+        from smvwp import health, i18n
+        from smvwp.gui.widgets import CellDelegate
+
+        i18n.set_language("ko")
+        root = self.account.path
+        GB = self.GB
+        rows = [
+            health.RunHealth("a", "a", root + "/t/01_run_0908", "t / 01_run_0908",
+                             run_size_kb=300 * GB, backup_size_kb=300 * GB,
+                             mirror_path="/bak/t/01_run_0908/BACKUP/gds", mirror_size_kb=297 * GB,
+                             status=health.BACKED_UP, match_by=health.MATCH_ITEMS),
+            health.RunHealth("a", "a", root + "/t/02_run_1001", "t / 02_run_1001",
+                             run_size_kb=200 * GB, backup_size_kb=100 * GB,
+                             mirror_size_kb=0, status=health.MISSING,
+                             match_by=health.MATCH_ITEMS, missing_items=["gds", "lvs"]),
+            health.RunHealth("a", "a", root + "/t/03_run_1101", "t / 03_run_1101",
+                             run_size_kb=50 * GB, status=health.UNSEEN),
+        ]
+        self.load(health=rows)
+        table = self.dialog.health_table
+        by_label = {table.item(r, 0).text(): r for r in range(table.rowCount())}
+        status = {label: table.item(row, 1) for label, row in by_label.items()}
+        self.assertEqual(status["t / 01_run_0908"].data(CellDelegate.CHIP_ROLE),
+                         ("확인됨", "tier_normal"))
+        self.assertEqual(status["t / 02_run_1001"].data(CellDelegate.CHIP_ROLE)[1], "tier_alert")
+        self.assertEqual(status["t / 03_run_1101"].data(CellDelegate.CHIP_ROLE)[1], "stale")
+        self.assertIn("/bak/t/01_run_0908/BACKUP/gds", status["t / 01_run_0908"].toolTip())
+        self.assertIn("99%", status["t / 01_run_0908"].toolTip())
+        self.assertIn("gds, lvs", status["t / 02_run_1001"].toolTip())
+        self.assertIn(i18n.t("health.tip.unseen"), status["t / 03_run_1101"].toolTip())
+        self.assertIn(i18n.t("detail.health_unseen", count=1), self.dialog.health_label.text())
+
     def test_the_tables_say_so_when_there_is_nothing_yet(self):
         """빈 표는 고장으로 읽힌다."""
 
