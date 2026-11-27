@@ -146,6 +146,9 @@ class _Node:
     scanned: bool = False        # 자기 디렉터리를 읽었는가
     complete: bool = False
     kept: bool = False           # 결과로 낼 줄인가 (`_kept` 에 들었는가)
+    # 자기나 조상이 과제 run 폴더인가 - run 안의 `_run_` 이름(작업 산출물)을 또 run 으로
+    # 보고 그 아래를 남기지 않게 (`_keeps_for_backup_match`).
+    in_run: bool = False
 
 
 @dataclass
@@ -382,9 +385,10 @@ class ParallelWalker:
                         if entry.is_dir(follow_symlinks=False):
                             if entry.name in self.exclude_names:
                                 continue
-                            children.append(
-                                _Node(path=entry.path, depth=node.depth + 1, parent=node)
-                            )
+                            children.append(_Node(
+                                path=entry.path, depth=node.depth + 1, parent=node,
+                                in_run=node.in_run or workflow.is_run_dir(entry.name),
+                            ))
                             continue
                         info = entry.stat(follow_symlinks=False)
                     except (FileNotFoundError, NotADirectoryError):
@@ -469,28 +473,48 @@ class ParallelWalker:
                 for child in children:
                     child.kept = True
                 self._kept.extend(children)
+            elif not node.in_run:
+                # 깊이 제한 아래의 run - 작업 계정마다 run 이 나오는 깊이가 다르다. run 과
+                # 그 조상을 남겨 대조와 트리가 끊기지 않게 한다.
+                for child in children:
+                    if child.in_run:
+                        self._keep_chain(child)
             self._settle(node)
 
         return files, 1, unreadable, children
 
+    @staticmethod
+    def _is_task_run(node: Optional[_Node]) -> bool:
+        """과제 run 폴더인가 - 이름에 `_run_` 이 있고 조상 중에 run 이 없다."""
+
+        return (node is not None and node.in_run
+                and (node.parent is None or not node.parent.in_run))
+
     def _keeps_for_backup_match(self, node: _Node) -> bool:
         """깊이 제한 아래라도 이 폴더의 자식을 남기나 - 백업 대조(`health`)가 쓰는 줄.
 
-        대조는 `run/BACKUP` 이 있는지와 그 바로 아래 항목 이름을 본다. 그런데
-        `과제/LAYOUT/01_run_0908` 이 이미 깊이 3 이라, 기본 깊이에서는 둘 다 남지 않아
-        백업이 다 된 run 도 'BACKUP 전' 으로 보였다. 남기는 것은 결과로 내는 run 의
-        바로 아래와 그 `BACKUP` 의 바로 아래뿐이다 - run 하나에 몇 줄이다. 백업 계정도
-        같은 모양이면 같은 줄이 남는다 (그 이름으로 맞춘다)."""
+        대조는 `run/BACKUP` 이 있는지와 그 바로 아래 항목 이름을 본다. 그런데 run 은
+        계정마다 깊이 3 에도, 6 에도 있어 기본 깊이에서는 둘 다 남지 않았고, 백업이 다 된
+        run 도 'BACKUP 전' 으로 보였다. 남기는 것은 run 바로 아래와 그 `BACKUP` 바로
+        아래뿐이다 - run 하나에 몇 줄이다. 백업 계정도 같은 모양이면 같은 줄이 남는다."""
 
         if not node.kept or node.depth < self.max_depth:
             return False
-        name = os.path.basename(node.path)
-        if workflow.is_run_dir(name):
-            return node.depth <= self.max_depth
-        parent = node.parent
-        return (name == workflow.BACKUP_STAGE_DIR and parent is not None
-                and parent.depth <= self.max_depth
-                and workflow.is_run_dir(os.path.basename(parent.path)))
+        if self._is_task_run(node):
+            return True
+        return (os.path.basename(node.path) == workflow.BACKUP_STAGE_DIR
+                and self._is_task_run(node.parent))
+
+    def _keep_chain(self, node: _Node) -> None:
+        """이 폴더와 아직 안 남긴 조상들을 남긴다 (`_tree_lock` 안에서 부를 것).
+
+        조상은 이 폴더가 끝나야 끝나므로 아직 합계를 올리지 않았다 - 지금 넣어도 된다."""
+
+        current = node
+        while current is not None and not current.kept:
+            current.kept = True
+            self._kept.append(current)
+            current = current.parent
 
     def _offer_large(self, candidate: tuple) -> None:
         """큰 파일 후보 하나를 넣는다 (`_tree_lock` 안에서 부를 것).

@@ -167,19 +167,28 @@ def _backup_items(project_sizes: Dict[str, int], backup_dir: str) -> Dict[str, i
     return items
 
 
-def _pick_mirror(candidates: Sequence[str], task: str) -> str:
-    """같은 이름이 여럿이면 **과제명이 경로에 든 것**을 고른다.
+def _pick_mirror(candidates: Sequence[str], near) -> str:
+    """같은 이름이 여럿이면 **이쪽 경로와 폴더 이름이 가장 많이 겹치는 것**을 고른다.
 
     run 디렉터리 이름은 과제마다 다시 쓰일 수 있다(`01_run_0908` 이 두 과제에
-    있을 수 있다). 과제명까지 맞으면 훨씬 확실하다."""
+    있을 수 있다). 과제명까지 맞으면 훨씬 확실하다. 그런데 run 이 나오는 깊이가
+    계정마다 달라 '계정 루트 바로 아래 = 과제명' 이 아닐 수 있다 - 그래서 한 성분이
+    아니라 이쪽 run 까지의 폴더 이름 전부(`near`)와 겹치는 수로 고른다. 같으면 앞의 것.
+    (예전처럼 과제명 문자열 하나를 주어도 된다.)"""
 
     if not candidates:
         return ""
-    if task:
-        for path in candidates:
-            if f"/{task}/" in path + "/":
-                return path
-    return candidates[0]
+    if isinstance(near, str):
+        near = [near] if near else []
+    wanted = set(near)
+    if not wanted:
+        return candidates[0]
+    best, best_score = candidates[0], -1
+    for path in candidates:
+        score = len(wanted.intersection(path.split("/")))
+        if score > best_score:
+            best, best_score = path, score
+    return best
 
 
 def check_account(
@@ -225,7 +234,8 @@ def check_account(
             # 아직 BACKUP 을 만들지 않았다. 진행 중인 과제의 정상 상태다.
             item.status = NO_BACKUP_DIR
         else:
-            task = workflow.task_name_for(path, account_path)
+            # 이쪽 run 까지의 폴더 이름들 (과제명이 그중 어딘가에 있다).
+            task = workflow.relative_parts(path, account_path)[:-1]
             items = _backup_items(project_sizes, backup_dir)
             if items:
                 _match_items(item, items, mirror_index, backup_sizes, task)

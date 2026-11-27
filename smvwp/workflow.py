@@ -106,8 +106,14 @@ def display_label(run_path: str, account_path: str) -> str:
     전체 경로를 그대로 적으면 줄이 길어져 표가 무너지고, run 디렉터리 이름만
     적으면 어느 과제인지 모른다. 사람이 실제로 쓰는 두 조각만 남긴다."""
 
-    task = task_name_for(run_path, account_path)
+    parts = relative_parts(run_path, account_path)
+    task = parts[0] if parts else ""
     name = basename(run_path)
+    # run 이 나오는 깊이는 계정마다 다르다. 더 깊으면 첫 성분은 묶음 폴더일 수 있어
+    # run 에 가까운 폴더(단계 폴더 `LAYOUT` 같은 것이면 그 위)도 붙인다.
+    near = [part for part in parts[1:-1] if part.upper() != "LAYOUT"]
+    if task and near:
+        return f"{task} … {near[-1]} / {name}"
     if task and task != name:
         return f"{task} / {name}"
     return name or run_path

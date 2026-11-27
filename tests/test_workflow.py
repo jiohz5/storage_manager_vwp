@@ -49,6 +49,18 @@ class TaskNameTests(unittest.TestCase):
             "과제A / 00_run_0811",
         )
 
+    def test_a_deep_run_is_named_by_the_folder_nearest_it_too(self):
+        """run 이 깊으면 첫 성분은 묶음 폴더라 과제끼리 구별이 안 된다 - 가까운 쪽도 붙인다."""
+
+        self.assertEqual(
+            workflow.display_label("/user/proj/grp/team/과제B/LAYOUT/05_run_1120", "/user/proj"),
+            "grp … 과제B / 05_run_1120",
+        )
+        self.assertEqual(
+            workflow.display_label("/user/proj/grp/과제B/05_run_1120", "/user/proj"),
+            "grp … 과제B / 05_run_1120",
+        )
+
     def test_display_label_falls_back_to_run_name_alone(self):
         self.assertEqual(
             workflow.display_label("/elsewhere/00_run_0811", "/user/proj"), "00_run_0811"

@@ -255,6 +255,31 @@ class BackupMatchRowsTests(unittest.TestCase):
             f"{run}/BACKUP/gds_v1", f"{run}/BACKUP/lvs",
         ]))
 
+    def test_a_run_at_any_depth_is_found_with_its_chain(self):
+        """작업 계정마다 run 이 나오는 깊이가 천차만별이다 - 깊이 6 의 run 도 대조에 든다.
+
+        run 과 그 조상(트리가 끊기지 않게), run 바로 아래, BACKUP 바로 아래를 남긴다."""
+
+        deep = self.root / "grp" / "team" / "taskB" / "blk" / "LAYOUT" / "07_run_1120"
+        make_file(deep / "BACKUP" / "gds" / "z" / "a.gds", 3000)
+        make_file(deep / "OPUS" / "w" / "b.txt", 1000)
+        make_file(self.root / "grp" / "team" / "taskB" / "blk" / "other" / "x" / "c.txt", 1000)
+        names = self._names()
+        run = "grp/team/taskB/blk/LAYOUT/07_run_1120"
+        for kept in ("grp/team/taskB/blk", "grp/team/taskB/blk/LAYOUT", run,
+                     f"{run}/BACKUP", f"{run}/OPUS", f"{run}/BACKUP/gds"):
+            self.assertIn(kept, names)
+        for dropped in (f"{run}/BACKUP/gds/z", f"{run}/OPUS/w", "grp/team/taskB/blk/other"):
+            self.assertNotIn(dropped, names)
+
+    def test_a_run_name_inside_a_run_does_not_pull_in_more(self):
+        """run 안에 `_run_` 이 든 폴더(작업 산출물)가 있어도 그 아래를 끝없이 남기지 않는다."""
+
+        run = self.root / "taskA" / "LAYOUT" / "01_run_0908"
+        make_file(run / "SIGNOFF" / "drc_run_01" / "deeper" / "r.txt", 1000)
+        names = self._names()
+        self.assertNotIn("taskA/LAYOUT/01_run_0908/SIGNOFF/drc_run_01", names)
+
     def test_a_big_folder_kept_by_both_rules_is_listed_once(self):
         self.assertIn("taskA/LAYOUT/01_run_0908/BACKUP/gds_v1", self._names(deep_min_kb=1))
 

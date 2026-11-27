@@ -74,6 +74,18 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(items[0].mirror_path, "/bak/과제A/01_run_0908")
         self.assertEqual(items[0].status, health.BACKED_UP)
 
+    def test_the_closest_path_breaks_a_tie_when_runs_sit_deep(self):
+        """run 이 깊으면 계정 루트 바로 아래는 과제가 아니라 묶음 폴더일 수 있다 - 그래도
+        경로의 폴더 이름이 더 많이 겹치는 쪽을 고른다."""
+
+        items = check(
+            {"/proj/grp": 900 * GB, "/proj/grp/taskB/LAYOUT/01_run_0908": 300 * GB,
+             "/proj/grp/taskB/LAYOUT/01_run_0908/BACKUP": 300 * GB},
+            {"/bak/grp/taskC/01_run_0908": 300 * GB,
+             "/bak/grp/taskB/01_run_0908": 300 * GB},
+        )
+        self.assertEqual(items[0].mirror_path, "/bak/grp/taskB/01_run_0908")
+
     def test_a_missing_mirror_is_flagged(self):
         """이쪽이 더 급하다 - 지금 사라지면 복구할 곳이 없다."""
 
@@ -163,6 +175,10 @@ class ScanToVerdictTests(unittest.TestCase):
             for item, size in (("gds_v1", 8000), ("lvs", 4000)):
                 (run / "BACKUP" / item).mkdir(parents=True)
                 (run / "BACKUP" / item / "f.bin").write_bytes(b"x" * size)
+        for root in ("proj", "bak"):
+            deep = base / root / "grp" / "team" / "taskB" / "LAYOUT" / "05_run_1120" / "BACKUP" / "gds"
+            deep.mkdir(parents=True)
+            (deep / "f.bin").write_bytes(b"x" * 6000)
         signoff = base / "proj" / "taskA" / "LAYOUT" / "02_run_1001" / "SIGNOFF"
         signoff.mkdir(parents=True)
         (signoff / "f.txt").write_bytes(b"x")
@@ -184,6 +200,8 @@ class ScanToVerdictTests(unittest.TestCase):
         verdict = {item.label: (item.status, item.match_by) for item in items}
         self.assertEqual(verdict["taskA / 01_run_0908"], (health.BACKED_UP, health.MATCH_ITEMS))
         self.assertEqual(verdict["taskA / 02_run_1001"][0], health.NO_BACKUP_DIR)
+        deep = next(item for item in items if item.run_path.endswith("05_run_1120"))
+        self.assertEqual((deep.status, deep.match_by), (health.BACKED_UP, health.MATCH_ITEMS))
 
 
 class ReclaimTests(unittest.TestCase):
