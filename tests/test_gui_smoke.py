@@ -2667,6 +2667,153 @@ class OwnersPageTests(_GuiCase):
         self.assertIs(window._scan_tab.detail_stack.widget(TAB_OWNERS), window._scan_tab.owners_page)
 
 
+class ClickableLooksTests(_GuiCase):
+    """누를 수 있는 것은 누를 수 있게 보여야 한다.
+
+    콤보의 펼침 칸에 테두리만 지우고 화살표를 안 그려(`QComboBox::drop-down`), 상세 스캔의
+    '계정 [ws01_proj]' 고르기가 글자 칸처럼 보였다. 숫자 칸의 위아래 단추도 같았다."""
+
+    def test_the_combo_and_spin_arrows_are_drawn_from_real_images(self):
+        import re
+
+        sheet = _app().styleSheet()
+        for part in ("QComboBox::down-arrow", "QSpinBox::up-arrow", "QSpinBox::down-arrow"):
+            self.assertIn(part, sheet)
+        images = re.findall(r"image:\s*url\(([^)]+)\)", sheet)
+        self.assertTrue(images)
+        for path in images:
+            self.assertTrue(Path(path.strip("'\"")).is_file(), path)
+
+    def test_the_hand_cursor_shows_over_what_can_be_clicked(self):
+        from PyQt5.QtCore import Qt
+        from PyQt5.QtWidgets import QComboBox, QLabel, QPushButton, QWidget
+
+        holder = QWidget()
+        self.addCleanup(holder.close)
+        combo, button, label = QComboBox(holder), QPushButton("x", holder), QLabel("y", holder)
+        holder.show()
+        _app().processEvents()
+        self.assertEqual(combo.cursor().shape(), Qt.PointingHandCursor)
+        self.assertEqual(button.cursor().shape(), Qt.PointingHandCursor)
+        self.assertNotEqual(label.cursor().shape(), Qt.PointingHandCursor)
+
+
+class ButtonRoleTests(_GuiCase):
+    """단추는 하는 일로 색이 갈린다 - 창을 연다(open) / 서버에 일을 시킨다(run) / 닫는다(quiet).
+
+    예전에는 주요 단추 하나 말고 전부 같은 흰 단추라, '진행 상황 보기…' 와 '지금 상세 스캔
+    실행' 과 '닫기' 가 똑같아 보였다."""
+
+    def test_the_scan_tab_buttons_say_what_they_do(self):
+        from smvwp.gui.main_window import MainWindow
+
+        window = MainWindow(self.data_dir, self.config)
+        self.addCleanup(window.close)
+        tab = window._scan_tab
+        self.assertEqual(tab.scan_detail_btn.property("role"), "open")
+        self.assertEqual(tab.scan_run_btn.property("role"), "run")
+        self.assertEqual(tab.tree_btn.property("role"), "open")
+        self.assertEqual(tab.scan_stop_btn.objectName(), "danger")
+        self.assertEqual(window.accounts_btn.property("role"), "open")
+        self.assertEqual(window.collect_btn.objectName(), "primary")
+
+    def test_every_role_has_its_own_look(self):
+        sheet = _app().styleSheet()
+        for role in ("open", "run", "quiet"):
+            self.assertIn(f'QPushButton[role="{role}"]', sheet)
+        self.assertIn('QLineEdit[readOnly="true"]', sheet)
+
+    def test_read_only_text_looks_different_from_what_you_can_type_in(self):
+        """보기만 하는 칸이 써 넣는 칸과 같아 보이면 고쳐 보려다 안 된다고 여긴다."""
+
+        from PyQt5.QtWidgets import QLineEdit, QWidget
+
+        holder = QWidget()
+        self.addCleanup(holder.close)
+        typed, shown = QLineEdit(holder), QLineEdit(holder)
+        shown.setReadOnly(True)
+        holder.resize(200, 80)
+        typed.move(0, 0)
+        shown.move(0, 40)
+        holder.show()
+        _app().processEvents()
+        image = holder.grab().toImage()
+        self.assertNotEqual(image.pixelColor(typed.x() + 60, typed.y() + 10).name(),
+                            image.pixelColor(shown.x() + 60, shown.y() + 10).name())
+
+
+class TerminalGroupTests(unittest.TestCase):
+    """경로 우클릭 터미널 - `/user/abc/path` 면 newgrp abc 로 (그 과제 그룹으로) 연다."""
+
+    def fake_grp(self, gid):
+        from types import SimpleNamespace
+
+        def getgrnam(name):
+            if name != "abc":
+                raise KeyError(name)
+            return SimpleNamespace(gr_gid=gid)
+
+        return SimpleNamespace(getgrnam=getgrnam)
+
+    def group(self, path, gid=500, mine=(100, 500), current=100):
+        from smvwp.gui import path_actions
+
+        with patch.dict("sys.modules", {"grp": self.fake_grp(gid)}), \
+                patch("os.getgid", lambda: current, create=True), \
+                patch("os.getgroups", lambda: list(mine), create=True):
+            return path_actions.path_group(path)
+
+    def test_the_group_comes_from_the_path(self):
+        self.assertEqual(self.group("/user/abc/path/run"), "abc")
+
+    def test_no_group_when_not_a_member_or_already_in_it_or_unknown(self):
+        self.assertIsNone(self.group("/user/abc/path", mine=(100,)), "안 든 그룹은 암호를 묻다 멈춘다")
+        self.assertIsNone(self.group("/user/abc/path", current=500))
+        self.assertIsNone(self.group("/user/zzz/path"))
+        self.assertIsNone(self.group("/user"))
+
+    def test_sg_runs_the_terminal_in_that_group_and_newgrp_is_the_fallback(self):
+        from smvwp.gui import path_actions
+
+        command = ["/usr/bin/mate-terminal", "--working-directory=/user/abc/p", "--disable-factory"]
+        with patch("shutil.which", lambda name: "/usr/bin/sg" if name == "sg" else None):
+            launch, script = path_actions.group_terminal(command, "abc")
+        self.assertEqual(launch[:3], ["/usr/bin/sg", "abc", "-c"])
+        self.assertIn("--working-directory=/user/abc/p", launch[3])
+        self.assertIsNone(script)
+        with patch("shutil.which", lambda name: "/usr/bin/newgrp" if name == "newgrp" else None):
+            launch, script = path_actions.group_terminal(command, "abc")
+        self.assertEqual(launch, ["/usr/bin/newgrp", "abc"])
+        self.assertIn("mate-terminal", script)
+        self.assertEqual(path_actions.group_terminal(command, None), (command, None))
+
+    def test_mate_terminal_gets_its_own_process(self):
+        """떠 있는 mate-terminal 이 창을 대신 만들면 newgrp 한 그룹을 못 받는다."""
+
+        from smvwp.gui import path_actions
+
+        with patch("shutil.which", lambda name: "/usr/bin/mate-terminal" if name == "mate-terminal" else None):
+            self.assertIn("--disable-factory", path_actions.terminal_command("/x"))
+
+    def test_open_terminal_launches_through_the_group(self):
+        from smvwp.gui import path_actions
+
+        _app()
+        started = []
+
+        class Proc:
+            def __init__(self, args, **kwargs):
+                started.append(args)
+                self.stdin = None
+
+        with patch.object(path_actions, "terminal_command", lambda folder: ["mate-terminal", folder]), \
+                patch.object(path_actions, "path_group", lambda path: "abc"), \
+                patch("shutil.which", lambda name: "/usr/bin/sg" if name == "sg" else None), \
+                patch("subprocess.Popen", Proc), patch("smvwp.usage_log.note"):
+            self.assertTrue(path_actions.open_terminal("/user/abc/p", False))
+        self.assertEqual(started[0][:2], ["/usr/bin/sg", "abc"])
+
+
 class PeoplePageTests(_GuiCase):
     """상세 스캔 탭의 사람별 - 모든 계정을 사람으로, 고른 사람의 정리 대상과 리포트."""
 
@@ -3852,7 +3999,7 @@ class PathTableTests(_GuiCase):
             self.page.table.cellDoubleClicked.emit(0, 0)
         argv = popen.call_args[0][0]
         self.assertEqual(argv, ["/usr/bin/mate-terminal",
-                                f"--working-directory={self.file.parent}"])
+                                f"--working-directory={self.file.parent}", "--disable-factory"])
         self.assertTrue(popen.call_args[1]["start_new_session"])
         self.assertEqual(path_actions.folder_for("/a/b", False), "/a/b")
 

@@ -502,7 +502,8 @@ def get_status_snapshot(
     return StatusSnapshot(
         is_running=scan_lock.is_locked(data_dir),
         window_description=scan_window.describe(
-            now, config.settings.detail_scan_window_start_hour, config.settings.detail_scan_window_end_hour
+            now, config.settings.detail_scan_window_start_hour, config.settings.detail_scan_window_end_hour,
+            scan_window.weekend_through(config.settings),
         ),
         latest_run=latest_run,
         accounts=accounts_snapshot,

@@ -936,7 +936,8 @@ def run_nightly_scan(
 
     local_now = clock()
     if not bypass_window and not scan_window.is_within_window(
-        local_now, settings.detail_scan_window_start_hour, settings.detail_scan_window_end_hour
+        local_now, settings.detail_scan_window_start_hour, settings.detail_scan_window_end_hour,
+        scan_window.weekend_through(settings),
     ):
         return RunSummary(started=False, status=STATUS_NOT_STARTED, reason="야간 시간창이 아닙니다")
 
@@ -1161,7 +1162,9 @@ def _deadline(settings, local_now: datetime, bypass_window: bool,
     """이 실행이 물러나야 할 때를 묻는 함수."""
 
     if not bypass_window:
-        window_end = scan_window.next_window_end(local_now, settings.detail_scan_window_end_hour)
+        window_end = scan_window.next_window_end(
+            local_now, settings.detail_scan_window_end_hour, scan_window.weekend_through(settings),
+            settings.detail_scan_window_start_hour)
         return lambda: clock() >= window_end
     # 낮에 손으로 시작한 스캔은 시간창을 무시하고 돈다. 그런데
     # **야간 창이 열리면 물러나야 한다** - 안 그러면 22:00 에 뜬 cron 이
@@ -1172,12 +1175,13 @@ def _deadline(settings, local_now: datetime, bypass_window: bool,
     # 곧이어 뜨는 야간 실행이 거기서 이어받는다.
     night_start = settings.detail_scan_window_start_hour
     night_end = settings.detail_scan_window_end_hour
-    if scan_window.is_within_window(local_now, night_start, night_end):
+    weekend = scan_window.weekend_through(settings)
+    if scan_window.is_within_window(local_now, night_start, night_end, weekend):
         # 야간 창 **안에서** 시작한 수동 실행은 양보할 상대가 없다 -
         # 이것이 곧 그날 밤의 실행이다. 여기서 물러나면 눌러도 아무
         # 일이 일어나지 않는 것처럼 보인다.
         return lambda: False
-    return lambda: scan_window.is_within_window(clock(), night_start, night_end)
+    return lambda: scan_window.is_within_window(clock(), night_start, night_end, weekend)
 
 
 def _save_run_load(conn, run_id: str, recorder, settings) -> None:
@@ -1318,7 +1322,8 @@ def _skip_done_tonight(data_dir, accounts, local_now, settings):
 
     start = settings.detail_scan_window_start_hour
     end = settings.detail_scan_window_end_hour
-    tonight = scan_window.night_key(local_now, start, end)
+    weekend = scan_window.weekend_through(settings)
+    tonight = scan_window.night_key(local_now, start, end, weekend)
     if tonight is None:
         return accounts, []
     remaining, skipped = [], []
@@ -1326,7 +1331,7 @@ def _skip_done_tonight(data_dir, accounts, local_now, settings):
         for account in accounts:
             state = scan_store.get_account_state(conn, account.account_id)
             finished = scan_window.local_time_of(state.last_completed_at) if state.last_completed_at else None
-            if finished is not None and scan_window.night_key(finished, start, end) == tonight:
+            if finished is not None and scan_window.night_key(finished, start, end, weekend) == tonight:
                 skipped.append(AccountOutcome(
                     account_id=account.account_id,
                     account_name=account.name,

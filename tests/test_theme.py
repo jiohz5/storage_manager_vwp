@@ -97,6 +97,15 @@ class ReadabilityTests(_BothModes):
             self.check(theme.TOOLTIP_TEXT, theme.TOOLTIP_BG, 4.5, "tooltip")
             self.check(theme.GOOD_TEXT, theme.SURFACE, 4.5, "good")
 
+    def test_button_roles(self):
+        """단추 성격(창 열기·서버 일·닫기)의 글자가 제 바탕에서 읽힌다."""
+
+        for _ in self.modes():
+            self.check(theme.OPEN_TEXT, theme.OPEN_BG, 4.5, "open button")
+            self.check(theme.RUN_TEXT, theme.RUN_BG, 4.5, "run button")
+            self.check(theme.TEXT_MUTED, theme.SURFACE, 4.5, "quiet button")
+            self.assertNotEqual(theme.OPEN_BG, theme.RUN_BG)
+
     def test_every_chip(self):
         for _ in self.modes():
             for kind, (background, foreground) in theme.CHIPS.items():

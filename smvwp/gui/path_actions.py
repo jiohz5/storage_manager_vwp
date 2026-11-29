@@ -76,8 +76,58 @@ def terminal_command(folder: str) -> Optional[List[str]]:
     for name, option in TERMINALS:
         program = shutil.which(name)
         if program:
-            return [program, option.format(folder=folder)]
+            command = [program, option.format(folder=folder)]
+            if name == "mate-terminal":
+                # 이미 떠 있는 터미널(공장)이 창을 대신 만들면 그 프로세스의 그룹을 쓴다 -
+                # newgrp 로 연 것이 그룹을 못 받는다. 새 프로세스로 띄운다.
+                command.append("--disable-factory")
+            return command
     return None
+
+
+def path_group(path: str) -> Optional[str]:
+    """그 경로의 과제 그룹 - `/user/abc/path` 면 `abc` (맨 위 폴더 바로 아래 이름).
+
+    내가 든 그룹일 때만 준다. 안 든 그룹에 newgrp 하면 그룹 암호를 묻다가 멈춘다.
+    이미 지금 그룹(기본 그룹)이면 바꿀 것이 없어 None."""
+
+    parts = [part for part in path.replace("\\", "/").split("/") if part]
+    if len(parts) < 2:
+        return None
+    name = parts[1]
+    try:
+        import grp
+
+        gid = grp.getgrnam(name).gr_gid
+    except (ImportError, KeyError):
+        return None
+    if gid == os.getgid():
+        return None
+    try:
+        mine = set(os.getgroups())
+    except OSError:
+        return None
+    return name if gid in mine else None
+
+
+def group_terminal(command: List[str], group: Optional[str]):
+    """그 그룹으로 띄우는 `(명령, 표준 입력에 줄 글)`. 그룹이 없거나 newgrp 가 없으면 그대로.
+
+    `sg 그룹 -c 명령` 은 newgrp 와 같은 것이다 (RHEL 에서 sg 는 newgrp 의 다른 이름) -
+    있으면 그것을, 없으면 newgrp 에 명령을 표준 입력으로 준다 (newgrp 가 띄운 셸이 읽는다)."""
+
+    import shlex
+
+    if not group:
+        return command, None
+    line = shlex.join(command)
+    sg = shutil.which("sg")
+    if sg:
+        return [sg, group, "-c", line], None
+    newgrp = shutil.which("newgrp")
+    if newgrp:
+        return [newgrp, group], line + "\n"
+    return command, None
 
 
 def folder_for(path: str, is_file: bool) -> str:
@@ -95,14 +145,20 @@ def open_terminal(path: str, is_file: bool, parent=None) -> bool:
     folder = folder_for(path, is_file)
     command = terminal_command(folder)
     if command is not None:
-        try:
-            subprocess.Popen(
-                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, start_new_session=True,
-            )
-            return True
-        except OSError:
-            logger.exception("터미널을 열지 못했습니다: %s", command[0])
+        # 그 과제 그룹으로 (newgrp) - 거기서 만든 파일이 과제 그룹을 받게. 안 되면 그냥 연다.
+        launch, script = group_terminal(command, path_group(path))
+        for attempt in ([(launch, script)] if launch == command else [(launch, script), (command, None)]):
+            try:
+                process = subprocess.Popen(
+                    attempt[0], stdin=subprocess.PIPE if attempt[1] else subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                )
+                if attempt[1]:
+                    process.stdin.write(attempt[1].encode())
+                    process.stdin.close()
+                return True
+            except OSError:
+                logger.exception("터미널을 열지 못했습니다: %s", attempt[0][0])
     QApplication.clipboard().setText(folder)
     QMessageBox.information(
         parent, i18n.t("paths.terminal.title"), i18n.t("paths.terminal.none", path=folder)
@@ -428,6 +484,7 @@ class PathTable:
         hint.setToolTip(i18n.t("paths.table_tip"))
         row.addWidget(hint)
         self.view_btn = QPushButton(i18n.t("paths.btn.view"))
+        self.view_btn.setProperty("role", "open")
         self.view_btn.setToolTip(i18n.t("paths.btn.view_tip"))
         self.view_btn.clicked.connect(self.show_list)
         self.save_btn = QPushButton(i18n.t("paths.btn.save"))
@@ -438,6 +495,7 @@ class PathTable:
         self.owners_btn = None
         if self.size_column is not None:
             self.owners_btn = QPushButton(i18n.t("paths.btn.owners"))
+            self.owners_btn.setProperty("role", "open")
             self.owners_btn.setToolTip(i18n.t("paths.btn.owners_tip"))
             self.owners_btn.clicked.connect(self.show_owners)
             row.addWidget(self.owners_btn)
@@ -500,6 +558,7 @@ class ListViewer(QDialog):
         self.save_btn.setToolTip(i18n.t("paths.btn.save_tip"))
         self.save_btn.clicked.connect(self.save)
         close = QPushButton(i18n.t("common.close"))
+        close.setProperty("role", "quiet")
         close.clicked.connect(self.close)
         for button in (self.copy_btn, self.save_btn, close):
             row.addWidget(button)

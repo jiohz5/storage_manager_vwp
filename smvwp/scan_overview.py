@@ -28,6 +28,7 @@
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from statistics import median
@@ -235,6 +236,7 @@ def build(
     nights, _all_done_at, beyond = _schedule(
         queue, now, settings.detail_scan_window_start_hour,
         settings.detail_scan_window_end_hour, lanes, skip_current=not snapshot.is_running,
+        weekend=scan_window.weekend_through(settings),
     )
     # 한 바퀴가 끝나는 때는 **이번 바퀴에 남은 계정**이 끝나는 때다. 다시 재는 계정은
     # 그 앞에서 밤 시간을 쓸 뿐 바퀴의 끝을 정하지 않는다.
@@ -387,30 +389,49 @@ def _default_lanes(items, by_id, settings) -> int:
 
 # -- 밤 일정 ----------------------------------------------------------------
 
-def windows(now: datetime, start_hour: int, end_hour: int):
-    """`now` 부터 차례로 올 시간창 `(열림, 닫힘)`. 창 안이면 첫 창은 `now` 부터."""
+def windows(now: datetime, start_hour: int, end_hour: int, weekend: bool = False):
+    """`now` 부터 차례로 올 시간창 `(열림, 닫힘)`. 창 안이면 첫 창은 `now` 부터.
+
+    `weekend` 면 금요일 밤 창이 월요일 아침까지 이어지고 토·일 밤 창은 따로 없다
+    (`scan_window.weekend_block`)."""
 
     length = timedelta(hours=(end_hour - start_hour) % 24 or 24)
-    day = (now - timedelta(days=1)).date()
+    day = (now - timedelta(days=3 if weekend else 1)).date()
     while True:
         opens = datetime.combine(day, datetime.min.time()).replace(hour=start_hour)
         closes = opens + length
         day += timedelta(days=1)
+        if weekend:
+            block = scan_window.weekend_block(opens, start_hour, end_hour)
+            if block is not None:
+                if opens != block[0]:
+                    continue   # 토·일 밤 - 금요일 밤 창에 들었다
+                closes = block[1]
         if closes <= now:
             continue
         yield max(opens, now), closes
 
 
-def _schedule(remaining, now, start_hour, end_hour, lanes, skip_current=False):
+def _schedule(remaining, now, start_hour, end_hour, lanes, skip_current=False, weekend=False):
     """남은 계정을 순서대로 밤 시간창에 채운다. `(밤들, 다 끝나는 때, 넘쳤나)`.
 
     `skip_current` 면 지금 열려 있는 시간창은 건너뛴다 (그 밤의 실행이 이미 끝났다)."""
 
     if not remaining:
         return [], None, False
-    upcoming = windows(now, start_hour, end_hour)
+    upcoming = windows(now, start_hour, end_hour, weekend)
     if skip_current:
-        upcoming = (window for window in upcoming if window[0] > now)
+        later = (window for window in upcoming if window[0] > now)
+        # 주말 덩어리 안에서는 도는 것이 없어도 그 주말이 끝난 것이 아니다 - 다음 start_hour
+        # 에 cron 이 다시 떠 남은 계정을 잇는다 (닫히기 전이면).
+        block = scan_window.weekend_block(now, start_hour, end_hour) if weekend else None
+        if block is not None:
+            restart = now.replace(hour=start_hour, minute=0, second=0, microsecond=0)
+            if restart <= now:
+                restart += timedelta(days=1)
+            if restart < block[1]:
+                later = itertools.chain([(restart, block[1])], later)
+        upcoming = later
     nights: List[Night] = []
 
     def next_night() -> bool:
@@ -667,11 +688,24 @@ def run_done_text(run: RunNight) -> str:
     return i18n.t("overview.run.done", accounts=run.accounts_done, dirs=f"{run.dirs_done:,}")
 
 
-def run_night_axis(run: RunNight, start_hour: int, end_hour: int) -> "tuple[datetime, datetime]":
-    """그 실행이 돈 밤의 시간창 - 지난 밤들을 같은 축(22~06)에 놓는다."""
+def night_axis(night, start_hour: int, end_hour: int, weekend: bool = False):
+    """그 밤의 시간창 전체 (지금 도는 밤이면 열린 때부터) - 막대의 축.
+
+    주말 이어 돌기면 금요일 밤 창이 월요일 아침까지다 - 보통 밤보다 길면 그 길이대로."""
+
+    length = timedelta(hours=(end_hour - start_hour) % 24 or 24)
+    if weekend and night.closes - night.opens > length:
+        # 금요일 밤부터 이어지는 덩어리 - 그 길이대로 (일요일 22시에 잇는 밤은 보통 밤이다).
+        return night.opens, night.closes
+    return night.closes - length, night.closes
+
+
+def run_night_axis(run: RunNight, start_hour: int, end_hour: int,
+                   weekend: bool = False) -> "tuple[datetime, datetime]":
+    """그 실행이 돈 밤의 시간창 - 지난 밤들을 같은 축(22~06, 주말이면 금 22~월 06)에 놓는다."""
 
     started = run.started_at or datetime.now()
-    for opens, closes in windows(started - timedelta(days=1), start_hour, end_hour):
+    for opens, closes in windows(started - timedelta(days=1), start_hour, end_hour, weekend):
         if closes > started:
             return opens, closes
     return started, started + timedelta(hours=8)  # pragma: no cover - 위에서 늘 돌아온다

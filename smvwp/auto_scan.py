@@ -58,13 +58,14 @@ def should_start(
         return False
     start = settings.detail_scan_window_start_hour
     end = settings.detail_scan_window_end_hour
-    key = window_key(now, start, end)
+    weekend = scan_window.weekend_through(settings)
+    key = window_key(now, start, end, weekend)
     if key is None or key == last_started_key:
         return False
-    opened = scan_window.window_opened_at(now, start, end)
+    opened = scan_window.window_opened_at(now, start, end, weekend)
     if opened is not None and now - opened < CRON_HEAD_START:
         return False
     started = scan_window.local_time_of(last_run_started_at) if last_run_started_at else None
-    if started is not None and window_key(started, start, end) == key:
+    if started is not None and window_key(started, start, end, weekend) == key:
         return False
     return True

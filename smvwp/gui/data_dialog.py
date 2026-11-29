@@ -144,6 +144,7 @@ class DataFolderDialog(QDialog):
         button_row = QHBoxLayout()
         button_row.addStretch(1)
         close_btn = QPushButton(i18n.t("common.close"))
+        close_btn.setProperty("role", "quiet")
         close_btn.clicked.connect(self.accept)
         button_row.addWidget(close_btn)
         root.addLayout(button_row)

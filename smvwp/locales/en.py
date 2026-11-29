@@ -918,6 +918,7 @@ STRINGS = {
     "scan.finished": "Detail scan finished (status: {status})",
     "scan.failed": "Detail scan error: {message}",
     "scan.window_open": "Nightly window open (about {minutes} min remaining)",
+    "scan.window_open_hours": "Scan window open (about {hours} h until it closes)",
     "scan.window_closed": "Outside nightly window (starts {start:02d}:00, ends {end:02d}:00)",
     # -- Accounts dialog ---------------------------------------
     "accounts.title": "Accounts / Settings",
@@ -941,6 +942,8 @@ STRINGS = {
         "morning)."
     ),
     "accounts.suffix.accounts": "",
+    "accounts.weekend_through": "Scan through the weekend (Fri 22:00 to Mon 06:00)",
+    "accounts.weekend_through_hint": "When on, the detail scan started on Friday night keeps going through Saturday and Sunday until Monday morning. A weekend counts as one night, so no account is scanned twice in it.",
     "accounts.auto_scan": "Nightly auto scan (while this window is open)",
     "accounts.auto_scan_hint": (
         "While this window is open, the detail scan starts by itself once "

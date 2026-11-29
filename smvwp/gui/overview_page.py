@@ -25,7 +25,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from .. import i18n, scan_overview
+from .. import i18n, scan_overview, scan_window
 from . import theme, widgets
 from .overview_widgets import Chip, MiniBar, SegmentBar, Swatch, TimelineBar
 
@@ -73,7 +73,7 @@ def _clear(layout) -> None:
 class _NightBox(QFrame):
     """한 밤의 칸 - 제목, 시간 막대, 계정마다 언제."""
 
-    def __init__(self, night, now, start_hour: int, end_hour: int, parent=None):
+    def __init__(self, night, now, start_hour: int, end_hour: int, parent=None, weekend: bool = False):
         super().__init__(parent)
         self.setObjectName("sunken")
         self.setStyleSheet(
@@ -92,7 +92,7 @@ class _NightBox(QFrame):
         head.addWidget(self.summary)
         box.addLayout(head)
 
-        axis_start, axis_end = _night_axis(night, start_hour, end_hour)
+        axis_start, axis_end = _night_axis(night, start_hour, end_hour, weekend)
         self.bar = TimelineBar()
         colors = {}
         spans = []
@@ -117,13 +117,10 @@ class _NightBox(QFrame):
         box.addStretch(1)
 
 
-def _night_axis(night, start_hour: int, end_hour: int):
-    """그 밤의 시간창 전체 (지금 도는 밤이면 열린 때부터) - 막대의 축."""
+def _night_axis(night, start_hour: int, end_hour: int, weekend: bool = False):
+    """그 밤의 시간창 전체 - 막대의 축 (`scan_overview.night_axis`)."""
 
-    from datetime import timedelta
-
-    length = timedelta(hours=(end_hour - start_hour) % 24 or 24)
-    return night.closes - length, night.closes
+    return scan_overview.night_axis(night, start_hour, end_hour, weekend)
 
 
 class OverviewPage(QWidget):
@@ -337,7 +334,8 @@ class OverviewPage(QWidget):
             empty = _label("muted", i18n.t("overview.schedule.empty"))
             self.nights_row.addWidget(empty)
         for night in overview.nights[:NIGHTS_SHOWN]:
-            box = _NightBox(night, overview.now, start_hour, end_hour)
+            box = _NightBox(night, overview.now, start_hour, end_hour,
+                            weekend=scan_window.weekend_through(settings))
             self.nights_row.addWidget(box, 1)
             self.night_boxes.append(box)
         extra = len(overview.nights) - NIGHTS_SHOWN
@@ -384,7 +382,8 @@ class OverviewPage(QWidget):
             date.setStyleSheet(f"font-weight: {theme.WEIGHT_BOLD};")
             bar = TimelineBar(bar_height=14, show_axis=False)
             if run.started_at is not None:
-                axis_start, axis_end = scan_overview.run_night_axis(run, start_hour, end_hour)
+                axis_start, axis_end = scan_overview.run_night_axis(
+                    run, start_hour, end_hour, scan_window.weekend_through(settings))
                 why, kind = scan_overview.run_why(run)
                 color = {"done": theme.SCAN_DONE, "stale": theme.SCAN_UNSEEN, "doing": theme.ACCENT}.get(
                     kind, theme.SCAN_DOING)

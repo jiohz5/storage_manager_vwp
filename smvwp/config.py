@@ -194,6 +194,9 @@ class Settings:
     df_timeout_seconds: int = 10
     detail_scan_window_start_hour: int = DEFAULT_DETAIL_SCAN_WINDOW_START_HOUR
     detail_scan_window_end_hour: int = DEFAULT_DETAIL_SCAN_WINDOW_END_HOUR
+    # 주말에는 금요일 start_hour 부터 월요일 end_hour 까지 쭉 돈다 (`scan_window.weekend_block`).
+    # 주말 낮에는 사람이 거의 없어, 한 밤에 못 끝나는 큰 계정이 이틀 낮을 놀지 않게.
+    detail_scan_weekend_through: bool = True
     detail_task_timeout_seconds: int = DEFAULT_DETAIL_TASK_TIMEOUT_SECONDS
     detail_scan_keep_generations: int = DEFAULT_DETAIL_SCAN_KEEP_GENERATIONS
     detail_scan_top_n: int = DEFAULT_DETAIL_SCAN_TOP_N

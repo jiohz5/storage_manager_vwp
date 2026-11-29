@@ -91,7 +91,7 @@ def kind_label(kind: str) -> str:
 COMBO_COLUMNS = (ACCOUNT_COL_KIND, ACCOUNT_COL_BACKUP)
 
 # 콤보 한 개가 글자 말고 더 먹는 폭. 테마에서 온 값이다 -
-# 좌우 padding 12px씩 + 테두리 1px씩 + 화살표 칸 24px = 50px. 2px 는 여유.
+# 왼쪽 padding 12px + 오른쪽 34px(화살표 칸) + 테두리 1px씩 = 48px. 4px 는 여유.
 COMBO_CHROME_PX = 52
 
 # 머리글 글자 좌우 여백. 정렬 표시가 들어갈 자리까지 본다.
@@ -223,6 +223,7 @@ class AccountDialog(QDialog):
         self.name_edit.textEdited.connect(self._autofill_path)
         self.path_edit.textEdited.connect(self._on_path_edited)
         browse_btn = QPushButton(i18n.t("accounts.btn.browse"))
+        browse_btn.setProperty("role", "open")
         browse_btn.clicked.connect(self._browse_path)
         # 성격을 등록 시점에 고르게 한다. 나중에 표에서도 고칠 수 있지만,
         # 등록할 때가 그 계정이 무엇인지 가장 확실히 아는 순간이다.
@@ -323,6 +324,12 @@ class AccountDialog(QDialog):
         self.auto_scan_check.setToolTip(i18n.t("accounts.auto_scan_hint"))
         form.addRow(i18n.t("accounts.auto_scan"), self.auto_scan_check)
 
+        # 주말에는 금요일 밤부터 월요일 아침까지 쭉 (`scan_window.weekend_block`).
+        self.weekend_through_check = QCheckBox()
+        self.weekend_through_check.setChecked(settings.detail_scan_weekend_through)
+        self.weekend_through_check.setToolTip(i18n.t("accounts.weekend_through_hint"))
+        form.addRow(i18n.t("accounts.weekend_through"), self.weekend_through_check)
+
         self.engine_combo = QComboBox()
         for engine, key in (
             (config_module.SCAN_ENGINE_PYTHON, "accounts.engine.python"),
@@ -369,6 +376,7 @@ class AccountDialog(QDialog):
         save_btn.setObjectName("primary")
         save_btn.clicked.connect(self._save_and_close)
         cancel_btn = QPushButton(i18n.t("common.cancel"))
+        cancel_btn.setProperty("role", "quiet")
         cancel_btn.clicked.connect(self.reject)
         button_row.addStretch(1)
         button_row.addWidget(cancel_btn)
@@ -460,12 +468,14 @@ class AccountDialog(QDialog):
         기본값(`AdjustToContentsOnFirstShow`)은 현재 선택값만 본다. 둘 다
         원하는 동작이 아니라 직접 잰다."""
 
+        # 테마가 굵은 글자·화살표 칸을 입힌 뒤에 잰다 (입히기 전 글자 폭은 좁다).
+        combo.ensurePolished()
         metrics = combo.fontMetrics()
         widest = max(
             (metrics.horizontalAdvance(combo.itemText(index)) for index in range(combo.count())),
             default=0,
         )
-        return widest + COMBO_CHROME_PX
+        return max(widest + COMBO_CHROME_PX, combo.sizeHint().width())
 
     def _make_kind_combo(self, account: config_module.Account) -> QComboBox:
         combo = QComboBox()
@@ -709,6 +719,7 @@ class AccountDialog(QDialog):
         settings.weekend_parallel_accounts = self.parallel_weekend_spin.value()
         settings.scan_engine = self.engine_combo.currentData()
         settings.gui_auto_nightly_scan = self.auto_scan_check.isChecked()
+        settings.detail_scan_weekend_through = self.weekend_through_check.isChecked()
         settings.notification_mode = mode
         settings.notification_command = notification_command
         settings.notification_webhook_url = webhook_url

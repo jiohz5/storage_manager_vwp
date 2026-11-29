@@ -137,6 +137,7 @@ class SearchDialog(QDialog):
         caveat.setWordWrap(True)
         caveat_row.addWidget(caveat, 1)
         change_pin_btn = QPushButton(i18n.t("search.change_pin"))
+        change_pin_btn.setProperty("role", "open")
         change_pin_btn.clicked.connect(self._change_pin)
         caveat_row.addWidget(change_pin_btn)
         root.addLayout(caveat_row)
@@ -200,6 +201,7 @@ class SearchDialog(QDialog):
         root.addWidget(self.results)
 
         close_btn = QPushButton(i18n.t("common.close"))
+        close_btn.setProperty("role", "quiet")
         close_btn.clicked.connect(self.accept)
         bottom = QHBoxLayout()
         bottom.addStretch(1)

@@ -61,8 +61,15 @@ class DescribeTests(unittest.TestCase):
     def test_describe_mentions_window_state(self):
         inside = scan_window.describe(datetime(2026, 7, 31, 23, 0))
         outside = scan_window.describe(datetime(2026, 7, 31, 14, 0))
-        self.assertIn("진행 중", inside)
+        self.assertIn("열림", inside)
+        self.assertIn("분", inside)
         self.assertIn("아님", outside)
+
+    def test_a_long_weekend_window_is_told_in_hours(self):
+        """주말 덩어리는 이틀 넘게 열린다 - '약 1258분' 대신 '약 21시간'."""
+
+        text = scan_window.describe(datetime(2026, 11, 29, 9, 0), weekend=True)
+        self.assertIn("21시간", text)
 
 
 class WeekendNightTests(unittest.TestCase):
@@ -119,6 +126,91 @@ class WeekendNightTests(unittest.TestCase):
                         scan_window.ends_on_weekend(now),
                         scan_window.next_window_end(now).weekday() in (5, 6),
                     )
+
+
+class WeekendThroughTests(unittest.TestCase):
+    """주말에는 금요일 22시부터 월요일 06시까지 쭉 돈다 - 한 덩어리의 '밤'.
+
+    2026-11-27 이 금요일이다."""
+
+    FRI_NIGHT = datetime(2026, 11, 27, 23, 0)
+    SAT_DAY = datetime(2026, 11, 28, 14, 0)
+    SUN_DAY = datetime(2026, 11, 29, 15, 0)
+    MON_EARLY = datetime(2026, 11, 30, 3, 0)
+    MON_END = datetime(2026, 11, 30, 6, 0)
+
+    def test_the_weekend_daytime_is_inside(self):
+        for moment in (self.SAT_DAY, self.SUN_DAY):
+            self.assertTrue(scan_window.is_within_window(moment, weekend=True))
+            self.assertFalse(scan_window.is_within_window(moment))
+        self.assertFalse(scan_window.is_within_window(self.MON_END, weekend=True))
+        self.assertFalse(scan_window.is_within_window(datetime(2026, 11, 27, 21, 0), weekend=True))
+        self.assertFalse(scan_window.is_within_window(datetime(2026, 11, 25, 14, 0), weekend=True))
+
+    def test_it_is_one_night_with_one_name(self):
+        """같은 밤으로 봐야 한 주말에 같은 계정을 두 번 재지 않는다 (지난 비교가 '몇 시간 전' 이 된다)."""
+
+        keys = {scan_window.night_key(moment, weekend=True)
+                for moment in (self.FRI_NIGHT, self.SAT_DAY, self.SUN_DAY, self.MON_EARLY)}
+        self.assertEqual(keys, {"2026-11-30"})
+
+    def test_it_ends_on_monday_morning_and_opened_on_friday(self):
+        end = scan_window.next_window_end(self.FRI_NIGHT, weekend=True)
+        self.assertEqual(end, self.MON_END)
+        self.assertEqual(scan_window.next_window_end(self.FRI_NIGHT), datetime(2026, 11, 28, 6, 0))
+        self.assertEqual(scan_window.window_opened_at(self.SUN_DAY, weekend=True),
+                         datetime(2026, 11, 27, 22, 0))
+        self.assertEqual(scan_window.seconds_remaining(self.SUN_DAY, weekend=True),
+                         (self.MON_END - self.SUN_DAY).total_seconds())
+
+    def test_weekdays_are_unchanged(self):
+        wednesday = datetime(2026, 11, 25, 23, 0)
+        self.assertEqual(scan_window.next_window_end(wednesday, weekend=True), datetime(2026, 11, 26, 6, 0))
+        self.assertEqual(scan_window.night_key(wednesday, weekend=True), "2026-11-26")
+
+    def test_the_last_night_still_counts_as_a_weekday_night(self):
+        """일요일 밤은 월요일 아침에 사람이 앉는다 - 그 몫은 평일 밤처럼."""
+
+        self.assertTrue(scan_window.ends_on_weekend(self.SAT_DAY, weekend=True))
+        self.assertFalse(scan_window.ends_on_weekend(datetime(2026, 11, 29, 23, 0), weekend=True))
+
+    def test_the_scan_stops_on_monday_not_saturday(self):
+        settings = config_module.Settings()
+        self.assertTrue(settings.detail_scan_weekend_through)
+        stop = nightly_scan._deadline(settings, self.FRI_NIGHT, False, lambda: self.SUN_DAY)
+        self.assertFalse(stop())
+        stop = nightly_scan._deadline(settings, self.FRI_NIGHT, False, lambda: self.MON_END)
+        self.assertTrue(stop())
+        settings.detail_scan_weekend_through = False
+        stop = nightly_scan._deadline(settings, self.FRI_NIGHT, False, lambda: self.SAT_DAY)
+        self.assertTrue(stop())
+
+    def test_a_run_may_start_on_saturday_afternoon(self):
+        settings = config_module.Settings()
+        self.assertTrue(scan_window.is_within_window(
+            self.SAT_DAY, settings.detail_scan_window_start_hour,
+            settings.detail_scan_window_end_hour, weekend=settings.detail_scan_weekend_through))
+
+
+class WeekendScheduleTests(unittest.TestCase):
+    def test_the_schedule_sees_one_long_weekend_window(self):
+        from smvwp import scan_overview
+
+        upcoming = scan_overview.windows(datetime(2026, 11, 28, 14, 0), 22, 6, weekend=True)
+        self.assertEqual(next(upcoming), (datetime(2026, 11, 28, 14, 0), datetime(2026, 11, 30, 6, 0)))
+        self.assertEqual(next(upcoming), (datetime(2026, 11, 30, 22, 0), datetime(2026, 12, 1, 6, 0)))
+        plain = scan_overview.windows(datetime(2026, 11, 28, 14, 0), 22, 6)
+        self.assertEqual(next(plain), (datetime(2026, 11, 28, 22, 0), datetime(2026, 11, 29, 6, 0)))
+
+    def test_the_window_opens_itself_on_saturday(self):
+        from smvwp import auto_scan
+
+        settings = config_module.Settings()
+        settings.gui_auto_nightly_scan = True
+        saturday = datetime(2026, 11, 28, 14, 0)
+        self.assertTrue(auto_scan.should_start(saturday, settings, False, None))
+        self.assertFalse(auto_scan.should_start(saturday, settings, False, "2026-11-30"),
+                         "금요일 밤에 시작한 주말이면 다시 시작하지 않는다")
 
 
 class ParallelResolutionTests(unittest.TestCase):

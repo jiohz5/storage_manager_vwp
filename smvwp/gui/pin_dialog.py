@@ -62,6 +62,7 @@ class PinChangeDialog(QDialog):
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         cancel_btn = QPushButton(i18n.t("common.cancel"))
+        cancel_btn.setProperty("role", "quiet")
         cancel_btn.clicked.connect(self.reject)
         save_btn = QPushButton(i18n.t("common.save"))
         save_btn.setObjectName("primary")

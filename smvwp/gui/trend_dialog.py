@@ -125,6 +125,7 @@ class TrendDialog(QDialog):
         bottom = QHBoxLayout()
         bottom.addStretch(1)
         close_btn = QPushButton(i18n.t("common.close"))
+        close_btn.setProperty("role", "quiet")
         close_btn.clicked.connect(self.accept)
         bottom.addWidget(close_btn)
         root.addLayout(bottom)

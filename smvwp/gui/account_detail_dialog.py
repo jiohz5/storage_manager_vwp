@@ -125,12 +125,16 @@ class AccountDetailDialog(QDialog):
         head.addStretch(1)
 
         self.tree_btn = QPushButton(i18n.t("tree.btn.open"))
+        self.tree_btn.setProperty("role", "open")
         self.tree_btn.clicked.connect(self._open_tree)
         self.trend_btn = QPushButton(i18n.t("detail.btn.trend"))
+        self.trend_btn.setProperty("role", "open")
         self.trend_btn.clicked.connect(self._open_trend)
         self.scan_btn = QPushButton(i18n.t("detail.btn.scan"))
+        self.scan_btn.setProperty("role", "run")
         self.scan_btn.clicked.connect(self._go_to_scan)
         close_btn = QPushButton(i18n.t("common.close"))
+        close_btn.setProperty("role", "quiet")
         close_btn.clicked.connect(self.accept)
         for button in (self.tree_btn, self.trend_btn, self.scan_btn, close_btn):
             head.addWidget(button)

@@ -99,6 +99,7 @@ class ScanProgressDialog(QDialog):
             self.account_combo.addItem(account.name, account.account_id)
         self.account_combo.currentIndexChanged.connect(self._reload)
         refresh_btn = QPushButton(i18n.t("progress.btn.refresh"))
+        refresh_btn.setProperty("role", "run")
         refresh_btn.clicked.connect(self._reload)
         top.addWidget(QLabel(i18n.t("scan.account_label")))
         top.addWidget(self.account_combo)
@@ -120,6 +121,7 @@ class ScanProgressDialog(QDialog):
 
         bottom = QHBoxLayout()
         close_btn = QPushButton(i18n.t("common.close"))
+        close_btn.setProperty("role", "quiet")
         close_btn.clicked.connect(self.accept)
         bottom.addStretch(1)
         bottom.addWidget(close_btn)

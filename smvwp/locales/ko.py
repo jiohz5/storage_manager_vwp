@@ -931,7 +931,8 @@ STRINGS = {
     "scan.not_started": "상세 스캔 미실행: {reason}",
     "scan.finished": "상세 스캔 종료 (상태: {status})",
     "scan.failed": "상세 스캔 오류: {message}",
-    "scan.window_open": "야간 시간창 진행 중 (종료까지 약 {minutes}분)",
+    "scan.window_open": "스캔 시간창 열림 (닫히기까지 약 {minutes}분)",
+    "scan.window_open_hours": "스캔 시간창 열림 (닫히기까지 약 {hours}시간)",
     "scan.window_closed": "야간 시간창 아님 (시작 {start:02d}:00 ~ 종료 {end:02d}:00)",
     # -- 계정 다이얼로그 ---------------------------------------
     "accounts.title": "계정 관리 / 설정",
@@ -954,6 +955,8 @@ STRINGS = {
         "일요일 밤은 평일입니다 (월요일 아침에 전원이 출근하므로)."
     ),
     "accounts.suffix.accounts": "개",
+    "accounts.weekend_through": "주말에는 쭉 스캔 (금 22시~월 06시)",
+    "accounts.weekend_through_hint": "켜 두면 금요일 밤에 시작한 상세 스캔이 토·일 낮에도 멈추지 않고 월요일 아침까지 이어 돕니다. 한 주말은 한 밤으로 쳐서 같은 계정을 두 번 재지 않습니다.",
     "accounts.auto_scan": "야간 자동 스캔 (이 창이 켜져 있을 때)",
     "accounts.auto_scan_hint": (
         "이 창이 켜져 있으면 야간 시간창(기본 22시)에 상세 스캔을 스스로 "

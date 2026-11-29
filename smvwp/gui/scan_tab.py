@@ -45,7 +45,7 @@ from PyQt5.QtWidgets import (
 )
 
 from .. import auto_scan, config as config_module, cron_status, formatting, i18n
-from .. import nightly_scan, procio, scan_digest, scan_overview, usage_log
+from .. import nightly_scan, procio, scan_digest, scan_overview, scan_window, usage_log
 from ..scheduler import NightlyScanWorker, ScanStatusWorker
 from .overview_page import OverviewPage
 from .scan_pages import (
@@ -270,8 +270,10 @@ class ScanTab(QFrame):
         head.addStretch(1)
 
         self.scan_detail_btn = QPushButton()
+        self.scan_detail_btn.setProperty("role", "open")
         self.scan_detail_btn.clicked.connect(self._open_scan_progress)
         self.scan_run_btn = QPushButton()
+        self.scan_run_btn.setProperty("role", "run")
         self.scan_run_btn.clicked.connect(self._trigger_scan_now)
         self.scan_stop_btn = QPushButton()
         # 중지는 되돌릴 수 없는 성격의 동작이라 색으로 구분해 둔다 (강제 종료는
@@ -341,6 +343,7 @@ class ScanTab(QFrame):
         # 계정 안을 파고드는 화면. 증가 경로를 보다가 "그래서 그 300GB 가
         # 어디야" 를 묻게 되므로 계정 선택 바로 옆에 둔다.
         self.tree_btn = QPushButton(i18n.t("tree.btn.open"))
+        self.tree_btn.setProperty("role", "open")
         self.tree_btn.clicked.connect(self._open_tree)
         strip.addWidget(self.scan_account_label, 0, Qt.AlignVCenter)
         strip.addWidget(self.scan_account_combo, 0, Qt.AlignVCenter)
@@ -845,6 +848,7 @@ class ScanTab(QFrame):
             now or datetime.now(),
             settings.detail_scan_window_start_hour,
             settings.detail_scan_window_end_hour,
+            scan_window.weekend_through(settings),
         )
         if key is not None:
             self._auto_scan_started_key = key

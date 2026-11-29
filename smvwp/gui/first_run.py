@@ -66,6 +66,7 @@ class FirstRunDialog(QDialog):
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         later_btn = QPushButton(i18n.t("firstrun.later"))
+        later_btn.setProperty("role", "quiet")
         later_btn.clicked.connect(self.reject)
         add_btn = QPushButton(i18n.t("firstrun.add_account"))
         add_btn.setObjectName("primary")

@@ -15,6 +15,8 @@ from smvwp import config as config_module
 def _settings(**kwargs):
     settings = config_module.Settings()
     settings.gui_auto_nightly_scan = True
+    # 금·토 밤 날짜로 '밤마다' 를 본다 - 주말 이어 돌기는 test_scan_window 에서.
+    settings.detail_scan_weekend_through = False
     for key, value in kwargs.items():
         setattr(settings, key, value)
     return settings

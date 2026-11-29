@@ -87,6 +87,9 @@ class NightlyScanOrchestratorTests(unittest.TestCase):
         # 이 시험은 `du` 출력 흉내로 오케스트레이션을 본다 - 엔진을 못박지
         # 않으면 기본값(파이썬 순회)이 실제 디렉터리를 걸어 흉내가 무의미해진다.
         self.config.settings.scan_engine = config_module.SCAN_ENGINE_DU
+        # 날짜가 금·토·일로 이어지는 '밤마다' 시험이다 - 주말 이어 돌기는 따로 본다
+        # (test_scan_window.WeekendThroughTests).
+        self.config.settings.detail_scan_weekend_through = False
         self.account = config_module.add_account(
             self.config, "project_a", str(self.account_path), data_dir=self.data_dir
         )

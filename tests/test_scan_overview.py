@@ -210,6 +210,19 @@ class ScheduleTests(unittest.TestCase):
                           pass_started_at="2026-10-22T22:00:00")
         self.assertEqual(result.nights[0].opens, datetime(2026, 10, 27, 22, 0))
 
+    def test_a_weekend_with_nothing_running_picks_up_at_the_next_22(self):
+        """주말 이어 돌기: 일요일 아침에 도는 것이 없어도 그 주말은 안 끝났다 - 일요일
+        22시에 cron 이 다시 떠 남은 계정을 잇는다 (월요일 밤이 아니다). 2026-11-29 가 일요일."""
+
+        from types import SimpleNamespace as NS
+
+        settings = NS(**vars(NIGHT), detail_scan_weekend_through=True)
+        now = datetime(2026, 11, 29, 9, 0)
+        result = overview([entry("a", last="2026-10-20T03:00:00", dirs=10, speed=60.0)], now,
+                          pass_started_at="2026-11-27T22:00:00", settings=settings)
+        self.assertEqual((result.nights[0].opens, result.nights[0].closes),
+                         (datetime(2026, 11, 29, 22, 0), datetime(2026, 11, 30, 6, 0)))
+
     def test_a_half_done_account_uses_what_is_left(self):
         now = datetime(2026, 10, 26, 14, 0)
         result = overview([entry("a", last="2026-10-20T03:00:00", done=30, total=40, speed=60.0)], now,

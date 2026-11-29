@@ -99,6 +99,16 @@ ON_ACCENT = "#ffffff"    # 강조 면 위의 글자
 PRIMARY_DISABLED = "#a8bdf7"
 PRIMARY_DISABLED_TEXT = "#eef2ff"
 BUTTON_PRESSED = "#e8eef4"
+# 단추 성격 (`role` 속성) - 무엇을 하는 단추인지 색으로 갈린다.
+# 창을 여는 것(보기·목록·리포트·설정)은 옅은 파랑, 서버에 일을 시키는 것(스캔·다시 읽기)은
+# 옅은 청록. 주요 동작은 채운 파랑(#primary), 지우기·멈추기는 빨강(#danger), 닫기·취소는
+# 테두리만 옅게(quiet), 나머지(복사·저장·펼치기)는 흰 바탕.
+OPEN_BG = "#e6edfe"
+OPEN_TEXT = "#0139cc"
+OPEN_BORDER = "#b9cbfb"
+RUN_BG = "#dcf3ee"
+RUN_TEXT = "#0f5e57"
+RUN_BORDER = "#9fd6cc"
 DANGER = "#c62828"
 DANGER_SOFT = "#fdecec"
 DANGER_BORDER = "#eda9a9"
@@ -165,6 +175,7 @@ TOKEN_NAMES = (
     "TEXT", "TEXT_MUTED", "TEXT_FAINT",
     "ACCENT", "ACCENT_FILL", "ACCENT_HOVER", "ACCENT_PRESSED", "ACCENT_SOFT", "ON_ACCENT",
     "PRIMARY_DISABLED", "PRIMARY_DISABLED_TEXT", "BUTTON_PRESSED",
+    "OPEN_BG", "OPEN_TEXT", "OPEN_BORDER", "RUN_BG", "RUN_TEXT", "RUN_BORDER",
     "DANGER", "DANGER_SOFT", "DANGER_BORDER", "TOOLTIP_BG", "TOOLTIP_TEXT",
     "GOOD_TEXT", "GOOD_SOFT", "WARN_SOFT",
     "CHANGE_UP", "CHANGE_UP_FILL", "CHANGE_DOWN", "CHANGE_DOWN_FILL",
@@ -196,6 +207,12 @@ DARK_TOKENS = {
     "PRIMARY_DISABLED": "#25385f",
     "PRIMARY_DISABLED_TEXT": "#7f93b8",
     "BUTTON_PRESSED": "#222e3b",
+    "OPEN_BG": "#1c2d52",
+    "OPEN_TEXT": "#a9c2ff",
+    "OPEN_BORDER": "#2f4b8a",
+    "RUN_BG": "#123a36",
+    "RUN_TEXT": "#5eead4",
+    "RUN_BORDER": "#1f5c55",
     "DANGER": "#ff6b6b",
     "DANGER_SOFT": "#3a1d22",
     "DANGER_BORDER": "#7a3a40",
@@ -410,11 +427,74 @@ def font_stack() -> str:
     return ", ".join(f"'{name}'" for name in families)
 
 
-def stylesheet() -> str:
-    """앱 전체에 적용할 QSS."""
+def arrow_images() -> dict:
+    """콤보·숫자 칸의 화살표 그림 `{이름: 경로}` - 지금 화면 색으로 그려 임시 폴더에 둔다.
+
+    QSS 에서 `::drop-down` 을 꾸미면 Qt 는 기본 화살표를 그리지 않는다. 그래서 콤보가
+    글자 칸처럼 보였다 (누를 수 있는지 모른다). 그림 파일은 반입물에 넣지 않는다 - SVG 는
+    장비에 따라 그림 플러그인이 없을 수 있어, 여기서 PNG 로 그린다. 못 그리면 빈 사전
+    (화살표만 빠지고 창은 뜬다)."""
+
+    import getpass
+    import os
+    import tempfile
+
+    try:
+        from PyQt5.QtCore import QPointF, Qt
+        from PyQt5.QtGui import QColor, QImage, QPainter, QPen
+
+        try:
+            who = getpass.getuser()
+        except Exception:  # noqa: BLE001 - 이름을 못 얻어도 폴더는 만든다
+            who = "user"
+        folder = os.path.join(tempfile.gettempdir(), f"smvwp-ui-{who}")
+        os.makedirs(folder, exist_ok=True)
+        shapes = {"down": ((4, 8), (12, 16), (20, 8)), "up": ((4, 16), (12, 8), (20, 16)),
+                  "check": ((5, 12.5), (10, 17.5), (19, 7))}
+        made = {}
+        for name, color in (("", TEXT_MUTED), ("_off", TEXT_FAINT), ("_on", ON_ACCENT)):
+            for shape, points in shapes.items():
+                path = os.path.join(folder, f"{shape}{name}_{color.lstrip('#')}.png").replace("\\", "/")
+                if not os.path.isfile(path):
+                    image = QImage(24, 24, QImage.Format_ARGB32)
+                    image.fill(Qt.transparent)
+                    painter = QPainter(image)
+                    painter.setRenderHint(QPainter.Antialiasing)
+                    pen = QPen(QColor(color), 3.2)
+                    pen.setCapStyle(Qt.RoundCap)
+                    pen.setJoinStyle(Qt.RoundJoin)
+                    painter.setPen(pen)
+                    painter.drawPolyline(*[QPointF(x, y) for x, y in points])
+                    painter.end()
+                    if not image.save(path, "PNG"):
+                        return {}
+                made[shape + name] = path
+        return made
+    except Exception:  # noqa: BLE001 - 꾸밈일 뿐이다
+        return {}
+
+
+def _arrow_rules(images: dict) -> str:
+    """화살표 그림을 쓰는 QSS 줄 (그림이 없으면 빈 글)."""
+
+    if not images:
+        return ""
+    return f"""
+QComboBox::down-arrow {{ image: url({images["down"]}); width: 11px; height: 11px; }}
+QComboBox::down-arrow:disabled {{ image: url({images["down_off"]}); }}
+QSpinBox::up-arrow {{ image: url({images["up"]}); width: 9px; height: 9px; }}
+QSpinBox::up-arrow:disabled, QSpinBox::up-arrow:off {{ image: url({images["up_off"]}); }}
+QSpinBox::down-arrow {{ image: url({images["down"]}); width: 9px; height: 9px; }}
+QSpinBox::down-arrow:disabled, QSpinBox::down-arrow:off {{ image: url({images["down_off"]}); }}
+QCheckBox::indicator:checked {{ image: url({images["check_on"]}); }}
+"""
+
+
+def stylesheet(arrows: "dict | None" = None) -> str:
+    """앱 전체에 적용할 QSS. `arrows` 는 `arrow_images()` (없으면 화살표 줄을 뺀다)."""
 
     stack = font_stack()
-    return f"""
+    return _arrow_rules(arrows or {}) + f"""
 /* ---------- 전역 ---------- */
 QWidget {{
     background: {BG};
@@ -498,8 +578,19 @@ QPushButton#primary:disabled {{
     background: {PRIMARY_DISABLED}; border-color: {PRIMARY_DISABLED}; color: {PRIMARY_DISABLED_TEXT};
 }}
 
+/* 무엇을 하는 단추인지 (`role` 속성) - 창을 연다 / 서버에 일을 시킨다 / 닫는다 */
+QPushButton[role="open"] {{ background: {OPEN_BG}; color: {OPEN_TEXT}; border-color: {OPEN_BORDER}; }}
+QPushButton[role="open"]:hover {{ border-color: {OPEN_TEXT}; }}
+QPushButton[role="run"] {{ background: {RUN_BG}; color: {RUN_TEXT}; border-color: {RUN_BORDER}; }}
+QPushButton[role="run"]:hover {{ border-color: {RUN_TEXT}; }}
+QPushButton[role="quiet"] {{
+    background: transparent; color: {TEXT_MUTED}; border-color: {BORDER}; font-weight: normal;
+}}
+QPushButton[role="quiet"]:hover {{ color: {TEXT}; background: {SURFACE_SUNKEN}; border-color: {BORDER_STRONG}; }}
+QPushButton[role]:disabled {{ color: {TEXT_FAINT}; background: {SURFACE_SUNKEN}; border-color: {BORDER}; }}
+
 /* 되돌리기 어려운 동작은 색으로 구분한다 */
-QPushButton#danger {{ color: {DANGER}; border-color: {DANGER_BORDER}; }}
+QPushButton#danger {{ color: {DANGER}; background: {DANGER_SOFT}; border-color: {DANGER_BORDER}; }}
 QPushButton#danger:hover {{ background: {DANGER_SOFT}; border-color: {DANGER}; }}
 QPushButton#danger:disabled {{ color: {TEXT_FAINT}; border-color: {BORDER}; background: {SURFACE_SUNKEN}; }}
 
@@ -519,7 +610,22 @@ QSpinBox:focus, QComboBox:focus {{
 QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {{
     background: {SURFACE_SUNKEN}; color: {TEXT_FAINT};
 }}
-QComboBox::drop-down {{ border: none; width: 24px; }}
+/* 고칠 수 있는 칸은 올리면 테두리가 살아난다 - 보기만 하는 칸은 눌린 면에 옅은 테두리 */
+QLineEdit:hover, QPlainTextEdit:hover, QTextEdit:hover {{ border-color: {ACCENT}; }}
+QLineEdit[readOnly="true"], QPlainTextEdit[readOnly="true"], QTextEdit[readOnly="true"] {{
+    background: {SURFACE_SUNKEN}; border: 1px solid {BORDER}; color: {TEXT};
+}}
+QLineEdit[readOnly="true"]:hover, QPlainTextEdit[readOnly="true"]:hover,
+QTextEdit[readOnly="true"]:hover {{ border-color: {BORDER}; }}
+/* 고르는 칸(콤보)은 글자를 조금 굵게 - 써 넣는 칸이 아니라 정해진 것 중 하나다 */
+QComboBox {{ font-weight: {WEIGHT_BOLD}; }}
+/* 펼침 칸 - 화살표(`_arrow_rules`)와 옅은 칸막이로 '누르면 목록이 열린다' 를 보인다 */
+QComboBox {{ padding-right: 34px; }}
+QComboBox:hover, QSpinBox:hover {{ border-color: {ACCENT}; }}
+QComboBox::drop-down {{
+    subcontrol-origin: padding; subcontrol-position: center right;
+    width: 28px; border: none; border-left: 1px solid {BORDER};
+}}
 QComboBox QAbstractItemView {{
     background: {SURFACE};
     border: 1px solid {BORDER};
@@ -529,7 +635,11 @@ QComboBox QAbstractItemView {{
     selection-color: {ACCENT};
     outline: none;
 }}
-QSpinBox::up-button, QSpinBox::down-button {{ width: 18px; border: none; background: transparent; }}
+QSpinBox {{ padding-right: 28px; }}
+QSpinBox::up-button, QSpinBox::down-button {{
+    width: 24px; border: none; border-left: 1px solid {BORDER}; background: transparent;
+}}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background: {SURFACE_SUNKEN}; }}
 
 /* ---------- 표 ---------- */
 QTableWidget, QListWidget {{
@@ -667,6 +777,13 @@ QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 /* ---------- 기타 ---------- */
 QCheckBox, QRadioButton {{ spacing: 8px; }}
 QCheckBox::indicator, QRadioButton::indicator {{ width: 17px; height: 17px; }}
+/* 체크 칸 - 테두리가 바탕에 묻히면(어두운 화면) 칸이 있는 줄도 모른다 */
+QCheckBox::indicator {{
+    border: 2px solid {BORDER_STRONG}; border-radius: 4px; background: {SURFACE};
+}}
+QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
+QCheckBox::indicator:checked {{ background: {ACCENT_FILL}; border-color: {ACCENT_FILL}; }}
+QCheckBox::indicator:disabled {{ background: {SURFACE_SUNKEN}; border-color: {BORDER}; }}
 QStatusBar {{ background: {SURFACE}; border-top: 1px solid {BORDER}; color: {TEXT_MUTED}; }}
 QStatusBar::item {{ border: none; }}
 QFrame#divider {{ background: {BORDER}; border: none; max-height: 1px; min-height: 1px; }}
@@ -709,7 +826,7 @@ def restyle(app) -> None:
     """지금 화면 색으로 앱 팔레트와 QSS 를 다시 입힌다."""
 
     app.setPalette(qpalette())
-    app.setStyleSheet(stylesheet())
+    app.setStyleSheet(stylesheet(arrow_images()))
 
 
 def _settings():
@@ -739,6 +856,44 @@ def save_mode(name: str) -> None:
         pass
 
 
+def _install_hand_cursor(app) -> None:
+    """누를 수 있는 것(단추·콤보·탭·체크) 위에서는 손 모양 커서 - 누를 수 있다는 신호.
+
+    QSS 에는 커서가 없다. 위젯이 처음 다듬어질 때(Polish) 한 번 붙인다. 이미 커서를
+    정한 위젯(`setCursor`)은 건드리지 않는다."""
+
+    from PyQt5.QtCore import QEvent, QObject, Qt
+    from PyQt5.QtWidgets import QAbstractButton, QComboBox, QTabBar
+
+    if getattr(app, "_smvwp_hand_cursor", None) is not None:
+        return
+
+    class _HandCursor(QObject):
+        def eventFilter(self, watched, event):  # noqa: N802 - Qt 규약
+            if (event.type() == QEvent.Polish
+                    and isinstance(watched, (QAbstractButton, QComboBox, QTabBar))
+                    and not watched.testAttribute(Qt.WA_SetCursor)):
+                watched.setCursor(Qt.PointingHandCursor)
+            return False
+
+    import atexit
+
+    hand = _HandCursor(app)
+    app.installEventFilter(hand)
+    app._smvwp_hand_cursor = hand
+
+    def _remove() -> None:
+        # 파이썬이 내려갈 때 앱이 지워지면서 보내는 이벤트가 이미 치워진 파이썬 거르개에 닿아
+        # 프로세스가 죽었다 (시험 전체를 돈 뒤 Segmentation fault). 내려가기 전에 뗀다.
+        try:
+            app.removeEventFilter(hand)
+        except RuntimeError:  # 앱이 먼저 지워졌다
+            pass
+
+    atexit.register(_remove)
+    app.aboutToQuit.connect(_remove)
+
+
 def apply(app, name: str = LIGHT) -> None:
     """`QApplication`에 폰트와 테마를 적용한다.
 
@@ -758,4 +913,5 @@ def apply(app, name: str = LIGHT) -> None:
     base_font = QFont(FONT_FAMILY)
     base_font.setPixelSize(FONT_BODY)
     app.setFont(base_font)
+    _install_hand_cursor(app)
     restyle(app)

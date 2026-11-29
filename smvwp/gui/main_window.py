@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -62,6 +62,7 @@ from .. import usage_log
 from .. import (
     dashboard,
     scan_overview,
+    scan_window,
     diagnostics,
     forecast_notify,
     freshness,
@@ -572,8 +573,10 @@ class MainWindow(QMainWindow):
         row.addWidget(self.filter_edit)
 
         self.reports_btn = QPushButton()
+        self.reports_btn.setProperty("role", "open")
         self.reports_btn.clicked.connect(self._open_reports_dialog)
         self.accounts_btn = QPushButton()
+        self.accounts_btn.setProperty("role", "open")
         self.accounts_btn.clicked.connect(self._open_account_dialog)
         # 자주 쓰지 않는 창들은 한 메뉴로 모은다 - 단추 일곱이 머리줄 폭을 정하게
         # 두지 않는다.
@@ -1805,9 +1808,9 @@ class MainWindow(QMainWindow):
             return
         night = overview.nights[0]
         settings = self._config.settings
-        length = timedelta(hours=(settings.detail_scan_window_end_hour
-                                  - settings.detail_scan_window_start_hour) % 24 or 24)
-        axis_start = night.closes - length
+        axis_start, _axis_end = scan_overview.night_axis(
+            night, settings.detail_scan_window_start_hour, settings.detail_scan_window_end_hour,
+            scan_window.weekend_through(settings))
         self.tonight_title.setText(i18n.t(
             "home.tonight.title", night=scan_overview.night_name(night, overview.now),
         ))

@@ -69,6 +69,7 @@ class ReportsDialog(QDialog):
         root.addWidget(self.viewer)
 
         close_btn = QPushButton(i18n.t("common.close"))
+        close_btn.setProperty("role", "quiet")
         close_btn.clicked.connect(self.accept)
         bottom = QHBoxLayout()
         bottom.addStretch(1)
