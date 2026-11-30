@@ -931,6 +931,13 @@ STRINGS = {
     "accounts.col.kind": "Kind",
     "accounts.parallel_weekday": "Concurrent scans (weekday)",
     "accounts.parallel_weekend": "Concurrent scans (weekend)",
+    "accounts.checkpoint_workers": "Concurrent folders per account",
+    "accounts.checkpoint_workers_hint": (
+        "How many folders of one account are measured at once. This is what speeds "
+        "up a single large account that takes the whole night. Default 8. It sends "
+        "that many requests to the file server at once - if the per-account rate in "
+        "the run log does not rise, set it back to 4."
+    ),
     "accounts.parallel_hint": (
         "How many separate volumes to scan at the same time. 1 keeps the "
         "current one-at-a-time behaviour. Accounts that live on the SAME "

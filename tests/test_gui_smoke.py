@@ -3243,6 +3243,29 @@ class AccountDialogScanTimesTests(_GuiCase):
         self.assertIn("2026", dialog.account_table.item(0, ACCOUNT_COL_SCANNED).text())
 
 
+class CheckpointWorkersSettingTests(_GuiCase):
+    """계정 안 동시 작업은 기본 8이고, 계정관리 설정에서 바꾸면 저장된다."""
+
+    def test_default_is_eight(self):
+        from smvwp import config as config_module
+
+        self.assertEqual(config_module.Settings().checkpoint_workers, 8)
+
+    def test_the_settings_form_changes_it(self):
+        from smvwp import config as config_module
+        from smvwp.gui.account_dialog import AccountDialog
+
+        dialog = AccountDialog(self.data_dir, self.config)
+        self.addCleanup(dialog.close)
+        self.assertEqual(dialog.checkpoint_workers_spin.value(),
+                         self.config.settings.checkpoint_workers)
+        dialog.checkpoint_workers_spin.setValue(6)
+        with patch("smvwp.gui.account_dialog.QMessageBox"):
+            dialog._save_and_close()
+        saved = config_module.load_config(self.data_dir)
+        self.assertEqual(saved.settings.checkpoint_workers, 6)
+
+
 class ShutdownStopsOnlyItsOwnScanTests(_GuiCase):
     """창을 닫으면 **이 창이 시작한 스캔만** 멈춘다.
 

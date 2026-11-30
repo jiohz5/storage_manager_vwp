@@ -317,6 +317,14 @@ class AccountDialog(QDialog):
         self.parallel_weekend_spin.setToolTip(i18n.t("accounts.parallel_hint"))
         form.addRow(i18n.t("accounts.parallel_weekend"), self.parallel_weekend_spin)
 
+        # 계정 하나 안에서 동시에 도는 폴더 수 - 큰 계정 하나가 밤을 다 먹을 때 듣는 쪽.
+        self.checkpoint_workers_spin = QSpinBox()
+        self.checkpoint_workers_spin.setRange(1, 32)
+        self.checkpoint_workers_spin.setSuffix(i18n.t("accounts.suffix.accounts"))
+        self.checkpoint_workers_spin.setValue(settings.checkpoint_workers)
+        self.checkpoint_workers_spin.setToolTip(i18n.t("accounts.checkpoint_workers_hint"))
+        form.addRow(i18n.t("accounts.checkpoint_workers"), self.checkpoint_workers_spin)
+
         # 창을 닫으면 함께 멈추는 쪽을 쓸지. 이 값 하나가 "cron 없이 GUI 로만"
         # 과 "사람 없어도 도는" 운영을 가른다.
         self.auto_scan_check = QCheckBox()
@@ -717,6 +725,7 @@ class AccountDialog(QDialog):
         settings.sample_retention_days = self.retention_spin.value()
         settings.nightly_parallel_accounts = self.parallel_weekday_spin.value()
         settings.weekend_parallel_accounts = self.parallel_weekend_spin.value()
+        settings.checkpoint_workers = self.checkpoint_workers_spin.value()
         settings.scan_engine = self.engine_combo.currentData()
         settings.gui_auto_nightly_scan = self.auto_scan_check.isChecked()
         settings.detail_scan_weekend_through = self.weekend_through_check.isChecked()

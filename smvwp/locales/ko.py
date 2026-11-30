@@ -955,6 +955,13 @@ STRINGS = {
         "일요일 밤은 평일입니다 (월요일 아침에 전원이 출근하므로)."
     ),
     "accounts.suffix.accounts": "개",
+    "accounts.checkpoint_workers": "계정 안 동시 작업",
+    "accounts.checkpoint_workers_hint": (
+        "계정 하나 안에서 폴더 몇 개를 동시에 잴지. 큰 계정 하나가 밤을 다 먹을 때 "
+        "이 값이 그 계정을 빠르게 합니다. 기본 8. 파일서버에 동시에 가는 요청이 "
+        "그만큼 늘어나므로, 실행 기록의 계정당 초당 처리량이 오르지 않으면 4로 "
+        "돌려 두세요."
+    ),
     "accounts.weekend_through": "주말에는 쭉 스캔 (금 22시~월 06시)",
     "accounts.weekend_through_hint": "켜 두면 금요일 밤에 시작한 상세 스캔이 토·일 낮에도 멈추지 않고 월요일 아침까지 이어 돕니다. 한 주말은 한 밤으로 쳐서 같은 계정을 두 번 재지 않습니다.",
     "accounts.auto_scan": "야간 자동 스캔 (이 창이 켜져 있을 때)",
