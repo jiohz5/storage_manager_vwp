@@ -25,6 +25,7 @@ from typing import Optional
 # `setup_cron.csh` 가 붙이는 표식. 여기를 고치면 저쪽도 같이 고쳐야 한다.
 COLLECTOR_MARKER = "# storage_manager_vwp_v2_collector"
 NIGHTLY_MARKER = "# storage_manager_vwp_v2_nightly_scan"
+DAYTIME_MARKER = "# storage_manager_vwp_v2_daytime_scan"
 
 # `crontab -l` 은 로컬 명령이라 금방 끝난다. 그래도 시간 제한을 두는 것은,
 # 이 호출 하나가 멈추면 화면이 통째로 멈추기 때문이다.
@@ -43,6 +44,8 @@ class CronStatus:
     available: bool = False
     collector: bool = False
     nightly: bool = False
+    # 낮 스캔 줄 (`scan --daytime`) - 없어도 밤은 돈다. 업데이트 뒤 setup_cron 을 다시 돌려야 생긴다.
+    daytime: bool = False
     error: Optional[str] = None
 
     @property
@@ -85,6 +88,7 @@ def read_status(runner=None) -> CronStatus:
         available=True,
         collector=COLLECTOR_MARKER in joined,
         nightly=NIGHTLY_MARKER in joined,
+        daytime=DAYTIME_MARKER in joined,
     )
 
 

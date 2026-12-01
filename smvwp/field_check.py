@@ -614,8 +614,10 @@ def _cron(report: Report, lines: List[str]) -> None:
         return
     lines.append(f"수집(15분) 항목: {'있음' if status.collector else '없음'}")
     lines.append(f"야간 스캔 항목: {'있음' if status.nightly else '없음'}")
+    lines.append(f"낮 스캔 항목: {'있음' if status.daytime else '없음 - ./setup_cron.csh 를 다시 돌리면 생김'}")
     report.note(f"cron(이 사용자): 수집 {'있음' if status.collector else '없음'}"
-                f" · 야간 {'있음' if status.nightly else '없음'}")
+                f" · 야간 {'있음' if status.nightly else '없음'}"
+                f" · 낮 {'있음' if status.daytime else '없음'}")
 
 
 def _logs(report: Report, data_dir: Path, lines: List[str]) -> None:

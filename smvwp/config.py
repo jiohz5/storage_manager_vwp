@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import uuid
 from dataclasses import MISSING, asdict, dataclass, field, fields
@@ -21,6 +22,8 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import atomic, i18n, paths
+
+logger = logging.getLogger(__name__)
 
 
 class ConfigError(ValueError):
@@ -107,16 +110,56 @@ ACCOUNT_KINDS = (ACCOUNT_KIND_UNSET, ACCOUNT_KIND_PROJECT, ACCOUNT_KIND_BACKUP)
 # 계정은 값을 올려도 자동으로 하나씩 돈다 - 예전 주석이 걱정하던 "곱으로
 # 늘어나는 동시 du"는 한 볼륨 안에서는 더 이상 일어나지 않는다.
 #
-# ## 그런데도 기본값을 1로 두는 이유
+# ## 기본값 8 (2026-12, 예전 1)
 #
-# 볼륨이 달라도 **파일러는 같을 수 있다**(`ecfiler:/vol/a`와
-# `ecfiler:/vol/b`). 볼륨별 한도 위에 파일러 전체의 NIC/CPU 가 또 있는데,
-# 그쪽 여유는 이 프로세스에서 관측할 수 없다 (DESIGN.md 1부 2절 "부하에 대한
-# 겸손함"). 재 보지 않은 것을 기본값으로 켜지는 않는다.
+# 예전에는 "재 보지 않은 것을 기본으로 켜지 않는다"며 1이었다. 그 뒤 실기에서
+# 서로 다른 export 둘을 동시에 돌려 세 번 쟀고 각자 속도를 지켰다(0.90 / 1.02 /
+# 1.04). 그런데도 1로 두니 수십 TB 계정 10개 남짓에 한 바퀴가 며칠 걸렸다 - 밤의
+# 장비와 파일러는 놀고 있었다.
 #
-# 올릴 때는 2부터, 그리고 보고서의 "스캔 중 리소스 변화"에서 스캔 시간이
-# 실제로 줄었는지 확인하고 올린다.
-DEFAULT_NIGHTLY_PARALLEL_ACCOUNTS = 1
+# 볼륨이 달라도 **파일러는 같을 수 있다**(`ecfiler:/vol/a`와 `ecfiler:/vol/b`).
+# 파일러 전체가 버거워지면 NFS 왕복 시간(rtt)이 먼저 오른다 - 스캔 중 터미널
+# 한 줄과 `smvwp_cli.py load` 의 NFS 마운트 표가 그것을 보여 준다. 오르면 낮춘다.
+DEFAULT_NIGHTLY_PARALLEL_ACCOUNTS = 8
+
+# 설정 파일의 판. **옛 기본값이 그대로 박힌 값을 새 기본값으로 올리는 데** 쓴다.
+#
+# 설정 창에서 한 번이라도 저장하면 모든 설정이 config.json 에 적힌다 (`save_config`).
+# 그러면 기본값을 바꿔도 이미 깔린 곳에는 들어가지 않는다 - 2026-11-30 에
+# `checkpoint_workers` 를 4 -> 8 로 올렸지만 실기 설정 파일에는 4 가 적혀 있었다.
+# 판이 오르면, 적힌 값이 **그 판 전의 기본값과 같을 때만** 새 기본값으로 바꾼다.
+# 사람이 일부러 고른 다른 값은 건드리지 않는다 (옛 기본값과 같은 값을 일부러 고른
+# 것은 가릴 수 없다 - 그때는 설정 창에서 다시 고르면 된다).
+#
+# 판은 설정이 아니라 파일의 표식이다 - config.json 의 `settings` 안에 `settings_revision`
+# 으로 적고(`save_config`), 설정 값(`Settings`)에는 들지 않는다.
+SETTINGS_REVISION = 1
+DEFAULT_UPGRADES = {
+    1: (
+        ("checkpoint_workers", 4, 8),
+        ("nightly_parallel_accounts", 1, 8),
+        ("weekend_parallel_accounts", 1, 8),
+    ),
+}
+
+
+def upgrade_defaults(values: dict, revision) -> "list":
+    """`values` 를 그 자리에서 올리고, 올린 것 `[(이름, 옛, 새)]` 을 돌려준다."""
+
+    try:
+        revision = int(revision)
+    except (TypeError, ValueError):
+        revision = 0
+    changed = []
+    for step in sorted(DEFAULT_UPGRADES):
+        if step <= revision:
+            continue
+        for name, old, new in DEFAULT_UPGRADES[step]:
+            if name in values and values[name] == old:
+                values[name] = new
+                changed.append((name, old, new))
+    return changed
+
 
 # 계정 **하나 안에서** 체크포인트를 동시에 몇 개 처리할지.
 #
@@ -234,6 +277,18 @@ class Settings:
     # 수이고, 파이썬 순회에서는 순회 스레드 수다 - 어느 쪽이든 "이 계정에서
     # 파일서버에 동시에 몇 개를 물어보는가"라는 뜻은 같다.
     checkpoint_workers: int = DEFAULT_CHECKPOINT_WORKERS
+    # 볼륨 묶음을 동시에 돌 때 묶음마다 프로세스를 따로 (`nightly_scan._run_groups_in_processes`).
+    # 끄면 예전처럼 한 프로세스 안의 스레드 - 코어 하나에 막힌다.
+    scan_in_processes: bool = True
+    # 낮 스캔 (`smvwp_cli.py scan --daytime`, cron 이 06~21시 매시 띄운다). 이번 하루에 밤이
+    # 못 끝낸 계정만 약하게 잇고, 부하가 문턱을 넘으면 잦아들 때까지 쉰다 (`loadwatch`).
+    daytime_scan: bool = True
+    daytime_parallel_volumes: int = 1
+    daytime_walk_workers: int = 2
+    # 과부하 문턱 - 하나라도 넘으면 낮 실행은 쉰다. 밤에도 터미널 줄의 판정은 같은 문턱으로.
+    daytime_max_others_cpu_pct: int = 60
+    daytime_max_blocked_others: int = 4
+    daytime_max_nfs_rtt_ms: int = 20
     # 상세 스캔을 무엇으로 재는가 ("python" | "du"). 위 상수의 주석 참고.
     scan_engine: str = DEFAULT_SCAN_ENGINE
     # GUI 가 야간 시간창에 스스로 상세 스캔을 시작하는가.
@@ -397,6 +452,11 @@ _NUMBER_RANGES = (
     # 있다. 그렇다고 128을 열어 주지는 않는다 - 서버 쪽 부담은 이 프로세스에서
     # 관측할 수 없으므로(DESIGN.md 1부 2절), 진단으로 재 본 범위까지만 연다.
     ("checkpoint_workers", 1, 32, ""),
+    ("daytime_parallel_volumes", 1, 16, ""),
+    ("daytime_walk_workers", 1, 32, ""),
+    ("daytime_max_others_cpu_pct", 1, 100, ""),
+    ("daytime_max_blocked_others", 0, 10000, ""),
+    ("daytime_max_nfs_rtt_ms", 1, 100000, ""),
     ("load_sample_interval_seconds", 5, None, ""),
     ("load_sample_retention_days", 1, None, ""),
     ("server_sample_retention_days", 1, None, ""),
@@ -478,6 +538,8 @@ def _check_number_ranges(settings: Settings) -> None:
 def _settings_from_dict(raw: dict) -> Settings:
     known = Settings.__dataclass_fields__
     values = {key: value for key, value in raw.items() if key in known}
+    for name, old, new in upgrade_defaults(values, raw.get("settings_revision", 0)):
+        logger.info("설정 %s: 옛 기본값 %s -> 새 기본값 %s", name, old, new)
     settings = Settings(**values)
     _check_kinds(settings)
     _check_number_ranges(settings)
@@ -598,7 +660,7 @@ def save_config(data_dir: Path, config: AppConfig) -> None:
     paths.ensure_writable(data_dir)
     file_path = config_file(data_dir)
     payload = {
-        "settings": asdict(config.settings),
+        "settings": dict(asdict(config.settings), settings_revision=SETTINGS_REVISION),
         "accounts": [asdict(account) for account in config.accounts],
     }
     try:

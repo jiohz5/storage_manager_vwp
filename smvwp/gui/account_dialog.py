@@ -338,6 +338,31 @@ class AccountDialog(QDialog):
         self.weekend_through_check.setToolTip(i18n.t("accounts.weekend_through_hint"))
         form.addRow(i18n.t("accounts.weekend_through"), self.weekend_through_check)
 
+        # 낮에도 - 밤이 못 끝낸 계정을 약하게 잇고, 부하가 문턱을 넘으면 쉰다 (`loadwatch`).
+        self.daytime_check = QCheckBox()
+        self.daytime_check.setChecked(settings.daytime_scan)
+        self.daytime_check.setToolTip(i18n.t("accounts.daytime_hint"))
+        form.addRow(i18n.t("accounts.daytime"), self.daytime_check)
+
+        self.day_cpu_spin = QSpinBox()
+        self.day_cpu_spin.setRange(1, 100)
+        self.day_cpu_spin.setSuffix(" %")
+        self.day_cpu_spin.setValue(settings.daytime_max_others_cpu_pct)
+        self.day_cpu_spin.setToolTip(i18n.t("accounts.day_limits_hint"))
+        self.day_rtt_spin = QSpinBox()
+        self.day_rtt_spin.setRange(1, 100000)
+        self.day_rtt_spin.setSuffix(" ms")
+        self.day_rtt_spin.setValue(settings.daytime_max_nfs_rtt_ms)
+        self.day_rtt_spin.setToolTip(i18n.t("accounts.day_limits_hint"))
+        limits = QHBoxLayout()
+        limits.setContentsMargins(0, 0, 0, 0)
+        for caption, spin in ((i18n.t("accounts.day_cpu"), self.day_cpu_spin),
+                              (i18n.t("accounts.day_rtt"), self.day_rtt_spin)):
+            limits.addWidget(QLabel(caption))
+            limits.addWidget(spin)
+        limits.addStretch(1)
+        form.addRow(i18n.t("accounts.day_limits"), limits)
+
         self.engine_combo = QComboBox()
         for engine, key in (
             (config_module.SCAN_ENGINE_PYTHON, "accounts.engine.python"),
@@ -729,6 +754,9 @@ class AccountDialog(QDialog):
         settings.scan_engine = self.engine_combo.currentData()
         settings.gui_auto_nightly_scan = self.auto_scan_check.isChecked()
         settings.detail_scan_weekend_through = self.weekend_through_check.isChecked()
+        settings.daytime_scan = self.daytime_check.isChecked()
+        settings.daytime_max_others_cpu_pct = self.day_cpu_spin.value()
+        settings.daytime_max_nfs_rtt_ms = self.day_rtt_spin.value()
         settings.notification_mode = mode
         settings.notification_command = notification_command
         settings.notification_webhook_url = webhook_url

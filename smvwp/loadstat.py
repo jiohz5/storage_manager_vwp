@@ -454,6 +454,7 @@ class Recorder:
         active_accounts: Optional[Callable[[], int]] = None,
         server_monitor=None,
         server_interval_seconds: float = SERVER_SAMPLE_SECONDS,
+        on_server_sample: Optional[Callable] = None,
     ):
         self.interval_seconds = max(1.0, float(interval_seconds))
         self._accumulator = accumulator
@@ -477,6 +478,11 @@ class Recorder:
         )
         self._tick = 0
         self._failures_noted = set()
+        # 서버 표본이 날 때마다 (`loadwatch.Watch` - 터미널 한 줄·낮 실행 쉬기, 중간 저장).
+        self._on_server_sample = on_server_sample
+        # 이미 DB 로 보낸 표본 수 (`take_unsaved`).
+        self._saved = 0
+        self._saved_server = 0
 
     def _note_failure(self, what: str) -> None:
         """측정 실패는 스캔을 막지 않는다. 다만 **종류마다 처음 한 번은** 남긴다.
@@ -579,6 +585,25 @@ class Recorder:
             return
         with self._lock:
             self._server_samples.append(server)
+        if self._on_server_sample is not None:
+            try:
+                self._on_server_sample(server)
+            except Exception:  # pragma: no cover - 측정이 스캔을 막으면 안 된다
+                self._note_failure("server-hook")
+
+    def take_unsaved(self) -> "tuple[List[Snapshot], List]":
+        """아직 DB 로 보내지 않은 표본들 `(시스템, 서버)` - 받은 것은 보낸 것으로 친다.
+
+        예전에는 실행이 끝날 때 한 번에 썼다. 금요일 밤부터 월요일 아침까지 도는 실행이면
+        56시간 동안 '서버 부하' 창도 `load` 도 그 실행의 부하를 못 봤고, 강제로 끝나면
+        통째로 사라졌다. 이제 몇 분마다 보낸다 (`nightly_scan._LoadSaver`)."""
+
+        with self._lock:
+            snapshots = self._samples[self._saved:]
+            servers = self._server_samples[self._saved_server:]
+            self._saved = len(self._samples)
+            self._saved_server = len(self._server_samples)
+        return snapshots, servers
 
     def stop(self, timeout: float = 5.0) -> None:
         self._stop.set()

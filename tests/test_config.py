@@ -164,6 +164,34 @@ class SettingsCheckTests(unittest.TestCase):
     def test_defaults_pass(self):
         self._check()
 
+    def test_old_defaults_written_in_the_file_are_raised(self):
+        """설정 창에서 한 번 저장하면 모든 값이 파일에 적혀 새 기본값이 들어가지 않았다."""
+
+        raised = config_module._settings_from_dict(
+            {"checkpoint_workers": 4, "nightly_parallel_accounts": 1, "weekend_parallel_accounts": 1})
+        self.assertEqual((raised.checkpoint_workers, raised.nightly_parallel_accounts,
+                          raised.weekend_parallel_accounts), (8, 8, 8))
+
+    def test_chosen_values_and_newer_files_are_left_alone(self):
+        chosen = config_module._settings_from_dict({"checkpoint_workers": 6, "nightly_parallel_accounts": 2})
+        self.assertEqual((chosen.checkpoint_workers, chosen.nightly_parallel_accounts), (6, 2))
+        kept = config_module._settings_from_dict(
+            {"checkpoint_workers": 4, "settings_revision": config_module.SETTINGS_REVISION})
+        self.assertEqual(kept.checkpoint_workers, 4, "이 판에서 고른 4 는 그대로")
+
+    def test_saving_marks_the_revision(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            config = config_module.load_config(data_dir)
+            config.settings.checkpoint_workers = 4
+            config_module.save_config(data_dir, config)
+            raw = json.loads(config_module.config_file(data_dir).read_text(encoding="utf-8"))
+            self.assertEqual(raw["settings"]["settings_revision"], config_module.SETTINGS_REVISION)
+            self.assertEqual(config_module.load_config(data_dir).settings.checkpoint_workers, 4)
+
     def test_every_number_setting_has_a_range(self):
         """숫자 설정을 새로 더하면 범위표에 한 줄을 더해야 한다.
 

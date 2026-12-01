@@ -101,6 +101,7 @@ class MarkerAgreementTests(unittest.TestCase):
         text = script.read_text(encoding="utf-8")
         self.assertIn(cron_status.COLLECTOR_MARKER, text)
         self.assertIn(cron_status.NIGHTLY_MARKER, text)
+        self.assertIn(cron_status.DAYTIME_MARKER, text)
 
 
 class SummaryKeyTests(unittest.TestCase):

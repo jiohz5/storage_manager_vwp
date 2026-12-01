@@ -561,6 +561,25 @@ def command_usage(args) -> int:
 
 # -- scan ------------------------------------------------------------------
 
+def scan_logging() -> None:
+    """스캔이 도는 동안의 줄(부하 한 줄·계정 시작/끝·쉼)을 터미널(cron 이면 로그 파일)로.
+
+    예전에는 로깅을 설정하지 않아 INFO 줄이 하나도 안 나왔다 - 밤새 도는 동안 터미널에는
+    아무것도 없고, 끝나야 요약 몇 줄이 나왔다. 경고만 파이썬 기본 처리로 새어 나갔다."""
+
+    import logging
+
+    root = logging.getLogger()
+    if any(getattr(h, "_smvwp_scan", False) for h in root.handlers):
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%m-%d %H:%M:%S"))
+    handler._smvwp_scan = True
+    root.addHandler(handler)
+    if root.level == logging.NOTSET or root.level > logging.INFO:
+        root.setLevel(logging.INFO)
+
+
 def command_scan(args) -> int:
     from smvwp import nightly_scan
 
@@ -587,16 +606,23 @@ def command_scan(args) -> int:
     if args.engine:
         config.settings.scan_engine = args.engine
 
+    scan_logging()
+    if args.daytime:
+        # cron 의 낮 줄 - 밤이면·꺼져 있으면·이미 돌고 있으면 조용히 물러난다.
+        triggered_by = nightly_scan.TRIGGER_DAYTIME
+    else:
+        triggered_by = "terminal" if args.now else "cron"
     summary = nightly_scan.run_nightly_scan(
         data_dir,
         config,
-        triggered_by="terminal" if args.now else "cron",
-        bypass_window=args.now,
+        triggered_by=triggered_by,
+        bypass_window=args.now or args.daytime,
+        full_power=args.full,
         parallel_accounts=args.parallel,
         # cron 으로 뜬 야간 실행만 기다린다. 낮에 사람이 눌러 둔 스캔이 아직
         # 돌고 있으면 그것이 야간 창을 보고 물러나는데, 재던 디렉터리를 마저
         # 끝내느라 시간이 걸린다. 여기서 안 기다리면 그날 밤을 통째로 잃는다.
-        lock_wait_seconds=0.0 if args.now else nightly_scan.DEFAULT_LOCK_WAIT_SECONDS,
+        lock_wait_seconds=0.0 if (args.now or args.daytime) else nightly_scan.DEFAULT_LOCK_WAIT_SECONDS,
     )
 
     if not summary.started:
@@ -605,9 +631,12 @@ def command_scan(args) -> int:
 
     # 동시 계정 수가 왜 그 값인지를 같이 적는다 - 숫자만 보면 주말이라 3인
     # 것인지 설정이 잘못된 것인지 구분이 안 된다.
-    night = "주말 밤" if summary.weekend_night else "평일 밤"
+    if summary.daytime:
+        night = f"낮 방식 · 부하로 {summary.day_pauses}번 쉼 ({summary.day_paused_seconds / 60:.0f}분)"
+    else:
+        night = "주말 밤" if summary.weekend_night else "평일 밤"
     print(
-        f"야간 상세 스캔 종료 (run_id={summary.run_id}, 상태={summary.status}, "
+        f"상세 스캔 종료 (run_id={summary.run_id}, 상태={summary.status}, "
         f"{night} · 동시 볼륨={summary.parallel_accounts} · "
         f"엔진={config.settings.scan_engine})"
     )
@@ -703,8 +732,9 @@ def _print_scan_status(data_dir, config) -> int:
         print("    저장하므로, 예산을 늘려도 잃는 것이 없습니다).")
         print("  · '중앙 시간'이 시간 예산에 가깝다 = 대부분이 예산을 다 쓰고 잘렸다는")
         print("    뜻입니다. 같은 결론입니다.")
-        print("  · 평일 밤은 동시 계정이 1개입니다 - 한 계정이 밤을 다 쓰면 나머지는")
-        print("    그날 스캔되지 않습니다 (다음 밤에 순서가 돌아갑니다).")
+        print("  · 밤에는 서로 다른 볼륨을 동시에 돕니다 (기본 8개까지, 볼륨마다 프로세스).")
+        print("    같은 볼륨의 계정은 하나씩이라, 한 볼륨에 몰린 큰 계정이 밤을 다 쓰면")
+        print("    나머지는 낮 스캔(scan --daytime)이 약하게 잇습니다.")
     return 0
 
 
@@ -868,6 +898,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--now",
         action="store_true",
         help="시간창(22:00~06:00)을 무시하고 지금 실행 - 터미널 직접 실행용 진단/복구 경로",
+    )
+    scan.add_argument(
+        "--daytime",
+        action="store_true",
+        help=(
+            "낮 스캔 (cron 의 06~21시 줄) - 이번 하루에 밤이 못 끝낸 계정만, 약하게, 부하가 "
+            "문턱을 넘으면 쉬며. 밤이거나 설정이 꺼져 있거나 이미 돌고 있으면 그냥 끝난다."
+        ),
+    )
+    scan.add_argument(
+        "--full",
+        action="store_true",
+        help="낮에 --now 로 돌릴 때도 밤 방식(세게, 쉬지 않고) - 진단용",
     )
     scan.add_argument("--stop", action="store_true", help="실행 중인 스캔에 안전 중지 요청")
     scan.add_argument(

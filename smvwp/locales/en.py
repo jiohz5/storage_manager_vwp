@@ -935,6 +935,22 @@ STRINGS = {
     "accounts.col.kind": "Kind",
     "accounts.parallel_weekday": "Concurrent scans (weekday)",
     "accounts.parallel_weekend": "Concurrent scans (weekend)",
+    "accounts.daytime": "Scan by day too (gently, watching load)",
+    "accounts.daytime_hint": (
+        "Continues the accounts the night did not finish during the day (06-22). One volume "
+        "at a time, 2 walker threads, and before each folder it checks the load and rests "
+        "while it is above the limits below. Accounts already measured in this day are not "
+        "measured again. Started by the daytime cron line (./setup_cron.csh)."
+    ),
+    "accounts.day_limits": "Daytime load limits",
+    "accounts.day_cpu": "Others' CPU",
+    "accounts.day_rtt": "NFS round trip",
+    "accounts.day_limits_hint": (
+        "The daytime scan rests while any is exceeded. Others' CPU is what this machine uses "
+        "apart from our scan; NFS round trip is how long the filer takes to answer - when it "
+        "rises, people's ls and builds slow down too. The verdict in the per-minute terminal "
+        "line uses the same limits."
+    ),
     "accounts.checkpoint_workers": "Concurrent folders per account",
     "accounts.checkpoint_workers_hint": (
         "How many folders of one account are measured at once. This is what speeds "

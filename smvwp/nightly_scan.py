@@ -44,13 +44,14 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, List, Optional
 
 from . import (
     config as config_module,
     detail_scan,
+    loadwatch,
     notable,
     notifications,
     paths,
@@ -125,6 +126,10 @@ class RunSummary:
     # 그 값이 주말 밤이라서 정해졌는가. 숫자만 보면 "왜 오늘은 3이지"를 알 수
     # 없어 설정이 잘못된 줄 안다.
     weekend_night: bool = False
+    # 낮 방식으로 돌았나, 부하 때문에 몇 번·몇 초 쉬었나 (`loadwatch.DayGate`).
+    daytime: bool = False
+    day_pauses: int = 0
+    day_paused_seconds: float = 0.0
 
 
 # 스캔 시작 전 기준값을 잡을 때 두 번 재는 사이의 간격. CPU 사용률은 두 시점의
@@ -591,10 +596,14 @@ def _process_account(
     load=None,
     run_id: Optional[str] = None,
 ) -> AccountOutcome:
+    started = time.monotonic()
+    logger.info("계정 시작 %s (%s)", account.name, account.path)
     baseline_status, generation = _process_baseline(
         conn, data_dir, account, settings, clock, should_stop, deadline_reached,
         top_level_lister, load, run_id
     )
+    logger.info("계정 끝 %s: %s, 세대 %s, %.1f분", account.name, baseline_status, generation,
+                (time.monotonic() - started) / 60)
     # 검색 인덱싱은 기준선을 끝낸 계정만. 경로를 못 보는 밤에 인덱싱이 돌면
     # '아무것도 없다' 로 완주해 그 계정의 인덱스를 통째로 지운다.
     if baseline_status != DRAIN_DONE:
@@ -870,6 +879,162 @@ def _run_accounts_parallel(
     return STATUS_COMPLETED
 
 
+# -- 볼륨 묶음을 프로세스로 ---------------------------------------------------
+#
+# 스레드로 묶음을 돌리면 묶음이 몇 개든 **한 프로세스, 코어 하나**다. 파이썬 순회는
+# stat 을 기다리는 동안 GIL 을 놓지만 그 사이의 일(경로·합계·힙)은 GIL 을 쥔다. 실측:
+# 한 프로세스 8스레드는 4스레드와 같았고 두 프로세스로 4스레드씩이면 처리량이 2배였다
+# (`walker.ParallelWalker` 주석). 그래서 묶음마다 프로세스를 따로 띄운다.
+#
+# `spawn` 으로 띄운다. `fork` 는 잠금 갱신·상태 파일·부하 기록 스레드가 도는 중에
+# 프로세스를 복사해, 그 스레드들이 쥔 잠금이 자식에서 영영 안 풀릴 수 있다.
+
+# 자식이 잠금 파일을 다시 보는 간격 - 잃었으면 (다른 장비가 가져갔으면) 멈춘다.
+CHILD_LOCK_CHECK_SECONDS = 60.0
+
+
+@dataclass
+class _GroupJob:
+    """자식 프로세스 하나가 맡는 볼륨 묶음. 자식에게 넘기므로 모두 값이다."""
+
+    data_dir: str
+    accounts: list
+    settings: object
+    run_id: str
+    # 이때가 되면 물러난다 (현지 시각, None 이면 끝까지).
+    deadline_at: Optional[datetime]
+    parent_pid: int
+    log_level: int = logging.INFO
+    log_files: tuple = ()
+
+
+def _child_logging(job: _GroupJob) -> None:
+    root = logging.getLogger()
+    if root.handlers:
+        return
+    root.setLevel(job.log_level)
+    # 부모(`smvwp_cli.scan_logging`)와 같은 꼴에 어느 묶음인지만 더한다.
+    form = logging.Formatter("%(asctime)s [%(processName)s] %(message)s", "%m-%d %H:%M:%S")
+    stream = logging.StreamHandler()
+    stream.setFormatter(form)
+    root.addHandler(stream)
+    for path in job.log_files:
+        try:
+            handler = logging.FileHandler(path, encoding="utf-8")
+        except OSError:
+            continue
+        handler.setFormatter(form)
+        root.addHandler(handler)
+
+
+def _run_group_job(job: _GroupJob) -> List[AccountOutcome]:
+    """자식 프로세스에서 - 한 볼륨의 계정들을 하나씩."""
+
+    _child_logging(job)
+    data_dir = Path(job.data_dir)
+    checked = {"at": None, "lost": False}
+
+    def lost() -> bool:
+        # 부모가 죽었으면 (cron 프로세스가 강제 종료) 멈춘다 - 잠금 없이 돌지 않게.
+        if os.getppid() != job.parent_pid:
+            return True
+        now = time.monotonic()
+        if checked["at"] is None or now - checked["at"] >= CHILD_LOCK_CHECK_SECONDS:
+            checked["at"] = now
+            held = scan_lock.read_lock(data_dir)
+            checked["lost"] = held is None or held.run_id != job.run_id
+        return checked["lost"]
+
+    def should_stop() -> bool:
+        return lost() or scan_lock.is_stop_requested(data_dir, job.run_id)
+
+    if job.deadline_at is None:
+        deadline_reached = lambda: False  # noqa: E731
+    else:
+        deadline_reached = lambda: datetime.now() >= job.deadline_at  # noqa: E731
+
+    produced: List[AccountOutcome] = []
+    load = loadstat.Accumulator()
+    with scan_store.session(data_dir) as conn:
+        for account in job.accounts:
+            if should_stop() or deadline_reached():
+                break
+            produced.append(_process_account(
+                conn, data_dir, account, job.settings, datetime.now, should_stop,
+                deadline_reached, _default_top_level_lister, load, job.run_id,
+            ))
+    return produced
+
+
+def _deadline_at(settings, local_now: datetime, bypass_window: bool) -> Optional[datetime]:
+    """`_deadline` 과 같은 때를 시각 하나로 (자식 프로세스에 넘긴다). None = 끝까지."""
+
+    start = settings.detail_scan_window_start_hour
+    end = settings.detail_scan_window_end_hour
+    weekend = scan_window.weekend_through(settings)
+    if not bypass_window:
+        return scan_window.next_window_end(local_now, end, weekend, start)
+    if scan_window.is_within_window(local_now, start, end, weekend):
+        return None
+    opens = local_now.replace(hour=start, minute=0, second=0, microsecond=0)
+    if opens <= local_now:
+        opens += timedelta(days=1)
+    return opens
+
+
+def _log_files() -> tuple:
+    return tuple(
+        handler.baseFilename for handler in logging.getLogger().handlers
+        if isinstance(handler, logging.FileHandler)
+    )
+
+
+def _run_groups_in_processes(
+    data_dir: Path,
+    accounts: List[config_module.Account],
+    settings: config_module.Settings,
+    run_id: str,
+    deadline_at: Optional[datetime],
+    should_stop,
+    outcomes: List[AccountOutcome],
+    active: _ActiveCounter,
+    groups: List[List[config_module.Account]],
+) -> str:
+    """볼륨 묶음마다 자식 프로세스 하나 (묶음 안에서는 하나씩) - 결과는 같은 DB 로."""
+
+    import multiprocessing
+
+    context = multiprocessing.get_context("spawn")
+    level = logging.getLogger().getEffectiveLevel()
+    interrupted = False
+    with concurrent.futures.ProcessPoolExecutor(max_workers=len(groups), mp_context=context) as pool:
+        futures = {}
+        for group in groups:
+            job = _GroupJob(
+                data_dir=str(data_dir), accounts=list(group), settings=settings, run_id=run_id,
+                deadline_at=deadline_at, parent_pid=os.getpid(), log_level=level,
+                log_files=_log_files(),
+            )
+            active.enter()
+            future = pool.submit(_run_group_job, job)
+            future.add_done_callback(lambda _done: active.leave())
+            futures[future] = group
+        logger.info("볼륨 %d묶음을 프로세스 %d개로 돌립니다", len(groups), len(groups))
+        for future in concurrent.futures.as_completed(futures):
+            group = futures[future]
+            try:
+                produced = future.result()
+            except Exception:  # 묶음 하나의 실패가 전체를 죽이지 않는다 - 다음 실행이 이어받는다
+                logger.exception("볼륨 스캔 실패 (프로세스): %s", ", ".join(a.name for a in group))
+                continue
+            for outcome in produced:
+                outcomes.append(outcome)
+                interrupted = interrupted or _outcome_interrupted(outcome)
+    if interrupted or len(outcomes) < len(accounts):
+        return STATUS_STOPPED if should_stop() else STATUS_PAUSED
+    return STATUS_COMPLETED
+
+
 def _acquire_with_wait(
     data_dir: Path, triggered_by: str, wait_seconds: float, clock
 ) -> Optional[str]:
@@ -918,6 +1083,7 @@ def run_nightly_scan(
     parallel_accounts: Optional[int] = None,
     baseline_warmup_seconds: float = BASELINE_WARMUP_SECONDS,
     lock_wait_seconds: float = 0.0,
+    full_power: bool = False,
 ) -> RunSummary:
     """야간 상세 스캔 한 번(하룻밤 분량)을 실행한다.
 
@@ -925,11 +1091,19 @@ def run_nightly_scan(
     진단/복구 경로)에 해당 - 시간창 제한 없이 완료되거나 명시적 중지 요청이
     올 때까지 계속 처리한다.
 
+    시간창 밖(낮)에 도는 실행은 **낮 방식**이다 (`full_power` 가 아니면): 묶음
+    `daytime_parallel_volumes` 개, 순회 `daytime_walk_workers` 스레드, 폴더 예산 5분, 그리고
+    폴더마다 부하를 보고 과부하면 잦아들 때까지 쉰다 (`loadwatch.DayGate`). 22시가 되면 밤
+    실행에 넘긴다. 낮 cron 실행(`triggered_by="daytime"`)은 이번 하루에 이미 잰 계정을 건너뛴다.
+
     `clock`/`top_level_lister`를 주입할 수 있게 해서, 테스트가 실제 벽시계나
     실제 파일시스템 없이도 전체 흐름(시간창 초과로 중단 -> 다음 호출에서
     재개 등)을 검증할 수 있게 했다.
     """
 
+    # 시계·목록을 넣어 준 실행(시험)은 한 프로세스 안에서 돈다 - 자식에게는 못 넘긴다.
+    in_processes = (bool(getattr(config.settings, "scan_in_processes", False))
+                    and clock is None and top_level_lister is None)
     clock = clock or datetime.now
     top_level_lister = top_level_lister or _default_top_level_lister
     settings = config.settings
@@ -940,6 +1114,25 @@ def run_nightly_scan(
         scan_window.weekend_through(settings),
     ):
         return RunSummary(started=False, status=STATUS_NOT_STARTED, reason="야간 시간창이 아닙니다")
+    day_cron = triggered_by == TRIGGER_DAYTIME
+    if day_cron and not getattr(settings, "daytime_scan", False):
+        return RunSummary(started=False, status=STATUS_NOT_STARTED,
+                          reason="낮 스캔이 꺼져 있습니다 (설정 daytime_scan)")
+    daytime = _is_daytime(settings, local_now, bypass_window) and not full_power
+    if day_cron and not daytime:
+        return RunSummary(started=False, status=STATUS_NOT_STARTED,
+                          reason="밤 시간창입니다 - 밤 실행이 맡습니다")
+    if daytime:
+        settings = day_settings(settings)
+        config = config_module.AppConfig(settings=settings, accounts=config.accounts)
+        in_processes = False   # 쉬기(DayGate)가 한 곳에서 듣게
+    if day_cron:
+        # 매시 뜬다 - 이번 하루에 잴 것이 없으면 잠금도 보고서도 건드리지 않고 물러난다.
+        remaining, _done = _skip_done_tonight(
+            data_dir, config_module.enabled_accounts(config), local_now, settings)
+        if not remaining:
+            return RunSummary(started=False, status=STATUS_NOT_STARTED,
+                              reason="이번 하루에 잴 계정을 다 쟀습니다 - 22시 밤 실행까지 쉽니다")
 
     # `--parallel`이 설정값을 이긴다. 설정은 "평소 이렇게 돈다"이고 명령줄
     # 인자는 "이번엔 이렇게 돌려 보겠다"라, 실측을 하려면 후자가 이겨야 한다.
@@ -948,6 +1141,8 @@ def run_nightly_scan(
     # 돌았나"가 아니라 "어떤 밤이었나"를 기록하는 값이라, 사람이 값을 지정한
     # 실행에서도 사실대로 남아야 나중에 비교가 된다.
     resolved, weekend_night = resolve_parallel_accounts(local_now, settings)
+    if daytime:
+        resolved = int(getattr(settings, "daytime_parallel_volumes", 1))
     if parallel_accounts is None:
         parallel_accounts = resolved
     parallel_accounts = max(1, min(16, int(parallel_accounts)))
@@ -966,6 +1161,7 @@ def run_nightly_scan(
             reason=f"이미 실행 중인 스캔이 있어 시작하지 못했습니다{holder}",
         )
 
+    day_stats: dict = {}
     keeper = _LockKeeper(data_dir, run_id)
     keeper.start()
     # 창이 DB 대신 읽는 상세 스캔 상태 파일을 도는 동안 몇십 초마다 (`scan_view`).
@@ -985,6 +1181,10 @@ def run_nightly_scan(
             baseline_warmup_seconds,
             weekend_night,
             lock_lost=keeper.lost,
+            in_processes=in_processes,
+            daytime=daytime,
+            skip_done=day_cron,
+            day_stats=day_stats,
         )
     finally:
         keeper.stop()
@@ -1022,6 +1222,9 @@ def run_nightly_scan(
         accounts=outcomes,
         parallel_accounts=effective_parallel,
         weekend_night=weekend_night,
+        daytime=daytime,
+        day_pauses=day_stats.get("pauses", 0),
+        day_paused_seconds=day_stats.get("seconds", 0.0),
     )
 
 
@@ -1136,7 +1339,51 @@ def _plan_groups(accounts, parallel_accounts: int) -> "tuple[list, bool, int]":
     return groups, run_parallel, len(groups) if run_parallel else 1
 
 
-def _new_recorder(settings, load, active) -> "loadstat.Recorder":
+# 스캔 중 서버 표본(부하 한 줄)의 간격. 프로세스 목록까지 뜨는 표본이라 30초 표본보다
+# 드물게 - 1분이면 사람이 터미널을 보며 따라가기에 충분하다.
+LIVE_SAMPLE_SECONDS = 60.0
+# 스캔 중 표본을 DB 로 보내는 간격 (`_LoadSaver`).
+LOAD_SAVE_SECONDS = 300.0
+
+
+class _LoadSaver:
+    """몇 분마다 그사이 표본을 DB 로 - 긴 실행 중에도 '서버 부하' 창과 `load` 가 본다."""
+
+    def __init__(self, data_dir: Path, run_id: str, interval: float = LOAD_SAVE_SECONDS):
+        self._data_dir = data_dir
+        self._run_id = run_id
+        self._interval = interval
+        self._last = time.monotonic()
+        self.recorder = None
+
+    def maybe(self) -> None:
+        if self.recorder is None or time.monotonic() - self._last < self._interval:
+            return
+        self._last = time.monotonic()
+        try:
+            with scan_store.session(self._data_dir) as conn:
+                _save_samples(conn, self._run_id, self.recorder)
+        except Exception:  # 측정 기록 실패가 스캔을 막지 않는다 - 끝날 때 다시 보낸다
+            logger.warning("스캔 중 부하 표본을 저장하지 못했습니다 (끝날 때 다시)", exc_info=True)
+
+
+def _save_samples(conn, run_id: str, recorder) -> None:
+    snapshots, servers = recorder.take_unsaved()
+    try:
+        scan_store.save_load_samples(conn, run_id, snapshots)
+        for server_sample in servers:
+            scan_store.save_server_sample(
+                conn, server_sample, source=scan_store.SOURCE_SCAN, run_id=run_id
+            )
+    except Exception:
+        # 못 보냈으면 다음에 다시 보내게 되돌린다.
+        with recorder._lock:
+            recorder._saved -= len(snapshots)
+            recorder._saved_server -= len(servers)
+        raise
+
+
+def _new_recorder(settings, load, active, on_server_sample=None) -> "loadstat.Recorder":
     """체크포인트 주기와 별개로 **일정 시간마다** 시스템 전체 리소스를 찍는 기록기.
 
     체크포인트 하나가 15분까지 갈 수 있어, 그 안에서 부하가 어떻게 움직였는지는
@@ -1154,6 +1401,8 @@ def _new_recorder(settings, load, active) -> "loadstat.Recorder":
         accumulator=load,
         active_accounts=active,
         server_monitor=server_monitor,
+        server_interval_seconds=LIVE_SAMPLE_SECONDS,
+        on_server_sample=on_server_sample,
     )
 
 
@@ -1188,12 +1437,9 @@ def _save_run_load(conn, run_id: str, recorder, settings) -> None:
     """실행이 끝난 뒤 리소스 표본을 남긴다 - 실패해도 스캔을 실패로 만들지 않는다."""
 
     try:
-        scan_store.save_load_samples(conn, run_id, recorder.samples())
+        # 도는 동안 이미 보낸 것(`_LoadSaver`)은 빼고 남은 것만.
+        _save_samples(conn, run_id, recorder)
         scan_store.prune_load_samples(conn, settings.load_sample_retention_days)
-        for server_sample in recorder.server_samples():
-            scan_store.save_server_sample(
-                conn, server_sample, source=scan_store.SOURCE_SCAN, run_id=run_id
-            )
         # 스캔 중 표본은 촘촘해서 금방 쌓인다 - 상시 표본보다 짧게 둔다.
         scan_store.prune_server_samples(
             conn,
@@ -1217,6 +1463,10 @@ def _scan_under_lock(
     baseline_warmup_seconds: float,
     weekend_night: bool,
     lock_lost: Callable[[], bool] = lambda: False,
+    in_processes: bool = False,
+    daytime: bool = False,
+    skip_done: bool = False,
+    day_stats: Optional[dict] = None,
 ) -> "tuple[str, List[AccountOutcome], int]":
     """잠금을 쥔 채 하는 일 - 계정을 돌고 실행 기록을 마무리한다.
 
@@ -1236,7 +1486,7 @@ def _scan_under_lock(
         data_dir, config_module.enabled_accounts(config), settings, local_now,
     )
     skipped: List[AccountOutcome] = []
-    if not bypass_window:
+    if not bypass_window or skip_done:
         accounts, skipped = _skip_done_tonight(data_dir, accounts, local_now, settings)
     groups, run_parallel, effective_parallel = _plan_groups(accounts, parallel_accounts)
 
@@ -1244,9 +1494,23 @@ def _scan_under_lock(
     status = STATUS_COMPLETED
     # 체크포인트 하나가 끝날 때마다 CPU 점유를 표본으로 모은다 (작은 파일
     # 두 개를 읽는 것이 전부라 재는 행위가 부하가 되지는 않는다).
+    gate = None
     load = loadstat.Accumulator()
     active = _ActiveCounter()
-    recorder = _new_recorder(settings, load, active)
+    # 1분마다 터미널·로그에 부하 한 줄 (`loadwatch`), 5분마다 표본을 DB 로.
+    total = len(accounts) + len(skipped)
+    watch = loadwatch.Watch(
+        settings, progress=lambda: (active(), len(outcomes), total),
+        mode="낮" if daytime else "밤",
+    )
+    saver = _LoadSaver(data_dir, run_id)
+
+    def on_server_sample(sample) -> None:
+        watch(sample)
+        saver.maybe()
+
+    recorder = _new_recorder(settings, load, active, on_server_sample)
+    saver.recorder = recorder
     with scan_store.session(data_dir) as conn:
         try:
             scan_store.start_run(conn, run_id, triggered_by)
@@ -1259,9 +1523,24 @@ def _scan_under_lock(
             deadline_reached = _deadline(settings, local_now, bypass_window, clock)
 
             # 잠금을 잃었으면(지워졌거나 다른 장비가 가져갔으면) 멈춘다 - 겹쳐 돌지 않게.
-            should_stop = lambda: lock_lost() or scan_lock.is_stop_requested(data_dir, run_id)
+            stop_now = lambda: lock_lost() or scan_lock.is_stop_requested(data_dir, run_id)  # noqa: E731
+            should_stop = stop_now
+            gate = None
+            if daytime:
+                # 폴더로 가기 전마다 묻는다 - 과부하면 잦아들 때까지 (`loadwatch.DayGate`).
+                gate = loadwatch.DayGate(watch, stop_now, deadline_reached)
 
-            if run_parallel:
+                def should_stop() -> bool:
+                    gate.wait()
+                    return stop_now()
+
+            if run_parallel and in_processes:
+                status = _run_groups_in_processes(
+                    data_dir, accounts, settings, run_id,
+                    _deadline_at(settings, local_now, bypass_window), should_stop,
+                    outcomes, active, groups,
+                )
+            elif run_parallel:
                 status = _run_accounts_parallel(
                     data_dir,
                     accounts,
@@ -1295,6 +1574,8 @@ def _scan_under_lock(
             logger.exception("야간 상세 스캔 중 예외 발생")
             status = STATUS_ERROR
         finally:
+            if day_stats is not None and daytime and gate is not None:
+                day_stats.update(pauses=gate.pauses, seconds=gate.paused_seconds)
             # 기록기를 먼저 세운다. 스캔이 끝난 뒤의 표본은 "스캔 중"이 아니므로
             # 시계열에 섞이면 평균과 최고치를 함께 흐린다.
             recorder.stop()
@@ -1302,6 +1583,36 @@ def _scan_under_lock(
             scan_store.finish_run(conn, run_id, status, load=load.summary())
             _save_run_load(conn, run_id, recorder, settings)
     return status, outcomes, effective_parallel
+
+
+# 낮 실행이 쓰는 폴더 하나의 예산 (초). 쉬기(`loadwatch.DayGate`)는 폴더와 폴더 사이에서만
+# 듣는다 - 폴더 하나가 15분(밤 예산)이면 부하가 올라도 그만큼 못 쉰다. 순회는 끊겨도 끝낸
+# 아래 폴더를 남기므로 짧게 잘라도 잃는 것이 적다.
+DAY_TASK_SECONDS = 300
+
+# 낮 cron 실행 (`smvwp_cli.py scan --daytime`) 이 남기는 이름.
+TRIGGER_DAYTIME = "daytime"
+
+
+def day_settings(settings):
+    """낮 방식 - 순회 스레드·폴더 예산을 낮 값으로."""
+
+    import dataclasses
+
+    return dataclasses.replace(
+        settings,
+        checkpoint_workers=max(1, int(getattr(settings, "daytime_walk_workers", 2))),
+        detail_task_timeout_seconds=min(settings.detail_task_timeout_seconds, DAY_TASK_SECONDS),
+    )
+
+
+def _is_daytime(settings, local_now: datetime, bypass_window: bool) -> bool:
+    """시간창 밖에서 손으로 연 실행 - 사람이 일하는 때다."""
+
+    return bypass_window and not scan_window.is_within_window(
+        local_now, settings.detail_scan_window_start_hour, settings.detail_scan_window_end_hour,
+        scan_window.weekend_through(settings),
+    )
 
 
 def _utc_iso(local: datetime) -> str:
@@ -1323,15 +1634,14 @@ def _skip_done_tonight(data_dir, accounts, local_now, settings):
     start = settings.detail_scan_window_start_hour
     end = settings.detail_scan_window_end_hour
     weekend = scan_window.weekend_through(settings)
-    tonight = scan_window.night_key(local_now, start, end, weekend)
-    if tonight is None:
-        return accounts, []
+    # 낮 실행(`DAYTIME`)도 같은 규칙 - 이번 하루에 이미 잰 계정은 밤이 다시 연다.
+    tonight = scan_window.cycle_key(local_now, start, end, weekend)
     remaining, skipped = [], []
     with scan_store.session(data_dir) as conn:
         for account in accounts:
             state = scan_store.get_account_state(conn, account.account_id)
             finished = scan_window.local_time_of(state.last_completed_at) if state.last_completed_at else None
-            if finished is not None and scan_window.night_key(finished, start, end, weekend) == tonight:
+            if finished is not None and scan_window.cycle_key(finished, start, end, weekend) == tonight:
                 skipped.append(AccountOutcome(
                     account_id=account.account_id,
                     account_name=account.name,

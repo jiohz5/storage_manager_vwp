@@ -81,6 +81,20 @@ def night_key(
     return morning.strftime("%Y-%m-%d")
 
 
+def cycle_key(
+    now: datetime, start_hour: int = DEFAULT_START_HOUR, end_hour: int = DEFAULT_END_HOUR,
+    weekend: bool = False,
+) -> str:
+    """이 시각이 속한 **하루**(밤이 열리는 때부터 다음 밤이 열리기 전까지)의 이름.
+
+    밤 안이면 그 밤의 이름(`night_key`), 낮이면 오늘 아침 끝난 밤의 이름 - 낮 실행은 그 밤이
+    못 끝낸 것을 잇는다. 한 계정은 한 하루에 한 번만 잰다 (`nightly_scan._skip_done_tonight`)
+    - 같은 하루에 두 번 재면 '지난 스캔 대비' 가 몇 시간 전 대비가 된다."""
+
+    key = night_key(now, start_hour, end_hour, weekend)
+    return key if key is not None else now.strftime("%Y-%m-%d")
+
+
 def window_opened_at(
     now: datetime, start_hour: int = DEFAULT_START_HOUR, end_hour: int = DEFAULT_END_HOUR,
     weekend: bool = False,

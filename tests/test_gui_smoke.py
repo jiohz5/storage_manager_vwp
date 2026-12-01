@@ -3265,6 +3265,22 @@ class CheckpointWorkersSettingTests(_GuiCase):
         saved = config_module.load_config(self.data_dir)
         self.assertEqual(saved.settings.checkpoint_workers, 6)
 
+    def test_the_daytime_scan_and_its_limits_are_on_the_form(self):
+        from smvwp import config as config_module
+        from smvwp.gui.account_dialog import AccountDialog
+
+        dialog = AccountDialog(self.data_dir, self.config)
+        self.addCleanup(dialog.close)
+        self.assertTrue(dialog.daytime_check.isChecked(), "기본은 낮에도")
+        dialog.daytime_check.setChecked(False)
+        dialog.day_cpu_spin.setValue(45)
+        dialog.day_rtt_spin.setValue(12)
+        with patch("smvwp.gui.account_dialog.QMessageBox"):
+            dialog._save_and_close()
+        saved = config_module.load_config(self.data_dir).settings
+        self.assertEqual((saved.daytime_scan, saved.daytime_max_others_cpu_pct,
+                          saved.daytime_max_nfs_rtt_ms), (False, 45, 12))
+
 
 class ShutdownStopsOnlyItsOwnScanTests(_GuiCase):
     """창을 닫으면 **이 창이 시작한 스캔만** 멈춘다.

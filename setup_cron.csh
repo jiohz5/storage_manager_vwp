@@ -51,6 +51,7 @@ endif
 # 찾기 때문에, 파이썬 경로나 데이터 디렉터리가 바뀌어도 계속 인식된다.
 set collector_marker = "# storage_manager_vwp_v2_collector"
 set nightly_marker = "# storage_manager_vwp_v2_nightly_scan"
+set daytime_marker = "# storage_manager_vwp_v2_daytime_scan"
 
 if ($remove_only) then
     # 몇 줄이 우리 것인지 먼저 센다. crontab 자체가 없으면 오류 문구가 나오는데
@@ -62,7 +63,7 @@ if ($remove_only) then
     endif
     # 여기서는 표준출력만 통과시킨다. 오류 문구가 파이프에 섞이면 그것이
     # crontab 줄로 들어간다.
-    crontab -l | grep -v "$collector_marker" | grep -v "$nightly_marker" | crontab -
+    crontab -l | grep -v "$collector_marker" | grep -v "$nightly_marker" | grep -v "$daytime_marker" | crontab -
     if ($status != 0) then
         echo "ERROR: crontab 수정에 실패했습니다."
         exit 1
@@ -99,6 +100,9 @@ which ionice >& /dev/null
 if ($status == 0) set prefix = "${prefix}ionice -c2 -n7 "
 
 set nightly_line = "0 22 * * * ${prefix}$python_bin $app_dir/smvwp_cli.py scan --data-dir $data_dir >> $data_dir/logs/nightly_scan_cron.log 2>&1"
+# 낮 스캔 - 06~21시 매시 15분에 띄운다. 이미 돌고 있으면·밤이면·설정(daytime_scan)이 꺼져
+# 있으면 곧바로 끝난다. 도는 동안은 약하게 돌고 부하가 오르면 쉬고, 22시에 밤 실행에 넘긴다.
+set daytime_line = "15 6-21 * * * ${prefix}$python_bin $app_dir/smvwp_cli.py scan --daytime --data-dir $data_dir >> $data_dir/logs/daytime_scan_cron.log 2>&1"
 
 echo "다음 crontab 항목을 추가합니다:"
 echo "$collector_line $collector_marker"
@@ -106,16 +110,18 @@ if ($collector_only) then
     echo "(야간 스캔 줄은 등록하지 않습니다 - 있으면 지웁니다. GUI 가 밤을 지키는 설정입니다.)"
 else
     echo "$nightly_line $nightly_marker"
+    echo "$daytime_line $daytime_marker"
 endif
 
 # 기존 줄은 표식으로 먼저 지운다. 그래야 여러 번 돌려도 중복되지 않는다.
 if ($collector_only) then
-    (crontab -l | grep -v "$collector_marker" | grep -v "$nightly_marker" ; \
+    (crontab -l | grep -v "$collector_marker" | grep -v "$nightly_marker" | grep -v "$daytime_marker" ; \
         echo "$collector_line $collector_marker") | crontab -
 else
-    (crontab -l | grep -v "$collector_marker" | grep -v "$nightly_marker" ; \
+    (crontab -l | grep -v "$collector_marker" | grep -v "$nightly_marker" | grep -v "$daytime_marker" ; \
         echo "$collector_line $collector_marker" ; \
-        echo "$nightly_line $nightly_marker") | crontab -
+        echo "$nightly_line $nightly_marker" ; \
+        echo "$daytime_line $daytime_marker") | crontab -
 endif
 if ($status != 0) then
     echo "ERROR: crontab 등록에 실패했습니다."

@@ -353,6 +353,8 @@ class ParallelScanTests(_ScanHarness, unittest.TestCase):
     def test_friday_night_is_a_weekend_night(self):
         """금요일 밤의 부하는 토요일 아침에 청구된다 - 그날은 한산하다."""
 
+        self.config.settings.nightly_parallel_accounts = 2
+        self.config.settings.weekend_parallel_accounts = 3
         summary = self._run(now=self.FRIDAY_NIGHT)
         self.assertTrue(summary.weekend_night)
         self.assertEqual(
@@ -365,6 +367,8 @@ class ParallelScanTests(_ScanHarness, unittest.TestCase):
 
         '오늘이 주말인가'로 판정하면 이 밤이 정확히 뒤집힌다."""
 
+        self.config.settings.nightly_parallel_accounts = 2
+        self.config.settings.weekend_parallel_accounts = 3
         summary = self._run(now=self.SUNDAY_NIGHT)
         self.assertFalse(summary.weekend_night)
         self.assertEqual(
@@ -420,6 +424,85 @@ class ParallelScanTests(_ScanHarness, unittest.TestCase):
         # /proc이 없는 개발 PC에서도 'before' 행 자체는 남아야 한다 - 값이
         # 비어 있는 것과 표본이 아예 없는 것은 다르다.
         self.assertEqual([row["phase"] for row in rows][:1], ["before"])
+
+
+class ProcessScanTests(unittest.TestCase):
+    """볼륨 묶음마다 프로세스 하나 - 한 프로세스의 스레드는 코어 하나에 막힌다."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.data_dir = root / "data"
+        self.config = config_module.load_config(self.data_dir)
+        self.config.settings.scan_engine = config_module.SCAN_ENGINE_PYTHON
+        for name in ("a", "b"):
+            path = root / name
+            (path / "run" / "out").mkdir(parents=True)
+            (path / "run" / "out" / "f.bin").write_bytes(b"x" * 9000)
+            (path / "top.txt").write_bytes(b"y" * 100)
+            config_module.add_account(self.config, name, str(path), data_dir=self.data_dir)
+        config_module.save_config(self.data_dir, self.config)
+        patcher = patch.object(nightly_scan.paths, "volume_key",
+                               side_effect=lambda path, source=None: str(path))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_each_volume_group_runs_in_its_own_process(self):
+        with patch.object(nightly_scan, "_run_accounts_parallel",
+                          side_effect=AssertionError("스레드 경로로 돌았다")):
+            summary = nightly_scan.run_nightly_scan(
+                self.data_dir, self.config, triggered_by="terminal", bypass_window=True,
+                parallel_accounts=2,
+            )
+        self.assertEqual(summary.status, nightly_scan.STATUS_COMPLETED)
+        self.assertEqual(summary.parallel_accounts, 2)
+        self.assertEqual(sorted(o.account_name for o in summary.accounts), ["a", "b"])
+        with scan_store.session(self.data_dir) as conn:
+            for account in self.config.accounts:
+                state = scan_store.get_account_state(conn, account.account_id)
+                self.assertEqual(state.last_completed_generation, 1, account.name)
+
+    def test_turning_it_off_keeps_the_threads(self):
+        self.config.settings.scan_in_processes = False
+        with patch.object(nightly_scan, "_run_groups_in_processes",
+                          side_effect=AssertionError("프로세스로 돌았다")):
+            summary = nightly_scan.run_nightly_scan(
+                self.data_dir, self.config, triggered_by="terminal", bypass_window=True,
+                parallel_accounts=2,
+            )
+        self.assertEqual(summary.status, nightly_scan.STATUS_COMPLETED)
+
+    def job(self, **kwargs):
+        import os
+
+        values = dict(data_dir=str(self.data_dir), accounts=list(self.config.accounts),
+                      settings=self.config.settings, run_id="r1", deadline_at=None,
+                      parent_pid=os.getppid())
+        values.update(kwargs)
+        return nightly_scan._GroupJob(**values)
+
+    def test_a_child_whose_parent_died_does_nothing(self):
+        self.assertEqual(nightly_scan._run_group_job(self.job(parent_pid=-12345)), [])
+
+    def test_a_child_past_its_deadline_does_nothing(self):
+        from smvwp import scan_lock
+
+        with patch.object(scan_lock, "read_lock",
+                          return_value=type("L", (), {"run_id": "r1"})()):
+            done = nightly_scan._run_group_job(
+                self.job(deadline_at=datetime.now() - timedelta(minutes=1)))
+        self.assertEqual(done, [])
+
+    def test_the_child_deadline_matches_the_window(self):
+        settings = self.config.settings
+        settings.detail_scan_weekend_through = False
+        monday_noon = datetime(2026, 11, 30, 12, 0)
+        self.assertEqual(nightly_scan._deadline_at(settings, monday_noon, True),
+                         datetime(2026, 11, 30, 22, 0), "낮에 손으로 연 실행은 22시에 물러난다")
+        self.assertIsNone(nightly_scan._deadline_at(settings, datetime(2026, 11, 30, 23, 0), True))
+        self.assertEqual(nightly_scan._deadline_at(settings, datetime(2026, 11, 30, 23, 0), False),
+                         datetime(2026, 12, 1, 6, 0))
 
 
 class SameVolumeTests(_ScanHarness, unittest.TestCase):
