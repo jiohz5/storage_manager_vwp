@@ -20,7 +20,8 @@ from typing import Optional
 
 from PyQt5.QtCore import QObject, QTimer, pyqtSignal
 
-from . import nightly_scan, sqlite_db, store
+from . import collector, nightly_scan, sqlite_db, store
+from . import config as config_module
 from .cycle import run_collection_cycle
 
 logger = logging.getLogger(__name__)
@@ -179,6 +180,16 @@ class ThreadWorker(QObject):
 RECENT_COLLECTION_FACTOR = 1.1
 
 
+class LiveRecords(list):
+    """df 로 **지금 값만** 다시 읽은 결과 - 저장·알림·홈 계산은 하지 않았다.
+
+    남(cron)이 방금 수집했거나 보기 전용 창이라 표본을 남기지 않을 때도, 새로고침은
+    언제나 계정에서 지금 값을 받아 와야 한다. 창은 이 값을 표에 그리되 홈을 다시
+    읽어 덮지 않는다 (`dashboard.keep_newer`)."""
+
+    live = True
+
+
 class CollectorWorker(ThreadWorker):
     """한 번의 수집 사이클을 백그라운드 스레드에서 실행한다.
 
@@ -189,7 +200,11 @@ class CollectorWorker(ThreadWorker):
     때의 대비인데, cron 이 있어도 창을 열자마자 한 번, 그 뒤 15분마다 돌았다 -
     15분에 두 번 수집해 표본과 99% 즉시 알림이 두 배가 되고, 두 수집이 겹치면
     알림 상태를 서로 덮어썼다. cron 이 멈추면 다음 주기부터 창이 이어받는다.
-    사람이 누른 `지금 수집` 은 언제나 수집한다."""
+    사람이 누른 `지금 수집` 은 언제나 수집한다.
+
+    **건너뛸 때도 df 는 묻는다** (`LiveRecords`). 예전에는 창을 열 때 cron 이 방금
+    수집했으면 그 표본(최대 15분 전)을 보여 줄 뿐이었다. df 는 계정마다 statfs 한
+    번이라 부담이 없다 - 남기지 않을 뿐 화면은 언제나 지금 값이다."""
 
     THREAD_NAME = "smvwp-collect"
     # 계정 하나의 df 가 끝났다 (`SampleRecord`) - 창이 그 줄을 바로 고친다.
@@ -204,13 +219,13 @@ class CollectorWorker(ThreadWorker):
         # 건너뛸 때 본 가장 최근 표본 시각 (ISO). 창이 홈을 다시 읽을지 가른다.
         self.newest_elsewhere: Optional[str] = None
 
-    def run_once_async(self, manual: bool = True) -> bool:
-        return self.start(manual)
+    def run_once_async(self, manual: bool = True, live: bool = False) -> bool:
+        return self.start(manual, live)
 
-    def _work(self, manual: bool):
+    def _work(self, manual: bool, live: bool = False):
         config = self._get_config()
-        if not manual and self._collected_elsewhere_recently(config):
-            return None
+        if live or (not manual and self._collected_elsewhere_recently(config)):
+            return self._measure_only(config)
         records = run_collection_cycle(
             self._data_dir, config,
             on_record=lambda record: emit_safely(self, "measured", record),
@@ -220,6 +235,17 @@ class CollectorWorker(ThreadWorker):
         if stamps:
             self._own_last = max(stamps)
         return records
+
+    def _measure_only(self, config) -> LiveRecords:
+        """df 만 - 표본을 남기지 않는다 (`LiveRecords`)."""
+
+        settings = config.settings
+        return LiveRecords(collector.collect_all(
+            config_module.enabled_accounts(config),
+            df_timeout_seconds=settings.df_timeout_seconds,
+            quota_command=settings.quota_command,
+            on_record=lambda record: emit_safely(self, "measured", record),
+        ))
 
     def _collected_elsewhere_recently(self, config) -> bool:
         with store.session(self._data_dir) as conn:
@@ -370,8 +396,11 @@ class CollectorScheduler:
     def stop(self) -> None:
         self._timer.stop()
 
-    def trigger_now(self) -> None:
-        self._worker.run_once_async(manual=True)
+    def trigger_now(self, live: bool = False) -> bool:
+        """지금 df. `live` 면 저장하지 않고 화면에만 (보기 전용 창). 이미 도는 중이면 False
+        - 그 바퀴가 곧 지금 값을 가져온다."""
+
+        return self._worker.run_once_async(manual=True, live=live)
 
     def newest_elsewhere(self) -> Optional[str]:
         """건너뛴 수집이 본 가장 최근 표본 시각 (ISO). 건너뛴 적이 없으면 None."""

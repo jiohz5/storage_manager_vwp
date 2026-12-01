@@ -57,6 +57,26 @@ def already_shows(shown: Optional[str], seen: Optional[str]) -> bool:
     return shown_at is not None and seen_at is not None and seen_at <= shown_at
 
 
+def keep_newer(stored: dict, shown: Optional[dict]) -> dict:
+    """홈이 읽어 온 표본(`stored`)에서, 창이 방금 df 로 받은 것(`shown`)이 더 새 계정은
+    그것을 남긴다.
+
+    새로고침이 저장하지 않고 df 만 다시 읽었을 때(남이 방금 수집 / 보기 전용) 그 뒤
+    홈을 다시 읽으면 옛 표본이 지금 값을 덮었다. 계정 목록은 `stored` 를 따른다."""
+
+    if not shown:
+        return dict(stored)
+    merged = dict(stored)
+    for account_id, record in stored.items():
+        mine = shown.get(account_id)
+        if mine is None:
+            continue
+        mine_at, stored_at = _utc(getattr(mine, "collected_at", None)), _utc(record.collected_at)
+        if mine_at is not None and (stored_at is None or mine_at > stored_at):
+            merged[account_id] = mine
+    return merged
+
+
 def _utc(stamp) -> Optional[datetime]:
     try:
         value = datetime.fromisoformat(str(stamp))

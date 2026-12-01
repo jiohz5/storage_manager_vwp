@@ -3625,13 +3625,17 @@ class ViewOnlyTests(_GuiCase):
         self.assertEqual(window.status_bar_label.text(), i18n_t("dashboard.view_only"))
 
     def test_a_view_only_window_never_collects_or_scans(self):
+        """남기지는 않는다 - 그래도 창을 열 때와 새로고침에는 df 로 지금 값을 묻는다."""
+
         window = self.window(view_only=True)
         with patch.object(window._scheduler, "start") as start, \
                 patch.object(window._scheduler, "trigger_now") as now:
             window._start_collecting()
             window.collect_btn.click()
         start.assert_not_called()
-        now.assert_not_called()
+        self.assertEqual(now.call_count, 2, "창을 열 때 + 새로고침")
+        for call in now.call_args_list:
+            self.assertEqual(call.kwargs.get("live"), True, "저장하는 수집은 하지 않는다")
         tab = window._scan_tab
         with patch.object(tab._scan_worker, "run_async") as run:
             tab._trigger_scan_now()
@@ -3683,6 +3687,62 @@ class RefreshCountedTests(_GuiCase):
                 patch.object(window._scheduler, "trigger_now"):
             window._trigger_now()
         self.assertIn(usage_log.REFRESHED, [call[0][1] for call in soon.call_args_list])
+
+
+class LiveDfTests(_GuiCase):
+    """새로고침은 언제나 지금 df - 저장하지 않은 지금 값을 옛 홈이 덮지 않는다."""
+
+    def test_home_reread_keeps_the_newer_df_value(self):
+        from types import SimpleNamespace
+
+        from smvwp import store
+        from smvwp.gui.main_window import MainWindow
+
+        window = MainWindow(self.data_dir, self.config, view_only=True)
+        self.addCleanup(window.close)
+        account = self.config.accounts[0].account_id
+        live = store.SampleRecord(account_id=account, collected_at="2026-12-02T03:00:00+00:00",
+                                  ok=True, byte_pct=91.0)
+        old = store.SampleRecord(account_id=account, collected_at="2026-12-02T02:45:00+00:00",
+                                 ok=True, byte_pct=80.0)
+        window._latest_samples = {account: live}
+        data = SimpleNamespace(samples={account: old}, forecasts={}, trends={}, plan=None,
+                               newest=old.collected_at, forecast_failed=False)
+        window._on_dashboard_ready(data)
+        self.assertIs(window._latest_samples[account], live)
+
+    def test_an_older_df_value_gives_way_to_the_newer_home(self):
+        from smvwp import dashboard, store
+
+        old = store.SampleRecord(account_id="a", collected_at="2026-12-02T02:00:00+00:00", ok=True)
+        new = store.SampleRecord(account_id="a", collected_at="2026-12-02T03:00:00+00:00", ok=True)
+        self.assertIs(dashboard.keep_newer({"a": new}, {"a": old})["a"], new)
+        self.assertEqual(dashboard.keep_newer({"a": new}, {"b": old}), {"a": new},
+                         "지운 계정은 되살리지 않는다")
+
+    def test_a_refresh_while_one_is_running_says_so(self):
+        from smvwp import i18n
+        from smvwp.gui.main_window import MainWindow
+
+        window = MainWindow(self.data_dir, self.config, view_only=False)
+        self.addCleanup(window.close)
+        with patch.object(window._scheduler, "trigger_now", return_value=False):
+            window._trigger_now()
+        self.assertEqual(window.status_bar_label.text(), i18n.t("dashboard.already_measuring"))
+
+    def test_a_live_result_is_not_saved_and_says_so(self):
+        from smvwp import i18n, store
+        from smvwp.gui.main_window import MainWindow
+        from smvwp.scheduler import LiveRecords
+
+        window = MainWindow(self.data_dir, self.config, view_only=True)
+        self.addCleanup(window.close)
+        records = LiveRecords([store.SampleRecord(account_id="a", collected_at="x", ok=True)])
+        with patch.object(window, "_refresh_table_from_store") as reread:
+            window._on_collection_finished(records)
+        reread.assert_not_called()
+        self.assertEqual(window.status_bar_label.text(),
+                         i18n.t("dashboard.live_view_only", count=1, failed=0))
 
 
 class RowsAsDfEndsTests(_GuiCase):

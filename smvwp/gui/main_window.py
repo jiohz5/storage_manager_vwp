@@ -1156,14 +1156,16 @@ class MainWindow(QMainWindow):
     def _on_dashboard_ready(self, data) -> None:
         stall_watch.mark("홈 데이터")
         self.loading_row.setVisible(False)
-        self._latest_samples = data.samples
+        # 방금 df 로 받은 지금 값이 홈의 표본보다 새면 그것을 남긴다 (`keep_newer`).
+        samples = dashboard.keep_newer(data.samples, self._latest_samples)
+        self._latest_samples = samples
         self._forecasts = data.forecasts
         # 표를 그리기 **전에** 받아 둔다 - 그리는 쪽이 칸마다 여기서 꺼내 간다.
         self._trends = getattr(data, "trends", {}) or {}
-        self._render_table(data.samples)
+        self._render_table(samples)
         self._refresh_priority(getattr(data, "plan", None))
         # 상세 스캔 현황의 '지금 쓰는 양' 도 같은 표본으로 본다 (따로 읽지 않는다).
-        self._scan_tab.set_latest_samples(data.samples)
+        self._scan_tab.set_latest_samples(samples)
         self._dashboard_newest = getattr(data, "newest", None)
         wanted, self._newest_wanted = self._newest_wanted, None
         if wanted is not None and not dashboard.already_shows(self._dashboard_newest, wanted):
@@ -1199,6 +1201,8 @@ class MainWindow(QMainWindow):
             self._view_timer = QTimer(self)
             self._view_timer.timeout.connect(self._refresh_table_from_store)
             self._view_timer.start(max(60, self._config.settings.collector_interval_seconds // 3) * 1000)
+            # 보기 전용이어도 표는 지금 값으로 - df 만 묻고 남기지 않는다.
+            self._scheduler.trigger_now(live=True)
             return
         self._scheduler.start(run_immediately=True)
 
@@ -1917,15 +1921,19 @@ class MainWindow(QMainWindow):
     # -- 이벤트 핸들러 --------------------------------------------------
     def _trigger_now(self) -> None:
         if self._view_only:
-            # 수집 대신 다시 읽기만 (남이 써 둔 결과 파일).
-            self.status_bar_label.setText(i18n.t("dashboard.view_only"))
+            # 남기지는 못해도 df 는 묻는다 - 표는 지금 값, 추세·스캔은 남이 써 둔 결과 파일.
+            self.status_bar_label.setText(i18n.t("dashboard.view_only_live"))
             self._refresh_table_from_store()
             self._scan_tab.refresh()
+            self._measured_count = 0
+            self._scheduler.trigger_now(live=True)
             return
         usage_log.record_soon(self._data_dir, usage_log.REFRESHED)
+        if not self._scheduler.trigger_now():
+            self.status_bar_label.setText(i18n.t("dashboard.already_measuring"))
+            return
         self.status_bar_label.setText(i18n.t("dashboard.collecting"))
         self._measured_count = 0
-        self._scheduler.trigger_now()
 
     def _on_account_measured(self, record) -> None:
         """계정 하나의 df 가 끝났다 - 수집 한 바퀴를 기다리지 않고 그 줄부터 고친다.
@@ -1952,6 +1960,14 @@ class MainWindow(QMainWindow):
 
     def _on_collection_finished(self, records: Optional[List[store.SampleRecord]]) -> None:
         self._measured_count = 0
+        if getattr(records, "live", False):
+            # df 만 다시 읽었다 (저장 안 함) - 표는 이미 `_on_account_measured` 가 고쳤다.
+            failed = sum(1 for r in records if not r.ok)
+            key = "dashboard.live_view_only" if self._view_only else "dashboard.live_elsewhere"
+            self.status_bar_label.setText(i18n.t(key, count=len(records), failed=failed))
+            if not self._view_only:
+                self._on_collected_elsewhere(self._scheduler.newest_elsewhere())
+            return
         if records is None:
             # 다른 곳(cron 등)이 방금 수집해서 건너뛰었다 (`CollectorWorker`).
             self.status_bar_label.setText(i18n.t("dashboard.collected_elsewhere"))

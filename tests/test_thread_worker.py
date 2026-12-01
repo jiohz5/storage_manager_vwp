@@ -211,19 +211,32 @@ class CollectorDefersToOthersTests(unittest.TestCase):
                 account_id="a1", collected_at=at.isoformat(), ok=True,
             ))
 
-    def collects(self, manual):
+    def collects(self, manual, live=False):
         from smvwp.scheduler import CollectorWorker
 
         worker = CollectorWorker(self.data_dir, lambda: self.config)
-        with patch("smvwp.scheduler.run_collection_cycle", return_value=[]) as cycle:
-            result = worker._work(manual)
+        with patch("smvwp.scheduler.run_collection_cycle", return_value=[]) as cycle, \
+                patch("smvwp.scheduler.collector.collect_all", return_value=[]) as df:
+            result = worker._work(manual, live)
+        self.df_asked = df.called
         return cycle.called, result
 
-    def test_skips_when_cron_just_collected(self):
+    def test_skips_saving_when_cron_just_collected_but_still_asks_df(self):
+        """남이 방금 수집했어도 창은 지금 값을 보인다 - 남기지만 않는다."""
+
         self.sample_from_cron(minutes_ago=5)
         called, result = self.collects(manual=False)
         self.assertFalse(called)
-        self.assertIsNone(result)
+        self.assertTrue(self.df_asked, "df 는 언제나 묻는다")
+        self.assertTrue(getattr(result, "live", False))
+
+    def test_a_live_refresh_only_asks_df(self):
+        """보기 전용 창의 새로고침 - 쓸 수 없으니 df 만, 저장·알림 없이."""
+
+        called, result = self.collects(manual=True, live=True)
+        self.assertFalse(called)
+        self.assertTrue(self.df_asked)
+        self.assertTrue(result.live)
 
     def test_it_tells_what_it_saw_when_it_skips(self):
         """창이 홈을 다시 읽을지 가르는 데 쓴다 - 그 표본을 홈이 이미 보여 주면 안 읽는다."""
@@ -233,8 +246,9 @@ class CollectorDefersToOthersTests(unittest.TestCase):
 
         self.sample_from_cron(minutes_ago=5)
         worker = CollectorWorker(self.data_dir, lambda: self.config)
-        with patch("smvwp.scheduler.run_collection_cycle", return_value=[]):
-            self.assertIsNone(worker._work(False))
+        with patch("smvwp.scheduler.run_collection_cycle", return_value=[]), \
+                patch("smvwp.scheduler.collector.collect_all", return_value=[]):
+            self.assertTrue(worker._work(False).live)
         with store.session(self.data_dir) as conn:
             self.assertEqual(worker.newest_elsewhere, store.newest_collected_at(conn))
 
