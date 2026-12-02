@@ -106,6 +106,8 @@ class LoadSaverTests(unittest.TestCase):
                 scan_store.start_run(conn, "r1", "cron")
             quiet = sample()
             quiet.mounts = []
+            # 표본 때는 지금으로 - 박아 둔 날짜(12-02)면 다음 날부터 '한 시간 안' 에 안 든다.
+            quiet.sampled_at = datetime.now(timezone.utc).isoformat()
             monitor = SimpleNamespace(prime=lambda: None, sample=lambda: quiet)
             recorder = loadstat.Recorder(interval_seconds=1.0, server_monitor=monitor,
                                          server_interval_seconds=1.0)
