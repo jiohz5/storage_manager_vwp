@@ -56,12 +56,14 @@ from .scan_pages import (
     TAB_KEYS,
     TAB_OVERVIEW,
     TAB_OWNERS,
+    TAB_RUNS,
     TAB_SUMMARY,
     _entry_for,
     AccountsPage,
     GrowthPage,
     LargeDirsPage,
     LargeFilesPage,
+    RunsPage,
     SummaryPage,
     status_text,
 )
@@ -370,11 +372,13 @@ class ScanTab(QFrame):
         self.growth_page = GrowthPage()
         self.large_page = LargeFilesPage()
         self.dirs_page = LargeDirsPage()
+        # 과제 run 폴더마다 합계와 지난 스캔 대비 - 고른 계정 하나 또는 '모든 계정'.
+        self.runs_page = RunsPage()
         # 상세 스캔 탭의 사람별은 모든 계정을 사람으로 모은다 (계정 하나는 계정 상세 창).
         self.owners_page = PeoplePage()
         self._pages = (
             self.overview_page, self.summary_page, self.accounts_page, self.growth_page,
-            self.large_page, self.dirs_page, self.owners_page,
+            self.large_page, self.dirs_page, self.runs_page, self.owners_page,
         )
         for page, key in zip(self._pages, TAB_KEYS):
             self.detail_stack.addWidget(page)
@@ -600,6 +604,15 @@ class ScanTab(QFrame):
         """그 쪽이 그리는 데 쓰는 것 전부. 지난번과 같으면 다시 그릴 까닭이 없다."""
 
         snapshot = self._scan_snapshot
+        if index == TAB_RUNS:
+            # '모든 계정' 이면 계정을 바꿔도 같은 그림이지만, 고른 계정도 넣어 둔다 - 끄면 그
+            # 계정이 바로 보여야 한다. run 목록은 요약에만 매여 있어 견주기가 싸다.
+            account = self._selected_account()
+            return (account, self.runs_page.all_accounts(),
+                    tuple((entry.account_id, entry.account_name, entry.current_measured_kb,
+                           repr(entry.runs)) for entry in (snapshot.accounts if snapshot else ())),
+                    tuple((item.account_id, item.name, item.path)
+                          for item in self._get_config().accounts))
         if index in self.ACCOUNT_PAGES:
             account = self._selected_account()
             return (account, _entry_for(snapshot, account.account_id if account else None))
@@ -630,6 +643,10 @@ class ScanTab(QFrame):
             self.large_page.show_account(self._scan_snapshot, self._selected_account())
         elif index == TAB_DIRS:
             self.dirs_page.show_account(self._scan_snapshot, self._selected_account())
+        elif index == TAB_RUNS:
+            self.runs_page.cold_days = self._get_config().settings.detail_scan_cold_days
+            self.runs_page.show_account(self._scan_snapshot, self._selected_account(),
+                                        self._get_config().accounts)
         elif index == TAB_OWNERS:
             self.owners_page.show_account(self._scan_snapshot, self._selected_account())
 

@@ -93,6 +93,54 @@ STRINGS = {
         "'Explore folders' for totals with subfolders. Double-click opens a terminal there."
     ),
     "scan.tab.large": "Large files",
+    "scan.tab.runs": "Run folders",
+    "runs.col.account": "Account",
+    "runs.col.run": "Task / run",
+    "runs.col.size": "Total under run",
+    "runs.col.touched": "Last touched",
+    "runs.col.cold": "Old share",
+    "runs.all_accounts": "All accounts",
+    "runs.all_accounts_tip": "Runs of every account in one table (an account column appears). Off: the account chosen above.",
+    "runs.all_name": "All accounts",
+    "runs.heading": "{account}: {count} run folders",
+    "runs.heading_cut": "showing the {shown} largest and most changed",
+    "runs.none": (
+        "{account}: no run folders (names with _run_) known yet - they appear after a detail "
+        "scan finishes (right after an update, run smvwp_cli.py prepare once)."
+    ),
+    "runs.band.title": "{count} run folders hold",
+    "runs.band.share": "{pct}% of the measured size",
+    "runs.band.change": "{delta} since the last scan",
+    "runs.chip.new": "New runs {count}",
+    "runs.chip.new_tip": "Runs that were not there when the last scan looked at that place.",
+    "runs.chip.grew": "Runs that grew sharply {count}",
+    "runs.chip.grew_tip": "Runs over 1.5 times their size at the last scan.",
+    "runs.chip.gone": "Deleted runs {count}",
+    "runs.chip.gone_tip": (
+        "Runs the last scan had that were gone when this scan looked at that place - check "
+        "here whether a clean-up you asked for happened."
+    ),
+    "runs.chip.idle": "Untouched 6+ months {count}",
+    "runs.chip.idle_tip": (
+        "Even the newest file under the run is over 180 days old - likely a finished run. "
+        "It does not mean it can be deleted (it may be a backup or an archive)."
+    ),
+    "runs.new": "New run",
+    "runs.new_tip": "Not there when the last scan looked at that place.",
+    "runs.gone": "Deleted",
+    "runs.gone_tip": "It was {size} at the last scan and is gone now.",
+    "runs.was": "{size} at the last scan",
+    "runs.unknown_tip": (
+        "Not in the last scan, but that scan could not look inside that place (permissions, "
+        "time-outs) - whether it is new is unknown."
+    ),
+    "runs.cold_tip": "{size} under it unchanged for over {days} days (setting detail_scan_cold_days)",
+    "runs.tip": (
+        "Each task run folder (name with _run_) with the total of everything under it - at\n"
+        "any depth; runs inside runs are not counted twice. The unit for asking an account to\n"
+        "clean up. Click a header to sort by change since the last scan. 'Ask owners' groups\n"
+        "the list per owner. Double-click opens a terminal there. This tool never deletes."
+    ),
     "scan.tab.owners": "By owner",
     "owners.col.name": "Owner",
     "owners.col.size": "Size",

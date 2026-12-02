@@ -307,6 +307,11 @@ class AccountDetailDialog(QDialog):
         self.dirs_page.retranslate()
         self.stack.addWidget(self.dirs_page)
         self.tabs.addTab(i18n.t("scan.tab.dirs"))
+        # run 폴더 - 과제 run 마다 합계와 지난 스캔 대비 (상세 스캔 탭의 쪽을 그대로).
+        self.runs_page = scan_pages.RunsPage(compact=True)
+        self.runs_page.retranslate()
+        self.stack.addWidget(self.runs_page)
+        self.tabs.addTab(i18n.t("scan.tab.runs"))
         return column
 
     def _table(self, column_keys, tab_key: str) -> QTableWidget:
@@ -355,6 +360,12 @@ class AccountDetailDialog(QDialog):
         self.dirs_page.show_dirs(
             list(getattr(scan, "large_dirs", None) or []) if scan is not None else [],
             detail.name, detail.path, detail.measured_kb,
+        )
+        self.runs_page.cold_days = self._get_config().settings.detail_scan_cold_days
+        self.runs_page.show_runs(
+            [(detail.name, detail.path, getattr(scan, "runs", None) or {}, detail.measured_kb)]
+            if scan is not None else [],
+            detail.name,
         )
         self._fill_health_table(detail)
 

@@ -23,6 +23,7 @@ from typing import Optional
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
+    QCheckBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -34,13 +35,14 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from .. import formatting, i18n, large_files, scan_digest, scan_store, tiers
+from .. import formatting, i18n, large_files, people, scan_digest, scan_store, tiers, workflow
 from . import path_actions, theme, visuals, widgets
 
 # 세부 탭. 순서가 곧 화면 순서다 - 현황(`overview_page`)이 먼저 열린다.
 TAB_KEYS = ["scan.tab.overview", "scan.tab.summary", "scan.tab.accounts", "scan.tab.growth",
-            "scan.tab.large", "scan.tab.dirs", "scan.tab.owners"]
-(TAB_OVERVIEW, TAB_SUMMARY, TAB_ACCOUNTS, TAB_GROWTH, TAB_LARGE, TAB_DIRS, TAB_OWNERS) = range(7)
+            "scan.tab.large", "scan.tab.dirs", "scan.tab.runs", "scan.tab.owners"]
+(TAB_OVERVIEW, TAB_SUMMARY, TAB_ACCOUNTS, TAB_GROWTH, TAB_LARGE, TAB_DIRS, TAB_RUNS,
+ TAB_OWNERS) = range(8)
 
 OWNER_COLUMN_KEYS = ["owners.col.name", "owners.col.size", "owners.col.delta", "owners.col.files"]
 (OWNER_NAME, OWNER_SIZE, OWNER_DELTA, OWNER_FILES) = range(4)
@@ -97,6 +99,20 @@ DIR_COLUMN_KEYS = [
     "paths.col.age",
 ]
 (DIR_PATH, DIR_SIZE, DIR_FILES, DIR_AVG, DIR_SHARE, DIR_CHANGE, DIR_OWNER, DIR_AGE) = range(8)
+
+# 과제 run 폴더 - 그 아래 전부의 합. 계정 칸은 '모든 계정' 일 때만 보인다.
+RUN_COLUMN_KEYS = [
+    "runs.col.account",
+    "runs.col.run",
+    "runs.col.size",
+    "large.col.change",
+    "dirs.col.files",
+    "runs.col.touched",
+    "runs.col.cold",
+    "paths.col.owner",
+]
+(RUN_ACCOUNT, RUN_NAME, RUN_SIZE, RUN_CHANGE, RUN_FILES, RUN_TOUCHED, RUN_COLD,
+ RUN_OWNER) = range(8)
 
 # 계정별 현황 표.
 #
@@ -1369,6 +1385,241 @@ class LargeDirsPage(QWidget):
 
 # 이보다 파일이 많이 든 폴더는 알약으로 센다 ("파일 1만 개 넘는 폴더 N").
 MANY_FILES = 10000
+
+
+# -- run 폴더 ------------------------------------------------------------------
+class RunsPage(QWidget):
+    """과제 run 폴더(`*_run_*`)마다 그 아래 합계와 지난 스캔 대비 - "어느 run 이 크고 어디서 늘었나".
+
+    작업 계정에게 정리를 부탁하는 단위는 run 이다. 큰 파일·큰 폴더 표로는 그 합을 몰랐고,
+    지난 스캔 대비 어느 run 에서 늘었는지는 볼 길이 없었다. 값은 야간 스캔이 요약에 남긴
+    것이다 (`scan_store.run_folders`) - 창이 다시 재지 않는다.
+
+    상세 스캔 탭에서는 '모든 계정' 으로 계정을 가로질러 볼 수 있다 (계정 칸이 선다).
+    목록 보기·저장·주인별 정리 부탁은 다른 경로 표와 같다 (`path_actions.PathTable`)."""
+
+    def __init__(self, parent=None, compact: bool = False):
+        super().__init__(parent)
+        self._compact = compact
+        self._inputs = None   # (스냅샷, 계정, 계정 목록) - '모든 계정' 을 바꾸면 다시 그린다
+        self._stem = ""
+        # '오래된 몫' 의 날 수 (설정 detail_scan_cold_days) - 부르는 쪽이 설정에서 넣는다.
+        self.cold_days = people.OLD_DAYS
+        layout = _page_box(self)
+        self.stack = visuals.ShareStack()
+        self.band = visuals.SummaryBand(self.stack)
+        self.band.setVisible(False)
+        layout.addWidget(self.band)
+        self.caption = _caption()
+        self.caption.setToolTip(i18n.t("runs.tip"))
+        layout.addWidget(self.caption)
+
+        table = _table(len(RUN_COLUMN_KEYS))
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(RUN_NAME, QHeaderView.Stretch)
+        for column, width in ((RUN_SIZE, 160), (RUN_CHANGE, 150), (RUN_COLD, 120)):
+            header.setSectionResizeMode(column, QHeaderView.Interactive)
+            table.setColumnWidth(column, width)
+        for column in (RUN_ACCOUNT, RUN_FILES, RUN_TOUCHED, RUN_OWNER):
+            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+        table.setColumnHidden(RUN_ACCOUNT, True)
+        self.cells = widgets.ChangeBarDelegate(table)
+        table.setItemDelegate(self.cells)
+        table.setSortingEnabled(True)
+        self.table = table
+        self.paths = path_actions.PathTable(
+            table, RUN_NAME, RUN_OWNER, title=self.caption.text,
+            file_stem=lambda: f"smvwp_{self._stem}_runs", size_column=RUN_SIZE)
+        at = layout.indexOf(self.caption)
+        layout.removeWidget(self.caption)
+        bar = self.paths.bar(self.caption)
+        # 계정을 가로질러 - 상세 스캔 탭에서만 (계정 상세 창은 그 계정 하나다).
+        self.all_check = QCheckBox(i18n.t("runs.all_accounts"))
+        self.all_check.setToolTip(i18n.t("runs.all_accounts_tip"))
+        self.all_check.setVisible(not compact)
+        self.all_check.toggled.connect(self._redraw)
+        bar.insertWidget(0, self.all_check)   # 맨 왼쪽 - 오른쪽 안내 글과 붙어 읽히지 않게
+        layout.insertLayout(at, bar)
+        layout.addWidget(table, 1)
+        layout.addStretch(0)
+
+    def retranslate(self) -> None:
+        self.table.setHorizontalHeaderLabels([i18n.t(key) for key in RUN_COLUMN_KEYS])
+        self.all_check.setText(i18n.t("runs.all_accounts"))
+
+    def all_accounts(self) -> bool:
+        return self.all_check.isChecked()
+
+    # -- 입력 --
+    def show_account(self, snapshot, account, accounts=()) -> None:
+        """상세 스캔 탭이 부른다 - 고른 계정 하나, 또는 '모든 계정' 이면 전부."""
+
+        self._inputs = (snapshot, account, list(accounts or ()))
+        self._redraw()
+
+    def _redraw(self, *_args) -> None:
+        if self._inputs is None:
+            return
+        snapshot, account, accounts = self._inputs
+        if self.all_accounts():
+            blocks = []
+            for item in accounts:
+                entry = _entry_for(snapshot, item.account_id)
+                if entry is not None:
+                    blocks.append((item.name, item.path, getattr(entry, "runs", None) or {},
+                                   getattr(entry, "current_measured_kb", None)))
+            self.show_runs(blocks, i18n.t("runs.all_name"), everyone=True)
+            return
+        entry = _entry_for(snapshot, account.account_id if account else None)
+        name = account.name if account else ""
+        root = account.path if account else ""
+        if entry is None:
+            self.show_runs([], name)
+            return
+        self.show_runs([(entry.account_name, root, getattr(entry, "runs", None) or {},
+                         getattr(entry, "current_measured_kb", None))], entry.account_name)
+
+    def show_runs(self, blocks, name: str, everyone: bool = False) -> None:
+        """`blocks` 는 `[(계정 이름, 계정 경로, run_folders 결과, 계정 잰 합계 KB)]`."""
+
+        table = self.table
+        table.setSortingEnabled(False)
+        table.setRowCount(0)
+        table.setColumnHidden(RUN_ACCOUNT, not everyone)
+        self._stem = "all" if everyone else name
+        rows = [(account, root, row) for account, root, runs, _total in blocks
+                for row in (runs.get("rows") or [])]
+        if not rows:
+            self.band.setVisible(False)
+            self.caption.setText(i18n.t("runs.none", account=name))
+            fit_table(table)
+            return
+
+        count = sum(runs.get("count") or 0 for _a, _r, runs, _t in blocks)
+        size = sum(runs.get("kb") or 0 for _a, _r, runs, _t in blocks)
+        measured = sum(total or 0 for _a, _r, _runs, total in blocks)
+        compared = any(runs.get("compared") for _a, _r, runs, _t in blocks)
+        new = sum(runs.get("new") or 0 for _a, _r, runs, _t in blocks)
+        gone = sum(runs.get("gone") or 0 for _a, _r, runs, _t in blocks)
+        change_kb = sum(runs.get("change_kb") or 0 for _a, _r, runs, _t in blocks)
+        live = [item for item in rows if item[2]["note"] != scan_store.RUN_NOTE_GONE]
+        grew = sum(1 for _a, _r, row in live
+                   if row["prev"] and row["kb"] - row["prev"] > 0
+                   and row["kb"] >= row["prev"] * large_files.GROWTH_ALERT_RATIO)
+        idle = sum(1 for _a, _r, row in live if self._is_idle(row))
+
+        band = self.band
+        band.setVisible(True)
+        band.caption.setText(i18n.t("runs.band.title", count=count))
+        band.set_value(formatting.format_kb(size))
+        parts = []
+        if measured:
+            parts.append(i18n.t("runs.band.share", pct=f"{size / measured * 100:.0f}"))
+        if compared:
+            parts.append(i18n.t("runs.band.change", delta=formatting.format_kb_delta(change_kb)))
+        band.sub.setText("  ·  ".join(parts))
+        self.stack.set_parts(stack_parts([
+            (row["kb"], "accent", f"{self._label(account, root, row, everyone)} · "
+                                  f"{formatting.format_kb(row['kb'])}")
+            for account, root, row in sorted(live, key=lambda item: -item[2]["kb"])
+        ]), measured or size)
+        band.set_chips([
+            (i18n.t(key, count=number), kind, i18n.t(tip))
+            for key, kind, number, tip in (
+                ("runs.chip.new", "change_up", new, "runs.chip.new_tip"),
+                ("runs.chip.grew", "change_up", grew, "runs.chip.grew_tip"),
+                ("runs.chip.gone", "change_down", gone, "runs.chip.gone_tip"),
+                ("runs.chip.idle", "stale", idle, "runs.chip.idle_tip"),
+            )
+            if number
+        ])
+        shown = len(live)
+        heading = i18n.t("runs.heading", account=name, count=count)
+        if shown < count:
+            heading += "  ·  " + i18n.t("runs.heading_cut", shown=shown)
+        self.caption.setText(heading + ("" if self._compact or everyone
+                                        else _root_note(blocks[0][1] if blocks else "")))
+
+        biggest = max((row["kb"] for _a, _r, row in rows), default=0) or 1
+        changes = [abs(scan_store.run_change(row)) for _a, _r, row in rows
+                   if scan_store.run_change(row) is not None]
+        self.cells.scale = max(changes, default=0)
+        dash = i18n.t("common.none")
+        table.setRowCount(len(rows))
+        for index, (account, root, row) in enumerate(rows):
+            gone_row = row["note"] == scan_store.RUN_NOTE_GONE
+            table.setItem(index, RUN_ACCOUNT, QTableWidgetItem(account))
+            item = path_actions.path_item(self._label(account, root, row, False), row["path"])
+            item.setData(widgets.CellDelegate.PATH_ROLE, True)
+            item.setToolTip(row["path"])
+            table.setItem(index, RUN_NAME, item)
+
+            if gone_row:
+                size_item = widgets.NumericItem(i18n.t("runs.gone"), 0)
+                size_item.setData(widgets.CellDelegate.CHIP_ROLE, (size_item.text(), "change_down"))
+                size_item.setToolTip(i18n.t("runs.gone_tip",
+                                            size=formatting.format_kb(row["prev"] or 0)))
+            else:
+                size_item = widgets.NumericItem(formatting.format_kb(row["kb"]), row["kb"])
+                size_item.setData(widgets.CellDelegate.BAR_ROLE, (row["kb"] / biggest, "accent"))
+            table.setItem(index, RUN_SIZE, size_item)
+
+            change = scan_store.run_change(row)
+            if row["note"] == scan_store.RUN_NOTE_NEW:
+                change_item = widgets.NumericItem(i18n.t("runs.new"), change)
+                change_item.setData(widgets.CellDelegate.CHIP_ROLE, (change_item.text(), "change_up"))
+                change_item.setToolTip(i18n.t("runs.new_tip"))
+            elif change is None:
+                change_item = widgets.NumericItem(dash, None)
+                if row["note"] == scan_store.RUN_NOTE_UNKNOWN and compared:
+                    change_item.setToolTip(i18n.t("runs.unknown_tip"))
+            else:
+                change_item = widgets.NumericItem(formatting.format_kb_delta(change), change)
+                change_item.setData(widgets.CellDelegate.VALUE_ROLE, change)
+                if row["prev"] is not None and not gone_row:
+                    change_item.setToolTip(i18n.t("runs.was", size=formatting.format_kb(row["prev"])))
+            table.setItem(index, RUN_CHANGE, change_item)
+
+            files = row.get("files")
+            table.setItem(index, RUN_FILES, widgets.NumericItem(
+                f"{files:,}" if files is not None and not gone_row else dash,
+                files if not gone_row else None))
+            table.setItem(index, RUN_TOUCHED, path_actions.age_item(
+                row["path"], None if gone_row else row.get("newest"), True))
+            cold, kb = row.get("cold"), row["kb"]
+            if cold is not None and kb and not gone_row:
+                share = min(100.0, cold / kb * 100)
+                cold_item = widgets.NumericItem(f"{share:.0f}%", share)
+                cold_item.setData(widgets.CellDelegate.BAR_ROLE, (share / 100, "neutral"))
+                cold_item.setToolTip(i18n.t("runs.cold_tip", size=formatting.format_kb(cold),
+                                               days=self.cold_days))
+            else:
+                cold_item = widgets.NumericItem(dash, None)
+            table.setItem(index, RUN_COLD, cold_item)
+            for column in (RUN_SIZE, RUN_CHANGE, RUN_FILES, RUN_COLD):
+                table.item(index, column).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.paths.start_owners()
+        path_actions.fit_text_column(table, RUN_SIZE, widgets.CellDelegate.BAR_MIN + 10)
+        path_actions.fit_text_column(table, RUN_CHANGE)
+        table.setSortingEnabled(True)
+        table.sortItems(RUN_SIZE, Qt.DescendingOrder)
+        fit_table(table)
+
+    @staticmethod
+    def _label(account: str, root: str, row: dict, everyone: bool) -> str:
+        """`과제 … 단계 / 00_run_x` (`workflow.display_label`). 모든 계정이면 앞에 계정."""
+
+        label = workflow.display_label(row["path"], root) if root else workflow.basename(row["path"])
+        return f"{account} · {label}" if everyone else label
+
+    @staticmethod
+    def _is_idle(row: dict) -> bool:
+        """그 아래 가장 새 파일도 `people.OLD_DAYS` 보다 오래됐나 - 끝난 run 일 가능성이 크다."""
+
+        newest = row.get("newest")
+        if not newest:
+            return False
+        return people.Spot(people.KIND_DIR, row["path"], "", 0, newest).is_old()
 
 
 # -- 6. 사람별 ----------------------------------------------------------------

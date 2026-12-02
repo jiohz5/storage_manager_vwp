@@ -94,6 +94,54 @@ STRINGS = {
         "구조는 '폴더 펼쳐 보기' 에서 봅니다. 두 번 누르면 그 폴더에서 터미널."
     ),
     "scan.tab.large": "큰 파일",
+    "scan.tab.runs": "run 폴더",
+    "runs.col.account": "계정",
+    "runs.col.run": "과제 / run",
+    "runs.col.size": "run 아래 합계",
+    "runs.col.touched": "마지막 손댄 때",
+    "runs.col.cold": "오래된 몫",
+    "runs.all_accounts": "모든 계정",
+    "runs.all_accounts_tip": "모든 계정의 run 을 한 표에 - 계정 칸이 섭니다. 끄면 위에서 고른 계정만.",
+    "runs.all_name": "모든 계정",
+    "runs.heading": "{account}: run 폴더 {count}개",
+    "runs.heading_cut": "큰 것과 크게 변한 것 {shown}개만 싣습니다",
+    "runs.none": (
+        "{account}: run 폴더(이름에 _run_)를 아직 모르거나 없습니다 - 상세 스캔이 끝나면 "
+        "채워집니다 (업데이트 직후면 smvwp_cli.py prepare 한 번)."
+    ),
+    "runs.band.title": "run 폴더 {count}개가",
+    "runs.band.share": "잰 용량의 {pct}%",
+    "runs.band.change": "지난 스캔 대비 {delta}",
+    "runs.chip.new": "새 run {count}",
+    "runs.chip.new_tip": "지난 스캔이 그 자리를 열어 봤는데 없던 run 입니다.",
+    "runs.chip.grew": "크게 는 run {count}",
+    "runs.chip.grew_tip": "지난 스캔의 1.5배 넘게 커진 run 입니다.",
+    "runs.chip.gone": "지워진 run {count}",
+    "runs.chip.gone_tip": (
+        "지난 스캔에는 있었는데 이번 스캔이 그 자리를 열어 봤을 때 없던 run 입니다. "
+        "정리를 부탁한 것이 됐는지 여기서 봅니다."
+    ),
+    "runs.chip.idle": "6개월 넘게 그대로인 run {count}",
+    "runs.chip.idle_tip": (
+        "그 아래 가장 새 파일도 180일 넘게 된 run 입니다 - 끝난 run 일 가능성이 큽니다. "
+        "지워도 된다는 뜻은 아닙니다 (백업·보관본일 수 있습니다)."
+    ),
+    "runs.new": "새 run",
+    "runs.new_tip": "지난 스캔이 그 자리를 열어 봤는데 없던 run 입니다.",
+    "runs.gone": "지워짐",
+    "runs.gone_tip": "지난 스캔 때 {size} 였는데 이번 스캔에는 없습니다.",
+    "runs.was": "지난 스캔 때 {size}",
+    "runs.unknown_tip": (
+        "지난 스캔에 없지만 그때 그 자리를 다 열어 보지 못했습니다 (권한·시간 초과 등) - "
+        "새로 생겼는지 모릅니다."
+    ),
+    "runs.cold_tip": "그 아래 {days}일 넘게 안 바뀐 파일 {size} (설정 detail_scan_cold_days)",
+    "runs.tip": (
+        "과제 run 폴더(이름에 _run_)마다 그 아래 전부의 합입니다. run 이 어느 깊이에 있든\n"
+        "잡고, run 안의 run 은 따로 세지 않습니다. 작업 계정에게 정리를 부탁하는 단위로 봅니다.\n"
+        "머리줄을 누르면 지난 스캔 대비 순으로 - 어디서 늘었나. '주인별 정리 부탁' 은 주인마다\n"
+        "목록을 묶습니다. 두 번 누르면 그 run 에서 터미널. 이 도구는 지우지 않습니다."
+    ),
     "scan.tab.owners": "사람별",
     "owners.col.name": "사람",
     "owners.col.size": "크기",

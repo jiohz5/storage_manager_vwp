@@ -809,7 +809,7 @@ class ScanTabHeightTests(_GuiCase):
 
         tabs = self.window._scan_tab.detail_tabs
         self.assertEqual(tabs.count(), len(TAB_KEYS))
-        self.assertEqual(len(TAB_KEYS), 7)   # 현황·요약·계정별·용량 변화·큰 파일·큰 폴더·사람별
+        self.assertEqual(len(TAB_KEYS), 8)   # 현황·요약·계정별·용량 변화·큰 파일·큰 폴더·run 폴더·사람별
 
     def test_each_detail_tab_has_a_name(self):
         tabs = self.window._scan_tab.detail_tabs
@@ -3691,6 +3691,28 @@ class DetailDirsTabTests(_GuiCase):
         dialog.dirs_page.show_dirs(scan.large_dirs, account.name, account.path, 1000 * 1024 * 1024)
         self.assertEqual(dialog.dirs_page.table.rowCount(), 1)
 
+    def test_the_account_window_has_run_folders_for_that_account_only(self):
+        from smvwp import i18n
+        from smvwp.gui.account_detail_dialog import AccountDetailDialog
+
+        account = self.config.accounts[0]
+        with patch("smvwp.gui.account_detail_dialog.DetailReader.run_async", return_value=True):
+            dialog = AccountDetailDialog(self.data_dir, lambda: self.config, account.account_id)
+        self.addCleanup(dialog.close)
+        names = [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())]
+        self.assertIn(i18n.t("scan.tab.runs"), names)
+        self.assertFalse(dialog.runs_page.all_check.isVisibleTo(dialog.runs_page),
+                         "계정 상세는 그 계정 하나")
+        runs = {"rows": [{"path": account.path + "/t/00_run_a", "kb": 300 * 1024 * 1024,
+                          "prev": 100 * 1024 * 1024, "note": "", "files": 9, "newest": None,
+                          "cold": None}],
+                "count": 1, "kb": 300 * 1024 * 1024, "compared": True, "new": 0, "gone": 0,
+                "change_kb": 200 * 1024 * 1024}
+        dialog.runs_page.show_runs([(account.name, account.path, runs, 1000 * 1024 * 1024)],
+                                   account.name)
+        self.assertEqual(dialog.runs_page.table.rowCount(), 1)
+        self.assertEqual(dialog.runs_page.table.item(0, 1).text(), "t / 00_run_a")
+
 
 class RefreshCountedTests(_GuiCase):
     def test_pressing_refresh_is_counted(self):
@@ -3955,6 +3977,19 @@ class LargeDirsPageTests(_GuiCase):
         self.assertEqual(TAB_DIRS, TAB_LARGE + 1)
         self.assertIs(tab.detail_stack.widget(TAB_DIRS), tab.dirs_page)
         self.assertEqual(tab.detail_tabs.tabText(TAB_DIRS), i18n.t("scan.tab.dirs"))
+
+    def test_run_folders_come_right_after_big_folders(self):
+        from smvwp.gui.main_window import MainWindow
+        from smvwp import i18n
+        from smvwp.gui.scan_pages import TAB_DIRS, TAB_RUNS
+
+        window = MainWindow(self.data_dir, self.config)
+        self.addCleanup(window.close)
+        tab = window._scan_tab
+        self.assertEqual(TAB_RUNS, TAB_DIRS + 1)
+        self.assertIs(tab.detail_stack.widget(TAB_RUNS), tab.runs_page)
+        self.assertEqual(tab.detail_tabs.tabText(TAB_RUNS), i18n.t("scan.tab.runs"))
+        self.assertTrue(tab.runs_page.all_check.isVisibleTo(tab.runs_page))
 
 
 class PathTableTests(_GuiCase):

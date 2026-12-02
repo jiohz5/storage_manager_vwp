@@ -28,6 +28,7 @@ phase 1의 `store.py`(15분 표본)와는 별도 파일(`detail_scan.db`)을 쓴
 - `runs` - 실행 이력과 스캔 중 리소스 시계열
 - `checkpoints` - 체크포인트 큐, 계정 상태, 진행률·남은 시간·진단
 - `results` - 기준선 결과와 큰 파일, 새로 생긴 과제 판정
+- `task_runs` - 과제 run 폴더마다 합계와 지난 스캔 대비
 - `server` - 서버 부하 표본과 사용 기록
 """
 
@@ -125,6 +126,14 @@ from .results import (
     save_tree_entries,
     top_paths,
     tree_entries,
+)
+from .task_runs import (
+    RUN_NOTE_COMPARED,
+    RUN_NOTE_GONE,
+    RUN_NOTE_NEW,
+    RUN_NOTE_UNKNOWN,
+    run_change,
+    run_folders,
 )
 from .server import (
     BUSIEST_BY_CPU,
@@ -231,6 +240,12 @@ __all__ = [
     "save_tree_entries",
     "top_paths",
     "tree_entries",
+    "RUN_NOTE_COMPARED",
+    "RUN_NOTE_GONE",
+    "RUN_NOTE_NEW",
+    "RUN_NOTE_UNKNOWN",
+    "run_change",
+    "run_folders",
     "BUSIEST_BY_CPU",
     "BUSIEST_BY_MEMORY",
     "SOURCE_COLLECTOR",
