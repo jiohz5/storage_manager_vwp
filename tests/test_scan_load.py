@@ -449,8 +449,10 @@ class ProcessScanTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_each_volume_group_runs_in_its_own_process(self):
-        with patch.object(nightly_scan, "_run_accounts_parallel",
-                          side_effect=AssertionError("스레드 경로로 돌았다")):
+        # 밤 실행이다 - 낮(06~22시)에 손으로 연 실행은 한 프로세스에서 약하게 돈다. 시계에
+        # 맡겼더니 이 시험이 낮에만 실패했다.
+        with patch.object(nightly_scan, "_is_daytime", return_value=False),                 patch.object(nightly_scan, "_run_accounts_parallel",
+                             side_effect=AssertionError("스레드 경로로 돌았다")):
             summary = nightly_scan.run_nightly_scan(
                 self.data_dir, self.config, triggered_by="terminal", bypass_window=True,
                 parallel_accounts=2,

@@ -1122,6 +1122,9 @@ def run_nightly_scan(
     if day_cron and not daytime:
         return RunSummary(started=False, status=STATUS_NOT_STARTED,
                           reason="밤 시간창입니다 - 밤 실행이 맡습니다")
+    # 상세 스캔 상태 파일의 지문은 사람의 설정으로 낸다 (`scan_view`). 낮 설정으로 바꾼 것으로
+    # 쓰면 창이 '다른 계정 설정' 으로 버리고, 낮 스캔 내내 5초마다 NFS 위 DB 를 열었다.
+    own_config = config
     if daytime:
         settings = day_settings(settings)
         config = config_module.AppConfig(settings=settings, accounts=config.accounts)
@@ -1165,7 +1168,7 @@ def run_nightly_scan(
     keeper = _LockKeeper(data_dir, run_id)
     keeper.start()
     # 창이 DB 대신 읽는 상세 스캔 상태 파일을 도는 동안 몇십 초마다 (`scan_view`).
-    viewer = _ViewKeeper(data_dir, config)
+    viewer = _ViewKeeper(data_dir, own_config)
     viewer.start()
     try:
         status, outcomes, effective_parallel = _scan_under_lock(
@@ -1212,7 +1215,7 @@ def run_nightly_scan(
     _prune_orphan_search_indexes(data_dir, config)
     _save_summaries(data_dir, config)
     _advance_pass(data_dir, config)
-    _write_scan_view(data_dir, config)
+    _write_scan_view(data_dir, own_config)
     _save_health(data_dir, config)
     _generate_reports(data_dir, config, finished_at)
     return RunSummary(

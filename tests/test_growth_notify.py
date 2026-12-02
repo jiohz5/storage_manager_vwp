@@ -235,6 +235,18 @@ class NightlyGrowthIntegrationTests(unittest.TestCase):
         snapshot = scan_view.read(self.data_dir, self.config)
         self.assertEqual(snapshot.accounts[0].account_id, self.account.account_id)
 
+    def test_a_daytime_scan_leaves_a_file_the_window_will_use(self):
+        """낮에 손으로 연 스캔은 낮 설정(약하게)으로 돌지만 파일의 지문은 사람의 설정이어야 한다.
+
+        예전에는 낮 설정으로 바꾼 것으로 지문을 내, 창이 '다른 계정 설정' 으로 그 파일을 버리고
+        낮 스캔 내내 5초마다 NFS 위 DB 를 열었다. 시험도 06~22시에 돌리면 실패했다."""
+
+        from smvwp import scan_view
+
+        with patch.object(nightly_scan, "_is_daytime", return_value=True):
+            self._run_scan(dir1_kb=10)
+        self.assertIsNone(scan_view.problem(self.data_dir, self.config))
+
     def test_small_growth_does_not_alert(self):
         self._run_scan(dir1_kb=10)
         self._run_scan(dir1_kb=20)
