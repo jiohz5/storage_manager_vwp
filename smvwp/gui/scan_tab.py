@@ -45,7 +45,8 @@ from PyQt5.QtWidgets import (
 )
 
 from .. import auto_scan, config as config_module, cron_status, formatting, i18n
-from .. import nightly_scan, procio, scan_digest, scan_overview, scan_window, usage_log
+from .. import nightly_scan, path_check, procio, scan_digest, scan_overview, scan_store
+from .. import scan_window, usage_log
 from ..scheduler import NightlyScanWorker, ScanStatusWorker
 from .overview_page import OverviewPage
 from .scan_pages import (
@@ -69,7 +70,7 @@ from .scan_pages import (
 )
 from .people_page import PeoplePage
 from .scan_progress_dialog import ScanProgressDialog
-from . import stall_watch
+from . import path_actions, stall_watch
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,8 @@ class ScanTab(QFrame):
     # 상세 스캔 현황 (`scan_overview.Overview`). 홈도 같은 숫자를 쓴다 - 따로 읽지
     # 않게 이 탭이 30초(스캔 중 5초)마다 읽은 것을 넘긴다.
     overview_changed = pyqtSignal(object)
+    # 새로고침에서 목록 경로를 다시 본 결과 한 줄 (`recheck_paths`) - 창이 상태 줄에 쓴다.
+    paths_rechecked = pyqtSignal(str)
 
     def __init__(self, data_dir: Path, get_config, parent: QWidget = None):
         super().__init__(parent)
@@ -146,6 +149,12 @@ class ScanTab(QFrame):
         self._status_worker.finished.connect(self._on_scan_status_ready)
         self._status_worker.failed.connect(self._on_scan_status_failed)
         self._status_worker.progress.connect(self._on_scan_status_progress)
+
+        # 새로고침 때 큰 파일·큰 폴더·run 이 아직 있나 (`recheck_paths`) - NFS 면 stat 도
+        # 기다리므로 작업 스레드에서.
+        self._recheck = path_actions.PathRecheck(self)
+        self._recheck.finished.connect(self._on_paths_rechecked)
+        self._recheck.failed.connect(lambda message: logger.warning("경로 다시 보기 실패: %s", message))
 
         self._scan_status_timer = QTimer(self)
         self._scan_status_timer.timeout.connect(self.refresh)
@@ -591,6 +600,48 @@ class ScanTab(QFrame):
         self._drawn_once = True
 
     # -- 현황 ------------------------------------------------------------
+    def recheck_paths(self) -> bool:
+        """새로고침 - 지금 고른 계정의 큰 파일·큰 폴더·run 이 아직 있나 본다 (lstat 만).
+
+        스캔 결과는 다음 스캔까지 그대로라, 지운 것이 목록과 합계에 남아 지운 사람이 확인할
+        길이 없었다. 없어진 것은 각 쪽이 '없어짐' 으로 맨 아래에 두고 합계에서 뺀다
+        (`path_check`). 크기를 다시 재지는 않는다 - 폴더 안 일부를 지운 것은 다음 스캔이 잰다."""
+
+        paths = self._paths_to_recheck()
+        return bool(paths) and self._recheck.start(paths)
+
+    def _paths_to_recheck(self) -> list:
+        """고른 계정의 큰 파일, 큰 폴더, run 경로 (그 순서). run 을 '모든 계정' 으로 보는 중이면
+        모든 계정의 run 도. 스캔이 이미 없다고 한 run 은 뺀다."""
+
+        snapshot = self._scan_snapshot
+        if snapshot is None:
+            return []
+        account = self._selected_account()
+        paths = []
+        entry = _entry_for(snapshot, account.account_id if account else None)
+        if entry is not None:
+            paths.extend(item[0] for item in (getattr(entry, "large_files", None) or ()))
+            paths.extend(row[0] for row in (getattr(entry, "large_dirs", None) or ()))
+        entries = [entry] if entry is not None else []
+        if self.runs_page.all_accounts():
+            entries = list(getattr(snapshot, "accounts", None) or ())
+        for each in entries:
+            for row in ((getattr(each, "runs", None) or {}).get("rows") or ()):
+                if row.get("note") != scan_store.RUN_NOTE_GONE:
+                    paths.append(row.get("path"))
+        wanted = list(dict.fromkeys(path for path in paths if path))
+        return wanted[:path_check.RECHECK_LIMIT]
+
+    def _on_paths_rechecked(self, result) -> None:
+        self._draw_pages()
+        if result is None:
+            return
+        text = i18n.t("paths.rechecked", checked=result.checked, gone=len(result.gone))
+        if result.skipped:
+            text += "  ·  " + i18n.t("paths.recheck_skipped", count=result.skipped)
+        self.paths_rechecked.emit(text)
+
     def set_latest_samples(self, samples) -> None:
         """홈이 읽은 최신 표본을 받는다 - 현황의 '지금 쓰는 양' 에 쓴다."""
 
@@ -608,14 +659,16 @@ class ScanTab(QFrame):
             # '모든 계정' 이면 계정을 바꿔도 같은 그림이지만, 고른 계정도 넣어 둔다 - 끄면 그
             # 계정이 바로 보여야 한다. run 목록은 요약에만 매여 있어 견주기가 싸다.
             account = self._selected_account()
-            return (account, self.runs_page.all_accounts(),
+            return (account, self.runs_page.all_accounts(), path_check.version(),
                     tuple((entry.account_id, entry.account_name, entry.current_measured_kb,
                            repr(entry.runs)) for entry in (snapshot.accounts if snapshot else ())),
                     tuple((item.account_id, item.name, item.path)
                           for item in self._get_config().accounts))
         if index in self.ACCOUNT_PAGES:
             account = self._selected_account()
-            return (account, _entry_for(snapshot, account.account_id if account else None))
+            # 새로고침이 없어진 것을 찾으면 그 줄이 '없어짐' 으로 바뀌어야 한다 (`recheck_paths`).
+            return (account, _entry_for(snapshot, account.account_id if account else None),
+                    path_check.version())
         if index == TAB_OVERVIEW:
             return (self.overview,)
         if index == TAB_ACCOUNTS:

@@ -321,6 +321,7 @@ class MainWindow(QMainWindow):
         # 신호는 화면을 짠 **뒤에** 잇는다 - 상태 줄 위젯이 `_build_ui` 안에서
         # 만들어지기 때문이다.
         self._scan_tab.status_message.connect(self.status_bar_label.setText)
+        self._scan_tab.paths_rechecked.connect(self.status_bar_label.setText)
         if self._view_only:
             self._scan_tab.set_view_only(True)
             self.status_bar_label.setText(i18n.t("dashboard.view_only"))
@@ -1375,13 +1376,23 @@ class MainWindow(QMainWindow):
 
         # 절대 시각보다 "얼마나 오래됐나"가 판단에 직접 쓰인다. 원본
         # 타임스탬프는 툴팁에 남긴다.
+        #
+        # 나이는 **지금** 센다 - 판정(`_freshness`)이 들고 있는 나이는 판정한 때의 것이다.
+        # 예전에는 그것을 그대로 써서, 새로고침으로 df 를 방금 읽어도 칸은 창을 열 때의
+        # '14분 전' 이었다 (`freshness.shown_age`).
         status_info = self._freshness.get(account.account_id)
+        stored_at = getattr(status_info, "latest_at", None)
+        age = freshness.shown_age(stored_at, sample.collected_at)
         time_item = QTableWidgetItem(
-            freshness.format_age(status_info.age_seconds)
-            if status_info is not None and status_info.age_seconds is not None
+            freshness.format_age(age) if age is not None
             else formatting.local_minute_text(sample.collected_at)
         )
-        time_item.setToolTip(formatting.local_datetime_text(sample.collected_at))
+        tip = formatting.local_datetime_text(sample.collected_at)
+        stored_age = freshness.shown_age(stored_at, None)
+        if age is not None and stored_age is not None and stored_age - age >= 60:
+            # 화면 값은 방금 df 로 읽은 것이고 남긴 표본은 그보다 옛것이다 (남이 수집 중이거나 보기 전용).
+            tip += "\n" + i18n.t("dashboard.time_live_tip", stored=freshness.format_age(stored_age))
+        time_item.setToolTip(tip)
         stale = status_info is not None and status_info.status in (
             freshness.STATUS_STALE, freshness.STATUS_NEVER)
         if stale:
@@ -1920,6 +1931,9 @@ class MainWindow(QMainWindow):
 
     # -- 이벤트 핸들러 --------------------------------------------------
     def _trigger_now(self) -> None:
+        # 큰 파일·큰 폴더·run 이 아직 있나도 다시 본다 (stat 만) - 지운 것이 다음 스캔까지
+        # 목록과 합계에 남지 않게 (`path_check`). df 와 따로 돈다.
+        self._scan_tab.recheck_paths()
         if self._view_only:
             # 남기지는 못해도 df 는 묻는다 - 표는 지금 값, 추세·스캔은 남이 써 둔 결과 파일.
             self.status_bar_label.setText(i18n.t("dashboard.view_only_live"))
@@ -1960,6 +1974,9 @@ class MainWindow(QMainWindow):
 
     def _on_collection_finished(self, records: Optional[List[store.SampleRecord]]) -> None:
         self._measured_count = 0
+        # 수집 신선도를 다시 판정한다. 예전에는 창을 열 때 한 번뿐이라 '수집이 멈춰 있습니다'
+        # 와 '최근 수집' 칸의 막대가 창을 연 순간에 굳어 있었다 (작업 스레드, 겹치면 건너뜀).
+        self._freshness_reader.start()
         if getattr(records, "live", False):
             # df 만 다시 읽었다 (저장 안 함) - 표는 이미 `_on_account_measured` 가 고쳤다.
             failed = sum(1 for r in records if not r.ok)

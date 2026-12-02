@@ -233,6 +233,35 @@ class OwnerLookup(ThreadWorker):
         return len(paths)
 
 
+class PathRecheck(ThreadWorker):
+    """새로고침 때 목록의 경로들이 아직 있나 다시 본다 (`path_check.recheck`, lstat 만).
+
+    본 김에 주인·수정 시각 기억(`OwnerLookup`)도 고친다 - 없어진 것은 주인 칸이 '없음',
+    다시 생긴 것은 지금 주인. 끝나면 `finished(path_check.Result)`."""
+
+    THREAD_NAME = "smvwp-recheck"
+    COALESCE = True
+
+    def _work(self, paths: List[str]):
+        from .. import path_check
+        from ..detail_scan import owner_name
+
+        result = path_check.recheck(paths)
+        gone = i18n.t("paths.owner.gone")
+        for path, seen in result.looks.items():
+            if seen.state == path_check.GONE:
+                OwnerLookup._mtimes[path] = None
+                OwnerLookup._known[path] = gone
+            elif seen.state == path_check.PRESENT:
+                try:
+                    owner = owner_name(seen.uid)
+                except Exception:   # 주인 이름 하나 못 봐도 나머지는 본다
+                    owner = "?"
+                OwnerLookup._mtimes[path] = seen.mtime
+                OwnerLookup._known[path] = owner
+        return result
+
+
 class PathTable:
     """경로 표 하나에 터미널·주인·목록 넘기기를 붙인다.
 

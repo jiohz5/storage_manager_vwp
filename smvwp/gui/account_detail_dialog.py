@@ -360,10 +360,12 @@ class AccountDetailDialog(QDialog):
         self.dirs_page.show_dirs(
             list(getattr(scan, "large_dirs", None) or []) if scan is not None else [],
             detail.name, detail.path, detail.measured_kb,
+            measured_at=getattr(scan, "current_scan_at", None),
         )
         self.runs_page.cold_days = self._get_config().settings.detail_scan_cold_days
         self.runs_page.show_runs(
-            [(detail.name, detail.path, getattr(scan, "runs", None) or {}, detail.measured_kb)]
+            [(detail.name, detail.path, getattr(scan, "runs", None) or {}, detail.measured_kb,
+              getattr(scan, "current_scan_at", None))]
             if scan is not None else [],
             detail.name,
         )
@@ -551,6 +553,7 @@ class AccountDetailDialog(QDialog):
         self.large_page.show_files(
             detail.large_files, detail.name, detail.path, detail.measured_kb,
             limit=account_detail.ROWS_SHOWN,
+            measured_at=getattr(detail.scan, "current_scan_at", None),
         )
 
     def _fill_growth(self, detail) -> None:

@@ -554,6 +554,7 @@ STRINGS = {
     "dashboard.list_filtered": "{total}개 중 {shown}개 보임",
     "dashboard.list_title": "계정 목록",
     "dashboard.list_hint": "행을 두 번 누르면 그 계정의 모든 것을 한 창에서 봅니다",
+    "dashboard.time_live_tip": "화면 값은 새로고침에서 방금 df 로 읽은 것 · 남긴 마지막 표본은 {stored}",
     "dashboard.view_only": "보기 전용 - 수집·상세 스캔은 하지 않고 남이 써 둔 결과만 읽습니다",
     "scan.view_only_tip": "보기 전용 창입니다 (데이터 폴더에 쓸 수 없음) - 스캔은 cron 이나 쓸 수 있는 사람의 창이 돌립니다",
     "dashboard.btn.collect_now": "새로고침",
@@ -793,6 +794,15 @@ STRINGS = {
     "paths.report.path": "전체 경로",
     "paths.report.made": "만든 때: {stamp} (Storage Manager)",
     "paths.owner.gone": "없음",
+    "paths.removed": "없어짐",
+    "paths.removed_tip": "새로고침({time})에서 없는 것을 확인했습니다 · 스캔이 잰 크기 {size} 는 합계에서 뺐습니다",
+    "paths.chip.removed": "새로고침에 없어진 것 {count} · {size}",
+    "paths.chip.removed_tip": (
+        "새로고침에서 lstat 으로 다시 봤더니 없는 것입니다. 줄은 맨 아래에 두고 합계에서는 뺐습니다.\n"
+        "크기를 다시 잰 것은 아닙니다 - 폴더 안에서 일부만 지운 것은 다음 스캔이 잽니다."
+    ),
+    "paths.rechecked": "큰 파일·폴더·run {checked}곳 다시 확인 · 없어진 것 {gone}곳",
+    "paths.recheck_skipped": "시간이 모자라 {count}곳은 다음 새로고침에",
     "paths.terminal.title": "터미널",
     "paths.terminal.none": (
         "터미널 프로그램(mate-terminal 등)을 찾지 못했습니다.\n"

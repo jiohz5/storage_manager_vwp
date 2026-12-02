@@ -533,6 +533,7 @@ STRINGS = {
     "dashboard.list_filtered": "showing {shown} of {total}",
     "dashboard.list_title": "Accounts",
     "dashboard.list_hint": "Double-click a row for everything about that account",
+    "dashboard.time_live_tip": "On screen: df read just now by Refresh · last stored sample {stored}",
     "dashboard.view_only": "View only - not collecting or scanning, just reading the results others wrote",
     "scan.view_only_tip": "View-only window (cannot write the data folder) - scans run from cron or a window that can write",
     "dashboard.btn.collect_now": "Refresh",
@@ -773,6 +774,15 @@ STRINGS = {
     "paths.report.path": "Full path",
     "paths.report.made": "Made: {stamp} (Storage Manager)",
     "paths.owner.gone": "gone",
+    "paths.removed": "Removed",
+    "paths.removed_tip": "Refresh ({time}) found it missing · its scanned size {size} is left out of the totals",
+    "paths.chip.removed": "Removed since scan {count} · {size}",
+    "paths.chip.removed_tip": (
+        "Refresh looked again with lstat and these are no longer there. They stay at the bottom, out of the totals.\n"
+        "Sizes are not re-measured - partial deletions inside a folder show after the next scan."
+    ),
+    "paths.rechecked": "Rechecked {checked} large files, folders and runs · {gone} removed",
+    "paths.recheck_skipped": "{count} left for the next refresh (out of time)",
     "paths.terminal.title": "Terminal",
     "paths.terminal.none": (
         "No terminal program (mate-terminal etc.) was found.\n"

@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Optional
 
@@ -35,7 +36,8 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from .. import formatting, i18n, large_files, people, scan_digest, scan_store, tiers, workflow
+from .. import formatting, i18n, large_files, path_check, people, scan_digest, scan_store, tiers
+from .. import workflow
 from . import path_actions, theme, visuals, widgets
 
 # 세부 탭. 순서가 곧 화면 순서다 - 현황(`overview_page`)이 먼저 열린다.
@@ -448,6 +450,28 @@ def scan_warning_chips(entry, account) -> list:
             scan_failure_text(entry, account.name),
         ))
     return chips
+
+
+def removed_item(path: str, size_kb) -> "widgets.NumericItem":
+    """새로고침에서 없다고 본 줄의 크기 칸 - '없어짐' 알약. 표는 크기 큰 것부터라 정렬 값을
+    0 보다 작게 둔다 (값 없음(None)은 내림차순에서 도리어 맨 위로 간다)."""
+
+    item = widgets.NumericItem(i18n.t("paths.removed"), -1)
+    item.setData(widgets.CellDelegate.CHIP_ROLE, (item.text(), "change_down"))
+    when = path_check.gone_at(path)
+    item.setToolTip(i18n.t(
+        "paths.removed_tip",
+        time=datetime.fromtimestamp(when).strftime("%m-%d %H:%M") if when else "-",
+        size=formatting.format_kb(size_kb or 0)))
+    return item
+
+
+def removed_chip(sizes) -> tuple:
+    """요약 띠 알약 - 새로고침에서 없어진 것 몇 개, 스캔이 잰 크기로 얼마."""
+
+    sizes = list(sizes)
+    return (i18n.t("paths.chip.removed", count=len(sizes), size=formatting.format_kb(sum(sizes))),
+            "change_down", i18n.t("paths.chip.removed_tip"))
 
 
 def _entry_for(snapshot, account_id):
@@ -1123,11 +1147,16 @@ class LargeFilesPage(QWidget):
         # 하는 중인 바퀴의 '지금까지 잰 양'이라 그것으로 나누면 비중이 부푼다.
         files = large_files.build(entry.large_files, entry.current_measured_kb)
         self.show_files(files, entry.account_name, account.path if account else "",
-                        entry.current_measured_kb)
+                        entry.current_measured_kb,
+                        measured_at=getattr(entry, "current_scan_at", None))
 
-    def show_files(self, files, account_name: str, root: str, total_kb, limit: int = 0) -> None:
+    def show_files(self, files, account_name: str, root: str, total_kb, limit: int = 0,
+                   measured_at=None) -> None:
         """이미 만든 큰 파일 줄(`large_files.build`)을 그린다. 계정 상세 창도 이것을 쓴다 -
-        같은 표가 두 벌이면 한쪽만 고쳐지고(실제로 그랬다), 그림도 한쪽에만 붙는다."""
+        같은 표가 두 벌이면 한쪽만 고쳐지고(실제로 그랬다), 그림도 한쪽에만 붙는다.
+
+        새로고침에서 없다고 본 파일(`path_check`)은 '없어짐' 으로 맨 아래에 두고 합계에서 뺀다.
+        `measured_at` 은 이 줄들을 잰 스캔 시각 - 확인보다 나중에 쟀으면 스캔이 맞다."""
 
         table = self.table
         table.setRowCount(0)
@@ -1138,23 +1167,29 @@ class LargeFilesPage(QWidget):
             return
 
         self._account_name = account_name
-        shown = files[:limit or LARGE_ROWS_SHOWN]
+        listed = files[:limit or LARGE_ROWS_SHOWN]
+        removed = [item for item in listed if path_check.is_gone(item.path, measured_at)]
+        live = [item for item in listed if item not in removed]
+        shown = live + removed
         entry = SimpleNamespace(current_measured_kb=total_kb)
-        notable = sum(1 for item in shown if item.is_notable)
+        notable = sum(1 for item in live if item.is_notable)
         heading = i18n.t("large.heading", account=account_name, count=len(shown))
         if notable:
             heading += i18n.t("large.heading_notable", notable=notable)
         # 범례 문장("주황 칸이 눈에 띈 까닭입니다 - ...")은 요약 띠의 알약 툴팁으로 갔다.
         self.caption.setText(heading + ("" if self._compact else _root_note(root)))
-        self._show_band(entry, shown, root)
+        self._show_band(entry, live, root, removed)
         table.setRowCount(len(shown))
         dash = i18n.t("common.none")
-        biggest = max((item.size_kb for item in shown), default=0) or 1
+        biggest = max((item.size_kb for item in live), default=0) or 1
         share_scale = max(
-            [large_files.SHARE_ALERT_PCT * 2] + [item.share_pct or 0 for item in shown]
+            [large_files.SHARE_ALERT_PCT * 2] + [item.share_pct or 0 for item in live]
         )
-        self.cells.scale = max((abs(item.delta_kb or 0) for item in shown if item.compared), default=0)
+        self.cells.scale = max((abs(item.delta_kb or 0) for item in live if item.compared), default=0)
         for row, item in enumerate(shown):
+            if item in removed:
+                self._removed_row(row, item, root)
+                continue
             path_item = path_actions.path_item(
                 formatting.relative_path(item.path, root), item.path, is_file=True)
             reasons = large_file_reasons(item)
@@ -1206,8 +1241,25 @@ class LargeFilesPage(QWidget):
         path_actions.fit_text_column(table, LARGE_CHANGE)
         fit_table(table)
 
-    def _show_band(self, entry, shown, root: str) -> None:
-        """요약 띠 - 큰 파일들이 계정에서 차지하는 몫과 까닭별 알약."""
+    def _removed_row(self, row: int, item, root: str) -> None:
+        """새로고침에서 없다고 본 파일 - 경로는 그대로, 크기 칸은 '없어짐', 나머지는 비운다."""
+
+        table = self.table
+        dash = i18n.t("common.none")
+        path_item = path_actions.path_item(
+            formatting.relative_path(item.path, root), item.path, is_file=True)
+        path_item.setData(widgets.CellDelegate.PATH_ROLE, True)
+        path_item.setToolTip(item.path)
+        table.setItem(row, LARGE_PATH, path_item)
+        table.setItem(row, LARGE_SIZE, removed_item(item.path, item.size_kb))
+        table.setItem(row, LARGE_SHARE, widgets.NumericItem(dash, None))
+        table.setItem(row, LARGE_CHANGE, widgets.NumericItem(dash, None))
+        for column in (LARGE_SIZE, LARGE_SHARE, LARGE_CHANGE):
+            table.item(row, column).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+    def _show_band(self, entry, shown, root: str, removed=()) -> None:
+        """요약 띠 - 큰 파일들이 계정에서 차지하는 몫과 까닭별 알약. `shown` 은 아직 있는 것,
+        `removed` 는 새로고침에서 없어진 것 (합계에서 빠지고 알약 하나로 남는다)."""
 
         band = self.band
         total = entry.current_measured_kb
@@ -1239,9 +1291,10 @@ class LargeFilesPage(QWidget):
             ("large.chip.grew", "change_up", sum(1 for item in shown if item.grew_sharply)),
             ("large.chip.new", "change_up", sum(1 for item in shown if item.is_new_to_the_list)),
         )
-        band.set_chips([
-            (i18n.t(key, count=count), kind, legend) for key, kind, count in counts if count
-        ])
+        chips = [(i18n.t(key, count=count), kind, legend) for key, kind, count in counts if count]
+        if removed:
+            chips.append(removed_chip(item.size_kb for item in removed))
+        band.set_chips(chips)
 
 
 # -- 큰 폴더 -------------------------------------------------------------------
@@ -1297,10 +1350,13 @@ class LargeDirsPage(QWidget):
             self.show_dirs([], account.name if account else "", "", None)
             return
         self.show_dirs(list(getattr(entry, "large_dirs", None) or []), entry.account_name,
-                       account.path if account else "", entry.current_measured_kb)
+                       account.path if account else "", entry.current_measured_kb,
+                       measured_at=getattr(entry, "current_scan_at", None))
 
-    def show_dirs(self, rows, account_name: str, root: str, total_kb) -> None:
-        """`rows` 는 `[경로, KB, 파일 수, 이전 KB, 견줬나]` (`scan_store.large_dir_changes`)."""
+    def show_dirs(self, rows, account_name: str, root: str, total_kb, measured_at=None) -> None:
+        """`rows` 는 `[경로, KB, 파일 수, 이전 KB, 견줬나]` (`scan_store.large_dir_changes`).
+
+        새로고침에서 없다고 본 폴더는 '없어짐' 으로 맨 아래, 합계에서는 뺀다 (`path_check`)."""
 
         table = self.table
         table.setSortingEnabled(False)
@@ -1312,7 +1368,9 @@ class LargeDirsPage(QWidget):
             fit_table(table)
             return
         rows = sorted(rows, key=lambda row: -row[1])
-        summed = sum(row[1] for row in rows)
+        removed = {row[0] for row in rows if path_check.is_gone(row[0], measured_at)}
+        live = [row for row in rows if row[0] not in removed]
+        summed = sum(row[1] for row in live)
         total = total_kb or 0
         band = self.band
         band.setVisible(True)
@@ -1327,21 +1385,24 @@ class LargeDirsPage(QWidget):
         self.stack.set_parts(stack_parts([
             (row[1], "accent",
              f"{formatting.relative_path(row[0], root)} · {formatting.format_kb(row[1])}")
-            for row in rows
+            for row in live
         ]), total or summed)
-        many = sum(1 for row in rows if row[2] >= MANY_FILES)
-        grew = sum(1 for row in rows if row[3] is not None and row[1] - row[3] > 0
+        many = sum(1 for row in live if row[2] >= MANY_FILES)
+        grew = sum(1 for row in live if row[3] is not None and row[1] - row[3] > 0
                    and row[1] >= row[3] * large_files.GROWTH_ALERT_RATIO)
-        band.set_chips([
+        chips = [
             (i18n.t(key, count=count), kind, i18n.t("dirs.tip"))
             for key, kind, count in (("dirs.chip.many", "soft", many), ("dirs.chip.grew", "change_up", grew))
             if count
-        ])
+        ]
+        if removed:
+            chips.append(removed_chip(row[1] for row in rows if row[0] in removed))
+        band.set_chips(chips)
         self.caption.setText(i18n.t("dirs.heading", account=account_name, count=len(rows))
                              + ("" if self._compact else _root_note(root)))
 
-        biggest = rows[0][1] or 1
-        changes = [abs(row[1] - row[3]) for row in rows if row[3] is not None]
+        biggest = max((row[1] for row in live), default=0) or 1
+        changes = [abs(row[1] - row[3]) for row in live if row[3] is not None]
         self.cells.scale = max(changes, default=0)
         dash = i18n.t("common.none")
         table.setRowCount(len(rows))
@@ -1351,6 +1412,13 @@ class LargeDirsPage(QWidget):
             if item.text() != path:
                 item.setToolTip(path)
             table.setItem(index, DIR_PATH, item)
+            if path in removed:
+                table.setItem(index, DIR_SIZE, removed_item(path, size_kb))
+                for column in (DIR_FILES, DIR_AVG, DIR_SHARE, DIR_CHANGE):
+                    table.setItem(index, column, widgets.NumericItem(dash, None))
+                for column in (DIR_SIZE, DIR_FILES, DIR_AVG, DIR_SHARE, DIR_CHANGE):
+                    table.item(index, column).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                continue
             size = widgets.NumericItem(formatting.format_kb(size_kb), size_kb)
             size.setData(widgets.CellDelegate.BAR_ROLE, (size_kb / biggest, "accent"))
             table.setItem(index, DIR_SIZE, size)
@@ -1467,7 +1535,8 @@ class RunsPage(QWidget):
                 entry = _entry_for(snapshot, item.account_id)
                 if entry is not None:
                     blocks.append((item.name, item.path, getattr(entry, "runs", None) or {},
-                                   getattr(entry, "current_measured_kb", None)))
+                                   getattr(entry, "current_measured_kb", None),
+                                   getattr(entry, "current_scan_at", None)))
             self.show_runs(blocks, i18n.t("runs.all_name"), everyone=True)
             return
         entry = _entry_for(snapshot, account.account_id if account else None)
@@ -1477,10 +1546,23 @@ class RunsPage(QWidget):
             self.show_runs([], name)
             return
         self.show_runs([(entry.account_name, root, getattr(entry, "runs", None) or {},
-                         getattr(entry, "current_measured_kb", None))], entry.account_name)
+                         getattr(entry, "current_measured_kb", None),
+                         getattr(entry, "current_scan_at", None))], entry.account_name)
 
     def show_runs(self, blocks, name: str, everyone: bool = False) -> None:
-        """`blocks` 는 `[(계정 이름, 계정 경로, run_folders 결과, 계정 잰 합계 KB)]`."""
+        """`blocks` 는 `[(계정 이름, 계정 경로, run_folders 결과, 계정 잰 합계 KB[, 잰 스캔 시각])]`.
+
+        새로고침에서 없다고 본 run(`path_check`)은 '없어짐' 으로 맨 아래, 합계에서는 뺀다.
+        잰 스캔 시각이 확인보다 나중이면 스캔이 맞다."""
+
+        removed = set()
+        for block in blocks:
+            account, runs = block[0], block[2]
+            measured_at = block[4] if len(block) > 4 else None
+            for row in (runs.get("rows") or []):
+                if row["note"] != scan_store.RUN_NOTE_GONE and path_check.is_gone(row["path"], measured_at):
+                    removed.add((account, row["path"]))
+        blocks = [tuple(block[:4]) for block in blocks]
 
         table = self.table
         table.setSortingEnabled(False)
@@ -1502,7 +1584,10 @@ class RunsPage(QWidget):
         new = sum(runs.get("new") or 0 for _a, _r, runs, _t in blocks)
         gone = sum(runs.get("gone") or 0 for _a, _r, runs, _t in blocks)
         change_kb = sum(runs.get("change_kb") or 0 for _a, _r, runs, _t in blocks)
-        live = [item for item in rows if item[2]["note"] != scan_store.RUN_NOTE_GONE]
+        listed = [item for item in rows if item[2]["note"] != scan_store.RUN_NOTE_GONE]
+        live = [item for item in listed if (item[0], item[2]["path"]) not in removed]
+        removed_kb = [item[2]["kb"] for item in listed if (item[0], item[2]["path"]) in removed]
+        size -= sum(removed_kb)
         grew = sum(1 for _a, _r, row in live
                    if row["prev"] and row["kb"] - row["prev"] > 0
                    and row["kb"] >= row["prev"] * large_files.GROWTH_ALERT_RATIO)
@@ -1532,29 +1617,33 @@ class RunsPage(QWidget):
                 ("runs.chip.idle", "stale", idle, "runs.chip.idle_tip"),
             )
             if number
-        ])
-        shown = len(live)
+        ] + ([removed_chip(removed_kb)] if removed_kb else []))
+        shown = len(listed)
         heading = i18n.t("runs.heading", account=name, count=count)
         if shown < count:
             heading += "  ·  " + i18n.t("runs.heading_cut", shown=shown)
         self.caption.setText(heading + ("" if self._compact or everyone
                                         else _root_note(blocks[0][1] if blocks else "")))
 
-        biggest = max((row["kb"] for _a, _r, row in rows), default=0) or 1
-        changes = [abs(scan_store.run_change(row)) for _a, _r, row in rows
+        biggest = max((row["kb"] for _a, _r, row in live), default=0) or 1
+        changes = [abs(scan_store.run_change(row)) for _a, _r, row in live
                    if scan_store.run_change(row) is not None]
         self.cells.scale = max(changes, default=0)
         dash = i18n.t("common.none")
         table.setRowCount(len(rows))
         for index, (account, root, row) in enumerate(rows):
-            gone_row = row["note"] == scan_store.RUN_NOTE_GONE
+            removed_row = (account, row["path"]) in removed
+            # 스캔이 없다고 한 것이든 새로고침이 없다고 본 것이든 크기 말고는 비운다.
+            gone_row = row["note"] == scan_store.RUN_NOTE_GONE or removed_row
             table.setItem(index, RUN_ACCOUNT, QTableWidgetItem(account))
             item = path_actions.path_item(self._label(account, root, row, False), row["path"])
             item.setData(widgets.CellDelegate.PATH_ROLE, True)
             item.setToolTip(row["path"])
             table.setItem(index, RUN_NAME, item)
 
-            if gone_row:
+            if removed_row:
+                size_item = removed_item(row["path"], row["kb"])
+            elif gone_row:
                 size_item = widgets.NumericItem(i18n.t("runs.gone"), 0)
                 size_item.setData(widgets.CellDelegate.CHIP_ROLE, (size_item.text(), "change_down"))
                 size_item.setToolTip(i18n.t("runs.gone_tip",
@@ -1564,8 +1653,8 @@ class RunsPage(QWidget):
                 size_item.setData(widgets.CellDelegate.BAR_ROLE, (row["kb"] / biggest, "accent"))
             table.setItem(index, RUN_SIZE, size_item)
 
-            change = scan_store.run_change(row)
-            if row["note"] == scan_store.RUN_NOTE_NEW:
+            change = None if removed_row else scan_store.run_change(row)
+            if row["note"] == scan_store.RUN_NOTE_NEW and not removed_row:
                 change_item = widgets.NumericItem(i18n.t("runs.new"), change)
                 change_item.setData(widgets.CellDelegate.CHIP_ROLE, (change_item.text(), "change_up"))
                 change_item.setToolTip(i18n.t("runs.new_tip"))

@@ -168,6 +168,21 @@ def evaluate_all(
     return results
 
 
+def shown_age(latest_at: Optional[str], shown_at: Optional[str],
+              now: Optional[datetime] = None) -> Optional[float]:
+    """화면에 있는 값의 나이 (초) - 남긴 마지막 표본과 화면 값 중 새것을 **지금** 기준으로.
+
+    판정(`evaluate_account`)의 `age_seconds` 는 판정한 그 순간의 나이다. 창은 판정을 가끔만
+    하므로 그 값을 그대로 쓰면 나이가 굳고, 새로고침으로 방금 읽은 df 값(남기지 않은 것)도
+    옛 표본의 나이를 달고 나왔다 - '방금 df 했는데 14분 전'."""
+
+    now = now or datetime.now(timezone.utc)
+    stamps = [stamp for stamp in (_parse(latest_at), _parse(shown_at)) if stamp is not None]
+    if not stamps:
+        return None
+    return max(0.0, (now - max(stamps)).total_seconds())
+
+
 def format_age(age_seconds: Optional[float]) -> str:
     """사람이 읽는 경과 시간. 정확한 초보다 '얼마나 오래됐나'가 중요하다."""
 
