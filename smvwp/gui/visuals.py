@@ -168,27 +168,42 @@ class CollectStrip(QWidget):
     예전 칸은 '방금' 한 마디였고, 24시간 가운데 26% 만 모였을 때(cron 이 안 돌아
     창을 열 때만 수집) 그 '방금' 을 주황으로 칠했다 - 방금 모았다면서 경고 색이라
     무슨 뜻인지 읽히지 않았다. 빈 시간이 칸으로 보이면 '밤에는 안 모였다' 가 그냥
-    보인다. 오른쪽 글자는 마지막 수집이 얼마 전인가이고, 오래됐을 때만 경고 색이다."""
+    보인다. 오른쪽 글자는 마지막 수집이 얼마 전인가이고 늘 보통 색이다 - 늦었거나 실패했으면
+    그 뒤에 알약(`chip`, '늦음' · '수집 실패')이 따로 선다 (점검 10: 예전에는 시각 글자를
+    주황·빨강으로 칠했고, 실패하면 '수집 실패' 가 시각 자리를 차지했다). 칸이 없는
+    계정(판정 전)은 글자와 알약만 그린다."""
 
     CELL = 2
     GAP = 1
     BAR = 14
+    CHIP_HEIGHT = 18
 
     def __init__(self, hours: Sequence[float], text: str, alert: bool = False,
-                 tooltip: str = "", parent=None):
+                 tooltip: str = "", chip: str = "", parent=None):
         super().__init__(parent)
         self.hours = [max(0.0, min(1.0, value)) for value in hours]
         self.text = text
         self.alert = alert
+        self.chip = chip
         self.setToolTip(tooltip)
         self.setStyleSheet("background: transparent;")
-        self.setMinimumWidth(self._strip_width() + 52)
+        self.setMinimumWidth(self._strip_width() + 52 + self._chip_width())
 
     def _strip_width(self) -> int:
         return len(self.hours) * (self.CELL + self.GAP)
 
+    def _chip_width(self) -> int:
+        """알약 폭과 그 앞 틈 (알약이 없으면 0)."""
+
+        if not self.chip:
+            return 0
+        font = QFont(self.font())
+        font.setPixelSize(theme.FONT_CAPTION)
+        font.setBold(True)
+        return QFontMetrics(font).horizontalAdvance(self.chip) + 18 + 8
+
     def sizeHint(self) -> QSize:
-        return QSize(self._strip_width() + 70, 26)
+        return QSize(self._strip_width() + 70 + self._chip_width(), 26)
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
@@ -205,12 +220,18 @@ class CollectStrip(QWidget):
                 painter.setBrush(QColor(theme.BORDER_STRONG))
                 painter.drawRect(QRectF(left, bottom - 2, self.CELL, 2))
             left += self.CELL + self.GAP
-        _font(painter, theme.FONT_CAPTION + 1, bold=self.alert)
-        painter.setPen(QColor(theme.tier_text(tiers.ALERT) if self.alert else theme.TEXT))
+        # 칸이 없으면 표의 보통 칸 글자와 같은 자리에서 (Qt 가 칸 글자 앞에 두는 여백).
+        left += 8 if self.hours else self.style().pixelMetric(QStyle.PM_FocusFrameHMargin) + 1
+        _font(painter, theme.FONT_CAPTION + 1)
+        painter.setPen(QColor(theme.TEXT))
         painter.drawText(
-            QRectF(left + 8, 0, max(0.0, self.width() - left - 8), self.height()),
+            QRectF(left, 0, max(0.0, self.width() - left), self.height()),
             Qt.AlignLeft | Qt.AlignVCenter, self.text,
         )
+        if self.chip:
+            if self.text:
+                left += painter.fontMetrics().horizontalAdvance(self.text) + 8
+            paint_chip(painter, left, self.height() / 2, self.chip, "tier_alert", self.CHIP_HEIGHT)
         painter.end()
 
 

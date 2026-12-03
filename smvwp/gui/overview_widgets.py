@@ -148,25 +148,46 @@ class TimelineBar(QWidget):
                 self._paint_axis(painter)
         painter.end()
 
-    def _paint_axis(self, painter: QPainter) -> None:
+    # 눈금 글자 사이 최소 간격 (px) 과 고를 수 있는 간격 (시간).
+    TICK_MIN_GAP = 26
+    TICK_STEPS = (2, 4, 6, 12, 24)
+    LABEL_WIDTH = 20
+
+    def ticks(self) -> List[Tuple[float, str]]:
+        """눈금 `(x, 글)` 들 - 폭에 맞춰 두 시간, 네 시간, ... 하루마다.
+
+        주말 이어 돌기면 한 '밤' 이 56시간이라 두 시간마다 찍으면 글자가 겹쳤다."""
+
+        if self._axis is None:
+            return []
         start, end = self._axis
+        hours = (end - start).total_seconds() / 3600
+        if hours <= 0:
+            return []
+        per_hour = self.width() / hours
+        step = next((s for s in self.TICK_STEPS if s * per_hour >= self.TICK_MIN_GAP),
+                    self.TICK_STEPS[-1])
+        tick = start.replace(minute=0, second=0, microsecond=0)
+        if tick < start:
+            tick += timedelta(hours=1)
+        while tick.hour % step:
+            tick += timedelta(hours=1)
+        result = []
+        while tick <= end:
+            result.append((self._x(tick), f"{tick.hour:02d}"))
+            tick += timedelta(hours=step)
+        return result
+
+    def _paint_axis(self, painter: QPainter) -> None:
         painter.setPen(QPen(QColor(theme.TEXT_MUTED)))
         font = painter.font()
         font.setPixelSize(11)
         painter.setFont(font)
-        tick = start.replace(minute=0, second=0, microsecond=0)
-        if tick < start:
-            tick += timedelta(hours=1)
-        if tick.hour % 2:
-            tick += timedelta(hours=1)
         top = self._bar_height + 2
-        while tick <= end:
-            x = self._x(tick)
-            label = f"{tick.hour:02d}"
-            width = 20
+        width = self.LABEL_WIDTH
+        for x, label in self.ticks():
             left = min(max(0.0, x - width / 2), self.width() - width)
             painter.drawText(QRectF(left, top, width, 14), Qt.AlignCenter, label)
-            tick += timedelta(hours=2)
 
 
 class ProgressLine(QWidget):

@@ -180,22 +180,32 @@ class _Tile(QFrame):
 
     값을 먼저 세우고 설명은 작게 둔다. 표를 읽고 스스로 요약을 만들게 하는 대신
     답을 먼저 보여 주기 위한 자리다 (`widgets.StatCard` 와 같은 생각, 칸이 더 많다).
-    `link` 면 눌러서 다른 쪽으로 간다 - 손 모양 커서와 테두리로 알린다."""
+    `link` 면 눌러서 다른 쪽으로 간다 - 손 모양 커서와 테두리로 알린다.
+
+    타일마다 색이 하나 있다 (2026-12 시안): 오른쪽 위에서 그 색이 옅게 번지고 (`set_hue`,
+    QSS `[hue=...]`), 이름 오른쪽에 같은 색 아이콘 칸. 손볼 계정은 가장 급한 등급의 색이다."""
 
     clicked = pyqtSignal()
 
-    def __init__(self, link: bool = False, parent=None):
+    def __init__(self, link: bool = False, icon: str = "", color: str = "", parent=None):
         super().__init__(parent)
         self._link = link
+        self._icon = icon
         self.setObjectName("tileLink" if link else "card")
         if link:
             self.setCursor(Qt.PointingHandCursor)
         box = QVBoxLayout(self)
         box.setContentsMargins(18, 14, 18, 14)
         box.setSpacing(6)
+        head = QHBoxLayout()
+        head.setSpacing(8)
         self.caption = QLabel()
         self.caption.setObjectName("statLabel")
-        box.addWidget(self.caption)
+        head.addWidget(self.caption, 1)
+        self.icon_tile = shell.IconTile(icon, color or shell.HOME, 26) if icon else None
+        if self.icon_tile is not None:
+            head.addWidget(self.icon_tile, 0, Qt.AlignTop)
+        box.addLayout(head)
         top = QHBoxLayout()
         top.setSpacing(10)
         # 바뀌면 잠깐 세어 간다 - 새로고침이 먹었다는 것이 숫자에서 보인다.
@@ -223,6 +233,17 @@ class _Tile(QFrame):
         self.note.setVisible(False)
         box.addWidget(self.note)
         box.addStretch(1)
+        self.set_hue(color)
+
+    def set_hue(self, name: str) -> None:
+        """물들 색 - 구역 이름(`home`, `scan`)이나 등급 알약 이름(`tier_alert`). 빈 글이면 물들지 않는다."""
+
+        if self.property("hue") != name:
+            self.setProperty("hue", name)
+            self.style().unpolish(self)
+            self.style().polish(self)
+        if self.icon_tile is not None and name:
+            self.icon_tile.set_icon(self._icon, name)
 
     def set_chips(self, chips) -> None:
         """`[(글, 알약 종류), ...]` - 지난 것은 지운다."""
@@ -518,11 +539,17 @@ class MainWindow(QMainWindow):
         right_column.installEventFilter(self)
         right_column.setFixedWidth(RIGHT_COLUMN_WIDTH)
         right = QVBoxLayout(right_column)
+        self._right_box = right
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(theme.GAP_SECTION)
         right.addWidget(self._build_priority_card(), 1)
         right.addWidget(self._build_changes_card())
         right.addWidget(self._build_tonight_card())
+        # 할 일 카드가 접히면 남는 세로는 여기가 받는다 - 아래 카드들이 위로 붙는다.
+        right.addStretch(0)
+        self._priority_folded = False
+        self._priority_seen = False   # 할 일 계산을 한 번이라도 받았나 (전에는 '읽는 중')
+        self._fold_priority(True)
         columns.addWidget(right_column)
         layout.addLayout(columns, 1)
         self.tabs.addTab(home, "")
@@ -565,10 +592,9 @@ class MainWindow(QMainWindow):
         self.page_header.crumb_clicked.connect(lambda: self._on_sidebar_chosen(shell.SCAN, 0))
         self._counts_text = ""
 
-        # 마지막 수집 - 표마다 '최근 수집' 을 읽지 않아도 지금 값이 언제 것인지 보인다.
-        # 수집이 멈췄으면 여기가 주황으로 그 사실을 먼저 말한다.
-        self.collected_label = widgets.ElidedLabel(natural_max=360)
-        self.collected_label.setObjectName("muted")
+        # df 칩 - 표마다 '최근 수집' 을 읽지 않아도 지금 값이 언제 것인지 보인다. 수집이
+        # 멈췄으면 '늦음' 알약이 따로 선다 (시각은 그대로, `_update_collected_label`).
+        self.df_chip = shell.DfChip()
 
         # 계정이 스물을 넘으면 눈으로 찾는 것이 일이 된다. 이름이나 경로 조각을
         # 치면 그것만 남는다 - 표를 다시 그리기만 하므로 DB 를 다시 읽지 않는다.
@@ -587,7 +613,7 @@ class MainWindow(QMainWindow):
 
         # 계정 고르기는 스캔 탭의 것을 빌려 화면 머리에 단다.
         self._account_bar = self._scan_tab.lend_account_bar()
-        for widget in (self.collected_label, self.filter_edit, self.collect_btn, self._account_bar):
+        for widget in (self.df_chip, self.filter_edit, self.collect_btn, self._account_bar):
             widget.setVisible(False)
 
     # 고른 계정 하나를 보는 상세 스캔 쪽 - 화면 머리에 계정 고르기가 선다.
@@ -612,7 +638,7 @@ class MainWindow(QMainWindow):
                 shell.HOME, "home", i18n.t("tab.home"),
                 i18n.t("shell.home.sub", counts=self._counts_text) if self._counts_text else "",
             )
-            self.page_header.set_actions([self.collected_label, self.filter_edit, self.collect_btn])
+            self.page_header.set_actions([self.df_chip, self.filter_edit, self.collect_btn])
             self.sidebar.set_current(shell.HOME)
 
     def _on_sidebar_chosen(self, page: str, index: int) -> None:
@@ -651,8 +677,13 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         row.setSpacing(theme.GAP_SECTION)
         self.tiles: Dict[str, _Tile] = {}
+        # 가장 찬 곳은 홈 파랑, 손볼 계정은 등급 색 (`_update_summary` 가 고른다), 상세
+        # 스캔 둘은 보라.
+        looks = {"fullest": ("db", shell.HOME), "attention": ("warn", shell.HOME),
+                 "scan": ("moon", shell.SCAN), "finish": ("clock", shell.SCAN)}
         for key in ("fullest", "attention", "scan", "finish"):
-            tile = _Tile(link=(key == "scan"))
+            icon, color = looks[key]
+            tile = _Tile(link=(key == "scan"), icon=icon, color=color)
             row.addWidget(tile, 1)
             self.tiles[key] = tile
         self.tiles["fullest"].bar.setVisible(True)
@@ -689,7 +720,13 @@ class MainWindow(QMainWindow):
         head.addStretch(1)
         self.priority_summary = QLabel()
         self.priority_summary.setObjectName("caption")
-        head.addWidget(self.priority_summary)
+        self.priority_summary.setWordWrap(True)
+        self.priority_summary.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        head.addWidget(self.priority_summary, 1)
+        # 할 일이 없으면 이 알약 하나 (점검 12) - 긴 문장은 툴팁.
+        self.priority_ok = Chip("", "tier_normal")
+        self.priority_ok.setVisible(False)
+        head.addWidget(self.priority_ok)
         priority_box.addLayout(head)
         self.priority_hint = QLabel()
         self.priority_hint.setObjectName("caption")
@@ -713,6 +750,21 @@ class MainWindow(QMainWindow):
         priority_box.addWidget(self.priority_list, 1)
         priority_box.addWidget(self.priority_hint)
         return self.priority_card
+
+    def _fold_priority(self, folded: bool) -> None:
+        """할 일 줄이 없으면 '무엇부터 할까' 를 제목 줄 하나로 접는다 (점검 12).
+
+        할 일이 없을 때(또는 아직 못 읽었을 때) 오른쪽 칸 절반이 빈 면이었다 - '고장' 이나
+        '읽는 중' 으로 읽혔다. 접히면 아래 카드들이 위로 붙고, 남는 세로는 맨 아래 빈
+        늘임이 받는다. 할 일이 생기면 다시 편다."""
+
+        self._priority_folded = folded
+        self.priority_list.setVisible(not folded)
+        self.priority_hint.setVisible(not folded)
+        box = self._right_box
+        box.setStretchFactor(self.priority_card, 0 if folded else 1)
+        box.setStretch(box.count() - 1, 1 if folded else 0)
+        self._fit_right_column()
 
     def _build_changes_card(self) -> QFrame:
         """지난 스캔 대비 용량 변화 - 계정마다 가운데 0 선 양쪽 막대.
@@ -779,7 +831,9 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "right_column"):
             return
         spacing = theme.GAP_SECTION
-        needed = (self.PRIORITY_MIN_HEIGHT + self.changes_card.sizeHint().height()
+        priority_height = (self.priority_card.sizeHint().height() if self._priority_folded
+                           else self.PRIORITY_MIN_HEIGHT)
+        needed = (priority_height + self.changes_card.sizeHint().height()
                   + self.tonight_card.sizeHint().height() + 2 * spacing)
         self.changes_card.setVisible(self.right_column.height() >= needed)
 
@@ -1007,6 +1061,12 @@ class MainWindow(QMainWindow):
         self.changes_title.setText(i18n.t("home.changes.title"))
         self.changes_hint.setText(i18n.t("home.changes.hint"))
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in COLUMN_KEYS])
+        self._align_header()
+        self.priority_title.setText(i18n.t("priority.heading"))
+        self.priority_hint.setText(i18n.t("priority.hint"))
+        if not self._priority_seen:
+            self.priority_summary.setText(i18n.t("dashboard.loading_start"))
+        self._update_collected_label()
         self._scan_tab.retranslate()
         if self._overview is not None:
             self._show_overview(self._overview)
@@ -1032,6 +1092,7 @@ class MainWindow(QMainWindow):
         theme.restyle(QApplication.instance())
         self.sidebar.restyle()
         self.collect_btn.setIcon(icons.icon("refresh", theme.ON_ACCENT))
+        self.priority_ok.set_kind(self.priority_ok.kind)
         self._render_table(self._latest_samples)
         self._update_collected_label()
         if self._overview is not None:
@@ -1067,9 +1128,13 @@ class MainWindow(QMainWindow):
         self.priority_title.setText(i18n.t("priority.heading"))
         self.priority_hint.setText(i18n.t("priority.hint"))
         self.priority_list.clear()
+        self.priority_summary.setVisible(True)
+        self.priority_ok.setVisible(False)
+        self._priority_seen = True
 
         if plan is None:
             self.priority_summary.setText(i18n.t("priority.unavailable"))
+            self._fold_priority(True)
             return
 
         if plan.actions:
@@ -1086,7 +1151,13 @@ class MainWindow(QMainWindow):
                        critical=plan.critical_count)
             )
         else:
-            self.priority_summary.setText(i18n.t("priority.nothing"))
+            # 할 일이 없다는 것도 말한다 - 빈 목록은 고장으로 읽힌다. 알약 하나, 문장은 툴팁.
+            self.priority_summary.setText("")
+            self.priority_summary.setVisible(False)
+            self.priority_ok.setText(i18n.t("priority.all_clear"))
+            self.priority_ok.setToolTip(i18n.t("priority.nothing"))
+            self.priority_ok.set_kind("tier_normal")
+            self.priority_ok.setVisible(True)
 
         for action in plan.actions:
             item = QListWidgetItem(self._priority_text(action))
@@ -1125,6 +1196,8 @@ class MainWindow(QMainWindow):
                 Qt.UserRole, action_guide.for_unscanned(plan.accounts_without_scan)
             )
             self.priority_list.addItem(note)
+
+        self._fold_priority(self.priority_list.count() == 0)
 
     def _priority_text(self, action) -> str:
         """할 일 한 줄을 사람 문장으로. 안내 창과 같은 문장을 쓴다."""
@@ -1374,6 +1447,7 @@ class MainWindow(QMainWindow):
             )
             forecast = self._forecasts.get(account.account_id)
             forecast_item = QTableWidgetItem(formatting.format_forecast_cell(forecast))
+            self._style_value_item(forecast_item, COL_FORECAST)
             forecast_item.setToolTip(
                 formatting.format_forecast_tooltip(
                     forecast, self._config.settings.full_prediction_window_hours
@@ -1413,41 +1487,40 @@ class MainWindow(QMainWindow):
         status_info = self._freshness.get(account.account_id)
         stored_at = getattr(status_info, "latest_at", None)
         age = freshness.shown_age(stored_at, sample.collected_at)
-        time_item = QTableWidgetItem(
-            freshness.format_age(age) if age is not None
-            else formatting.local_minute_text(sample.collected_at)
-        )
+        text = (freshness.format_age(age) if age is not None
+                else formatting.local_minute_text(sample.collected_at))
+        time_item = QTableWidgetItem(text)
         tip = formatting.local_datetime_text(sample.collected_at)
         stored_age = freshness.shown_age(stored_at, None)
         if age is not None and stored_age is not None and stored_age - age >= 60:
             # 화면 값은 방금 df 로 읽은 것이고 남긴 표본은 그보다 옛것이다 (남이 수집 중이거나 보기 전용).
             tip += "\n" + i18n.t("dashboard.time_live_tip", stored=freshness.format_age(stored_age))
-        time_item.setToolTip(tip)
         stale = status_info is not None and status_info.status in (
             freshness.STATUS_STALE, freshness.STATUS_NEVER)
-        if stale:
-            time_item.setForeground(QColor(theme.tier_text(tiers.ALERT)))
-        # 수집 실패는 열을 따로 두지 않고 여기서 말한다. 실패하면 숫자가
-        # 낡은 것이므로, 사람이 보는 곳은 결국 "언제 잰 값인가" 다.
+        # 시각은 늘 보통 색이다 (점검 10) - 늦음·실패는 그 뒤 알약으로 따로. 예전에는 시각
+        # 글자를 주황으로 칠했고, 실패하면 '수집 실패' 가 시각 자리를 차지했다.
+        # 수집 실패는 열을 따로 두지 않고 여기서 말한다. 실패하면 숫자가 낡은 것이므로,
+        # 사람이 보는 곳은 결국 "언제 잰 값인가" 다.
+        chip = ""
         if not sample.ok:
-            time_item.setText(i18n.t("dashboard.collect_error_short"))
-            time_item.setForeground(QColor(theme.tier_text(tiers.ALERT)))
-            time_item.setToolTip(
-                i18n.t("dashboard.collect_failed", message=sample.error_message)
-            )
+            chip = i18n.t("dashboard.collect_error_short")
+            tip = i18n.t("dashboard.collect_failed", message=sample.error_message) + "\n" + tip
+        elif stale:
+            chip = i18n.t("home.df.late")
+        time_item.setToolTip(tip)
         self.table.setItem(row, COL_TIME, time_item)
         # 지난 24시간을 한 시간 한 칸으로 (`visuals.CollectStrip`). 예전에는 24시간 중
         # 26% 만 모였을 때 '방금' 을 주황으로 칠했다 - 방금 모았다면서 경고 색이라
-        # 무슨 뜻인지 읽히지 않았다. 빈 시간은 빈 칸으로 보이고, 글자는 오래됐을
-        # 때만 경고 색이다. 실패한 표본은 글자 그대로 둔다 (그쪽이 할 말이 크다).
-        if sample.ok and status_info is not None and status_info.hourly:
-            strip = CollectStrip(
-                status_info.hourly, time_item.text(), alert=stale,
-                tooltip=i18n.t(
+        # 무슨 뜻인지 읽히지 않았다. 빈 시간은 빈 칸으로 보인다. 실패한 표본은 칸 없이
+        # 시각과 알약만 둔다 (그쪽이 할 말이 크다).
+        hourly = status_info.hourly if (sample.ok and status_info is not None) else None
+        if hourly or chip:
+            if hourly:
+                tip = i18n.t(
                     "freshness.strip_tip", hours=self._config.settings.freshness_window_hours,
                     coverage=int(status_info.coverage_pct or 0),
-                ) + "\n" + time_item.toolTip(),
-            )
+                ) + "\n" + tip
+            strip = CollectStrip(hourly or [], text, alert=bool(chip), tooltip=tip, chip=chip)
             time_item.setText("")
             self.table.setCellWidget(row, COL_TIME, strip)
 
@@ -1511,6 +1584,7 @@ class MainWindow(QMainWindow):
         self.table.setCellWidget(row, COL_TREND, self._spark_for(members[0].account_id, sample.overall_tier))
         forecast = self._forecasts.get(members[0].account_id)
         forecast_item = QTableWidgetItem(formatting.format_forecast_cell(forecast))
+        self._style_value_item(forecast_item, COL_FORECAST)
         forecast_item.setToolTip(formatting.format_forecast_tooltip(
             forecast, self._config.settings.full_prediction_window_hours))
         if not formatting.forecast_has_estimate(forecast):
@@ -1597,8 +1671,8 @@ class MainWindow(QMainWindow):
 
     # 숫자 열은 오른쪽으로 붙인다. 여러 계정을 위에서 아래로 훑을 때 자릿수가
     # 맞아야 "어느 쪽이 큰가"가 읽지 않고도 보인다. 왼쪽 정렬이면 `0.8 TB`와
-    # `12.4 TB`의 시작점이 같아 매번 숫자를 읽어야 한다.
-    NUMERIC_COLUMNS = (COL_SIZE,)
+    # `12.4 TB`의 시작점이 같아 매번 숫자를 읽어야 한다. FULL 예상('9일')도 숫자다.
+    NUMERIC_COLUMNS = (COL_SIZE, COL_FORECAST)
 
     # 값이 없다는 뜻의 문구들. 실제 값과 같은 색으로 두면 눈이 먼저 가는 곳이
     # 흐려진다 - 대부분의 행이 `확인불가`인 환경(inode 미지원 파일시스템)에서
@@ -1615,6 +1689,18 @@ class MainWindow(QMainWindow):
             item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
         if self._is_placeholder(item.text()):
             item.setForeground(QColor(theme.TEXT_FAINT))
+
+    def _align_header(self) -> None:
+        """머리글을 그 칸 값과 같은 쪽으로 (점검 11) - 숫자 칸은 오른쪽, 나머지는 왼쪽.
+
+        머리글은 모두 가운데였고 값은 왼쪽·오른쪽이 섞여, 머리글과 값이 서로 다른 줄에
+        서 있었다."""
+
+        for column in range(self.table.columnCount()):
+            item = self.table.horizontalHeaderItem(column)
+            if item is not None:
+                side = Qt.AlignRight if column in self.NUMERIC_COLUMNS else Qt.AlignLeft
+                item.setTextAlignment(side | Qt.AlignVCenter)
 
 
 
@@ -1652,6 +1738,8 @@ class MainWindow(QMainWindow):
 
         fullest = self.tiles["fullest"]
         attention = self.tiles["attention"]
+        # 손볼 계정은 가장 급한 등급의 색으로 물든다 (모두 정상이면 초록, 읽은 것이 없으면 안 물듦).
+        attention.set_hue(theme.tier_hue(worst_tier) if self._ok_count else "")
         if not self._config.accounts:
             fullest.value.setText(i18n.t("common.none"))
             fullest.detail.setText(i18n.t("dashboard.no_accounts"))
@@ -1712,30 +1800,32 @@ class MainWindow(QMainWindow):
         attention.bar.set_segments(segments)
 
     def _update_collected_label(self) -> None:
-        """머리줄의 '마지막 수집'. 수집이 멈췄으면 그 경고가 먼저다 - 멈춘 데이터를
-        보고 "정상" 이라고 판단하는 것이 가장 위험하다."""
+        """화면 머리의 df 칩 - 지금 보이는 값을 언제 df 로 읽었나.
 
-        warning = self._freshness_warning()
-        if warning:
-            # 머리줄의 다른 글과 같은 회색 줄이면 묻힌다 - 경고 알약처럼 면을 깐다.
-            background, foreground = theme.CHIPS["tier_alert"]
-            self.collected_label.setText(warning)
-            self.collected_label.setStyleSheet(
-                f"color: {foreground}; background: {background}; border-radius: 12px;"
-                f" padding: 5px 12px; font-weight: {theme.WEIGHT_BOLD};"
-            )
-            return
+        수집이 멈췄으면 '늦음' 알약이 따로 선다 - 멈춘 데이터를 보고 "정상" 이라고
+        판단하는 것이 가장 위험하다. 시각은 그대로 둔다 (점검 10, 예전에는 경고 문장이
+        시각 자리를 차지했다). 긴 경고 문장은 툴팁에."""
+
         stamps = [sample.collected_at for sample in self._latest_samples.values() if sample.collected_at]
         newest = max(stamps, key=lambda stamp: formatting.to_local(stamp) or datetime.min) if stamps else None
         moment = formatting.to_local(newest) if newest else None
         if moment is None:
-            self.collected_label.setText(i18n.t("home.collected_never"))
+            text, state, tip = i18n.t("home.collected_never"), shell.DfChip.NEVER, ""
         else:
             age = (datetime.now(moment.tzinfo) - moment).total_seconds()
-            self.collected_label.setText(i18n.t(
-                "home.collected", time=moment.strftime("%H:%M"), age=freshness.format_age(age),
-            ))
-        self.collected_label.setStyleSheet("")
+            text = i18n.t("home.df.text", time=moment.strftime("%H:%M"), age=freshness.format_age(age))
+            state = shell.DfChip.FRESH
+            tip = i18n.t("home.df.tip", time=moment.strftime("%Y-%m-%d %H:%M:%S"))
+        late = ""
+        warning = self._freshness_warning()
+        if warning:
+            state = shell.DfChip.LATE
+            # 띄엄띄엄 모인 것(빈 시간)과 멈춘 것(늦음)은 다른 말이다.
+            stalled = any(f.status in (freshness.STATUS_STALE, freshness.STATUS_NEVER)
+                          for f in self._freshness.values() if f.needs_attention)
+            late = i18n.t("home.df.late" if stalled else "home.df.gaps")
+            tip = warning + ("\n" + tip if tip else "")
+        self.df_chip.show_state(text, state, late, tip)
 
     def _storage_count(self) -> int:
         """지금 보고 있는 **스토리지** 수 (계정이 아니라).

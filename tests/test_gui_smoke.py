@@ -189,6 +189,7 @@ class MainWindowSmokeTests(_GuiCase):
         window.show()
         _app().processEvents()
         shown = window.page_header.shown_actions()
+        self.assertIn(window.df_chip, shown)
         self.assertIn(window.filter_edit, shown)
         self.assertIn(window.collect_btn, shown)
         account_bar = window._scan_tab.account_bar
@@ -200,6 +201,7 @@ class MainWindowSmokeTests(_GuiCase):
         self.assertIn(account_bar, shown)
         self.assertTrue(window._scan_tab.scan_account_combo.isVisible())
         self.assertFalse(window.filter_edit.isVisible())
+        self.assertFalse(window.df_chip.isVisible())
         self.assertTrue(window.collect_btn.isVisible())
 
         window.sidebar.scan_items[TAB_OWNERS].click()
@@ -881,12 +883,14 @@ class PriorityPanelTests(_GuiCase):
         self.assertIn("복구", self.lines()[0])
 
     def test_nothing_to_do_still_says_something(self):
-        """빈 목록은 고장으로 읽힌다."""
+        """빈 목록은 고장으로 읽힌다 - 알약 하나가 말한다 (툴팁에 문장)."""
 
         from smvwp import i18n
 
         self.window._refresh_priority(self.plan())
-        self.assertEqual(self.window.priority_summary.text(), i18n.t("priority.nothing"))
+        self.assertTrue(self.window.priority_ok.isVisibleTo(self.window.priority_card))
+        self.assertEqual(self.window.priority_ok.text(), i18n.t("priority.all_clear"))
+        self.assertEqual(self.window.priority_ok.toolTip(), i18n.t("priority.nothing"))
 
     def test_accounts_left_out_are_named(self):
         """짧은 목록이 '볼 것이 없다' 로 읽히면 안 된다."""
@@ -1344,9 +1348,11 @@ class HomeLayoutTests(_GuiCase):
             ok=False, error_message="df: permission denied",
             total_kb=None, used_kb=None,
         )})
-        item = self.window.table.item(0, COL_TIME)
-        self.assertEqual(item.text(), i18n.t("dashboard.collect_error_short"))
-        self.assertIn("permission denied", item.toolTip())
+        # 시각 자리는 그대로 두고 그 뒤에 알약으로 (점검 10).
+        strip = self.window.table.cellWidget(0, COL_TIME)
+        self.assertEqual(strip.chip, i18n.t("dashboard.collect_error_short"))
+        self.assertIn("permission denied", strip.toolTip())
+        self.assertIn("permission denied", self.window.table.item(0, COL_TIME).toolTip())
 
 
 class AccountDetailDialogTests(_GuiCase):
@@ -2530,7 +2536,7 @@ class HomePicturesTests(_GuiCase):
 
         from types import SimpleNamespace
 
-        from smvwp import freshness
+        from smvwp import freshness, i18n
         from smvwp.gui.main_window import COL_TIME
         from smvwp.gui.visuals import CollectStrip
 
@@ -2553,8 +2559,10 @@ class HomePicturesTests(_GuiCase):
             self.assertIsInstance(strip, CollectStrip)
             strips[self.window._account_id_at_row(row)] = strip
         self.assertFalse(strips[proj.account_id].alert)
+        self.assertEqual(strips[proj.account_id].chip, "")
         self.assertEqual(strips[proj.account_id].hours[:18], [0.0] * 18)
         self.assertTrue(strips[bak.account_id].alert)
+        self.assertEqual(strips[bak.account_id].chip, i18n.t("home.df.late"))
 
     def test_each_thing_to_do_is_a_card_with_a_kind_and_a_number(self):
         from smvwp import i18n, priority
@@ -2576,12 +2584,19 @@ class HomePicturesTests(_GuiCase):
 
     def test_a_short_window_gives_the_room_to_the_things_to_do(self):
         """1366x768 에서 카드 셋이 세로를 나누면 할 일이 한 줄 반만 보였다 - 낮은 창에서는
-        '용량 변화' 카드를 접는다 (같은 내용이 상세 스캔 탭에 있다)."""
+        '용량 변화' 카드를 접는다 (같은 내용이 상세 스캔 탭에 있다). 할 일이 있을 때의
+        이야기다 - 없으면 '무엇부터 할까' 가 한 줄로 접힌다."""
 
-        from smvwp import nightly_scan, scan_store
+        from smvwp import nightly_scan, priority, scan_store
         from smvwp.gui.main_window import MINIMUM_SIZE
         from tests import support
 
+        made = priority.Plan()
+        made.actions = [priority.Action(
+            kind=priority.ACT_FULL, level=priority.LEVEL_CRITICAL,
+            account="layout_proj", account_id="a1", pct=96.0,
+        )]
+        self.window._refresh_priority(made)
         proj, bak = self.config.accounts
         with scan_store.session(self.data_dir) as conn:
             support.two_passes_and_one_running(conn, proj.account_id, proj.path)
@@ -2620,6 +2635,198 @@ class HomePicturesTests(_GuiCase):
         self.assertEqual(self.window.tabs.currentIndex(), self.window.tabs.indexOf(self.window._scan_page))
         self.assertEqual(self.window._scan_tab.detail_tabs.currentIndex(), TAB_GROWTH)
         self.assertEqual(self.window._scan_tab.scan_account_combo.currentData(), bak.account_id)
+
+
+class HomeV2Tests(_GuiCase):
+    """시안 v2 3단계 - 홈 (점검 10·11·12, 타일 구역 색)."""
+
+    def setUp(self):
+        super().setUp()
+        from smvwp.gui.main_window import MainWindow
+
+        self.window = MainWindow(self.data_dir, self.config)
+        self.addCleanup(self.window.close)
+
+    def sample(self, account, pct, ok=True):
+        from datetime import datetime, timezone
+
+        from smvwp import store, tiers
+
+        return store.SampleRecord(
+            account_id=account.account_id, collected_at=datetime.now(timezone.utc).isoformat(),
+            ok=ok, total_kb=1000, used_kb=int(pct * 10), avail_kb=1000 - int(pct * 10),
+            byte_pct=pct if ok else None, overall_tier=tiers.classify(pct) if ok else tiers.UNKNOWN,
+        )
+
+    def cells(self, column):
+        table = self.window.table
+        return {self.window._account_id_at_row(row): table.cellWidget(row, column)
+                for row in range(table.rowCount())}
+
+    def test_a_late_or_failed_collection_cell_keeps_the_time_plain_with_a_chip(self):
+        """점검 10 - 표의 '최근 수집' 도 시각은 보통 색, 늦음·실패는 알약으로 따로. 24시간
+        칸이 없는 계정(판정 전)도 알약이 붙는다 - 예전에는 글자만 주황/빨강이었다."""
+
+        from types import SimpleNamespace
+
+        from smvwp import freshness, i18n
+        from smvwp.gui.main_window import COL_TIME
+        from smvwp.gui.visuals import CollectStrip
+
+        proj, bak = self.config.accounts
+        self.window._freshness = {proj.account_id: SimpleNamespace(
+            needs_attention=True, status=freshness.STATUS_STALE, age_seconds=7200,
+            coverage_pct=0, hourly=None,
+        )}
+        self.window._render_table({proj.account_id: self.sample(proj, 50.0),
+                                   bak.account_id: self.sample(bak, 40.0, ok=False)})
+        cells = self.cells(COL_TIME)
+        late, failed = cells[proj.account_id], cells[bak.account_id]
+        self.assertIsInstance(late, CollectStrip)
+        self.assertEqual(late.chip, i18n.t("home.df.late"))
+        self.assertEqual(late.text, i18n.t("freshness.just_now"))
+        self.assertIsInstance(failed, CollectStrip)
+        self.assertEqual(failed.chip, i18n.t("dashboard.collect_error_short"))
+        self.assertNotEqual(failed.text, failed.chip, "시각 자리를 실패 문구가 차지하지 않는다")
+        for strip in (late, failed):
+            strip.resize(220, 28)
+            self.assertFalse(strip.grab().isNull())
+
+    def test_numbers_and_their_headers_lean_right_words_lean_left(self):
+        """점검 11 - 머리글은 모두 가운데, 값은 왼쪽·오른쪽이 섞여 있었다. 숫자 칸은 값도
+        머리글도 오른쪽, 나머지는 왼쪽."""
+
+        from PyQt5.QtCore import Qt
+
+        from smvwp.gui.main_window import (
+            COL_BYTE, COL_FORECAST, COL_KIND, COL_NAME, COL_SCAN, COL_SIZE, COL_TIME, COL_TREND,
+        )
+
+        proj, bak = self.config.accounts
+        self.window._render_table({proj.account_id: self.sample(proj, 50.0),
+                                   bak.account_id: self.sample(bak, 92.0)})
+        table = self.window.table
+        sideways = Qt.AlignLeft | Qt.AlignRight | Qt.AlignHCenter
+
+        def lean(alignment):
+            return int(alignment) & int(sideways)
+
+        for column in (COL_SIZE, COL_FORECAST):
+            self.assertEqual(lean(table.horizontalHeaderItem(column).textAlignment()),
+                             int(Qt.AlignRight), column)
+            for row in range(table.rowCount()):
+                item = table.item(row, column)
+                if item is not None and item.text():
+                    self.assertEqual(lean(item.textAlignment()), int(Qt.AlignRight), (row, column))
+        for column in (COL_NAME, COL_KIND, COL_BYTE, COL_TREND, COL_SCAN, COL_TIME):
+            self.assertEqual(lean(table.horizontalHeaderItem(column).textAlignment()),
+                             int(Qt.AlignLeft), column)
+        # 언어를 바꿔 머리글을 다시 써도 그대로다.
+        self.window.retranslate()
+        self.assertEqual(lean(table.horizontalHeaderItem(COL_SIZE).textAlignment()), int(Qt.AlignRight))
+
+    def test_nothing_to_do_folds_into_one_chip(self):
+        """점검 12 - 할 일이 없으면 '무엇부터 할까' 가 큰 빈 면이었다. 제목 옆 알약 하나로
+        접고, 할 일이 생기면 다시 편다. 데이터를 받기 전에도 빈 면이 아니다."""
+
+        from smvwp import i18n, priority
+        from smvwp.gui.main_window import DEFAULT_SIZE
+
+        window = self.window
+        window.resize(*DEFAULT_SIZE)
+        window.show()
+        _app().processEvents()
+        self.assertEqual(window.priority_title.text(), i18n.t("priority.heading"))
+        self.assertFalse(window.priority_list.isVisible(), "읽기 전에도 빈 목록 면을 펴지 않는다")
+
+        window._refresh_priority(priority.Plan())
+        _app().processEvents()
+        self.assertFalse(window.priority_list.isVisible())
+        self.assertTrue(window.priority_ok.isVisible())
+        self.assertLess(window.priority_card.height(), 120)
+        self.assertGreater(window.tonight_card.height(), 0)
+        # 아래 카드가 위로 붙는다 - 접힌 카드 바로 밑.
+        self.assertLess(window.changes_card.y() if window.changes_card.isVisible() else window.tonight_card.y(),
+                        window.priority_card.geometry().bottom() + 40)
+
+        made = priority.Plan()
+        made.actions = [priority.Action(
+            kind=priority.ACT_FULL, level=priority.LEVEL_CRITICAL,
+            account="layout_proj", account_id="a1", pct=96.0,
+        )]
+        window._refresh_priority(made)
+        _app().processEvents()
+        self.assertTrue(window.priority_list.isVisible())
+        self.assertFalse(window.priority_ok.isVisible())
+        self.assertGreater(window.priority_card.height(), 200)
+
+        window._refresh_priority(None)
+        _app().processEvents()
+        self.assertFalse(window.priority_list.isVisible())
+        self.assertTrue(window.priority_summary.isVisible())
+
+    def test_each_tile_wears_its_colour(self):
+        """시안 - 타일마다 색이 옅게 번진다: 가장 찬 곳은 홈 파랑, 손볼 계정은 가장 급한
+        등급의 색(모두 정상이면 초록), 상세 스캔 둘은 보라. 두 테마 모두 그려 본다."""
+
+        from smvwp.gui import theme
+
+        proj, bak = self.config.accounts
+        tiles = self.window.tiles
+        self.window._render_table({proj.account_id: self.sample(proj, 96.0),
+                                   bak.account_id: self.sample(bak, 40.0)})
+        self.assertEqual(tiles["fullest"].property("hue"), "home")
+        self.assertEqual(tiles["attention"].property("hue"), "tier_alert")
+        self.assertEqual(tiles["scan"].property("hue"), "scan")
+        self.assertEqual(tiles["finish"].property("hue"), "scan")
+        self.window._render_table({proj.account_id: self.sample(proj, 40.0),
+                                   bak.account_id: self.sample(bak, 41.0)})
+        self.assertEqual(tiles["attention"].property("hue"), "tier_normal")
+
+        app = _app()
+
+        def back_to_light():
+            theme.use(theme.LIGHT)
+            theme.restyle(app)
+
+        self.addCleanup(back_to_light)
+        for mode in (theme.DARK, theme.LIGHT):
+            theme.use(mode)
+            sheet = theme.stylesheet()
+            for name in ("home", "scan", "tier_alert", "tier_normal", "tier_emergency"):
+                self.assertIn(f'QFrame#card[hue="{name}"]', sheet)
+            theme.restyle(app)
+            for tile in tiles.values():
+                tile.resize(300, 150)
+                self.assertFalse(tile.grab().isNull())
+
+
+class TimelineAxisTests(_GuiCase):
+    """밤 시간 막대 아래 눈금 글자."""
+
+    def test_a_weekend_night_does_not_pile_the_hour_labels_on_each_other(self):
+        """주말 이어 돌기면 한 '밤' 이 금 22시 ~ 월 06시(56시간)다. 눈금을 두 시간마다
+        찍어 홈 '오늘 밤' 카드(폭 360 남짓)에 글자 29개가 겹쳐 '2202040608...' 로
+        보였다 (금요일 새벽 화면에서). 폭에 맞춰 간격을 넓힌다."""
+
+        from datetime import datetime, timedelta
+
+        from smvwp.gui.overview_widgets import TimelineBar
+
+        bar = TimelineBar()
+        self.addCleanup(bar.close)
+        bar.resize(360, bar.height())
+        start = datetime(2026, 12, 4, 22, 0)
+        bar.set_timeline(start, start + timedelta(hours=56), [])
+        ticks = bar.ticks()
+        self.assertGreaterEqual(len(ticks), 3)
+        gaps = [b[0] - a[0] for a, b in zip(ticks, ticks[1:])]
+        self.assertGreaterEqual(min(gaps), 24, ticks)
+        self.assertFalse(bar.grab().isNull())
+
+        # 보통 밤(8시간)은 예전처럼 두 시간마다.
+        bar.set_timeline(start, start + timedelta(hours=8), [])
+        self.assertEqual([label for _x, label in bar.ticks()], ["22", "00", "02", "04", "06"])
 
 
 class TrendColumnTests(_GuiCase):
@@ -3075,7 +3282,7 @@ class PeoplePageTests(_GuiCase):
 
 
 class HomeHeaderTests(_GuiCase):
-    """머리줄의 '마지막 수집' - 수집이 멈췄으면 그 경고가 그 자리에 먼저 온다."""
+    """화면 머리의 df 칩 - 지금 값이 언제 것인가. 수집이 멈췄으면 '늦음' 알약이 따로 선다."""
 
     def setUp(self):
         super().setUp()
@@ -3084,10 +3291,32 @@ class HomeHeaderTests(_GuiCase):
         self.window = MainWindow(self.data_dir, self.config)
         self.addCleanup(self.window.close)
 
-    def test_a_stalled_collection_takes_the_place_of_the_time(self):
+    def test_a_late_collection_keeps_the_time_and_says_late_apart(self):
+        """점검 10 - 수집이 멈추면 그 자리가 주황 경고 문장으로 바뀌어 시각이 사라졌다
+        (빨간 글자). 시각은 보통 색 그대로 두고 '늦음' 은 알약 하나로 따로, 긴 문장은 툴팁."""
+
+        from datetime import datetime, timezone
         from types import SimpleNamespace
 
-        from smvwp import freshness
+        from smvwp import freshness, i18n, store, tiers
+        from smvwp.gui.shell import DfChip
+
+        chip = self.window.df_chip
+        self.assertIsInstance(chip, DfChip)
+        self.assertEqual(chip.state(), DfChip.NEVER)
+        self.assertEqual(chip.text(), i18n.t("home.collected_never"))
+
+        proj = self.config.accounts[0]
+        self.window._latest_samples = {proj.account_id: store.SampleRecord(
+            account_id=proj.account_id, collected_at=datetime.now(timezone.utc).isoformat(),
+            ok=True, total_kb=1000, used_kb=500, avail_kb=500, byte_pct=50.0,
+            overall_tier=tiers.NORMAL,
+        )}
+        self.window._update_collected_label()
+        self.assertEqual(chip.state(), DfChip.FRESH)
+        self.assertFalse(chip.late.isVisibleTo(chip))
+        fresh = chip.text()
+        self.assertTrue(fresh.startswith("df "), fresh)
 
         self.window._freshness = {
             account.account_id: SimpleNamespace(
@@ -3098,7 +3327,13 @@ class HomeHeaderTests(_GuiCase):
         self.window._update_collected_label()
         warning = self.window._freshness_warning()
         self.assertTrue(warning)
-        self.assertEqual(self.window.collected_label.text(), warning)
+        self.assertEqual(chip.state(), DfChip.LATE)
+        self.assertEqual(chip.text(), fresh, "시각은 그 자리에 그대로")
+        self.assertTrue(chip.late.isVisibleTo(chip))
+        self.assertEqual(chip.late.text(), i18n.t("home.df.late"))
+        self.assertIn(warning, chip.toolTip())
+        self.assertNotIn("color", chip.label.styleSheet(), "시각 글자는 경고 색으로 칠하지 않는다")
+        self.assertFalse(chip.grab().isNull())
 
     def test_a_long_warning_is_shortened_with_the_whole_in_the_tooltip(self):
         """머리줄 단추를 밀어내거나 중간에서 잘려 뜻이 끊기지 않게."""

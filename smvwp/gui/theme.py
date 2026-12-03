@@ -77,7 +77,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Dict, Mapping, Optional
+from typing import Dict, Mapping, Optional, Tuple
 
 from .. import tiers
 
@@ -386,6 +386,24 @@ def tier_chip(tier: str):
     return CHIPS[_TIER_CHIPS.get(tier, "soft")]
 
 
+def tier_hue(tier: str) -> str:
+    """등급이 물들이는 이름 (`hue_table` 의 열쇠, 알약 이름과 같다). 모르는 등급은 빈 글."""
+
+    return _TIER_CHIPS.get(tier, "")
+
+
+def hue_table() -> Dict[str, Tuple[str, str, str, str]]:
+    """구역 색(`HUES`)에 등급 색을 더한 것 - `(면, 글자, 짙은 면, 옅은 면)`.
+
+    홈의 '손볼 계정' 타일은 가장 급한 등급의 색으로 물든다 (`tier_alert` 등). 지금 화면의
+    값으로 그때그때 만든다 - 라이트 / 다크를 바꾸면 따라 바뀐다."""
+
+    table = dict(HUES)
+    for tier, kind in _TIER_CHIPS.items():
+        table[kind] = (tier_color(tier), tier_text(tier), tier_color(tier), CHIPS[kind][0])
+    return table
+
+
 def _luminance(color: str) -> float:
     def channel(value: int) -> float:
         c = value / 255
@@ -567,10 +585,11 @@ def _vertical(*stops) -> str:
 
 
 def _hue_rules() -> str:
-    """구역 색으로 물든 카드 (`setProperty("hue", "scan")`) - 오른쪽 위에서 그 색이 옅게 번진다."""
+    """구역 색으로 물든 카드 (`setProperty("hue", "scan")`) - 오른쪽 위에서 그 색이 옅게 번진다.
+    등급 이름(`tier_alert` 등)으로도 물든다 (`hue_table`)."""
 
     rules = []
-    for name, (_base, ink, _deep, soft) in HUES.items():
+    for name, (_base, ink, _deep, soft) in hue_table().items():
         rules.append(
             f'QFrame#card[hue="{name}"], QFrame#tileLink[hue="{name}"] {{ background: '
             f"qradialgradient(cx:1, cy:0, radius:1.15, fx:1, fy:0, stop:0 {soft}, "
@@ -945,6 +964,12 @@ QPushButton#segment:checked {{
     background: {raised_face}; color: {TEXT};
     border-color: {BORDER_STRONG}; border-top-color: {EDGE_LIGHT}; border-bottom-color: {EDGE_DARK};
 }}
+/* 화면 머리의 df 칩 - 가라앉은 알약 안에 빛나는 점과 시각 (`shell.DfChip`). */
+QFrame#dfChip {{
+    background: {INPUT_BG}; border: 1px solid {BORDER}; border-top-color: {EDGE_DARK};
+    border-bottom-color: {EDGE_LIGHT}; border-radius: 17px;
+}}
+QLabel#dfText {{ color: {TEXT}; font-size: {FONT_CAPTION + 1}px; }}
 
 /* 스플리터 손잡이는 끌 수 있다는 것만 알리면 된다 - 선을 그으면 카드 사이에
    경계가 하나 더 생겨 지저분해진다. */

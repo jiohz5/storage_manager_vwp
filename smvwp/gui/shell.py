@@ -34,19 +34,20 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from .. import __version__, i18n
+from .. import __version__, i18n, tiers
 from . import icons, theme, widgets
+from .overview_widgets import Chip
 
 SIDEBAR_WIDTH = 252
 HOME, SCAN, REPORTS, ACCOUNTS = "home", "scan", "report", "accounts"
 
 
 def hue(name) -> Tuple[str, str, str, str]:
-    """구역 색 `(면, 글자, 짙은 면, 옅은 면)`. 이름이 아니면 그대로 (등급 색 등)."""
+    """구역 색 `(면, 글자, 짙은 면, 옅은 면)`. 등급 이름(`tier_alert`)도 받는다. 묶음이면 그대로."""
 
     if isinstance(name, (tuple, list)):
         return tuple(name)
-    return theme.HUES.get(name, theme.HUES["home"])
+    return theme.hue_table().get(name, theme.HUES["home"])
 
 
 def tinted(color: str, alpha: float) -> QColor:
@@ -731,6 +732,93 @@ def _host() -> str:
 
 
 # -- 화면 머리 -------------------------------------------------------------------
+
+class StatusDot(QWidget):
+    """빛나는 점 하나 - 둘레에 같은 색이 옅게 번진다."""
+
+    def __init__(self, size: int = 8, parent=None):
+        super().__init__(parent)
+        self._size = size
+        self._color = ""
+        self.setFixedSize(size + 8, size + 8)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def set_color(self, color: str) -> None:
+        self._color = color
+        self.update()
+
+    def color(self) -> str:
+        return self._color
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        color = self._color or theme.TEXT_FAINT
+        center = QRectF(self.rect()).center()
+        radius = self._size / 2
+        painter.setBrush(tinted(color, 0.22))
+        painter.drawEllipse(center, radius + 4.0, radius + 4.0)
+        painter.setBrush(QColor(color))
+        painter.drawEllipse(center, radius, radius)
+        painter.end()
+
+
+class DfChip(QFrame):
+    """화면 머리의 '지금 값' 칩 - 점, 마지막으로 df 를 읽은 시각과 나이, 늦으면 따로 알약.
+
+    예전에는 '마지막 수집 14:32 · 3분 전' 회색 글이었고, 수집이 멈추면 그 자리가 주황 경고
+    문장으로 바뀌어 시각이 사라졌다 (점검 10). 시각은 늘 보통 색으로 두고 '늦음' 은 알약
+    하나로 따로 세운다 - 긴 문장은 툴팁에. 점은 살아 있으면 초록, 늦으면 주황, 아직 한
+    번도 못 읽었으면 흐리다."""
+
+    FRESH, LATE, NEVER = "fresh", "late", "never"
+    HEIGHT = 34
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("dfChip")
+        self.setFixedHeight(self.HEIGHT)
+        self._row = QHBoxLayout(self)
+        self._row.setSpacing(6)
+        self.dot = StatusDot()
+        self._row.addWidget(self.dot, 0, Qt.AlignVCenter)
+        self.label = QLabel()
+        self.label.setObjectName("dfText")
+        self._row.addWidget(self.label, 0, Qt.AlignVCenter)
+        self.late = Chip("", "tier_alert")
+        self.late.setVisible(False)
+        self._row.addWidget(self.late, 0, Qt.AlignVCenter)
+        self._state = self.NEVER
+        self.show_state("", self.NEVER)
+
+    def show_state(self, text: str, state: str, late: str = "", tip: str = "") -> None:
+        """`state` 는 FRESH / LATE / NEVER. `late` 는 늦을 때 알약 글, `tip` 은 툴팁 전부."""
+
+        self._state = state
+        self.label.setText(text)
+        self.late.setText(late)
+        showing = state == self.LATE and bool(late)
+        self.late.setVisible(showing)
+        self._row.setContentsMargins(8, 3, 5 if showing else 14, 3)
+        self.setToolTip(tip)
+        self.restyle()
+
+    def restyle(self) -> None:
+        """점과 알약 색 - 화면 색을 바꾼 뒤에도 부른다."""
+
+        self.dot.set_color({
+            self.FRESH: theme.tier_color(tiers.NORMAL),
+            self.LATE: theme.tier_color(tiers.ALERT),
+        }.get(self._state, theme.TEXT_FAINT))
+        self.late.set_kind("tier_alert")
+
+    def state(self) -> str:
+        return self._state
+
+    def text(self) -> str:
+        return self.label.text()
+
 
 class PageHeader(QWidget):
     """화면 머리 - 큰 구역 아이콘, (상세 스캔이면) 위에 '상세 스캔 ›', 제목, 한 줄 설명, 오른쪽 동작.
