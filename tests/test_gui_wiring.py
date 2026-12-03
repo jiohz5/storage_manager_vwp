@@ -493,7 +493,8 @@ class CardStyleTests(unittest.TestCase):
 
     def test_scan_tab_asks_for_the_card_style(self):
         text = (GUI / "scan_tab.py").read_text(encoding="utf-8")
-        self.assertIn('self.setObjectName("card")', text)
+        self.assertIn('self.status_card.setObjectName("card")', text)
+        self.assertIn('pages_card.setObjectName("card")', text)
 
     def test_card_style_targets_qframe_only(self):
         """전제 확인 - 테마가 바뀌어 QWidget 에도 붙게 되면 위 검사는 뜻을 잃는다."""

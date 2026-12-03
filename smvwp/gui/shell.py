@@ -1,0 +1,808 @@
+"""창의 틀 - 왼쪽 옆 메뉴(`Sidebar`)와 화면 머리(`PageHeader`) (2026-12 시안 '관제실').
+
+## 왜 옆 메뉴인가
+
+위쪽 줄에 여덟 개가 몰려 있었다 (제목·홈/상세 탭·경고 띠·찾기·보고서·계정관리·도구·
+새로고침). 상세 스캔에 들어가면 그 아래에 탭이 한 겹 더 있었다 (8개). 이동은 옆 메뉴 한
+곳으로 모으고, 상세 스캔의 쪽들은 그 아래 하위 메뉴로 둔다 - 탭이 한 겹이 된다. 위에는
+화면 머리(큰 아이콘·제목·한 줄 설명)와 그 화면에서 하는 일만 남는다.
+
+## 색
+
+구역마다 색 하나 (`theme.HUES`): 홈 파랑, 상세 스캔 보라, 보고서 청록, 계정관리 자홍. 지금
+있는 메뉴는 그 색으로 물들고 아이콘 칸이 채워진다. 그림은 전부 여기서 그린다 (QSS 로는
+그라데이션 위 빛나는 점 같은 것을 못 그린다) - 색은 그릴 때마다 테마에서 꺼낸다.
+"""
+
+from __future__ import annotations
+
+import socket
+from typing import Dict, List, Optional, Tuple
+
+from PyQt5.QtCore import QLineF, QRectF, QSize, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QLinearGradient, QPainter, QPen
+from PyQt5.QtWidgets import (
+    QAbstractButton,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import __version__, i18n
+from . import icons, theme, widgets
+
+SIDEBAR_WIDTH = 252
+HOME, SCAN, REPORTS, ACCOUNTS = "home", "scan", "report", "accounts"
+
+
+def hue(name) -> Tuple[str, str, str, str]:
+    """구역 색 `(면, 글자, 짙은 면, 옅은 면)`. 이름이 아니면 그대로 (등급 색 등)."""
+
+    if isinstance(name, (tuple, list)):
+        return tuple(name)
+    return theme.HUES.get(name, theme.HUES["home"])
+
+
+def tinted(color: str, alpha: float) -> QColor:
+    value = QColor(color)
+    value.setAlphaF(max(0.0, min(1.0, alpha)))
+    return value
+
+
+def _font(painter: QPainter, size: int, bold: bool = False) -> None:
+    font = painter.font()
+    font.setPixelSize(size)
+    font.setBold(bold)
+    painter.setFont(font)
+
+
+# -- 작은 조각 -------------------------------------------------------------------
+
+class IconTile(QWidget):
+    """둥근 네모 안의 아이콘. `solid` 면 구역 색으로 채우고 흰 아이콘, 아니면 옅은 칸에 색 아이콘."""
+
+    def __init__(self, icon: str, color="home", size: int = 28, solid: bool = False, parent=None):
+        super().__init__(parent)
+        self._icon = icon
+        self._color = color
+        self._solid = solid
+        self._size = size
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def set_solid(self, solid: bool) -> None:
+        if solid != self._solid:
+            self._solid = solid
+            self.update()
+
+    def set_icon(self, icon: str, color=None) -> None:
+        self._icon = icon
+        if color is not None:
+            self._color = color
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        paint_tile(painter, QRectF(0.5, 0.5, self._size - 1, self._size - 1),
+                   self._icon, self._color, self._solid)
+        painter.end()
+
+
+def paint_tile(painter: QPainter, rect: QRectF, icon: str, color, solid: bool) -> None:
+    base, ink, deep, _soft = hue(color)
+    painter.setRenderHint(QPainter.Antialiasing)
+    radius = max(7.0, rect.width() / 4 + (2 if solid else 0))
+    if solid:
+        fill = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        fill.setColorAt(0, QColor(base))
+        fill.setColorAt(1, QColor(deep))
+        painter.setBrush(fill)
+        painter.setPen(QPen(QColor(deep), 1))
+        painter.drawRoundedRect(rect, radius, radius)
+        # 위 테두리 한 줄을 밝게 - 올라온 칸.
+        painter.setPen(QPen(tinted(theme.ON_ACCENT, 0.35), 1))
+        painter.drawLine(QLineF(rect.left() + radius, rect.top() + 0.5, rect.right() - radius, rect.top() + 0.5))
+        stroke = theme.ON_ACCENT
+        scale = 0.5
+    else:
+        painter.setBrush(tinted(base, 0.16))
+        painter.setPen(QPen(tinted(base, 0.42), 1))
+        painter.drawRoundedRect(rect, radius, radius)
+        stroke = ink
+        scale = 0.56
+    side = rect.width() * scale
+    icons.paint(painter, icon, QRectF(rect.center().x() - side / 2, rect.center().y() - side / 2, side, side),
+                stroke, 2.0)
+
+
+class Switch(QAbstractButton):
+    """켜고 끄는 작은 스위치 (어둡게 등). 켜면 구역 색 홈에 흰 손잡이가 오른쪽."""
+
+    def __init__(self, color="home", parent=None):
+        super().__init__(parent)
+        self._color = color
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(44, 24)
+
+    def sizeHint(self) -> QSize:
+        return QSize(44, 24)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        track = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        base, _ink, deep, _soft = hue(self._color)
+        if self.isChecked():
+            fill = QLinearGradient(track.topLeft(), track.bottomLeft())
+            fill.setColorAt(0, QColor(deep))
+            fill.setColorAt(1, QColor(base))
+            painter.setBrush(fill)
+            painter.setPen(QPen(QColor(deep), 1))
+        else:
+            painter.setBrush(QColor(theme.INPUT_BG))
+            painter.setPen(QPen(QColor(theme.BORDER_STRONG), 1))
+        painter.drawRoundedRect(track, track.height() / 2, track.height() / 2)
+        knob = 18
+        left = self.width() - knob - 3 if self.isChecked() else 3
+        face = QLinearGradient(0, 3, 0, 3 + knob)
+        face.setColorAt(0, QColor(theme.ON_ACCENT))
+        face.setColorAt(1, QColor(theme.TEXT_MUTED if not theme.is_dark() else theme.TEXT))
+        painter.setBrush(face)
+        painter.setPen(Qt.NoPen)
+        painter.drawEllipse(QRectF(left, 3, knob, knob))
+        if self.hasFocus():
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(theme.ACCENT), 1.5))
+            painter.drawRoundedRect(track.adjusted(-1, -1, 1, 1), 12, 12)
+        painter.end()
+
+
+class ThemeChoice(QFrame):
+    """라이트 / 다크 - 둘 중 하나를 고른다 (가라앉은 홈 안에 올라온 칸 하나).
+
+    예전에는 '어둡게' 켜고 끄는 스위치였다 - 고를 수 있는 것이 둘이라는 것이 보이게 둘을
+    나란히 둔다. 고르면 `mode_chosen(theme.LIGHT | theme.DARK)`."""
+
+    mode_chosen = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("segmented")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(3, 3, 3, 3)
+        row.setSpacing(2)
+        self.light_btn = QPushButton()
+        self.dark_btn = QPushButton()
+        for button, name in ((self.light_btn, theme.LIGHT), (self.dark_btn, theme.DARK)):
+            button.setObjectName("segment")
+            button.setCheckable(True)
+            button.setAutoExclusive(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda _checked=False, n=name: self.mode_chosen.emit(n))
+            row.addWidget(button, 1)
+        self.set_mode(theme.mode())
+
+    def set_mode(self, name: str) -> None:
+        """지금 화면을 칠한다 (신호는 내지 않는다)."""
+
+        (self.dark_btn if name == theme.DARK else self.light_btn).setChecked(True)
+        self.restyle()
+
+    def mode(self) -> str:
+        return theme.DARK if self.dark_btn.isChecked() else theme.LIGHT
+
+    def restyle(self) -> None:
+        """아이콘 색 - 고른 쪽은 해는 노랑, 달은 보라로 켜지고 안 고른 쪽은 흐리다."""
+
+        sun = theme.TIER_FILL["warn"] if self.light_btn.isChecked() else theme.TEXT_FAINT
+        moon = hue(SCAN)[1] if self.dark_btn.isChecked() else theme.TEXT_FAINT
+        self.light_btn.setIcon(icons.icon("sun", sun))
+        self.dark_btn.setIcon(icons.icon("moon", moon))
+
+
+# -- 옆 메뉴 항목 ----------------------------------------------------------------
+
+class _Item(QAbstractButton):
+    """옆 메뉴 한 줄의 공통 - 고르면 켜지고(체크), 오른쪽에 알약 하나를 달 수 있다."""
+
+    HEIGHT = 40
+
+    def __init__(self, color="home", parent=None):
+        super().__init__(parent)
+        self._color = color
+        self._badge: Optional[Tuple[str, str]] = None
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(self.HEIGHT)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setAttribute(Qt.WA_Hover)
+
+    def set_badge(self, text: str = "", kind: str = "") -> None:
+        """오른쪽 알약 `(글자, 알약 종류)`. 종류가 비면 흐린 숫자만. 글자가 비면 없앤다."""
+
+        badge = (text, kind) if text else None
+        if badge != self._badge:
+            self._badge = badge
+            self.update()
+
+    def badge(self) -> Optional[Tuple[str, str]]:
+        return self._badge
+
+    def sizeHint(self) -> QSize:
+        return QSize(200, self.HEIGHT)
+
+    def _paint_badge(self, painter: QPainter, right: float) -> float:
+        """알약을 `right` 에 붙여 그리고 그 왼쪽 끝을 돌려준다."""
+
+        if not self._badge:
+            return right
+        text, kind = self._badge
+        middle = self.height() / 2
+        if not kind:
+            _font(painter, theme.FONT_CAPTION)
+            width = painter.fontMetrics().horizontalAdvance(text)
+            painter.setPen(QColor(theme.TEXT_FAINT))
+            painter.drawText(QRectF(right - width, 0, width, self.height()), Qt.AlignVCenter, text)
+            return right - width
+        # `widgets.paint_chip` 와 같은 글꼴로 재야 폭이 맞는다.
+        _font(painter, theme.FONT_CAPTION, True)
+        left = right - (painter.fontMetrics().horizontalAdvance(text) + 18)
+        widgets.paint_chip(painter, left, middle, text, kind, 18)
+        return left
+
+    def _paint_face(self, painter: QPainter, rect: QRectF, radius: float, strong: float) -> None:
+        """고른 줄의 면 - 구역 색이 왼쪽에서 오른쪽으로 옅어지고, 위 테두리가 밝다."""
+
+        base = hue(self._color)[0]
+        if self.isChecked():
+            fill = QLinearGradient(rect.topLeft(), rect.topRight())
+            fill.setColorAt(0, tinted(base, strong))
+            fill.setColorAt(1, tinted(base, strong / 4))
+            painter.setBrush(fill)
+            painter.setPen(QPen(tinted(base, 0.55), 1))
+            painter.drawRoundedRect(rect, radius, radius)
+            painter.setPen(QPen(tinted(base, 0.85), 1))
+            painter.drawLine(QLineF(rect.left() + radius, rect.top(), rect.right() - radius, rect.top()))
+        elif self.underMouse():
+            painter.setBrush(tinted(theme.TEXT, 0.05))
+            painter.setPen(Qt.NoPen)
+            painter.drawRoundedRect(rect, radius, radius)
+
+
+class NavItem(_Item):
+    """큰 메뉴 - 아이콘 칸 + 이름 (홈·보고서·계정관리 설정)."""
+
+    HEIGHT = 42
+
+    def __init__(self, icon: str, color="home", parent=None):
+        super().__init__(color, parent)
+        self._icon = icon
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        self._paint_face(painter, rect, 12, 0.32)
+        paint_tile(painter, QRectF(7, (self.height() - 28) / 2, 28, 28), self._icon, self._color,
+                   self.isChecked())
+        right = self._paint_badge(painter, self.width() - 10)
+        _font(painter, theme.FONT_BODY, self.isChecked())
+        painter.setPen(QColor(theme.TEXT if self.isChecked() or self.underMouse() else theme.TEXT_MUTED))
+        painter.drawText(QRectF(47, 0, right - 47 - 6, self.height()), Qt.AlignVCenter, self.text())
+        if self.hasFocus():
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(theme.ACCENT), 1.5))
+            painter.drawRoundedRect(rect, 12, 12)
+        painter.end()
+
+
+class SectionHead(_Item):
+    """하위 메뉴를 거느린 머리 (상세 스캔) - 누르면 첫 쪽(현황)으로 간다. 오른쪽은 흐린 글."""
+
+    HEIGHT = 42
+
+    def __init__(self, icon: str, color="scan", parent=None):
+        super().__init__(color, parent)
+        self._icon = icon
+        self.setCheckable(False)
+        self._active = False
+        self._note = ""
+
+    def set_active(self, active: bool) -> None:
+        if active != self._active:
+            self._active = active
+            self.update()
+
+    def set_note(self, text: str) -> None:
+        if text != self._note:
+            self._note = text
+            self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        if self.underMouse() and not self._active:
+            painter.setBrush(tinted(theme.TEXT, 0.05))
+            painter.setPen(Qt.NoPen)
+            painter.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 12, 12)
+        paint_tile(painter, QRectF(7, (self.height() - 28) / 2, 28, 28), self._icon, self._color,
+                   self._active)
+        right = self.width() - 10
+        if self._note:
+            _font(painter, theme.FONT_CAPTION)
+            width = painter.fontMetrics().horizontalAdvance(self._note)
+            painter.setPen(QColor(theme.TEXT_FAINT))
+            painter.drawText(QRectF(right - width, 0, width, self.height()), Qt.AlignVCenter, self._note)
+            right -= width + 6
+        _font(painter, theme.FONT_BODY, self._active)
+        painter.setPen(QColor(theme.TEXT if self._active or self.underMouse() else theme.TEXT_MUTED))
+        painter.drawText(QRectF(47, 0, right - 47, self.height()), Qt.AlignVCenter, self.text())
+        painter.end()
+
+
+class SubItem(_Item):
+    """하위 메뉴 한 줄 - 왼쪽 점이 지금 있는 곳이면 빛난다."""
+
+    HEIGHT = 32
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        self._paint_face(painter, rect, 9, 0.26)
+        _base, ink, _deep, _soft = hue(self._color)
+        middle = self.height() / 2
+        dot = QRectF(18, middle - 3.5, 7, 7)
+        if self.isChecked():
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(tinted(hue(self._color)[0], 0.28))
+            painter.drawEllipse(dot.adjusted(-3, -3, 3, 3))
+            painter.setBrush(QColor(ink))
+        else:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(theme.BORDER_STRONG))
+        painter.drawEllipse(dot)
+        right = self._paint_badge(painter, self.width() - 10)
+        _font(painter, theme.FONT_CAPTION + 1, self.isChecked())
+        painter.setPen(QColor(theme.TEXT if self.isChecked() or self.underMouse() else theme.TEXT_MUTED))
+        painter.drawText(QRectF(40, 0, right - 40 - 6, self.height()), Qt.AlignVCenter, self.text())
+        if self.hasFocus():
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(theme.ACCENT), 1.5))
+            painter.drawRoundedRect(rect, 9, 9)
+        painter.end()
+
+
+class ToolItem(_Item):
+    """도구 - 창을 여는 것. 고른 상태가 없다."""
+
+    HEIGHT = 32
+
+    def __init__(self, icon: str, parent=None):
+        super().__init__("home", parent)
+        self._icon = icon
+        self.setCheckable(False)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        self._paint_face(painter, rect, 9, 0.2)
+        color = theme.TEXT if self.underMouse() else theme.TEXT_MUTED
+        icons.paint(painter, self._icon, QRectF(14, (self.height() - 16) / 2, 16, 16), color, 1.9)
+        _font(painter, theme.FONT_CAPTION + 1)
+        painter.setPen(QColor(color))
+        painter.drawText(QRectF(42, 0, self.width() - 48, self.height()), Qt.AlignVCenter, self.text())
+        if self.hasFocus():
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(theme.ACCENT), 1.5))
+            painter.drawRoundedRect(rect, 9, 9)
+        painter.end()
+
+
+class SubList(QWidget):
+    """하위 메뉴 묶음 - 왼쪽에 머리에서 내려오는 가는 줄."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_StyledBackground, False)
+        self.box = QVBoxLayout(self)
+        self.box.setContentsMargins(0, 0, 0, 0)
+        self.box.setSpacing(1)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        painter.setPen(QPen(QColor(theme.BORDER), 1))
+        painter.drawLine(21, 6, 21, self.height() - 6)
+        painter.end()
+
+
+class GroupLabel(QLabel):
+    """묶음 이름 (한눈에 · 관리 · 도구) - 작고 흐리게."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("navGroup")
+        self.setContentsMargins(10, 0, 10, 4)
+
+
+# -- 옆 메뉴 아래 - 상세 스캔 상태 ------------------------------------------------
+
+class ScanStatusCard(QFrame):
+    """옆 메뉴 맨 아래의 가라앉은 칸 - 밤 스캔이 언제 도나 / 지금 도는 중인가.
+
+    어느 화면에 있든 스캔 상태가 보인다 (예전에는 상세 스캔 탭 머리에만 있었다). 도는 중이면
+    진행 막대와 '진행 보기'·'안전 중지' 가 선다."""
+
+    open_progress = pyqtSignal()
+    stop_requested = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("well")
+        box = QVBoxLayout(self)
+        box.setContentsMargins(12, 10, 12, 10)
+        box.setSpacing(7)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.mark = IconTile("moon", "scan", 20)
+        head.addWidget(self.mark)
+        self.title = QLabel()
+        self.title.setObjectName("navStatusTitle")
+        head.addWidget(self.title, 1)
+        self.clock = QLabel()
+        self.clock.setObjectName("faint")
+        head.addWidget(self.clock)
+        box.addLayout(head)
+        from .overview_widgets import SegmentBar
+
+        self.cells = SegmentBar(8)
+        box.addWidget(self.cells)
+        self.caption = QLabel()
+        self.caption.setObjectName("caption")
+        self.caption.setWordWrap(True)
+        box.addWidget(self.caption)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(6)
+        self.progress_btn = QPushButton()
+        self.progress_btn.clicked.connect(self.open_progress)
+        self.stop_btn = QPushButton()
+        self.stop_btn.setObjectName("danger")
+        self.stop_btn.clicked.connect(self.stop_requested)
+        buttons.addWidget(self.progress_btn, 1)
+        buttons.addWidget(self.stop_btn)
+        self.buttons = QWidget()
+        self.buttons.setLayout(buttons)
+        buttons.setContentsMargins(0, 0, 0, 0)
+        self.buttons.setStyleSheet("background: transparent;")
+        self.buttons.setVisible(False)
+        box.addWidget(self.buttons)
+        self._running = False
+
+    def retranslate(self) -> None:
+        self.progress_btn.setText(i18n.t("shell.status.progress"))
+        self.stop_btn.setText(i18n.t("scan.btn.stop"))
+        self.stop_btn.setToolTip(i18n.t("scan.btn.stop_tooltip"))
+
+    def show_state(self, overview, banner, start_hour: int, view_only: bool = False) -> None:
+        """현황(`scan_overview.Overview`, 없으면 None)과 지금 도는가(`BannerState`)."""
+
+        from .. import scan_overview
+        from .overview_page import state_colors
+
+        running = bool(getattr(banner, "running", False) or getattr(overview, "running", False))
+        self._running = running
+        self.mark.set_solid(running)
+        if running:
+            self.title.setText(i18n.t("shell.status.running"))
+            done, total = getattr(banner, "done", 0), getattr(banner, "total", 0)
+            if overview is not None and not total:
+                total = len([item for item in overview.accounts if item.state != scan_overview.UNSEEN])
+                done = overview.count(scan_overview.DONE)
+            self.caption.setText(i18n.t("shell.status.running_detail", done=done, total=total))
+        else:
+            self.title.setText(i18n.t("shell.status.next", hour=f"{int(start_hour):02d}:00"))
+            if overview is not None:
+                visible = [item for item in overview.accounts if item.state != scan_overview.UNSEEN]
+                finish = (scan_overview.when_text(overview.finish_at)
+                          if overview.remaining and not overview.beyond and overview.finish_at is not None
+                          else scan_overview.finish_text(overview))
+                self.caption.setText(i18n.t(
+                    "shell.status.lap", done=overview.count(scan_overview.DONE), total=len(visible),
+                    finish=finish))
+            else:
+                self.caption.setText("")
+        self.clock.setText(f"{overview.percent}%" if overview is not None else "")
+        if overview is not None:
+            self.cells.set_segments([
+                (1, 1.0 if item.state in (scan_overview.DONE, scan_overview.UNSEEN) else item.fraction,
+                 *state_colors(item.state), item.name)
+                for item in overview.accounts
+            ])
+        self.buttons.setVisible(running and not view_only)
+
+    def is_running(self) -> bool:
+        return self._running
+
+
+# -- 옆 메뉴 ---------------------------------------------------------------------
+
+class Sidebar(QFrame):
+    """왼쪽 옆 메뉴. 고르면 `page_chosen(구역, 상세 스캔 쪽 번호)`, 도구는 `tool_chosen(이름)`."""
+
+    page_chosen = pyqtSignal(str, int)
+    tool_chosen = pyqtSignal(str)
+
+    def __init__(self, scan_pages: List[str], tools: List[Tuple[str, str]], parent=None):
+        """`scan_pages` 는 상세 스캔 쪽의 말 열쇠들 (순서가 곧 쪽 번호), `tools` 는 `(이름, 아이콘)`."""
+
+        super().__init__(parent)
+        self.setObjectName("sidebar")
+        self.setFixedWidth(SIDEBAR_WIDTH)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # 세로가 모자라면(1080 화면에 창 띠) 메뉴만 굴린다 - 아래 상태 칸은 늘 보인다.
+        scroll = QScrollArea()
+        scroll.setObjectName("sidebarScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        holder = QWidget()
+        holder.setObjectName("sidebarBody")
+        body = QVBoxLayout(holder)
+        body.setContentsMargins(12, 18, 12, 10)
+        body.setSpacing(14)
+        scroll.setWidget(holder)
+        scroll.viewport().setAutoFillBackground(False)
+        outer.addWidget(scroll, 1)
+
+        # 상표
+        brand = QHBoxLayout()
+        brand.setSpacing(10)
+        brand.setContentsMargins(6, 0, 6, 0)
+        brand.addWidget(IconTile("db", "home", 36, solid=True))
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        self.brand_name = QLabel()
+        self.brand_name.setObjectName("brandName")
+        self.brand_sub = QLabel("storage_manager_vwp")
+        self.brand_sub.setObjectName("faint")
+        names.addWidget(self.brand_name)
+        names.addWidget(self.brand_sub)
+        brand.addLayout(names, 1)
+        body.addLayout(brand)
+
+        # 한눈에
+        self.glance_label = GroupLabel()
+        self.home_item = NavItem("home", HOME)
+        self.home_item.clicked.connect(lambda: self.page_chosen.emit(HOME, -1))
+        body.addLayout(self._group(self.glance_label, [self.home_item]))
+
+        # 상세 스캔 + 하위 메뉴
+        self.scan_head = SectionHead("moon", SCAN)
+        self.scan_head.clicked.connect(lambda: self.page_chosen.emit(SCAN, 0))
+        self._scan_keys = list(scan_pages)
+        self.scan_items: List[SubItem] = []
+        sub = SubList()
+        for index, _key in enumerate(self._scan_keys):
+            item = SubItem(SCAN)
+            item.clicked.connect(lambda _checked=False, i=index: self.page_chosen.emit(SCAN, i))
+            sub.box.addWidget(item)
+            self.scan_items.append(item)
+        scan_group = QVBoxLayout()
+        scan_group.setSpacing(2)
+        scan_group.addWidget(self.scan_head)
+        scan_group.addWidget(sub)
+        body.addLayout(scan_group)
+
+        # 관리
+        self.manage_label = GroupLabel()
+        self.reports_item = NavItem("doc", REPORTS)
+        self.reports_item.setCheckable(False)
+        self.reports_item.clicked.connect(lambda: self.page_chosen.emit(REPORTS, -1))
+        self.accounts_item = NavItem("users", ACCOUNTS)
+        self.accounts_item.setCheckable(False)
+        self.accounts_item.clicked.connect(lambda: self.page_chosen.emit(ACCOUNTS, -1))
+        body.addLayout(self._group(self.manage_label, [self.reports_item, self.accounts_item]))
+
+        # 도구
+        self.tools_label = GroupLabel()
+        self.tool_items: Dict[str, ToolItem] = {}
+        items = []
+        for name, icon in tools:
+            item = ToolItem(icon)
+            item.clicked.connect(lambda _checked=False, n=name: self.tool_chosen.emit(n))
+            self.tool_items[name] = item
+            items.append(item)
+        body.addLayout(self._group(self.tools_label, items, spacing=1))
+        body.addStretch(1)
+
+        # 아래 - 스캔 상태와 이 장비·판·어둡게·언어
+        foot = QWidget()
+        foot.setObjectName("sidebarFoot")
+        foot_box = QVBoxLayout(foot)
+        foot_box.setContentsMargins(12, 8, 12, 12)
+        foot_box.setSpacing(10)
+        self.status_card = ScanStatusCard()
+        foot_box.addWidget(self.status_card)
+        line = QHBoxLayout()
+        line.setSpacing(8)
+        line.setContentsMargins(6, 0, 0, 0)
+        facts = QVBoxLayout()
+        facts.setSpacing(0)
+        self.host_label = QLabel(_host())
+        self.host_label.setObjectName("faint")
+        self.version_label = QLabel()
+        self.version_label.setObjectName("faint")
+        facts.addWidget(self.host_label)
+        facts.addWidget(self.version_label)
+        line.addLayout(facts, 1)
+        self.language_btn = QToolButton()
+        self.language_btn.setObjectName("footButton")
+        self.language_btn.setPopupMode(QToolButton.InstantPopup)
+        self.language_btn.setIcon(icons.icon("globe", theme.TEXT_MUTED))
+        line.addWidget(self.language_btn)
+        foot_box.addLayout(line)
+        # 라이트 / 다크 - 고른 것은 이 PC 사용자의 env 파일에 남는다 (`theme.save_mode`).
+        self.theme_choice = ThemeChoice()
+        foot_box.addWidget(self.theme_choice)
+        outer.addWidget(foot)
+
+        self._current = (HOME, -1)
+        self.set_current(HOME)
+
+    @staticmethod
+    def _group(label: QLabel, items, spacing: int = 3) -> QVBoxLayout:
+        box = QVBoxLayout()
+        box.setSpacing(spacing)
+        box.addWidget(label)
+        for item in items:
+            box.addWidget(item)
+        return box
+
+    # -- 지금 어디 ----------------------------------------------------------
+    def set_current(self, page: str, index: int = -1) -> None:
+        """지금 보이는 화면을 메뉴에 칠한다 (누른 것이 아니어도 - 예: 홈 타일을 눌러 옮겨 갔을 때)."""
+
+        self._current = (page, index)
+        self.home_item.setChecked(page == HOME)
+        self.scan_head.set_active(page == SCAN)
+        for position, item in enumerate(self.scan_items):
+            item.setChecked(page == SCAN and position == index)
+
+    def current(self) -> Tuple[str, int]:
+        return self._current
+
+    # -- 글 -----------------------------------------------------------------
+    def retranslate(self) -> None:
+        self.brand_name.setText(i18n.t("shell.brand"))
+        self.glance_label.setText(i18n.t("shell.group.glance"))
+        self.manage_label.setText(i18n.t("shell.group.manage"))
+        self.tools_label.setText(i18n.t("shell.group.tools"))
+        self.home_item.setText(i18n.t("tab.home"))
+        self.scan_head.setText(i18n.t("tab.scan"))
+        for item, key in zip(self.scan_items, self._scan_keys):
+            item.setText(i18n.t(key))
+        self.reports_item.setText(i18n.t("shell.reports"))
+        self.accounts_item.setText(i18n.t("shell.accounts"))
+        self.version_label.setText(i18n.t("shell.version", version=__version__))
+        self.theme_choice.light_btn.setText(i18n.t("shell.theme.light"))
+        self.theme_choice.dark_btn.setText(i18n.t("shell.theme.dark"))
+        self.set_theme_tip()
+        self.language_btn.setToolTip(i18n.t("menu.language"))
+        self.status_card.retranslate()
+
+    def set_tool_text(self, name: str, text: str) -> None:
+        if name in self.tool_items:
+            self.tool_items[name].setText(text)
+
+    def set_theme_tip(self) -> None:
+        """라이트 / 다크 툴팁 - 어디에 남나, 환경변수가 정해 두었으면 그것이 먼저라는 것."""
+
+        tip = i18n.t("shell.theme.tip", path=str(theme.env_file()), name=theme.THEME_ENV)
+        override = theme.env_override()
+        if override:
+            tip += "\n" + i18n.t("shell.theme.tip_env", name=theme.THEME_ENV, value=override)
+        self.theme_choice.setToolTip(tip)
+
+    def restyle(self) -> None:
+        """화면 색을 바꾼 뒤 - 그림을 다시 그리고 아이콘을 새 색으로."""
+
+        self.language_btn.setIcon(icons.icon("globe", theme.TEXT_MUTED))
+        self.theme_choice.set_mode(theme.mode())
+        for widget in self.findChildren(QWidget):
+            widget.update()
+
+
+def _host() -> str:
+    try:
+        return socket.gethostname().split(".")[0]
+    except Exception:  # noqa: BLE001 - 이름은 꾸밈일 뿐
+        return ""
+
+
+# -- 화면 머리 -------------------------------------------------------------------
+
+class PageHeader(QWidget):
+    """화면 머리 - 큰 구역 아이콘, (상세 스캔이면) 위에 '상세 스캔 ›', 제목, 한 줄 설명, 오른쪽 동작.
+
+    오른쪽 동작은 화면마다 다르다 (`set_actions`) - 홈은 df 칩·찾기·새로고침, 상세 스캔은
+    계정 고르기·폴더 펼쳐 보기 등. 위젯은 부르는 쪽이 만든 것을 옮겨 단다."""
+
+    crumb_clicked = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("pageHeader")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(16)
+        self.tile = IconTile("home", HOME, 48, solid=True)
+        row.addWidget(self.tile, 0, Qt.AlignVCenter)
+        words = QVBoxLayout()
+        words.setSpacing(1)
+        self.crumb = QPushButton()
+        self.crumb.setObjectName("crumb")
+        self.crumb.setVisible(False)
+        self.crumb.clicked.connect(self.crumb_clicked)
+        crumb_row = QHBoxLayout()
+        crumb_row.setSpacing(0)
+        crumb_row.addWidget(self.crumb)
+        crumb_row.addStretch(1)
+        words.addLayout(crumb_row)
+        self.title = QLabel()
+        self.title.setObjectName("pageTitle")
+        words.addWidget(self.title)
+        self.subtitle = widgets.ElidedLabel()
+        self.subtitle.setObjectName("muted")
+        words.addWidget(self.subtitle)
+        row.addLayout(words, 1)
+        self.actions = QHBoxLayout()
+        self.actions.setSpacing(8)
+        row.addLayout(self.actions)
+        self._shown: List[QWidget] = []
+        self._hue = HOME
+
+    def set_page(self, color, icon: str, title: str, subtitle: str = "", crumb: str = "") -> None:
+        self._hue = color
+        self.tile.set_icon(icon, color)
+        self.title.setText(title)
+        self.subtitle.setText(subtitle)
+        self.subtitle.setVisible(bool(subtitle))
+        self.crumb.setText(f"{crumb}  ›" if crumb else "")
+        self.crumb.setVisible(bool(crumb))
+        self.crumb.setProperty("hue", color if isinstance(color, str) else "")
+        self.crumb.style().unpolish(self.crumb)
+        self.crumb.style().polish(self.crumb)
+
+    def set_subtitle(self, text: str) -> None:
+        self.subtitle.setText(text)
+        self.subtitle.setVisible(bool(text))
+
+    def set_actions(self, widgets_: List[QWidget]) -> None:
+        """오른쪽 동작을 바꾼다. 내려놓는 위젯은 숨기기만 한다 (다시 쓴다)."""
+
+        for widget in self._shown:
+            if widget not in widgets_:
+                widget.setVisible(False)
+        for widget in widgets_:
+            if self.actions.indexOf(widget) < 0:
+                self.actions.addWidget(widget)
+            widget.setVisible(True)
+        # 순서를 맞춘다.
+        for position, widget in enumerate(widgets_):
+            self.actions.removeWidget(widget)
+            self.actions.insertWidget(position, widget)
+        self._shown = list(widgets_)
+
+    def shown_actions(self) -> List[QWidget]:
+        return list(self._shown)

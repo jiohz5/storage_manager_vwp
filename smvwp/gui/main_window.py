@@ -30,7 +30,6 @@ from PyQt5.QtWidgets import (
     QAction,
     QActionGroup,
     QApplication,
-    QButtonGroup,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -48,7 +47,6 @@ from PyQt5.QtWidgets import (
     QTableWidgetItem,
     QShortcut,
     QSizePolicy,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -73,10 +71,11 @@ from .. import (
 )
 from ..scheduler import CollectorScheduler, DashboardWorker, ThreadWorker
 from . import stall_watch
-from . import theme, widgets
+from . import icons, shell, theme, widgets
 from .overview_widgets import Chip, MiniBar, ProgressLine, SegmentBar, TimelineBar
 from .visuals import ActionDelegate, ChangeList, CollectStrip
 from .scan_tab import ScanTab
+from .scan_pages import TAB_KEYS as SCAN_PAGE_KEYS
 from .account_dialog import AccountDialog
 from .first_run import FirstRunDialog
 from .reports_dialog import ReportsDialog
@@ -86,11 +85,12 @@ logger = logging.getLogger(__name__)
 # 홈 오른쪽 칸('무엇부터 할까', '오늘 밤 상세 스캔')의 폭. 남는 가로는 계정 표가 쓴다.
 RIGHT_COLUMN_WIDTH = 400
 
-# 처음 여는 창 크기. 오른쪽 칸(400)을 빼고도 계정 표 여덟 열이 가로 스크롤 없이
-# 들어가는 폭이다 (1,200 에서는 표가 750 폭이라 옆으로 밀렸다). 화면이 그보다
-# 작으면 화면에 맞춘다 - 실기 화면은 세로 1,080 이 최대다.
-DEFAULT_SIZE = (1600, 960)
-MINIMUM_SIZE = (960, 700)
+# 처음 여는 창 크기. 옆 메뉴(252)와 오른쪽 칸(400)을 빼고도 계정 표 여덟 열이 가로
+# 스크롤 없이 들어가는 폭이다 (1,200 에서는 표가 750 폭이라 옆으로 밀렸다). 화면이
+# 그보다 작으면 화면에 맞춘다 - 실기 화면은 세로 1,080 이 최대다.
+DEFAULT_SIZE = (1840, 960)
+# 옆 메뉴를 뺀 오른쪽이 예전 최소 폭(960)이 되게.
+MINIMUM_SIZE = (960 + shell.SIDEBAR_WIDTH, 700)
 
 
 def default_size(screen) -> tuple:
@@ -327,6 +327,7 @@ class MainWindow(QMainWindow):
             self.status_bar_label.setText(i18n.t("dashboard.view_only"))
         self._scan_tab.banner_changed.connect(self._update_home_scan_banner)
         self._scan_tab.overview_changed.connect(self._on_overview_changed)
+        self._scan_tab.page_changed.connect(lambda _index: self._show_page_header())
 
         self.retranslate()
 
@@ -397,7 +398,14 @@ class MainWindow(QMainWindow):
 
     # -- UI 구성 -----------------------------------------------------
     def _build_ui(self) -> None:
-        """머리줄 하나와 두 쪽(홈 / 상세 스캔).
+        """왼쪽 옆 메뉴, 오른쪽에 화면 머리와 두 쪽(홈 / 상세 스캔).
+
+        ## 옆 메뉴로 (2026-12 시안 '관제실')
+
+        위쪽 한 줄에 여덟 개가 몰려 있었고 (제목·홈/상세 탭·마지막 수집·찾기·보고서·
+        계정관리·도구·새로고침), 상세 스캔에 들어가면 탭이 한 겹 더 있었다. 이동과 도구는
+        옆 메뉴(`shell.Sidebar`)로 모으고 상세 스캔의 쪽들은 그 하위 메뉴가 된다. 화면 머리
+        (`shell.PageHeader`)에는 그 화면의 이름과 거기서 하는 일만 둔다.
 
         ## 시안대로 (2026-11 개편)
 
@@ -417,13 +425,21 @@ class MainWindow(QMainWindow):
         self._build_menu()
 
         central = QWidget()
-        outer = QVBoxLayout(central)
-        outer.setContentsMargins(theme.PAD_CARD, 14, theme.PAD_CARD, theme.PAD_CARD)
-        outer.setSpacing(theme.GAP_SECTION)
-        outer.addWidget(self._build_header())
+        frame = QHBoxLayout(central)
+        frame.setContentsMargins(0, 0, 0, 0)
+        frame.setSpacing(0)
+        self._build_header()
+        frame.addWidget(self.sidebar)
+        main_area = QWidget()
+        main_area.setObjectName("mainArea")
+        outer = QVBoxLayout(main_area)
+        outer.setContentsMargins(theme.PAD_CARD + 8, 20, theme.PAD_CARD + 8, theme.PAD_CARD)
+        outer.setSpacing(theme.GAP_SECTION + 2)
+        outer.addWidget(self.page_header)
         self.tabs = QTabWidget()
         self.tabs.tabBar().hide()
         outer.addWidget(self.tabs, 1)
+        frame.addWidget(main_area, 1)
         self.setCentralWidget(central)
 
         home = QWidget()
@@ -524,92 +540,110 @@ class MainWindow(QMainWindow):
         self.status_bar_label = QLabel("")
         self.statusBar().addPermanentWidget(self.status_bar_label)
 
-    def _build_header(self) -> QWidget:
-        """제목·계정 수, 홈/상세 스캔 이동, 마지막 수집, 찾기, 동작 단추."""
+    def _build_header(self) -> None:
+        """옆 메뉴(이동·도구·스캔 상태·어둡게·언어)와 화면 머리의 동작들.
 
-        header = QWidget()
-        row = QHBoxLayout(header)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(14)
-        self.app_title = QLabel()
-        self.app_title.setObjectName("title")
-        row.addWidget(self.app_title)
-        self.app_counts = QLabel()
-        self.app_counts.setObjectName("caption")
-        row.addWidget(self.app_counts)
+        화면 머리 오른쪽은 쪽마다 다르다 (`_show_page_header`): 홈은 마지막 수집·찾기·
+        새로고침, 상세 스캔은 계정 고르기(그 계정을 보는 쪽에서만)와 새로고침."""
 
-        nav = QFrame()
-        nav.setObjectName("nav")
-        nav_box = QHBoxLayout(nav)
-        nav_box.setContentsMargins(4, 4, 4, 4)
-        nav_box.setSpacing(4)
-        self.nav_group = QButtonGroup(self)
-        self.nav_group.setExclusive(True)
-        self.nav_home = QPushButton()
-        self.nav_scan = QPushButton()
-        for index, button in enumerate((self.nav_home, self.nav_scan)):
-            button.setObjectName("navButton")
-            button.setCheckable(True)
-            self.nav_group.addButton(button, index)
-            nav_box.addWidget(button)
-        self.nav_home.setChecked(True)
-        self.nav_group.buttonClicked.connect(
-            lambda button: self.tabs.setCurrentIndex(self.nav_group.id(button))
-        )
-        row.addWidget(nav)
+        tools = [("load", "pulse"), ("trend", "trend"), ("search", "search"),
+                 ("data", "folder"), ("diagnose", "tool")]
+        self.sidebar = shell.Sidebar(SCAN_PAGE_KEYS, tools)
+        # 검색 색인은 보류다 (`search_index.SHELVED`) - 메뉴도 숨긴다.
+        self.sidebar.tool_items["search"].setVisible(not search_index.SHELVED)
+        self.sidebar.page_chosen.connect(self._on_sidebar_chosen)
+        self.sidebar.tool_chosen.connect(self._open_tool)
+        self.sidebar.language_btn.setMenu(self.language_menu)
+        # 라이트 / 다크 - 바로 바뀐다 (`_set_dark`). 이 PC 사용자의 env 파일에 남는다.
+        self.sidebar.theme_choice.set_mode(theme.mode())
+        self.sidebar.theme_choice.mode_chosen.connect(lambda name: self._set_dark(name == theme.DARK))
+        # 옆 메뉴 아래 스캔 상태 칸 - 어느 화면에 있든 '진행 보기'·'안전 중지'.
+        self.sidebar.status_card.open_progress.connect(self._scan_tab.open_progress)
+        self.sidebar.status_card.stop_requested.connect(self._scan_tab.request_stop)
+
+        self.page_header = shell.PageHeader()
+        self.page_header.crumb_clicked.connect(lambda: self._on_sidebar_chosen(shell.SCAN, 0))
+        self._counts_text = ""
 
         # 마지막 수집 - 표마다 '최근 수집' 을 읽지 않아도 지금 값이 언제 것인지 보인다.
         # 수집이 멈췄으면 여기가 주황으로 그 사실을 먼저 말한다.
-        self.collected_label = widgets.ElidedLabel()
+        self.collected_label = widgets.ElidedLabel(natural_max=360)
         self.collected_label.setObjectName("muted")
-        row.addWidget(self.collected_label, 1)
 
         # 계정이 스물을 넘으면 눈으로 찾는 것이 일이 된다. 이름이나 경로 조각을
         # 치면 그것만 남는다 - 표를 다시 그리기만 하므로 DB 를 다시 읽지 않는다.
         self.filter_edit = QLineEdit()
         self.filter_edit.setClearButtonEnabled(True)
-        self.filter_edit.setMinimumWidth(160)
-        self.filter_edit.setMaximumWidth(220)
+        self.filter_edit.setMinimumWidth(180)
+        self.filter_edit.setMaximumWidth(240)
         self.filter_edit.textChanged.connect(self._on_filter_changed)
-        row.addWidget(self.filter_edit)
 
-        self.reports_btn = QPushButton()
-        self.reports_btn.setProperty("role", "open")
-        self.reports_btn.clicked.connect(self._open_reports_dialog)
-        self.accounts_btn = QPushButton()
-        self.accounts_btn.setProperty("role", "open")
-        self.accounts_btn.clicked.connect(self._open_account_dialog)
-        # 자주 쓰지 않는 창들은 한 메뉴로 모은다 - 단추 일곱이 머리줄 폭을 정하게
-        # 두지 않는다.
-        self.tools_btn = QToolButton()
-        self.tools_btn.setObjectName("tools")
-        self.tools_btn.setPopupMode(QToolButton.InstantPopup)
-        tools = QMenu(self.tools_btn)
-        self.search_action = tools.addAction("", self._open_search_dialog)
-        # 검색 색인은 보류다 (`search_index.SHELVED`) - 메뉴도 숨긴다.
-        self.search_action.setVisible(not search_index.SHELVED)
-        self.trend_action = tools.addAction("", self._open_trend_dialog)
-        # 서버 부하는 계정이 아니라 **장비**에 대한 것이다 - 정작 알고 싶은 것은
-        # 스캔 옆에서 다른 작업이 얼마나 쓰고 있었나다.
-        self.load_action = tools.addAction("", self._open_load_dialog)
-        self.diagnose_action = tools.addAction("", self._open_diagnostics)
-        # 이 도구가 데이터 폴더에 무엇을 얼마나 언제부터 쌓았나 (보기만 한다).
-        self.data_action = tools.addAction("", self._open_data_dialog)
-        tools.addSeparator()
-        tools.addMenu(self.language_menu)
-        # 어두운 화면 - 바로 바뀐다 (`_set_dark`). 이 PC 사용자의 설정에 남는다.
-        self.dark_action = QAction(self, checkable=True)
-        self.dark_action.setChecked(theme.is_dark())
-        self.dark_action.triggered.connect(self._set_dark)
-        tools.addAction(self.dark_action)
-        self.tools_btn.setMenu(tools)
         # 가장 자주 쓰는 동작 하나만 강조한다 - 전부 강조하면 아무것도 강조되지 않는다.
+        # 쪽을 바꿔도 같은 자리에 있다.
         self.collect_btn = QPushButton()
         self.collect_btn.setObjectName("primary")
+        self.collect_btn.setIcon(icons.icon("refresh", theme.ON_ACCENT))
         self.collect_btn.clicked.connect(self._trigger_now)
-        for button in (self.reports_btn, self.accounts_btn, self.tools_btn, self.collect_btn):
-            row.addWidget(button)
-        return header
+
+        # 계정 고르기는 스캔 탭의 것을 빌려 화면 머리에 단다.
+        self._account_bar = self._scan_tab.lend_account_bar()
+        for widget in (self.collected_label, self.filter_edit, self.collect_btn, self._account_bar):
+            widget.setVisible(False)
+
+    # 고른 계정 하나를 보는 상세 스캔 쪽 - 화면 머리에 계정 고르기가 선다.
+    _ACCOUNT_PAGES = ("scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs")
+
+    def _show_page_header(self) -> None:
+        """화면 머리와 옆 메뉴를 지금 쪽에 맞춘다 - 어떤 길로 옮겨 왔든 (옆 메뉴, 홈
+        타일, 살펴볼 것, 계정 두 번 누르기)."""
+
+        if self.tabs.currentWidget() is self._scan_page:
+            index = self._scan_tab.current_page()
+            key = SCAN_PAGE_KEYS[index] if 0 <= index < len(SCAN_PAGE_KEYS) else SCAN_PAGE_KEYS[0]
+            self.page_header.set_page(
+                shell.SCAN, "moon", i18n.t(key), i18n.t(f"shell.scan.sub.{key.rsplit('.', 1)[-1]}"),
+                crumb=i18n.t("tab.scan"),
+            )
+            actions = [self._account_bar] if key in self._ACCOUNT_PAGES else []
+            self.page_header.set_actions(actions + [self.collect_btn])
+            self.sidebar.set_current(shell.SCAN, index)
+        else:
+            self.page_header.set_page(
+                shell.HOME, "home", i18n.t("tab.home"),
+                i18n.t("shell.home.sub", counts=self._counts_text) if self._counts_text else "",
+            )
+            self.page_header.set_actions([self.collected_label, self.filter_edit, self.collect_btn])
+            self.sidebar.set_current(shell.HOME)
+
+    def _on_sidebar_chosen(self, page: str, index: int) -> None:
+        if page == shell.HOME:
+            self.tabs.setCurrentIndex(0)
+        elif page == shell.SCAN:
+            self._scan_tab.show_page(max(0, index))
+            self.tabs.setCurrentWidget(self._scan_page)
+        elif page == shell.REPORTS:
+            self._open_reports_dialog()
+        elif page == shell.ACCOUNTS:
+            self._open_account_dialog()
+        self._show_page_header()
+
+    def _open_tool(self, name: str) -> None:
+        opener = {
+            "load": self._open_load_dialog, "trend": self._open_trend_dialog,
+            "search": self._open_search_dialog, "data": self._open_data_dialog,
+            "diagnose": self._open_diagnostics,
+        }.get(name)
+        if opener is not None:
+            opener()
+
+    def _show_sidebar_status(self) -> None:
+        """옆 메뉴 아래 스캔 상태 칸과 '상세 스캔' 옆 한 바퀴 %."""
+
+        self.sidebar.status_card.show_state(
+            self._overview, self._scan_banner,
+            self._config.settings.detail_scan_window_start_hour, self._view_only,
+        )
+        self.sidebar.scan_head.set_note(f"{self._overview.percent}%" if self._overview is not None else "")
 
     def _build_tiles(self) -> QHBoxLayout:
         """타일 넷 - 가장 찬 곳, 손볼 계정, 상세 스캔 한 바퀴, 끝 예상."""
@@ -929,7 +963,7 @@ class MainWindow(QMainWindow):
     def _build_menu(self) -> None:
         """언어 메뉴 - 즉시 전환된다 (재시작 불필요).
 
-        메뉴 줄에 두지 않고 머리줄의 도구 메뉴 안에 붙인다 (`_build_header`). 메뉴
+        메뉴 줄에 두지 않고 옆 메뉴 아래 지구 단추에 붙인다 (`_build_header`). 메뉴
         줄에 `언어` 하나만 있어 창 맨 위 한 줄을 통째로 썼다."""
 
         self.language_menu = QMenu(self)
@@ -955,23 +989,14 @@ class MainWindow(QMainWindow):
         self.language_menu.setTitle(i18n.t("menu.language"))
         self.tabs.setTabText(0, i18n.t("tab.home"))
         self.tabs.setTabText(1, i18n.t("tab.scan"))
-        self.app_title.setText(i18n.t("home.title"))
-        self.nav_home.setText(i18n.t("tab.home"))
-        self.nav_scan.setText(i18n.t("tab.scan"))
+        self.sidebar.retranslate()
+        for name in self.sidebar.tool_items:
+            self.sidebar.set_tool_text(name, i18n.t(f"shell.tool.{name}"))
         self.list_title.setText(i18n.t("dashboard.list_title"))
         self.list_hint.setText(i18n.t("dashboard.list_hint"))
         self.filter_edit.setPlaceholderText(i18n.t("dashboard.filter"))
         self.collect_btn.setText(i18n.t("dashboard.btn.collect_now"))
         self.collect_btn.setToolTip(i18n.t("dashboard.btn.collect_now_tooltip"))
-        self.accounts_btn.setText(i18n.t("dashboard.btn.accounts"))
-        self.reports_btn.setText(i18n.t("dashboard.btn.reports"))
-        self.tools_btn.setText(i18n.t("home.tools"))
-        self.search_action.setText(i18n.t("dashboard.btn.search"))
-        self.load_action.setText(i18n.t("load.btn.open"))
-        self.trend_action.setText(i18n.t("trend.btn.open"))
-        self.diagnose_action.setText(i18n.t("dashboard.btn.diagnose"))
-        self.data_action.setText(i18n.t("data.btn.open"))
-        self.dark_action.setText(i18n.t("home.dark_mode"))
         for key, caption_key in (("fullest", "home.tile.fullest"), ("attention", "home.tile.attention"),
                                  ("scan", "home.tile.scan"), ("finish", "home.tile.finish")):
             self.tiles[key].caption.setText(i18n.t(caption_key))
@@ -985,6 +1010,8 @@ class MainWindow(QMainWindow):
         self._scan_tab.retranslate()
         if self._overview is not None:
             self._show_overview(self._overview)
+        self._show_sidebar_status()
+        self._show_page_header()
 
     def _set_dark(self, dark: bool) -> None:
         """어두운 화면 켜고 끄기 - 창을 다시 열지 않고 바로 바꾼다.
@@ -992,16 +1019,19 @@ class MainWindow(QMainWindow):
         팔레트와 QSS 는 `theme.restyle` 이 앱 전체에 한 번에 입힌다. 그릴 때 정한 색
         (표 글자색, 알약, 행 색, 타일 막대, 오늘 밤 번호)은 다시 그려야 바뀐다 - 언어를
         바꿀 때와 같은 길이고, 디스크는 다시 읽지 않는다 (읽어 둔 값으로 그린다).
-        고른 것은 `config.json` 이 아니라 이 PC 사용자의 설정에 남긴다 - 데이터 폴더는
+        고른 것은 `config.json` 이 아니라 이 PC 사용자의 env 파일
+        (`~/.storage_manager_vwp/env` 의 `STORAGE_MANAGER_THEME=`)에 남긴다 - 데이터 폴더는
         여러 사람이 같이 쓴다."""
 
         name = theme.DARK if dark else theme.LIGHT
-        self.dark_action.setChecked(dark)
+        self.sidebar.theme_choice.set_mode(name)
         if name == theme.mode():
             return
         theme.use(name)
         theme.save_mode(name)
         theme.restyle(QApplication.instance())
+        self.sidebar.restyle()
+        self.collect_btn.setIcon(icons.icon("refresh", theme.ON_ACCENT))
         self._render_table(self._latest_samples)
         self._update_collected_label()
         if self._overview is not None:
@@ -1608,9 +1638,16 @@ class MainWindow(QMainWindow):
 
         **거른 목록이 아니라 늘 전체를 본다** (`_summarize`)."""
 
-        self.app_counts.setText(i18n.t(
+        self._counts_text = i18n.t(
             "home.counts", accounts=len(self._config.accounts), storages=self._storage_count() or "-",
-        ))
+        )
+        if self.tabs.currentWidget() is not self._scan_page:
+            self.page_header.set_subtitle(i18n.t("shell.home.sub", counts=self._counts_text))
+        # 옆 메뉴 '홈' 옆에 손볼 계정 수 - 다른 화면에 있어도 급한 것이 있다는 것이 보인다.
+        self.sidebar.home_item.set_badge(
+            str(warn_or_worse_count) if warn_or_worse_count else "",
+            widgets.UsageBar.PILL_TIERS.get(worst_tier, "tier_warn"),
+        )
         self._update_collected_label()
 
         fullest = self.tiles["fullest"]
@@ -1756,6 +1793,7 @@ class MainWindow(QMainWindow):
 
         self._show_tonight(overview)
         self._show_changes(overview)
+        self._show_sidebar_status()
         # 스토리지 줄 아래 계정의 크기는 상세 스캔 현황에서 온다 - 그 크기가 바뀌었을 때만
         # 표를 다시 세운다. 예전에는 현황이 올 때마다(스캔 중 5초마다) 표 전체를 칸 위젯까지
         # 다시 만들었다 (계정 100개면 화면 스레드에서 0.1초 넘게, 실기는 더).
@@ -2191,14 +2229,12 @@ class MainWindow(QMainWindow):
 
         self._scan_banner = state
         self._show_scan_tile_detail()
+        self._show_sidebar_status()
 
-    def _on_page_changed(self, index: int) -> None:
-        """머리줄의 이동 단추를 지금 쪽에 맞춘다. 찾기 칸은 홈 표에만 듣는다."""
+    def _on_page_changed(self, _index: int) -> None:
+        """옆 메뉴와 화면 머리를 지금 쪽에 맞춘다. 찾기 칸은 홈 표에만 듣는다."""
 
-        button = self.nav_group.button(index)
-        if button is not None and not button.isChecked():
-            button.setChecked(True)
-        self.filter_edit.setVisible(index == 0)
+        self._show_page_header()
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt 콜백 이름 규칙)
         """창을 닫을 때 우리가 띄운 작업을 확실히 정리한다.

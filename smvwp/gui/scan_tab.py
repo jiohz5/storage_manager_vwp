@@ -70,7 +70,7 @@ from .scan_pages import (
 )
 from .people_page import PeoplePage
 from .scan_progress_dialog import ScanProgressDialog
-from . import path_actions, stall_watch
+from . import path_actions, stall_watch, theme
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +120,9 @@ class ScanTab(QFrame):
     overview_changed = pyqtSignal(object)
     # 새로고침에서 목록 경로를 다시 본 결과 한 줄 (`recheck_paths`) - 창이 상태 줄에 쓴다.
     paths_rechecked = pyqtSignal(str)
+    # 보이는 쪽이 바뀌었다 (옆 메뉴로 골랐든, 살펴볼 것을 눌러 옮겨 갔든) - 창이 옆 메뉴와
+    # 화면 머리를 맞춘다.
+    page_changed = pyqtSignal(int)
 
     def __init__(self, data_dir: Path, get_config, parent: QWidget = None):
         super().__init__(parent)
@@ -194,6 +197,35 @@ class ScanTab(QFrame):
             return
         self._draw_pages()
 
+    def show_page(self, index: int) -> None:
+        """쪽 하나를 보인다 (옆 메뉴의 하위 메뉴가 부른다)."""
+
+        if 0 <= index < self.detail_tabs.count():
+            self.detail_tabs.setCurrentIndex(index)
+
+    def current_page(self) -> int:
+        return self.detail_tabs.currentIndex()
+
+    def open_progress(self) -> None:
+        """진행 상황 창 (옆 메뉴 아래 스캔 상태 칸의 '진행 보기')."""
+
+        self._open_scan_progress()
+
+    def request_stop(self) -> None:
+        """안전 중지 (옆 메뉴 아래 스캔 상태 칸). 보기 전용 창은 멈추지 않는다."""
+
+        if not self._view_only:
+            self._request_scan_stop()
+
+    def lend_account_bar(self) -> QWidget:
+        """계정 고르기 줄(이름·계정·폴더 펼쳐 보기)을 창의 화면 머리로 빌려준다.
+
+        탭만 따로 띄우면(시험) 쪽 카드 맨 위에 그대로 있다."""
+
+        self._pages_head.removeWidget(self.account_bar)
+        self._pages_head_holder.setVisible(False)
+        return self.account_bar
+
     def open_growth(self, account_id) -> None:
         """그 계정의 용량 변화 쪽을 연다 (홈의 '지난 스캔 대비 용량 변화' 카드)."""
 
@@ -260,11 +292,20 @@ class ScanTab(QFrame):
         높이가 둘 중 큰 쪽을 따른다.
         """
 
-        # 예전 `_build_scan_section` 이 만들던 QFrame 과 같은 모양.
-        self.setFrameShape(QFrame.StyledPanel)
-        self.setObjectName("card")
+        # 2026-12 시안: 카드 둘 - 위는 지금 상태(상세 스캔 보라로 물든 카드), 아래는 고른
+        # 쪽. 쪽 고르기는 옆 메뉴의 하위 메뉴가 한다 (`show_page`) - 탭 띠는 숨긴 채 쪽
+        # 번호만 쥔다 (탭이 두 겹이던 것이 한 겹이 된다).
+        self.setFrameShape(QFrame.NoFrame)
+        self.setObjectName("scanArea")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(theme.GAP_SECTION)
+        self.status_card = QFrame()
+        self.status_card.setObjectName("card")
+        self.status_card.setProperty("hue", "scan")
+        outer.addWidget(self.status_card)
 
-        box = QVBoxLayout(self)
+        box = QVBoxLayout(self.status_card)
         box.setContentsMargins(16, 14, 16, 12)
         box.setSpacing(4)
 
@@ -334,18 +375,24 @@ class ScanTab(QFrame):
         self.scan_progress.setVisible(False)
         box.addWidget(self.scan_progress)
 
-        box.addSpacing(8)
-
-        # -- 탭 줄: 탭 + 계정 선택 ----------------------------------------
-        strip = QHBoxLayout()
-        strip.setSpacing(8)
-        self.detail_tabs = QTabBar()
+        # -- 쪽 번호 (띠는 숨김) + 계정 고르기 ---------------------------------
+        self.detail_tabs = QTabBar(self)
         self.detail_tabs.setObjectName("subTabs")
-        self.detail_tabs.setDrawBase(False)
-        self.detail_tabs.setExpanding(False)
-        strip.addWidget(self.detail_tabs, 0, Qt.AlignBottom)
-        strip.addStretch(1)
+        self.detail_tabs.setVisible(False)
 
+        pages_card = QFrame()
+        pages_card.setObjectName("card")
+        pages_box = QVBoxLayout(pages_card)
+        pages_box.setContentsMargins(16, 12, 16, 12)
+        pages_box.setSpacing(8)
+        outer.addWidget(pages_card, 1)
+
+        # 계정 고르기 - 창에서는 화면 머리 오른쪽에 선다 (`lend_account_bar`).
+        self.account_bar = QWidget()
+        self.account_bar.setObjectName("accountBar")
+        strip = QHBoxLayout(self.account_bar)
+        strip.setContentsMargins(0, 0, 0, 0)
+        strip.setSpacing(8)
         self.scan_account_label = QLabel()
         self.scan_account_label.setObjectName("muted")
         self.scan_account_combo = QComboBox()
@@ -359,19 +406,21 @@ class ScanTab(QFrame):
         strip.addWidget(self.scan_account_label, 0, Qt.AlignVCenter)
         strip.addWidget(self.scan_account_combo, 0, Qt.AlignVCenter)
         strip.addWidget(self.tree_btn, 0, Qt.AlignVCenter)
-        box.addLayout(strip)
-
-        rule = QFrame()
-        rule.setObjectName("subTabsRule")
-        rule.setFixedHeight(1)
-        box.addWidget(rule)
+        self._pages_head_holder = QWidget()
+        self._pages_head_holder.setObjectName("accountBar")
+        self._pages_head = QHBoxLayout(self._pages_head_holder)
+        self._pages_head.setContentsMargins(0, 0, 0, 0)
+        self._pages_head.addStretch(1)
+        self._pages_head.addWidget(self.account_bar)
+        pages_box.addWidget(self._pages_head_holder)
 
         self.detail_stack = QStackedWidget()
         self.detail_stack.setObjectName("subPages")
-        box.addWidget(self.detail_stack, 1)
+        pages_box.addWidget(self.detail_stack, 1)
         self.detail_tabs.currentChanged.connect(self.detail_stack.setCurrentIndex)
         # 보이지 않던 쪽은 보일 때 그린다 - 그사이 입력이 바뀌었을 때만 (`_draw_page`).
         self.detail_tabs.currentChanged.connect(self._draw_page)
+        self.detail_tabs.currentChanged.connect(self.page_changed)
 
         # 쪽은 그리기만 한다. 사람이 쪽에서 무엇을 고르면 신호로 알려 오고,
         # 계정 선택과 탭 옮기기는 여기서 한다 (`scan_pages` 참고).

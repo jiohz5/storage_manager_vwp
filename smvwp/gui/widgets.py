@@ -121,6 +121,10 @@ class ElidedLabel(QLabel):
     def setText(self, text: str) -> None:  # noqa: N802 - Qt 규약
         self._full = text or ""
         self._elide()
+        # 바라는 폭이 글을 따른다 - 다시 재 달라고 해야 한다. 좁은 폭에서 줄인 글이 그대로
+        # (빈 글 그대로)면 QLabel 은 다시 재지 않아, 글이 생겨도 4px 에 갇혀 있었다.
+        if self._natural_max:
+            self.updateGeometry()
 
     def text(self) -> str:
         return self._full

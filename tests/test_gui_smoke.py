@@ -143,17 +143,157 @@ class MainWindowSmokeTests(_GuiCase):
             "상세 스캔 타일이 스캔 탭으로 가지 않습니다",
         )
 
-    def test_the_header_buttons_move_between_pages_and_follow_them(self):
-        """탭 띠를 숨겼다 - 머리줄의 두 단추가 그 일을 한다. 다른 길(타일, 계정
-        더블클릭)로 쪽이 바뀌어도 단추가 지금 쪽을 가리켜야 한다."""
+    def test_the_sidebar_moves_between_pages_and_follows_them(self):
+        """탭 띠를 숨겼다 - 옆 메뉴가 그 일을 한다. 다른 길(타일, 계정 더블클릭, 살펴볼
+        것)로 쪽이 바뀌어도 옆 메뉴와 화면 머리가 지금 쪽을 가리켜야 한다."""
 
-        self.window.nav_scan.click()
+        from smvwp import i18n
+        from smvwp.gui import shell
+        from smvwp.gui.scan_pages import TAB_OVERVIEW, TAB_RUNS, TAB_SUMMARY
+
+        sidebar = self.window.sidebar
+        sidebar.scan_head.click()
         _app().processEvents()
         self.assertEqual(self.window.tabs.currentWidget(), self.window._scan_page)
+        self.assertEqual(self.window._scan_tab.current_page(), TAB_OVERVIEW)
+        self.assertTrue(sidebar.scan_items[TAB_OVERVIEW].isChecked())
+        self.assertFalse(sidebar.home_item.isChecked())
+
+        sidebar.scan_items[TAB_RUNS].click()
+        _app().processEvents()
+        self.assertEqual(self.window._scan_tab.current_page(), TAB_RUNS)
+        self.assertEqual(self.window.page_header.title.text(), i18n.t("scan.tab.runs"))
+        self.assertTrue(self.window.page_header.crumb.isVisibleTo(self.window))
+
+        # 쪽 안에서 옮겨 가도 (살펴볼 것을 눌렀을 때처럼) 메뉴가 따라온다.
+        self.window._scan_tab.show_page(TAB_SUMMARY)
+        _app().processEvents()
+        self.assertEqual(sidebar.current(), (shell.SCAN, TAB_SUMMARY))
+        self.assertTrue(sidebar.scan_items[TAB_SUMMARY].isChecked())
+        self.assertFalse(sidebar.scan_items[TAB_RUNS].isChecked())
+
         self.window.tabs.setCurrentIndex(0)
         _app().processEvents()
-        self.assertTrue(self.window.nav_home.isChecked())
-        self.assertFalse(self.window.nav_scan.isChecked())
+        self.assertTrue(sidebar.home_item.isChecked())
+        self.assertFalse(any(item.isChecked() for item in sidebar.scan_items))
+        self.assertEqual(self.window.page_header.title.text(), i18n.t("tab.home"))
+
+    def test_the_header_shows_only_what_the_page_does(self):
+        """찾기 칸은 홈 표에만 듣고, 계정 고르기는 고른 계정 하나를 보는 쪽에만 선다.
+        새로고침은 어느 쪽에서든 같은 자리에 있다."""
+
+        from smvwp.gui.scan_pages import TAB_LARGE, TAB_OWNERS
+
+        window = self.window
+        window.resize(1840, 960)
+        window.show()
+        _app().processEvents()
+        shown = window.page_header.shown_actions()
+        self.assertIn(window.filter_edit, shown)
+        self.assertIn(window.collect_btn, shown)
+        account_bar = window._scan_tab.account_bar
+        self.assertNotIn(account_bar, shown)
+
+        window.sidebar.scan_items[TAB_LARGE].click()
+        _app().processEvents()
+        shown = window.page_header.shown_actions()
+        self.assertIn(account_bar, shown)
+        self.assertTrue(window._scan_tab.scan_account_combo.isVisible())
+        self.assertFalse(window.filter_edit.isVisible())
+        self.assertTrue(window.collect_btn.isVisible())
+
+        window.sidebar.scan_items[TAB_OWNERS].click()
+        _app().processEvents()
+        self.assertFalse(account_bar.isVisible())
+
+    def test_the_sidebar_opens_reports_accounts_and_tools(self):
+        from unittest.mock import patch
+
+        window = self.window
+        with patch.object(window, "_open_reports_dialog") as reports, \
+                patch.object(window, "_open_account_dialog") as accounts, \
+                patch.object(window, "_open_load_dialog") as load, \
+                patch.object(window, "_open_data_dialog") as data:
+            window.sidebar.reports_item.click()
+            window.sidebar.accounts_item.click()
+            window.sidebar.tool_items["load"].click()
+            window.sidebar.tool_items["data"].click()
+        reports.assert_called_once_with()
+        accounts.assert_called_once_with()
+        load.assert_called_once_with()
+        data.assert_called_once_with()
+        for item in window.sidebar.tool_items.values():
+            self.assertTrue(item.text())
+
+    def test_light_or_dark_is_chosen_in_the_sidebar_and_kept_in_the_env_file(self):
+        """라이트 / 다크 둘 중 하나를 고르고, 고른 것은 이 PC 사용자의 env 파일에
+        `STORAGE_MANAGER_THEME=` 한 줄로 남는다 - 다음에 열면 그것으로 뜬다."""
+
+        import tempfile
+        from unittest.mock import patch
+
+        from smvwp.gui import theme
+
+        app = _app()
+
+        def back_to_light():
+            theme.use(theme.LIGHT)
+            theme.restyle(app)
+
+        self.addCleanup(back_to_light)
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env = Path(home.name) / ".storage_manager_vwp" / "env"
+        choice = self.window.sidebar.theme_choice
+        self.assertTrue(choice.light_btn.text())
+        self.assertTrue(choice.dark_btn.text())
+        with patch.object(theme, "env_file", return_value=env),                 patch.object(theme, "_legacy_mode", return_value=None),                 patch.dict("os.environ", {}, clear=False) as environ:
+            environ.pop(theme.THEME_ENV, None)
+            choice.dark_btn.click()
+            self.assertTrue(theme.is_dark())
+            self.assertIn("STORAGE_MANAGER_THEME=dark", env.read_text(encoding="utf-8").splitlines())
+            self.assertEqual(theme.saved_mode(), theme.DARK)
+            choice.light_btn.click()
+            self.assertFalse(theme.is_dark())
+            self.assertEqual(choice.mode(), theme.LIGHT)
+            self.assertEqual(theme.saved_mode(), theme.LIGHT)
+            self.window.sidebar.set_theme_tip()
+            self.assertIn(str(env), choice.toolTip())
+            self.assertNotIn(f"{theme.THEME_ENV}=dark", choice.toolTip())
+            # 환경변수가 정해 두었으면 그것이 먼저라는 것을 툴팁이 말한다.
+            environ[theme.THEME_ENV] = "dark"
+            self.window.sidebar.set_theme_tip()
+            self.assertIn(f"{theme.THEME_ENV}=dark", choice.toolTip())
+
+    def test_every_sidebar_state_paints(self):
+        """그림은 직접 그린다 - 그리다 예외가 나면 PyQt 는 창을 통째로 끝낸다 (실수로
+        `drawLine` 에 실수 좌표를 넘겼더니 창이 소리 없이 닫혔다). 두 테마, 알약, 도는 중
+        상태 칸까지 실제로 그려 본다."""
+
+        from smvwp.gui import theme
+        from smvwp.gui.scan_pages import TAB_RUNS
+        from smvwp.gui.scan_tab import BannerState
+
+        app = _app()
+
+        def back_to_light():
+            theme.use(theme.LIGHT)
+            theme.restyle(app)
+
+        self.addCleanup(back_to_light)
+        window = self.window
+        window.sidebar.home_item.set_badge("3", "tier_alert")
+        window.sidebar.scan_items[TAB_RUNS].set_badge("2", "change_up")
+        window.sidebar.scan_items[0].set_badge("12")
+        window._update_home_scan_banner(BannerState(running=True, path="/x", done=2, total=5))
+        window.sidebar.scan_items[TAB_RUNS].click()
+        for mode in (theme.DARK, theme.LIGHT):
+            theme.use(mode)
+            theme.restyle(app)
+            window.sidebar.restyle()
+            for widget in (window.sidebar, window.page_header):
+                self.assertFalse(widget.grab().isNull())
+        self.assertTrue(window.sidebar.status_card.is_running())
 
     def test_banner_signal_reaches_the_window(self):
         """탭이 값만 보내고 창이 그린다 - 그 신호 경계가 실제로 이어져 있는가."""
@@ -175,15 +315,14 @@ class MainWindowSmokeTests(_GuiCase):
         _app().processEvents()
         self.assertEqual(self.window.status_bar_label.text(), "hello")
 
-    def test_there_is_no_menu_bar_row_and_language_is_in_tools(self):
+    def test_there_is_no_menu_bar_row_and_language_is_in_the_sidebar(self):
         """메뉴 줄에 `언어` 하나만 있어 창 맨 위 한 줄(약 35px)을 통째로 썼다.
-        언어는 도구 메뉴 안으로 - 다른 말을 쓰는 사람도 찾게 제목에 두 말을 다 둔다."""
+        언어는 옆 메뉴 아래 지구 단추로 - 다른 말을 쓰는 사람도 찾게 제목에 두 말을 다 둔다."""
 
         from smvwp import i18n
 
         self.assertIsNone(self.window.menuWidget())
-        tools = self.window.tools_btn.menu()
-        self.assertIn(self.window.language_menu.menuAction(), tools.actions())
+        self.assertIs(self.window.sidebar.language_btn.menu(), self.window.language_menu)
         self.addCleanup(i18n.set_language, "ko")
         for code in ("ko", "en"):
             i18n.set_language(code)
@@ -244,12 +383,17 @@ class MainWindowSmokeTests(_GuiCase):
         self.assertEqual(tab.cron_status_label.objectName(), "caption")
 
     def test_scan_tab_has_the_card_look(self):
-        """QWidget 으로 두었더니 카드 테두리가 조용히 사라졌던 사건."""
+        """QWidget 으로 두었더니 카드 테두리가 조용히 사라졌던 사건. 2026-12 시안부터는
+        카드 둘(지금 상태 - 상세 스캔 보라, 고른 쪽)이고 탭 자신은 비친다."""
 
         from PyQt5.QtWidgets import QFrame
 
-        self.assertIsInstance(self.window._scan_tab, QFrame)
-        self.assertEqual(self.window._scan_tab.objectName(), "card")
+        tab = self.window._scan_tab
+        self.assertIsInstance(tab.status_card, QFrame)
+        self.assertEqual(tab.status_card.objectName(), "card")
+        self.assertEqual(tab.status_card.property("hue"), "scan")
+        self.assertIsInstance(tab.detail_stack.parentWidget(), QFrame)
+        self.assertEqual(tab.detail_stack.parentWidget().objectName(), "card")
 
 
 class AccountDialogComboTests(_GuiCase):
@@ -2289,7 +2433,7 @@ class HomeOverviewTests(_GuiCase):
         _app().processEvents()
 
         with patch.object(theme, "save_mode") as saved:
-            self.window.dark_action.trigger()
+            self.window.sidebar.theme_choice.dark_btn.click()
         _app().processEvents()
         # 바꿔 낀 표 칸 위젯은 Qt 가 `deleteLater` 로 지운다 - 리눅스 오프스크린의
         # `processEvents()` 는 그 지우기를 처리하지 않아 옛 알약이 남아 보였다 (CI).
@@ -2298,7 +2442,7 @@ class HomeOverviewTests(_GuiCase):
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         saved.assert_called_once_with(theme.DARK)
         self.assertTrue(theme.is_dark())
-        self.assertTrue(self.window.dark_action.isChecked())
+        self.assertEqual(self.window.sidebar.theme_choice.mode(), theme.DARK)
         self.assertIn(theme.DARK_TOKENS["BG"], app.styleSheet())
 
         light_only = {value.lower() for value in theme.palette_values(theme.LIGHT)} - {
@@ -2321,8 +2465,9 @@ class HomeOverviewTests(_GuiCase):
         self.assertFalse(self.window.grab().isNull())
 
         with patch.object(theme, "save_mode"):
-            self.window.dark_action.trigger()
+            self.window.sidebar.theme_choice.light_btn.click()
         self.assertFalse(theme.is_dark())
+        self.assertEqual(self.window.sidebar.theme_choice.mode(), theme.LIGHT)
         self.assertIn(theme.LIGHT_TOKENS["BG"], app.styleSheet())
         self.assertNotEqual(QColor(theme.BG), QColor(theme.DARK_TOKENS["BG"]))
 
@@ -2714,7 +2859,6 @@ class ButtonRoleTests(_GuiCase):
         self.assertEqual(tab.scan_run_btn.property("role"), "run")
         self.assertEqual(tab.tree_btn.property("role"), "open")
         self.assertEqual(tab.scan_stop_btn.objectName(), "danger")
-        self.assertEqual(window.accounts_btn.property("role"), "open")
         self.assertEqual(window.collect_btn.objectName(), "primary")
 
     def test_every_role_has_its_own_look(self):
@@ -2975,6 +3119,31 @@ class HomeHeaderTests(_GuiCase):
         self.assertEqual(QLabel_text(label), long_text)
         self.assertEqual(label.toolTip(), "")
 
+    def test_a_label_that_starts_empty_grows_when_text_arrives(self):
+        """화면 머리의 '마지막 수집' 은 처음에 빈 글이라 4px 로 놓인다. 글이 와도 줄인 글이
+        그대로(빈 글)면 QLabel 이 다시 재지 않아 4px 에 갇혀 보이지 않았다."""
+
+        from PyQt5.QtWidgets import QHBoxLayout, QPushButton, QWidget
+
+        from smvwp.gui.widgets import ElidedLabel
+
+        holder = QWidget()
+        self.addCleanup(holder.close)
+        row = QHBoxLayout(holder)
+        row.addStretch(1)
+        label = ElidedLabel(natural_max=360)
+        row.addWidget(label)
+        row.addWidget(QPushButton("새로고침"))
+        holder.resize(900, 40)
+        holder.show()
+        _app().processEvents()
+        self.assertLess(label.width(), 10)
+        label.setText("아직 수집 전")
+        for _ in range(3):
+            _app().processEvents()
+        self.assertGreater(label.width(), label.fontMetrics().horizontalAdvance("아직 수집 전"))
+        self.assertEqual(QLabel_text(label), "아직 수집 전")
+
 
 class CountingLabelTests(unittest.TestCase):
     """타일의 큰 숫자는 바뀔 때 잠깐 세어 간다 - 방금 새 값을 읽었다는 표시.
@@ -3200,8 +3369,8 @@ class DataFolderDialogTests(_GuiCase):
 
         window = MainWindow(self.data_dir, self.config)
         self.addCleanup(window.close)
-        self.assertTrue(window.data_action.text())
-        self.assertIn(window.data_action, window.tools_btn.menu().actions())
+        self.assertTrue(window.sidebar.tool_items["data"].text())
+        self.assertTrue(window.sidebar.tool_items["data"].isVisibleTo(window.sidebar))
 
 
 class AccountDialogScanTimesTests(_GuiCase):
@@ -3532,13 +3701,15 @@ class SmoothHomeTests(_GuiCase):
     def test_a_wide_screen_gives_the_spare_width_to_the_scan_column(self):
         """1920 화면에서 FULL 예상이 남는 폭을 다 먹어 '-' 하나 든 칸이 크게 비었다."""
 
-        from smvwp.gui.main_window import (COL_FORECAST, COL_SCAN, FORECAST_COLUMN_MAX,
-                                           SCAN_COLUMN_MIN)
+        from smvwp.gui.main_window import (COL_FORECAST, COL_SCAN, DEFAULT_SIZE,
+                                           FORECAST_COLUMN_MAX, SCAN_COLUMN_MIN)
 
         self.window._scan_tab._on_scan_status_ready(self.snapshot())
         table = self.window.table
         widths = {}
-        for width in (1600, 1920):   # 1600 은 처음 창 크기
+        # 처음 창 크기, 그리고 그보다 320 넓은 창 (옆 메뉴가 생기기 전에는 1600 과 1920).
+        narrow, wide = DEFAULT_SIZE[0], DEFAULT_SIZE[0] + 320
+        for width in (narrow, wide):
             self.window.resize(width, 1000)
             self.window.show()
             for _ in range(5):
@@ -3548,7 +3719,7 @@ class SmoothHomeTests(_GuiCase):
             self.assertLessEqual(table.columnWidth(COL_FORECAST), FORECAST_COLUMN_MAX)
             self.assertGreaterEqual(table.columnWidth(COL_SCAN), SCAN_COLUMN_MIN)
             widths[width] = table.columnWidth(COL_SCAN)
-        self.assertGreater(widths[1920], widths[1600] + 250, "넓어진 만큼 상세 스캔 칸이 받는다")
+        self.assertGreater(widths[wide], widths[narrow] + 250, "넓어진 만큼 상세 스캔 칸이 받는다")
         # 그 칸 안도 비지 않는다 - 진행 막대가 남는 폭을 채운다.
         from smvwp.gui.overview_widgets import ProgressLine
 
@@ -3562,6 +3733,7 @@ class SmoothHomeTests(_GuiCase):
         """남는 폭을 상세 스캔에 주다가 1600 에서 옆 스크롤이 생겨 '최근 수집' 이 잘렸다."""
 
         from smvwp import config as config_module
+        from smvwp.gui.main_window import DEFAULT_SIZE
 
         for index in range(20):
             path = Path(self.tmp.name) / f"PRJ_{index:03d}_LAYOUT"
@@ -3572,7 +3744,7 @@ class SmoothHomeTests(_GuiCase):
         with patch("smvwp.scan_overview.home_chip", return_value=long_note):
             self.window._scan_tab._on_scan_status_ready(self.snapshot())
             self.window._render_table(self.window._latest_samples)
-        self.window.resize(1600, 960)
+        self.window.resize(*DEFAULT_SIZE)
         self.window.show()
         for _ in range(5):
             _app().processEvents()
@@ -3907,8 +4079,11 @@ class ScanProgressOffTheScreenThreadTests(_GuiCase):
             dialog = ScanProgressDialog(self.data_dir, self.config,
                                         account_id=self.config.accounts[0].account_id)
             self.addCleanup(dialog.close)
-            deadline = time.monotonic() + 5
-            while not seen or dialog._reader.is_running():
+            # 끝을 '작업자가 멈췄나' 로 재면 안 된다 - 작업자는 표시를 **먼저** 풀고 결과를
+            # 보낸다 (`ThreadWorker._loop`). 장비가 바쁘면(전체 시험) 그 사이에 고리를 빠져나가
+            # '읽는 중' 을 보았다. 결과가 화면에 닿을 때까지 기다린다.
+            deadline = time.monotonic() + 10
+            while not seen or dialog._reader.is_running() or "읽는 중" in dialog.summary_label.text():
                 _app().processEvents()
                 time.sleep(0.01)
                 if time.monotonic() > deadline:

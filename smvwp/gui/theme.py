@@ -31,9 +31,13 @@ weight를 Medium/Black으로 지정해도 렌더가 Normal/Bold와 픽셀 단위
 - **강조색은 하나.** 파랑을 주요 동작(기본 버튼·선택·포커스)에만 쓴다.
 - **등급 색은 건드리지 않는다.** 정상/주의/경고/긴급/FULL은 `tiers.py`가 정한
   의미 있는 색이므로 테마가 덮어쓰지 않는다.
-- **그림자를 쓰지 않는다.** Qt QSS에 box-shadow가 없기도 하지만, 애초에
-  경계는 1px 선과 여백으로 충분하다. 그림자를 흉내 내려고 테두리를 여러 겹
-  두르면 그때부터 촌스러워진다.
+- **입체는 테두리 두 색과 옅은 그라데이션으로만 낸다 (2026-12 개편).** 올라온 면(카드·
+  단추)은 위 테두리가 밝고 아래가 어둡다, 가라앉은 면(입력 칸·막대 홈)은 반대다
+  (`EDGE_LIGHT` / `EDGE_DARK`). 그림자는 떠 있는 것(알림·펼친 메뉴)에만 쓴다 - QSS 에
+  box-shadow 가 없어서이기도 하고, 전부에 그림자를 주면 무엇이 떠 있는지 모른다.
+- **구역마다 색이 하나 있다** (`HUES`) - 홈 파랑, 상세 스캔 보라, 보고서 청록, 계정관리
+  자홍. 옆 메뉴의 아이콘 칸과 화면 머리의 큰 아이콘이 그 색이라 지금 어디인지 색으로도
+  보인다. 주요 단추(새로고침·저장)는 구역과 상관없이 늘 파랑 하나다.
 
 ## 접근성
 
@@ -60,15 +64,20 @@ weight를 Medium/Black으로 지정해도 렌더가 Normal/Bold와 픽셀 단위
 얹는 파랑 **면**(주요 단추)은 어두워야 읽힌다 - `ACCENT` 와 `ACCENT_FILL`.
 밝은 화면에서는 둘이 같다.
 
-창을 다시 열지 않고 바뀐다 (`MainWindow._set_dark`). 고른 것은 이 PC 사용자의
-설정 파일(`QSettings`, 리눅스면 `~/.config/smvwp/`)에 남긴다 - 데이터 폴더의
-`config.json` 은 여러 사람이 같이 쓰므로, 한 사람이 어둡게 바꿨다고 남의 화면까지
-바뀌면 안 된다.
+어두운 화면이 기본이다 (2026-12 시안 '관제실'). 고른 적이 없으면 어둡게 뜬다.
+
+창을 다시 열지 않고 바뀐다 (옆 메뉴 아래 '라이트 / 다크', `MainWindow._set_dark`).
+고른 것은 이 PC 사용자의 env 파일 `~/.storage_manager_vwp/env` 에
+`STORAGE_MANAGER_THEME=dark` 한 줄로 남긴다 (`save_mode`) - 데이터 폴더의 `config.json`
+은 여러 사람이 같이 쓰므로, 한 사람이 어둡게 바꿨다고 남의 화면까지 바뀌면 안 된다.
+환경변수 `STORAGE_MANAGER_THEME` 이 있으면 그것이 먼저다 (`saved_mode`).
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from typing import Dict, Mapping, Optional
 
 from .. import tiers
 
@@ -88,7 +97,9 @@ BORDER = "#dde4ec"      # 기본 테두리
 BORDER_STRONG = "#c8d4e0"
 TEXT = "#0a1829"        # 본문 (거의 검정이지만 남색 기를 남겨 딱딱함을 던다)
 TEXT_MUTED = "#3d5e78"  # 보조 설명
-TEXT_FAINT = "#8fa3b5"  # 플레이스홀더
+# 흐린 글자도 흰 바탕에서 4.5:1 을 넘긴다 - 예전 #8fa3b5 는 2.6:1 이라 '-' 칸과 단위가
+# 안 읽혔다 (2026-12 점검).
+TEXT_FAINT = "#5a6f85"  # 플레이스홀더·빈 칸
 
 ACCENT = "#0145f2"      # 강조 글자·선 (선택·포커스·링크)
 ACCENT_FILL = "#0145f2"  # 강조 면 - 흰 글자를 얹는 주요 단추 (어두운 화면에서는 ACCENT 보다 짙다)
@@ -169,6 +180,31 @@ ROW_TINTS = dict(tiers.ROW_BACKGROUNDS)
 # 밝은 화면은 깊을수록 옅게(흰 바탕 쪽), 어두운 화면은 깊을수록 어둡게(바탕 쪽).
 TREEMAP = (105, -34, 24, 205, 18, 252)
 
+# -- 입체 ------------------------------------------------------------------
+# 올라온 면(카드·단추)은 위 테두리가 밝고 아래가 어둡다. 가라앉은 면(입력 칸·막대 홈)은
+# 반대. 카드는 위(`SURFACE_RAISED`)에서 아래(`SURFACE`)로 옅게 내려간다.
+SURFACE_RAISED = "#ffffff"
+EDGE_LIGHT = "#ffffff"
+EDGE_DARK = "#b4c2d1"
+RAISED_TOP = "#ffffff"      # 보통 단추 위쪽
+RAISED_BOTTOM = "#eef2f7"   # 보통 단추 아래쪽
+INPUT_BG = "#ffffff"        # 써 넣는 칸 (가라앉은 면)
+ACCENT_FILL_TOP = "#3d6cf5"     # 주요 단추 위쪽
+ACCENT_FILL_BOTTOM = "#0139cc"  # 주요 단추 아래쪽
+ACCENT_EDGE = "#7da2ff"         # 주요 단추 위 테두리
+# 옆 메뉴 (`sidebar`)
+SIDEBAR_TOP = "#fbfcfe"
+SIDEBAR_BOTTOM = "#eef2f7"
+SIDEBAR_EDGE = "#dde4ec"
+# 구역 색 `(면, 글자, 짙은 면, 옅은 면)` - 옆 메뉴 아이콘 칸, 화면 머리 아이콘, 지금 있는 메뉴.
+# 글자는 옅은 면과 카드 위에서 4.5:1 을 넘는다 (`tests/test_theme.py`).
+HUES = {
+    "home": ("#2f5bea", "#1d3fb8", "#1d3fb8", "#e6edfe"),
+    "scan": ("#7c3aed", "#5b21b6", "#5b21b6", "#efe9fe"),
+    "report": ("#0891b2", "#0e6a82", "#0e7490", "#dff5fa"),
+    "accounts": ("#c026d3", "#8e1a9c", "#86198f", "#fae8fc"),
+}
+
 # 이름 목록 - 두 화면이 같은 이름을 갖는다.
 TOKEN_NAMES = (
     "BG", "SURFACE", "SURFACE_SUNKEN", "BORDER", "BORDER_STRONG",
@@ -181,97 +217,123 @@ TOKEN_NAMES = (
     "CHANGE_UP", "CHANGE_UP_FILL", "CHANGE_DOWN", "CHANGE_DOWN_FILL",
     "SCAN_DONE", "SCAN_DOING", "SCAN_WAITING", "SCAN_UNSEEN", "NIGHT_SLOTS",
     "CHIPS", "TIER_FILL", "TIER_TEXT", "ROW_TINTS", "TREEMAP",
+    "SURFACE_RAISED", "EDGE_LIGHT", "EDGE_DARK", "RAISED_TOP", "RAISED_BOTTOM", "INPUT_BG",
+    "ACCENT_FILL_TOP", "ACCENT_FILL_BOTTOM", "ACCENT_EDGE",
+    "SIDEBAR_TOP", "SIDEBAR_BOTTOM", "SIDEBAR_EDGE", "HUES",
 )
 LIGHT_TOKENS = {name: globals()[name] for name in TOKEN_NAMES}
 
-# 어두운 화면. 바탕은 같은 푸른 회색 계열을 어둡게 내린 것이고, 글자·선 색은
-# 그 위에서 4.5:1 이 넘게 밝게 올렸다 (`tests/test_theme.py`).
-_DARK_ACCENT = "#6b98ff"
-_DARK_ACCENT_FILL = "#2d5fe0"
-_DARK_TEXT_MUTED = "#9fb2c5"
+# 어두운 화면 - '관제실' (2026-12 시안). 바탕은 남색 끼가 도는 거의 검정, 카드는 위가 조금
+# 밝은 남색 판이다. 글자·선 색은 그 위에서 4.5:1 이 넘게 밝게 올렸다 (`tests/test_theme.py`).
+# 등급 색은 같은 색조를 화면에 맞게 밝혔다 (정상 #34d399 · 주의 #fbbf24 · 경고 #fb923c ·
+# 긴급 #f43f5e).
+_DARK_ACCENT = "#9db6ff"
+_DARK_ACCENT_FILL = "#4168f6"
+_DARK_TEXT_MUTED = "#a9b8cf"
 DARK_TOKENS = {
-    "BG": "#0f151c",
-    "SURFACE": "#171f29",
-    "SURFACE_SUNKEN": "#1d2733",
-    "BORDER": "#283544",
-    "BORDER_STRONG": "#36475b",
-    "TEXT": "#e6edf5",
+    "BG": "#070b15",
+    "SURFACE": "#0d1526",
+    "SURFACE_SUNKEN": "#0a1120",
+    "BORDER": "#1c2944",
+    "BORDER_STRONG": "#2a3c63",
+    "TEXT": "#eef3fb",
     "TEXT_MUTED": _DARK_TEXT_MUTED,
-    "TEXT_FAINT": "#66798d",
+    "TEXT_FAINT": "#8a9bb6",
     "ACCENT": _DARK_ACCENT,
     "ACCENT_FILL": _DARK_ACCENT_FILL,
-    "ACCENT_HOVER": "#3a6cf0",
-    "ACCENT_PRESSED": "#244fc0",
-    "ACCENT_SOFT": "#1c2d52",
+    "ACCENT_HOVER": "#3a5ff0",
+    "ACCENT_PRESSED": "#2f47da",
+    "ACCENT_SOFT": "#1d2b4d",
     "ON_ACCENT": "#ffffff",
-    "PRIMARY_DISABLED": "#25385f",
+    "PRIMARY_DISABLED": "#1f2d4d",
     "PRIMARY_DISABLED_TEXT": "#7f93b8",
-    "BUTTON_PRESSED": "#222e3b",
-    "OPEN_BG": "#1c2d52",
-    "OPEN_TEXT": "#a9c2ff",
-    "OPEN_BORDER": "#2f4b8a",
-    "RUN_BG": "#123a36",
+    "BUTTON_PRESSED": "#0a1120",
+    "OPEN_BG": "#1d2b4d",
+    "OPEN_TEXT": "#b4c9ff",
+    "OPEN_BORDER": "#31456d",
+    "RUN_BG": "#0f2f33",
     "RUN_TEXT": "#5eead4",
     "RUN_BORDER": "#1f5c55",
-    "DANGER": "#ff6b6b",
-    "DANGER_SOFT": "#3a1d22",
-    "DANGER_BORDER": "#7a3a40",
-    "TOOLTIP_BG": "#283442",
-    "TOOLTIP_TEXT": "#e6edf5",
-    "GOOD_TEXT": "#7bd389",
-    "GOOD_SOFT": "#16291b",
-    "WARN_SOFT": "#33240f",
+    "DANGER": "#fda4af",
+    "DANGER_SOFT": "#3a1428",
+    "DANGER_BORDER": "#8a2e45",
+    "TOOLTIP_BG": "#1f2d4d",
+    "TOOLTIP_TEXT": "#eef3fb",
+    "GOOD_TEXT": "#6ee7b7",
+    "GOOD_SOFT": "#0f2a24",
+    "WARN_SOFT": "#2e2310",
     "CHANGE_UP": "#5eead4",
     "CHANGE_UP_FILL": "#2dd4bf",
     "CHANGE_DOWN": "#cbd5e1",
     "CHANGE_DOWN_FILL": "#64748b",
-    "SCAN_DONE": _DARK_ACCENT,
-    "SCAN_DOING": "#3f63b8",
-    "SCAN_WAITING": "#2b3846",
-    "SCAN_UNSEEN": "#ff8a3d",
-    "NIGHT_SLOTS": (_DARK_ACCENT, "#3f69cf", "#2f4f9a", "#253c70"),
+    # 상세 스캔은 보라 - 끝남은 채운 보라, 하는 중은 밝은 보라, 대기는 가라앉은 칸.
+    "SCAN_DONE": "#8b5cf6",
+    "SCAN_DOING": "#c4b0ff",
+    "SCAN_WAITING": "#1a2438",
+    "SCAN_UNSEEN": "#fb923c",
+    "NIGHT_SLOTS": ("#a885ff", "#8b6cf0", "#6b58c9", "#4c3d99"),
     "CHIPS": {
-        "done": ("#1c2d52", "#a9c2ff"),
-        "doing": (_DARK_ACCENT_FILL, "#ffffff"),
-        "soft": ("#212c38", _DARK_TEXT_MUTED),
-        "stale": ("#2c2824", "#d6cdc4"),
-        "change_up": ("#123a36", "#5eead4"),
-        "change_down": ("#243041", "#cbd5e1"),
-        "unseen": ("#171f29", "#b7c3cf"),
-        "tier_normal": ("#173022", "#7bd389"),
-        "tier_warn": ("#3a3112", "#f2c94c"),
-        "tier_alert": ("#3a2512", "#ffb27a"),
-        "tier_emergency": ("#3d1c20", "#ff9e9e"),
-        "tier_full": ("#2f1f40", "#d7a8f7"),
+        "done": ("#24224b", "#cdb8ff"),
+        "doing": ("#7444ee", "#ffffff"),
+        "soft": ("#1a2335", _DARK_TEXT_MUTED),
+        "stale": ("#242833", "#e7d3b5"),
+        "change_up": ("#12323d", "#5eead4"),
+        "change_down": ("#212a3c", "#cbd5e1"),
+        "unseen": ("#1a2335", "#fdba74"),
+        "tier_normal": ("#123036", "#6ee7b7"),
+        "tier_warn": ("#2e2d26", "#fcd34d"),
+        "tier_alert": ("#2e2629", "#fdba74"),
+        "tier_emergency": ("#321c2f", "#fda4af"),
+        "tier_full": ("#2a2748", "#e9d5ff"),
     },
     "TIER_FILL": {
-        tiers.NORMAL: "#43a85a",
-        tiers.WARN: "#e0b23a",
-        tiers.ALERT: "#f08a3c",
-        tiers.EMERGENCY: "#f25f5c",
-        tiers.FULL: "#b07ae0",
-        tiers.UNKNOWN: "#7f8c99",
+        tiers.NORMAL: "#34d399",
+        tiers.WARN: "#fbbf24",
+        tiers.ALERT: "#fb923c",
+        tiers.EMERGENCY: "#f43f5e",
+        tiers.FULL: "#c084fc",
+        tiers.UNKNOWN: "#5b6b84",
     },
     "TIER_TEXT": {
-        tiers.NORMAL: "#7bd389",
-        tiers.WARN: "#f2c94c",
-        tiers.ALERT: "#ffb27a",
-        tiers.EMERGENCY: "#ff9e9e",
-        tiers.FULL: "#d7a8f7",
-        tiers.UNKNOWN: "#a7b3bf",
+        tiers.NORMAL: "#6ee7b7",
+        tiers.WARN: "#fcd34d",
+        tiers.ALERT: "#fdba74",
+        tiers.EMERGENCY: "#fda4af",
+        tiers.FULL: "#e9d5ff",
+        tiers.UNKNOWN: _DARK_TEXT_MUTED,
     },
     "ROW_TINTS": {
-        tiers.WARN: "#2a2513",
-        tiers.ALERT: "#2e2014",
-        tiers.EMERGENCY: "#321c20",
-        tiers.FULL: "#291e36",
+        tiers.WARN: "#1e2126",
+        tiers.ALERT: "#1e1e28",
+        tiers.EMERGENCY: "#1f182a",
+        tiers.FULL: "#1b1e37",
     },
     "TREEMAP": (110, -22, 40, 104, -14, 52),
+    "SURFACE_RAISED": "#131d33",
+    "EDGE_LIGHT": "#31456d",
+    "EDGE_DARK": "#050910",
+    "RAISED_TOP": "#26385f",
+    "RAISED_BOTTOM": "#1a2747",
+    "INPUT_BG": "#050912",
+    "ACCENT_FILL_TOP": "#7398ff",
+    "ACCENT_FILL_BOTTOM": "#2f47da",
+    "ACCENT_EDGE": "#b7caff",
+    "SIDEBAR_TOP": "#0b1222",
+    "SIDEBAR_BOTTOM": "#060a13",
+    "SIDEBAR_EDGE": "#141d30",
+    "HUES": {
+        "home": ("#4f7dff", "#b4c9ff", "#2443d6", "#182649"),
+        "scan": ("#8b5cf6", "#cdb8ff", "#5b2fd0", "#24224b"),
+        "report": ("#06b6d4", "#a5f3fc", "#0e7490", "#0c2f42"),
+        "accounts": ("#d946ef", "#f5c2fc", "#a21caf", "#2e1d46"),
+    },
 }
 
 LIGHT = "light"
 DARK = "dark"
 MODES = (LIGHT, DARK)
+# 고른 적이 없는 사람이 보는 화면 (`saved_mode`).
+DEFAULT_MODE = DARK
 _mode = LIGHT
 
 # 등급 -> 알약 종류. 정상도 알약이 있다 (계정 상세의 등급 배지).
@@ -385,6 +447,7 @@ def palette_values(name: str) -> list:
 
 # -- 타이포 스케일 ----------------------------------------------------------
 FONT_DISPLAY = 30   # 히어로 숫자
+FONT_PAGE_TITLE = 26  # 화면 머리 제목 (옆 메뉴 개편)
 FONT_TITLE = 20     # 화면·섹션 제목
 FONT_SUBTITLE = 15  # 카드 안 소제목
 FONT_BODY = 14      # 본문·표
@@ -490,11 +553,45 @@ QCheckBox::indicator:checked {{ image: url({images["check_on"]}); }}
 """
 
 
+def _vertical(*stops) -> str:
+    """위에서 아래로 내려가는 QSS 그라데이션 - `stops` 는 색 여럿(고르게) 또는 `(자리, 색)`."""
+
+    pairs = []
+    for index, stop in enumerate(stops):
+        if isinstance(stop, tuple):
+            pairs.append(f"stop:{stop[0]} {stop[1]}")
+        else:
+            at = index / (len(stops) - 1) if len(stops) > 1 else 0
+            pairs.append(f"stop:{at:g} {stop}")
+    return "qlineargradient(x1:0, y1:0, x2:0, y2:1, " + ", ".join(pairs) + ")"
+
+
+def _hue_rules() -> str:
+    """구역 색으로 물든 카드 (`setProperty("hue", "scan")`) - 오른쪽 위에서 그 색이 옅게 번진다."""
+
+    rules = []
+    for name, (_base, ink, _deep, soft) in HUES.items():
+        rules.append(
+            f'QFrame#card[hue="{name}"], QFrame#tileLink[hue="{name}"] {{ background: '
+            f"qradialgradient(cx:1, cy:0, radius:1.15, fx:1, fy:0, stop:0 {soft}, "
+            f"stop:0.62 {SURFACE_RAISED}, stop:1 {SURFACE}); }}"
+        )
+        # 화면 머리의 '상세 스캔 ›' 처럼 구역 색 글자.
+        rules.append(f'QPushButton#crumb[hue="{name}"] {{ color: {ink}; }}')
+    return "\n".join(rules) + "\n"
+
+
 def stylesheet(arrows: "dict | None" = None) -> str:
     """앱 전체에 적용할 QSS. `arrows` 는 `arrow_images()` (없으면 화살표 줄을 뺀다)."""
 
     stack = font_stack()
-    return _arrow_rules(arrows or {}) + f"""
+    card_face = _vertical(SURFACE_RAISED, SURFACE)
+    raised_face = _vertical(RAISED_TOP, RAISED_BOTTOM)
+    primary_face = _vertical(ACCENT_FILL_TOP, (0.52, ACCENT_FILL), ACCENT_FILL_BOTTOM)
+    primary_hover = _vertical(ACCENT_FILL_TOP, (0.6, ACCENT_HOVER), ACCENT_FILL_BOTTOM)
+    chunk_face = _vertical(ACCENT_FILL_TOP, ACCENT_FILL)
+    sidebar_face = _vertical(SIDEBAR_TOP, SIDEBAR_BOTTOM)
+    return _arrow_rules(arrows or {}) + _hue_rules() + f"""
 /* ---------- 전역 ---------- */
 QWidget {{
     background: {BG};
@@ -504,14 +601,16 @@ QWidget {{
 }}
 QMainWindow, QDialog {{ background: {BG}; }}
 
-/* 라벨은 자기 배경을 칠하지 않는다. 위의 QWidget 규칙을 그대로 두면 흰 카드
+/* 라벨은 자기 배경을 칠하지 않는다. 위의 QWidget 규칙을 그대로 두면 카드
    위에 얹힌 글자마다 창 배경색 띠가 깔려 줄무늬처럼 보인다. */
 QLabel {{ background: transparent; }}
 
+/* 알림·펼친 메뉴처럼 떠 있는 것 - 위 테두리를 밝게 (그림자는 `visuals.float_shadow`). */
 QToolTip {{
     background: {TOOLTIP_BG};
     color: {TOOLTIP_TEXT};
-    border: none;
+    border: 1px solid {BORDER_STRONG};
+    border-top-color: {EDGE_LIGHT};
     padding: 7px 10px;
     border-radius: 8px;
     font-size: {FONT_CAPTION}px;
@@ -521,30 +620,40 @@ QToolTip {{
 QMenuBar {{ background: {SURFACE}; border-bottom: 1px solid {BORDER}; padding: 3px 6px; }}
 QMenuBar::item {{ padding: 6px 12px; border-radius: 8px; background: transparent; }}
 QMenuBar::item:selected {{ background: {ACCENT_SOFT}; color: {ACCENT}; }}
-QMenu {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: {RADIUS}; padding: 6px; }}
-QMenu::item {{ padding: 7px 24px 7px 12px; border-radius: 6px; }}
+QMenu {{
+    background: {SURFACE_RAISED}; border: 1px solid {BORDER_STRONG}; border-top-color: {EDGE_LIGHT};
+    border-radius: {RADIUS}; padding: 6px;
+}}
+QMenu::item {{ padding: 7px 24px 7px 12px; border-radius: 6px; background: transparent; }}
 QMenu::item:selected {{ background: {ACCENT_SOFT}; color: {ACCENT}; }}
+QMenu::separator {{ height: 1px; background: {BORDER}; margin: 5px 8px; }}
 
 /* ---------- 카드 ---------- */
-/* 관련 있는 것끼리 묶어 여백으로 구분한다. 테두리를 여러 겹 쓰지 않는다. */
-QFrame#card {{
-    background: {SURFACE};
+/* 올라온 판 - 위가 조금 밝고, 위 테두리는 밝게 아래 테두리는 어둡게. */
+QFrame#card, QFrame#hero, QFrame#tileLink {{
+    background: {card_face};
     border: 1px solid {BORDER};
+    border-top-color: {EDGE_LIGHT};
+    border-bottom-color: {EDGE_DARK};
     border-radius: {RADIUS_CARD};
 }}
-/* 히어로: 화면에서 가장 먼저 봐야 하는 한 덩어리 */
-QFrame#hero {{
-    background: {SURFACE};
+/* 가라앉은 홈 - 막대·일정 띠·작은 상태 칸이 들어앉는 자리. */
+QFrame#well {{
+    background: {INPUT_BG};
     border: 1px solid {BORDER};
-    border-radius: {RADIUS_CARD};
+    border-top-color: {EDGE_DARK};
+    border-bottom-color: {EDGE_LIGHT};
+    border-radius: 12px;
 }}
 
 /* ---------- 타이포 ---------- */
 QLabel#display {{ font-size: {FONT_DISPLAY}px; font-weight: {WEIGHT_HEAVY}; }}
 QLabel#title {{ font-size: {FONT_TITLE}px; font-weight: {WEIGHT_HEAVY}; }}
+QLabel#pageTitle {{ font-size: {FONT_PAGE_TITLE}px; font-weight: {WEIGHT_HEAVY}; }}
 QLabel#sectionTitle {{ font-size: {FONT_SUBTITLE}px; font-weight: {WEIGHT_BOLD}; color: {TEXT}; }}
 QLabel#muted {{ color: {TEXT_MUTED}; }}
 QLabel#caption {{ color: {TEXT_MUTED}; font-size: {FONT_CAPTION}px; }}
+QLabel#faint {{ color: {TEXT_FAINT}; font-size: {FONT_CAPTION}px; }}
 QLabel#captionWarn {{ color: {DANGER}; font-size: {FONT_CAPTION}px; }}
 QLabel#statLabel {{ color: {TEXT_MUTED}; font-size: {FONT_CAPTION}px; }}
 QLabel#statValue {{ font-size: {FONT_TITLE}px; font-weight: {WEIGHT_HEAVY}; }}
@@ -554,26 +663,35 @@ QListWidget#findings::item {{ padding: 9px 4px; border-bottom: 1px solid {BORDER
 QListWidget#findings::item:hover {{ background: {SURFACE_SUNKEN}; }}
 
 /* ---------- 버튼 ---------- */
+/* 올라온 단추 - 카드처럼 위가 밝다. 누르면 가라앉는다(테두리 밝고 어두운 쪽이 뒤바뀜). */
 QPushButton {{
-    background: {SURFACE};
+    background: {raised_face};
+    color: {TEXT};
     border: 1px solid {BORDER_STRONG};
+    border-top-color: {EDGE_LIGHT};
+    border-bottom-color: {EDGE_DARK};
     border-radius: {RADIUS};
     padding: 8px 16px;
     font-weight: {WEIGHT_BOLD};
     min-height: 20px;
 }}
-QPushButton:hover {{ background: {SURFACE_SUNKEN}; border-color: {ACCENT}; }}
-QPushButton:pressed {{ background: {BUTTON_PRESSED}; }}
+QPushButton:hover {{ border-color: {ACCENT}; }}
+QPushButton:pressed {{
+    background: {BUTTON_PRESSED}; border-top-color: {EDGE_DARK}; border-bottom-color: {EDGE_LIGHT};
+}}
 QPushButton:disabled {{ color: {TEXT_FAINT}; background: {SURFACE_SUNKEN}; border-color: {BORDER}; }}
 
-/* 주요 동작 하나만 채운 버튼으로 둔다 - 전부 강조하면 아무것도 강조되지 않는다 */
+/* 주요 동작 하나만 채운 버튼으로 둔다 - 전부 강조하면 아무것도 강조되지 않는다.
+   구역 색과 상관없이 늘 파랑이다. */
 QPushButton#primary {{
-    background: {ACCENT_FILL};
+    background: {primary_face};
     color: {ON_ACCENT};
     border: 1px solid {ACCENT_FILL};
+    border-top-color: {ACCENT_EDGE};
+    border-bottom-color: {ACCENT_FILL_BOTTOM};
 }}
-QPushButton#primary:hover {{ background: {ACCENT_HOVER}; border-color: {ACCENT_HOVER}; }}
-QPushButton#primary:pressed {{ background: {ACCENT_PRESSED}; }}
+QPushButton#primary:hover {{ background: {primary_hover}; border-color: {ACCENT_HOVER}; border-top-color: {ACCENT_EDGE}; }}
+QPushButton#primary:pressed {{ background: {ACCENT_PRESSED}; border-color: {ACCENT_PRESSED}; }}
 QPushButton#primary:disabled {{
     background: {PRIMARY_DISABLED}; border-color: {PRIMARY_DISABLED}; color: {PRIMARY_DISABLED_TEXT};
 }}
@@ -595,9 +713,11 @@ QPushButton#danger:hover {{ background: {DANGER_SOFT}; border-color: {DANGER}; }
 QPushButton#danger:disabled {{ color: {TEXT_FAINT}; border-color: {BORDER}; background: {SURFACE_SUNKEN}; }}
 
 /* ---------- 입력 ---------- */
+/* 써 넣는 칸은 가라앉은 면 - 위 테두리가 어둡고 아래가 밝다. */
 QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QComboBox {{
-    background: {SURFACE};
+    background: {INPUT_BG};
     border: 1px solid {BORDER_STRONG};
+    border-top-color: {EDGE_DARK};
     border-radius: {RADIUS};
     padding: 8px 12px;
     selection-background-color: {ACCENT_FILL};
@@ -617,8 +737,11 @@ QLineEdit[readOnly="true"], QPlainTextEdit[readOnly="true"], QTextEdit[readOnly=
 }}
 QLineEdit[readOnly="true"]:hover, QPlainTextEdit[readOnly="true"]:hover,
 QTextEdit[readOnly="true"]:hover {{ border-color: {BORDER}; }}
-/* 고르는 칸(콤보)은 글자를 조금 굵게 - 써 넣는 칸이 아니라 정해진 것 중 하나다 */
-QComboBox {{ font-weight: {WEIGHT_BOLD}; }}
+/* 고르는 칸(콤보)은 올라온 단추 모양 - 써 넣는 칸이 아니라 정해진 것 중 하나다 */
+QComboBox {{
+    font-weight: {WEIGHT_BOLD}; background: {raised_face};
+    border-top-color: {EDGE_LIGHT}; border-bottom-color: {EDGE_DARK};
+}}
 /* 펼침 칸 - 화살표(`_arrow_rules`)와 옅은 칸막이로 '누르면 목록이 열린다' 를 보인다 */
 QComboBox {{ padding-right: 34px; }}
 QComboBox:hover, QSpinBox:hover {{ border-color: {ACCENT}; }}
@@ -627,8 +750,8 @@ QComboBox::drop-down {{
     width: 28px; border: none; border-left: 1px solid {BORDER};
 }}
 QComboBox QAbstractItemView {{
-    background: {SURFACE};
-    border: 1px solid {BORDER};
+    background: {SURFACE_RAISED};
+    border: 1px solid {BORDER_STRONG};
     border-radius: {RADIUS};
     padding: 4px;
     selection-background-color: {ACCENT_SOFT};
@@ -645,6 +768,7 @@ QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background: {SURFACE_S
 QTableWidget, QListWidget {{
     background: {SURFACE};
     border: 1px solid {BORDER};
+    border-top-color: {EDGE_DARK};
     border-radius: {RADIUS_CARD};
     outline: none;
 }}
@@ -669,15 +793,14 @@ QHeaderView::section {{
     color: {TEXT_MUTED};
     padding: 11px 8px;
     border: none;
-    border-bottom: 1px solid {BORDER};
+    border-bottom: 1px solid {EDGE_DARK};
     font-size: {FONT_CAPTION}px;
     font-weight: {WEIGHT_BOLD};
 }}
 QTableCornerButton::section {{ background: {SURFACE_SUNKEN}; border: none; }}
 
 /* ---------- 탭 ---------- */
-/* 선택된 탭만 카드처럼 띄우고 나머지는 배경에 눕힌다. 탭이 둘뿐이라
-   지금 어디에 있는지가 한눈에 보여야 한다. */
+/* 선택된 탭만 카드처럼 띄우고 나머지는 배경에 눕힌다. */
 QTabWidget::pane {{
     border: none;
     background: {BG};
@@ -697,7 +820,7 @@ QTabBar::tab {{
 QTabBar::tab:selected {{ background: {BG}; color: {ACCENT}; }}
 QTabBar::tab:hover:!selected {{ color: {TEXT}; }}
 
-/* 카드 안의 하위 탭. 바깥 탭처럼 면을 띄우면 흰 카드 위에 회색 덩어리가
+/* 카드 안의 하위 탭. 바깥 탭처럼 면을 띄우면 카드 위에 덩어리가 하나 더
    생겨 어수선하다 - 밑줄 하나로 지금 어디인지만 알린다. */
 QTabBar#subTabs::tab {{
     background: transparent;
@@ -715,29 +838,29 @@ QTabBar#subTabs::tab:selected {{
 }}
 QTabBar#subTabs::tab:hover:!selected {{ color: {TEXT}; }}
 QFrame#subTabsRule {{ background: {BORDER}; border: none; }}
-/* 하위 탭의 쪽들은 카드의 흰 면을 그대로 쓴다. 전역 `QWidget` 규칙을 두면
-   쪽마다 창 배경색이 깔려 카드 안에 회색 판이 하나 더 생긴다. */
+/* 하위 탭의 쪽들은 카드의 면을 그대로 쓴다. 전역 `QWidget` 규칙을 두면
+   쪽마다 창 배경색이 깔려 카드 안에 판이 하나 더 생긴다. */
 QStackedWidget#subPages, QWidget#subPage {{ background: transparent; }}
 
 /* ---------- 머리줄 (홈·상세 스캔 이동) ---------- */
-/* 탭 띠 대신 머리줄의 두 단추로 오간다. 지금 있는 쪽만 흰 면으로 띄운다. */
-QFrame#nav {{ background: {BORDER}; border: none; border-radius: 12px; }}
+QFrame#nav {{ background: {INPUT_BG}; border: 1px solid {BORDER}; border-top-color: {EDGE_DARK}; border-radius: 12px; }}
 QPushButton#navButton {{
-    background: transparent; border: none; border-radius: 9px;
+    background: transparent; border: 1px solid transparent; border-radius: 9px;
     padding: 7px 18px; color: {TEXT_MUTED}; min-height: 18px;
 }}
-QPushButton#navButton:checked {{ background: {SURFACE}; color: {TEXT}; }}
+QPushButton#navButton:checked {{
+    background: {raised_face}; color: {TEXT};
+    border-color: {BORDER_STRONG}; border-top-color: {EDGE_LIGHT}; border-bottom-color: {EDGE_DARK};
+}}
 QPushButton#navButton:hover:!checked {{ color: {TEXT}; background: transparent; }}
 QToolButton#tools {{
-    background: {SURFACE}; border: 1px solid {BORDER_STRONG}; border-radius: {RADIUS};
+    background: {raised_face}; border: 1px solid {BORDER_STRONG};
+    border-top-color: {EDGE_LIGHT}; border-bottom-color: {EDGE_DARK}; border-radius: {RADIUS};
     padding: 8px 14px; font-weight: {WEIGHT_BOLD};
 }}
-QToolButton#tools:hover {{ background: {SURFACE_SUNKEN}; border-color: {ACCENT}; }}
+QToolButton#tools:hover {{ border-color: {ACCENT}; }}
 QToolButton#tools::menu-indicator {{ subcontrol-position: right center; right: 6px; }}
 /* 홈 타일 - 눌러서 상세 스캔으로 가는 타일은 손 모양과 테두리로 알린다. */
-QFrame#tileLink {{
-    background: {SURFACE}; border: 1px solid {BORDER}; border-radius: {RADIUS_CARD};
-}}
 QFrame#tileLink:hover {{ border-color: {ACCENT}; }}
 
 /* ---------- 펼침 버튼 ---------- */
@@ -754,14 +877,14 @@ QToolButton#disclosure {{
 QToolButton#disclosure:hover {{ color: {ACCENT}; }}
 
 /* ---------- 진행 막대 ---------- */
-/* 상세 스캔이 도는 동안만 보이는 불확정 막대. 얇게 둬서 "일하는 중"만
-   알리고 화면의 주인공(계정 표)을 밀어내지 않게 한다. */
+/* 가라앉은 홈에 밝게 차오르는 막대. 얇게 둬서 "일하는 중"만 알린다. */
 QProgressBar {{
-    background: {BORDER};
-    border: none;
+    background: {INPUT_BG};
+    border: 1px solid {BORDER};
+    border-top-color: {EDGE_DARK};
     border-radius: 3px;
 }}
-QProgressBar::chunk {{ background: {ACCENT}; border-radius: 3px; }}
+QProgressBar::chunk {{ background: {chunk_face}; border-radius: 3px; }}
 
 /* ---------- 스크롤바 ---------- */
 /* 기본 스크롤바가 가장 '초보 티' 나는 부분이라 손본다 */
@@ -779,14 +902,49 @@ QCheckBox, QRadioButton {{ spacing: 8px; }}
 QCheckBox::indicator, QRadioButton::indicator {{ width: 17px; height: 17px; }}
 /* 체크 칸 - 테두리가 바탕에 묻히면(어두운 화면) 칸이 있는 줄도 모른다 */
 QCheckBox::indicator {{
-    border: 2px solid {BORDER_STRONG}; border-radius: 4px; background: {SURFACE};
+    border: 2px solid {BORDER_STRONG}; border-radius: 4px; background: {INPUT_BG};
 }}
 QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
 QCheckBox::indicator:checked {{ background: {ACCENT_FILL}; border-color: {ACCENT_FILL}; }}
 QCheckBox::indicator:disabled {{ background: {SURFACE_SUNKEN}; border-color: {BORDER}; }}
-QStatusBar {{ background: {SURFACE}; border-top: 1px solid {BORDER}; color: {TEXT_MUTED}; }}
+QStatusBar {{ background: {SIDEBAR_BOTTOM}; border-top: 1px solid {SIDEBAR_EDGE}; color: {TEXT_MUTED}; }}
 QStatusBar::item {{ border: none; }}
 QFrame#divider {{ background: {BORDER}; border: none; max-height: 1px; min-height: 1px; }}
+
+/* ---------- 옆 메뉴와 화면 머리 (`shell`) ---------- */
+QFrame#sidebar {{
+    background: {sidebar_face};
+    border: none; border-right: 1px solid {SIDEBAR_EDGE};
+}}
+QScrollArea#sidebarScroll, QWidget#sidebarBody, QWidget#sidebarFoot,
+QWidget#pageHeader, QWidget#mainArea, QFrame#scanArea, QWidget#accountBar {{ background: transparent; border: none; }}
+QLabel#navGroup {{ color: {TEXT_FAINT}; font-size: {FONT_CAPTION}px; font-weight: {WEIGHT_BOLD}; }}
+QLabel#brandName {{ color: {TEXT}; font-size: {FONT_SUBTITLE}px; font-weight: {WEIGHT_HEAVY}; }}
+QLabel#navStatusTitle {{ color: {TEXT}; font-size: {FONT_CAPTION + 1}px; font-weight: {WEIGHT_BOLD}; }}
+QPushButton#crumb {{
+    background: transparent; border: none; padding: 0px; min-height: 0px;
+    color: {ACCENT}; font-size: {FONT_CAPTION + 1}px; font-weight: {WEIGHT_BOLD}; text-align: left;
+}}
+QPushButton#crumb:hover {{ color: {TEXT}; }}
+QToolButton#footButton {{
+    background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 4px;
+}}
+QToolButton#footButton:hover {{ border-color: {BORDER_STRONG}; }}
+QToolButton#footButton::menu-indicator {{ image: none; width: 0px; }}
+QFrame#segmented {{
+    background: {INPUT_BG}; border: 1px solid {BORDER}; border-top-color: {EDGE_DARK};
+    border-radius: 10px;
+}}
+QPushButton#segment {{
+    background: transparent; border: 1px solid transparent; border-radius: 8px;
+    padding: 4px 10px; min-height: 0px; color: {TEXT_MUTED};
+    font-size: {FONT_CAPTION + 1}px; font-weight: {WEIGHT_BOLD};
+}}
+QPushButton#segment:hover:!checked {{ color: {TEXT}; }}
+QPushButton#segment:checked {{
+    background: {raised_face}; color: {TEXT};
+    border-color: {BORDER_STRONG}; border-top-color: {EDGE_LIGHT}; border-bottom-color: {EDGE_DARK};
+}}
 
 /* 스플리터 손잡이는 끌 수 있다는 것만 알리면 된다 - 선을 그으면 카드 사이에
    경계가 하나 더 생겨 지저분해진다. */
@@ -829,30 +987,112 @@ def restyle(app) -> None:
     app.setStyleSheet(stylesheet(arrow_images()))
 
 
-def _settings():
-    from PyQt5.QtCore import QSettings
+# -- 고른 화면을 남기는 곳 - 이 PC 사용자의 env 파일 ---------------------------------
+#
+# `~/.storage_manager_vwp/env` (데이터 폴더 위치를 적어 두는 `data_dir` 와 같은 폴더) 에
+# `이름=값` 줄로. 사람이 열어 읽고 고칠 수 있고, 다른 줄과 주석은 건드리지 않는다.
+THEME_ENV = "STORAGE_MANAGER_THEME"
 
-    return QSettings(QSettings.IniFormat, QSettings.UserScope, "smvwp", "storage_manager_vwp")
+
+def env_file(home: Optional[Path] = None) -> Path:
+    from .. import paths
+
+    return paths.pointer_dir(home) / "env"
 
 
-def saved_mode() -> str:
-    """이 PC 사용자가 고른 화면 (없거나 못 읽으면 밝은 화면)."""
+def _env_line(line: str):
+    """`이름=값` 줄이면 (이름, 값), 아니면 None. `export ` 와 값을 감싼 따옴표는 벗긴다."""
+
+    text = line.strip()
+    if not text or text.startswith("#") or "=" not in text:
+        return None
+    if text.startswith("export "):
+        text = text[len("export "):].lstrip()
+    name, _, value = text.partition("=")
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+    return name.strip(), value
+
+
+def read_env(path: Path) -> Dict[str, str]:
+    values: Dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        pair = _env_line(line)
+        if pair is not None:
+            values[pair[0]] = pair[1]
+    return values
+
+
+def write_env(path: Path, name: str, value: str) -> None:
+    """`name` 의 값만 바꾼다 - 다른 줄과 주석은 그대로, 같은 이름이 여럿이면 한 줄로.
+
+    옆에 다 쓴 뒤 바꿔 끼운다 - 쓰다 끊겨도 반쪽 파일이 남지 않는다."""
+
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    out = []
+    written = False
+    for line in lines:
+        pair = _env_line(line)
+        if pair is not None and pair[0] == name:
+            if not written:
+                out.append(f"{name}={value}")
+                written = True
+            continue
+        out.append(line)
+    if not written:
+        if not out:
+            out.append("# storage_manager_vwp - 이 PC 사용자의 설정 (창에서 고르면 고쳐 쓴다)")
+        out.append(f"{name}={value}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text("\n".join(out) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def env_override(environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """환경변수 `STORAGE_MANAGER_THEME` 이 화면 이름이면 그것 (env 파일보다 먼저)."""
+
+    environ = os.environ if environ is None else environ
+    value = (environ.get(THEME_ENV) or "").strip().lower()
+    return value if value in MODES else None
+
+
+def _legacy_mode() -> Optional[str]:
+    """예전 판이 남긴 것 (`QSettings`, 리눅스면 `~/.config/smvwp/`). 읽기만 한다."""
 
     try:
-        value = _settings().value("theme", LIGHT)
-    except Exception:  # noqa: BLE001 - 표시 설정일 뿐, 못 읽어도 창은 떠야 한다
-        return LIGHT
-    return value if value in MODES else LIGHT
+        from PyQt5.QtCore import QSettings
 
-
-def save_mode(name: str) -> None:
-    """고른 화면을 남긴다. 못 남겨도 이번 창은 그대로 바뀐다."""
-
-    try:
-        settings = _settings()
-        settings.setValue("theme", name)
-        settings.sync()
+        value = QSettings(QSettings.IniFormat, QSettings.UserScope, "smvwp",
+                          "storage_manager_vwp").value("theme", "")
     except Exception:  # noqa: BLE001 - 표시 설정일 뿐
+        return None
+    return value if value in MODES else None
+
+
+def saved_mode(environ: Optional[Mapping[str, str]] = None, home: Optional[Path] = None) -> str:
+    """이 PC 사용자가 고른 화면 - 환경변수, env 파일, 예전 판의 설정 순. 고른 적이 없거나
+    못 읽으면 어두운 화면 (2026-12 개편의 기본). 못 읽어도 창은 떠야 한다."""
+
+    chosen = env_override(environ)
+    if chosen:
+        return chosen
+    try:
+        value = read_env(env_file(home)).get(THEME_ENV, "").strip().lower()
+    except (OSError, UnicodeError):
+        value = ""
+    if value in MODES:
+        return value
+    return _legacy_mode() or DEFAULT_MODE
+
+
+def save_mode(name: str, home: Optional[Path] = None) -> None:
+    """고른 화면을 env 파일에 남긴다. 못 남겨도 이번 창은 그대로 바뀐다."""
+
+    try:
+        write_env(env_file(home), THEME_ENV, name)
+    except (OSError, UnicodeError):
         pass
 
 

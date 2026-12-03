@@ -60,6 +60,11 @@ class TokenTests(_BothModes):
         self.assertFalse(theme.is_dark())
         self.assertEqual(theme.BG, theme.LIGHT_TOKENS["BG"])
 
+    def test_dark_is_what_someone_who_never_chose_sees(self):
+        """2026-12 개편 - 고른 적이 없으면 어두운 '관제실' 화면이다."""
+
+        self.assertEqual(theme.DEFAULT_MODE, theme.DARK)
+
     def test_an_unknown_mode_is_light(self):
         theme.use("purple")
         self.assertEqual(theme.mode(), theme.LIGHT)
@@ -83,8 +88,10 @@ class ReadabilityTests(_BothModes):
             for ground in ("BG", "SURFACE", "SURFACE_SUNKEN"):
                 self.check(theme.TEXT, getattr(theme, ground), 7.0, f"TEXT/{ground}")
                 self.check(theme.TEXT_MUTED, getattr(theme, ground), 4.5, f"TEXT_MUTED/{ground}")
-            # 플레이스홀더는 흐린 것이 일이다 - 다만 안 보일 만큼은 아니다.
-            self.check(theme.TEXT_FAINT, theme.SURFACE, 2.4, "TEXT_FAINT")
+            # 흐린 글자('-' 칸·단위·플레이스홀더)도 읽혀야 한다 - 예전 밝은 화면 #8fa3b5 는
+            # 흰 바탕에서 2.6:1 이었다 (2026-12 점검).
+            for ground in ("SURFACE", "SURFACE_RAISED", "INPUT_BG"):
+                self.check(theme.TEXT_FAINT, getattr(theme, ground), 4.5, f"TEXT_FAINT/{ground}")
 
     def test_accent_text_and_buttons(self):
         for _ in self.modes():
@@ -128,6 +135,24 @@ class ReadabilityTests(_BothModes):
             for tier in tiers.LABELS:
                 background, foreground = theme.tier_chip(tier)
                 self.check(foreground, background, 4.5, f"badge {tier}")
+
+    def test_section_colors_are_readable(self):
+        """구역 색 글자(지금 있는 메뉴·화면 머리)는 제 옅은 면과 카드 위에서 읽힌다."""
+
+        for _ in self.modes():
+            self.assertEqual(set(theme.HUES), {"home", "scan", "report", "accounts"})
+            for name, (_base, ink, _deep, soft) in theme.HUES.items():
+                self.check(ink, soft, 4.5, f"hue {name} on its soft face")
+                self.check(ink, theme.SURFACE, 4.5, f"hue {name} on a card")
+
+    def test_raised_faces_are_lit_from_above(self):
+        """올라온 면은 위 테두리가 아래보다 밝다 - 반대로 두면 눌린 것처럼 보인다."""
+
+        for mode in self.modes():
+            self.assertGreater(luminance(theme.EDGE_LIGHT), luminance(theme.EDGE_DARK), mode)
+            self.assertGreaterEqual(luminance(theme.RAISED_TOP), luminance(theme.RAISED_BOTTOM), mode)
+            self.assertGreaterEqual(luminance(theme.SURFACE_RAISED), luminance(theme.SURFACE), mode)
+            self.assertGreater(luminance(theme.ACCENT_FILL_TOP), luminance(theme.ACCENT_FILL_BOTTOM), mode)
 
     def test_ink_on_colored_squares(self):
         for _ in self.modes():
