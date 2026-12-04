@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Sequence
 
 from .formatting import to_local
@@ -262,3 +263,119 @@ def quietest_hours(
     ]
     ranked.sort(key=lambda item: (item.others_cpu.average or 0.0))
     return ranked[:limit]
+
+
+# ---------------------------------------------------------------------------
+# 창이 비었을 때 - 왜인가
+# ---------------------------------------------------------------------------
+#
+# 실기에서 '서버 부하' 창이 몇 주째 '아직 부하 표본이 없습니다' 였다. 그 한 문장은
+# 수집기가 안 돈 것인지, 재다 실패한 것인지, 스캔 DB 가 잠겨 건너뛴 것인지, cron 이
+# 옛 판을 부르는 것인지, 표본은 있는데 고른 기간 밖인지를 가르지 못했다 - 화면을
+# 찍어 보내도 까닭을 알 수 없었다.
+#
+# 수집기는 바퀴마다 표본을 어떻게 했는지 한 마디를 남긴다 (`view/cycle.json` 의
+# `server_sample`, `cycle._Stopwatch`). 그것을 표에 실제로 있는 것, df 표본의 시각과
+# 견준다.
+
+# 마지막 수집이 표본을 어떻게 했나 (`cycle.json` 의 한 마디를 가른 것).
+OUTCOME_SAVED = "saved"
+OUTCOME_NO_PROC = "no_proc"               # 그 장비에 /proc 이 없다
+OUTCOME_BLANK = "blank"                   # CPU·load 를 못 읽어 버렸다
+OUTCOME_LOCKED = "locked"                 # 스캔 DB 가 잠겨 건너뛰었다
+OUTCOME_MEASURE_FAILED = "measure_failed"
+OUTCOME_SAVE_FAILED = "save_failed"
+OUTCOME_UNKNOWN = "unknown"               # 모르는 말 - 그대로 보인다
+OUTCOME_NONE = "none"                     # 말이 없다 (그 말을 남기기 전 판)
+
+# `cycle.run_collection_cycle` 이 쓰는 말의 머리. 그쪽 글을 바꾸면 여기도 (시험이 진짜
+# 수집 한 바퀴의 말로 가른다).
+_OUTCOME_PREFIXES = (
+    ("저장 (", OUTCOME_SAVED),
+    ("잴 수 없음", OUTCOME_NO_PROC),
+    ("빈 표본", OUTCOME_BLANK),
+    ("스캔 DB 잠김", OUTCOME_LOCKED),
+    ("측정 실패", OUTCOME_MEASURE_FAILED),
+    ("저장 실패", OUTCOME_SAVE_FAILED),
+)
+
+# 빈 까닭. 위의 OUTCOME_* (저장 말고) 도 그대로 까닭이 된다.
+EMPTY_OUT_OF_RANGE = "out_of_range"       # 표본은 있는데 고른 기간 밖
+EMPTY_NOT_COLLECTED = "not_collected"     # 이 데이터 폴더에서 수집이 돈 흔적이 없다
+EMPTY_OLD_COLLECTOR = "old_collector"     # df 는 모이는데 그 수집기가 말을 안 남긴다
+EMPTY_GONE = "gone"                       # 저장했다는데 표에 한 벌도 없다
+
+
+def outcome_kind(text: Optional[str]) -> str:
+    if not text:
+        return OUTCOME_NONE
+    for prefix, kind in _OUTCOME_PREFIXES:
+        if text.startswith(prefix):
+            return kind
+    return OUTCOME_UNKNOWN
+
+
+@dataclass
+class EmptyReason:
+    kind: str
+    outcome: str = ""                     # 마지막 수집이 남긴 말 그대로
+    outcome_kind: str = OUTCOME_NONE
+    collected_at: Optional[str] = None    # 그 수집이 끝난 때 (ISO, UTC)
+    host: str = ""                        # 그 수집이 돈 장비
+    total: int = 0                        # 기간과 상관없이 쌓인 표본 수
+    newest_at: Optional[str] = None       # 가장 최근 표본
+    df_at: Optional[str] = None           # 가장 최근 df 표본 (누가 모았든)
+    pending: int = 0                      # 스캔 DB 가 잠겨 미뤄 둔 표본 (`cycle.read_pending_samples`)
+
+
+def _parse(stamp) -> Optional[datetime]:
+    if not stamp:
+        return None
+    try:
+        moment = datetime.fromisoformat(str(stamp))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def why_empty(timing: Optional[dict], total: int, newest_at: Optional[str],
+              df_at: Optional[str] = None, interval_seconds: int = 900) -> EmptyReason:
+    """고른 기간에 표본이 없을 때 그 까닭.
+
+    - `timing` - `cycle.read_timing` (마지막 수집 한 바퀴의 기록, 없으면 None).
+    - `total`, `newest_at` - `scan_store.server_sample_overview`.
+    - `df_at` - `store.newest_collected_at`. 이 판의 수집은 df 를 남기면 반드시
+      `cycle.json` 도 남긴다 (창의 '지금 df' 는 df 를 남기지 않는다). df 가 그 기록보다
+      한 간격 넘게 새것이면 그 df 를 모은 것은 이 판이 아니다 - cron 이 옛 자리의 옛
+      판을 부르는 경우다. 그 판은 표본을 안 남기거나 이 판과 다르게 남긴다."""
+
+    reason = EmptyReason(kind=EMPTY_NOT_COLLECTED, total=total, newest_at=newest_at, df_at=df_at)
+    if timing:
+        reason.outcome = str(timing.get("server_sample") or "")
+        reason.collected_at = timing.get("finished_at")
+        reason.host = str(timing.get("host") or "")
+    reason.outcome_kind = outcome_kind(reason.outcome) if timing else OUTCOME_NONE
+
+    df_moment, cycle_moment = _parse(df_at), _parse(reason.collected_at)
+    if df_moment is not None and (
+            cycle_moment is None or df_moment - cycle_moment > timedelta(seconds=interval_seconds)):
+        reason.kind = EMPTY_OLD_COLLECTOR
+    elif total:
+        reason.kind = EMPTY_OUT_OF_RANGE
+    elif not timing:
+        reason.kind = EMPTY_NOT_COLLECTED
+    elif reason.outcome_kind == OUTCOME_NONE:
+        reason.kind = EMPTY_OLD_COLLECTOR
+    elif reason.outcome_kind == OUTCOME_SAVED:
+        reason.kind = EMPTY_GONE
+    else:
+        reason.kind = reason.outcome_kind
+    return reason
+
+
+def age_seconds(stamp, now: Optional[datetime] = None) -> Optional[float]:
+    moment = _parse(stamp)
+    if moment is None:
+        return None
+    now = now or datetime.now(timezone.utc)
+    return max(0.0, (now - moment).total_seconds())

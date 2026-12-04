@@ -27,7 +27,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
@@ -228,6 +228,30 @@ class ServerMonitor:
         # 수십 개면 대부분이 그렇고, 0 만 담은 행으로 표를 채우면 정작 움직인
         # 마운트가 묻힌다.
         sample.mounts = [item for item in deltas.values() if item.total_ops > 0]
+
+
+def sample_to_dict(sample: ServerSample) -> dict:
+    """파일(JSON)에 담을 모양 - 스캔 DB 가 잠겨 미뤄 둘 때 (`cycle`)."""
+
+    return asdict(sample)
+
+
+def _build(cls, data: dict, **extra):
+    # 모르는 항목은 버린다 - 판이 바뀌어 항목이 줄어도 미뤄 둔 것을 읽을 수 있게.
+    known = {item.name for item in fields(cls)}
+    return cls(**{key: value for key, value in data.items() if key in known and key not in extra},
+               **extra)
+
+
+def sample_from_dict(data: dict) -> ServerSample:
+    """`sample_to_dict` 의 반대."""
+
+    processes = [_build(procstat.ProcessLoad, item) for item in data.get("processes") or ()]
+    mounts = []
+    for item in data.get("mounts") or ():
+        ops = {name: _build(nfsstat.OpDelta, op) for name, op in (item.get("ops") or {}).items()}
+        mounts.append(_build(nfsstat.MountDelta, item, ops=ops))
+    return _build(ServerSample, data, processes=processes, mounts=mounts)
 
 
 def take_one(

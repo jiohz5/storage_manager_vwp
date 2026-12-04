@@ -461,6 +461,36 @@ STRINGS = {
         "아직 부하 표본이 없습니다. 수집기(15분 주기)가 한 번은 돌아야 쌓이기 "
         "시작하고, 시간대별로 판단하려면 며칠은 모여야 합니다."
     ),
+    "load.why.out_of_range": "이 기간엔 표본이 없습니다 - 마지막 표본은 {ago}입니다. 그 뒤로 왜 안 쌓였는지는 아래 알약에.",
+    "load.why.not_collected": "이 데이터 폴더에서 수집이 돈 흔적이 없습니다 - cron 의 `smvwp_cli.py collect` 가 도는지 보세요.",
+    "load.why.old_collector": (
+        "df 는 {df_ago} 모였는데 그 수집기가 이 판이 아닙니다 - cron 이 옛 자리의 옛 판을 "
+        "부르는 것 같습니다. 새로 푼 곳에서 `./setup_cron.csh` 를 다시 돌려 주세요."
+    ),
+    "load.why.no_proc": "수집한 장비({host})에서 /proc 을 못 읽어 잴 수 없었습니다.",
+    "load.why.blank": "수집할 때 CPU·load 를 못 읽어 빈 표본이라 버렸습니다.",
+    "load.why.locked": (
+        "수집할 때 스캔 DB 가 잠겨 표본을 미뤄 두었습니다 - 다음 수집 때 넣습니다. "
+        "그때 스캔이 돌았는지는 알약에 마우스를 올리면 보입니다."
+    ),
+    "load.why.pending": "{count}벌 대기",
+    "load.why.measure_failed": "수집할 때 부하를 재다 실패했습니다 - 알약에 마우스를 올리면 오류가 보입니다.",
+    "load.why.save_failed": "부하 표본을 저장하다 실패했습니다 - 알약에 마우스를 올리면 오류가 보입니다.",
+    "load.why.unknown": "마지막 수집이 남긴 말: {outcome}",
+    "load.why.gone": "마지막 수집은 표본을 저장했다는데 여기엔 없습니다 - 창이 보는 데이터 폴더: {data_dir}",
+    "load.why.chip.collected": "마지막 수집 {ago}",
+    "load.why.chip.never": "수집 기록 없음",
+    "load.why.chip.samples": "표본 {count}벌 · 마지막 {ago}",
+    "load.why.chip.no_samples": "표본 한 번도 없음",
+    "load.why.outcome.saved": "표본 저장함",
+    "load.why.outcome.no_proc": "/proc 없음",
+    "load.why.outcome.blank": "빈 표본",
+    "load.why.outcome.locked": "스캔 DB 잠김",
+    "load.why.outcome.measure_failed": "재다 실패",
+    "load.why.outcome.save_failed": "저장 실패",
+    "load.why.outcome.unknown": "모르는 말",
+    "load.why.outcome.none": "말 없음 (옛 판)",
+    "load.why.outcome_tip_none": "이 수집기는 표본을 어떻게 했는지 남기지 않는 판입니다.",
     "load.summary": (
         "표본 {samples}벌 · 우리 스캔이 없을 때 다른 작업이 쓴 CPU {idle}, "
         "스캔 중에는 {busy} · {best}"

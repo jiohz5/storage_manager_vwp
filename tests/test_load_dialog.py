@@ -128,11 +128,174 @@ class LoadDialogTests(unittest.TestCase):
     def test_no_samples_says_so_rather_than_showing_an_empty_table(self):
         """빈 표는 '서버가 한가하다'로 읽힌다 - 사실은 아직 못 잰 것이다."""
 
-        from smvwp import i18n
+        from smvwp import i18n, loadreport
 
         dialog = self.dialog()
-        self.assertEqual(dialog.summary.text(), i18n.t("load.no_samples"))
+        self.assertEqual(dialog.empty_reason.kind, loadreport.EMPTY_NOT_COLLECTED)
+        self.assertEqual(dialog.summary.text(), i18n.t("load.why.not_collected"))
+        self.assertFalse(dialog.why_row.isHidden())
+        self.assertEqual(dialog.why_collected.text(), i18n.t("load.why.chip.never"))
+        self.assertEqual(dialog.why_samples.text(), i18n.t("load.why.chip.no_samples"))
+        self.assertTrue(dialog.why_outcome.isHidden())
         self.assertEqual(dialog.hours_table.rowCount(), 0)
+
+    # -- 비었을 때 왜인가 ------------------------------------------------
+    #
+    # 실기에서 몇 주째 '아직 부하 표본이 없습니다' 였다. 그 한 문장은 수집기가 안 돈
+    # 것인지, 재다 실패한 것인지, 스캔 DB 가 잠겨 건너뛴 것인지, cron 이 옛 판을
+    # 부르는 것인지 가르지 못했다 - 화면을 찍어 보내도 까닭을 알 수 없었다.
+    def collect(self, take_one=None, save_error=None):
+        """수집 한 바퀴를 진짜로 돌린다 (df 와 재는 쪽만 가짜) - `view/cycle.json` 이 남는다."""
+
+        from smvwp import cycle
+
+        if take_one is None:
+            take_one = lambda work, with_cmdline: (work(), sample(hours_ago=0))[1]  # noqa: E731
+        patches = [
+            patch.object(cycle.servermon, "take_one", side_effect=take_one),
+            patch.object(cycle.collector, "collect_all", return_value=[]),
+            patch.object(cycle.reports, "ensure_scheduled"),
+            patch.object(cycle.forecast_notify, "build_forecasts", return_value=[]),
+            patch.object(cycle.forecast_notify, "notify_forecasts"),
+        ]
+        if save_error is not None:
+            patches.append(patch.object(cycle.scan_store, "save_server_sample",
+                                        side_effect=save_error))
+        for item in patches:
+            item.start()
+        try:
+            cycle.run_collection_cycle(self.data_dir, self.config)
+        finally:
+            for item in reversed(patches):
+                item.stop()
+
+    def df_sample(self, minutes_ago=3):
+        """df 표본 한 줄 - 누군가(cron) 수집은 했다."""
+
+        from smvwp import store
+
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat()
+        with store.session(self.data_dir) as conn:
+            store.insert_samples(conn, [store.SampleRecord(account_id="a1", collected_at=stamp, ok=True)])
+
+    def test_a_failed_measurement_is_named_with_its_error(self):
+        from smvwp import i18n, loadreport
+
+        def explode(work, with_cmdline):
+            raise OSError("mountstats 를 못 읽음")
+
+        with self.assertLogs("smvwp.cycle", "ERROR"):
+            self.collect(explode)
+        dialog = self.dialog()
+        self.assertEqual(dialog.empty_reason.kind, loadreport.OUTCOME_MEASURE_FAILED)
+        self.assertEqual(dialog.why_outcome.text(), i18n.t("load.why.outcome.measure_failed"))
+        self.assertEqual(dialog.why_outcome.kind, "tier_alert")
+        self.assertIn("mountstats 를 못 읽음", dialog.why_outcome.toolTip())
+        self.assertNotEqual(dialog.why_collected.text(), i18n.t("load.why.chip.never"))
+
+    def test_a_locked_scan_database_is_named(self):
+        import sqlite3
+
+        from smvwp import loadreport
+
+        with self.assertLogs("smvwp.cycle", "WARNING"):
+            self.collect(save_error=sqlite3.OperationalError("database is locked"))
+        dialog = self.dialog()
+        self.assertEqual(dialog.empty_reason.kind, loadreport.OUTCOME_LOCKED)
+        self.assertEqual(dialog.why_outcome.kind, "tier_warn")
+        self.assertIn("1", dialog.why_outcome.text())        # '스캔 DB 잠김 · 1벌 대기'
+
+    def test_a_machine_without_proc_is_named(self):
+        from smvwp import loadreport
+
+        with self.assertLogs("smvwp.cycle", "WARNING"):
+            self.collect(lambda work, with_cmdline: (work(), None)[1])
+        self.assertEqual(self.dialog().empty_reason.kind, loadreport.OUTCOME_NO_PROC)
+
+    def test_a_collector_that_leaves_no_word_is_an_old_version(self):
+        """df 는 3분 전에 모였는데 수집 기록(view/cycle.json)이 없다 - 그 수집기는 이 판이
+        아니다 (cron 이 압축을 새로 푼 곳이 아닌 옛 자리를 부를 때)."""
+
+        from smvwp import loadreport
+
+        self.df_sample(minutes_ago=3)
+        dialog = self.dialog()
+        self.assertEqual(dialog.empty_reason.kind, loadreport.EMPTY_OLD_COLLECTOR)
+        self.assertIn("setup_cron", dialog.summary.text())
+
+    def test_a_collection_record_left_far_behind_the_df_is_an_old_version_too(self):
+        """이 판의 수집이 한 번 돌고 그 뒤로는 옛 판만 돌았다 - 기록이 df 보다 한참 옛것."""
+
+        import json
+
+        from smvwp import cycle, loadreport
+
+        with self.assertLogs("smvwp.cycle", "WARNING"):
+            self.collect(lambda work, with_cmdline: (work(), None)[1])
+        path = cycle.timing_path(self.data_dir)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["finished_at"] = (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat()
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        self.df_sample(minutes_ago=2)
+        self.assertEqual(self.dialog().empty_reason.kind, loadreport.EMPTY_OLD_COLLECTOR)
+
+    def test_samples_outside_the_range_say_when_the_last_one_was(self):
+        from smvwp import loadreport
+
+        self.save(sample(hours_ago=24 * 40))     # 40일 전 - 기본 30일 밖
+        dialog = self.dialog()
+        self.assertEqual(dialog.empty_reason.kind, loadreport.EMPTY_OUT_OF_RANGE)
+        self.assertIn("40", dialog.why_samples.text())
+        self.assertEqual(dialog.hours_table.rowCount(), 0)
+
+        dialog.range_combo.setCurrentIndex(2)    # 90일
+        self.assertEqual(dialog.hours_table.rowCount(), 1)
+        self.assertTrue(dialog.why_row.isHidden())
+
+    def test_saved_but_not_here_points_at_the_data_folder(self):
+        """수집은 '저장 (id N)' 이라는데 표에 한 벌도 없다 - 창과 수집이 다른 곳을 보는가."""
+
+        from smvwp import loadreport
+
+        self.collect()
+        self.conn.execute("DELETE FROM server_samples")
+        self.conn.commit()
+        dialog = self.dialog()
+        self.assertEqual(dialog.empty_reason.kind, loadreport.EMPTY_GONE)
+        self.assertEqual(dialog.why_outcome.kind, "tier_normal")
+        self.assertIn(str(self.data_dir), dialog.summary.text())
+
+    def test_every_reason_and_outcome_has_words_in_both_languages(self):
+        """까닭은 표에서 골라 부르므로 키가 글자 그대로 있지 않다 - 여기서 하나씩 본다."""
+
+        from smvwp import i18n, loadreport
+        from smvwp.gui import load_dialog
+
+        # 저장함은 까닭이 아니고('저장했다는데 없음' 이 따로), 말 없음은 옛 판으로 간다.
+        kinds = {value for name, value in vars(loadreport).items()
+                 if name.startswith(("EMPTY_", "OUTCOME_")) and isinstance(value, str)}
+        kinds -= {loadreport.OUTCOME_SAVED, loadreport.OUTCOME_NONE}
+        self.assertEqual(kinds - set(load_dialog.WHY_KEYS), set())
+        outcomes = {value for name, value in vars(loadreport).items()
+                    if name.startswith("OUTCOME_") and isinstance(value, str)}
+        self.assertEqual(outcomes - set(load_dialog.OUTCOME_CHIPS), set())
+        self.addCleanup(i18n.set_language, i18n.KOREAN)
+        for language in (i18n.KOREAN, i18n.ENGLISH):
+            i18n.set_language(language)
+            keys = list(load_dialog.WHY_KEYS.values()) + [key for key, _ in load_dialog.OUTCOME_CHIPS.values()]
+            for key in keys:
+                self.assertNotEqual(i18n.t(key), key, (language, key))
+
+    def test_the_reasons_read_in_english_too(self):
+        from smvwp import i18n
+
+        i18n.set_language(i18n.ENGLISH)
+        self.addCleanup(i18n.set_language, i18n.KOREAN)
+        self.df_sample(minutes_ago=3)
+        dialog = self.dialog()
+        text = " ".join([dialog.summary.text(), dialog.why_collected.text(),
+                         dialog.why_samples.text()])
+        self.assertNotIn("load.", text)
 
     # -- 시간대 ---------------------------------------------------------
     def test_hours_are_listed(self):

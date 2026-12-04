@@ -36,12 +36,14 @@ from PyQt5.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from .. import config as config_module
-from .. import formatting, i18n, loadreport, scan_store, tiers, usage_log
+from .. import cycle, formatting, freshness, i18n, loadreport, scan_store, store, tiers, usage_log
 from ..scheduler import ThreadWorker
 from . import theme, widgets
+from .overview_widgets import Chip
 
 HOUR_COLUMNS = (
     "load.col.hour",
@@ -68,15 +70,43 @@ MOUNT_COLUMNS = (
 # 고를 수 있는 기간. 90일은 상시 표본의 보존 기간과 맞춘다.
 RANGE_DAYS = (7, 30, 90)
 
+# 비었을 때 까닭마다 한 줄 (`loadreport.why_empty`).
+WHY_KEYS = {
+    loadreport.EMPTY_OUT_OF_RANGE: "load.why.out_of_range",
+    loadreport.EMPTY_NOT_COLLECTED: "load.why.not_collected",
+    loadreport.EMPTY_OLD_COLLECTOR: "load.why.old_collector",
+    loadreport.EMPTY_GONE: "load.why.gone",
+    loadreport.OUTCOME_NO_PROC: "load.why.no_proc",
+    loadreport.OUTCOME_BLANK: "load.why.blank",
+    loadreport.OUTCOME_LOCKED: "load.why.locked",
+    loadreport.OUTCOME_MEASURE_FAILED: "load.why.measure_failed",
+    loadreport.OUTCOME_SAVE_FAILED: "load.why.save_failed",
+    loadreport.OUTCOME_UNKNOWN: "load.why.unknown",
+}
+
+# 마지막 수집이 표본을 어떻게 했나 - 알약 글과 색. 남긴 것은 초록, 미룬 것은 노랑, 실패는
+# 주황, 잴 수 없는 장비와 모르는 말은 흐리게.
+OUTCOME_CHIPS = {
+    loadreport.OUTCOME_SAVED: ("load.why.outcome.saved", "tier_normal"),
+    loadreport.OUTCOME_NO_PROC: ("load.why.outcome.no_proc", "soft"),
+    loadreport.OUTCOME_BLANK: ("load.why.outcome.blank", "tier_warn"),
+    loadreport.OUTCOME_LOCKED: ("load.why.outcome.locked", "tier_warn"),
+    loadreport.OUTCOME_MEASURE_FAILED: ("load.why.outcome.measure_failed", "tier_alert"),
+    loadreport.OUTCOME_SAVE_FAILED: ("load.why.outcome.save_failed", "tier_alert"),
+    loadreport.OUTCOME_UNKNOWN: ("load.why.outcome.unknown", "stale"),
+    loadreport.OUTCOME_NONE: ("load.why.outcome.none", "stale"),
+}
+
 
 class _LoadReader(ThreadWorker):
     """DB 읽기를 작업 스레드로 뺀다 (NFS 위라 왕복이 있다)."""
 
     THREAD_NAME = "smvwp-load"
 
-    def __init__(self, data_dir: Path, parent=None):
+    def __init__(self, data_dir: Path, interval_seconds: int = 900, parent=None):
         super().__init__(parent)
         self._data_dir = data_dir
+        self._interval = interval_seconds
 
     def run_async(self, days: int, by: str) -> bool:
         return self.start(days, by)
@@ -85,13 +115,23 @@ class _LoadReader(ThreadWorker):
         since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
         with scan_store.session(self._data_dir) as conn:
             samples = scan_store.server_samples(conn, since=since, limit=200000)
-            return {
-                "samples": len(samples),
-                "split": loadreport.split_by_scan(samples),
-                "hours": loadreport.hourly_profile(samples),
-                "jobs": scan_store.busiest_processes(conn, since=since, by=by, limit=30),
-                "mounts": scan_store.mount_activity(conn, since=since),
-            }
+            if not samples:
+                total, newest = scan_store.server_sample_overview(conn)
+            else:
+                return {
+                    "samples": len(samples),
+                    "split": loadreport.split_by_scan(samples),
+                    "hours": loadreport.hourly_profile(samples),
+                    "jobs": scan_store.busiest_processes(conn, since=since, by=by, limit=30),
+                    "mounts": scan_store.mount_activity(conn, since=since),
+                }
+        # 비었다 - 왜인가 (`loadreport.why_empty`). 마지막 수집의 기록과 df 표본 시각.
+        with store.session(self._data_dir) as conn:
+            df_at = store.newest_collected_at(conn)
+        why = loadreport.why_empty(cycle.read_timing(self._data_dir), total, newest,
+                                   df_at, self._interval)
+        why.pending = len(cycle.read_pending_samples(self._data_dir))
+        return {"samples": 0, "why": why}
 
 
 def _table(column_keys, height: int, bar_columns=()) -> QTableWidget:
@@ -115,7 +155,9 @@ class LoadDialog(QDialog):
         self.setWindowTitle(i18n.t("load.title"))
         self.resize(1000, 720)
 
-        self._reader = _LoadReader(data_dir, self)
+        # 비었을 때의 까닭 (`loadreport.EmptyReason`) - 표본이 있으면 None.
+        self.empty_reason = None
+        self._reader = _LoadReader(data_dir, config.settings.collector_interval_seconds, self)
         self._reader.finished.connect(self._on_loaded)
         self._reader.failed.connect(self._on_failed)
 
@@ -156,6 +198,20 @@ class LoadDialog(QDialog):
         self.summary = QLabel()
         self.summary.setWordWrap(True)
         root.addWidget(self.summary)
+
+        # 비었을 때 왜인가 - 마지막 수집 · 그 수집이 표본을 어떻게 했나 · 쌓인 표본.
+        self.why_row = QWidget()
+        why = QHBoxLayout(self.why_row)
+        why.setContentsMargins(0, 0, 0, 0)
+        why.setSpacing(6)
+        self.why_collected = Chip("", "soft")
+        self.why_outcome = Chip("", "stale")
+        self.why_samples = Chip("", "stale")
+        for chip in (self.why_collected, self.why_outcome, self.why_samples):
+            why.addWidget(chip)
+        why.addStretch(1)
+        self.why_row.setVisible(False)
+        root.addWidget(self.why_row)
 
         self.hours_caption = QLabel(i18n.t("load.hours_heading"))
         self.hours_caption.setObjectName("muted")
@@ -204,16 +260,64 @@ class LoadDialog(QDialog):
     def _on_loaded(self, payload) -> None:
         if not payload["samples"]:
             # 빈 표를 그냥 두면 "서버가 한가하다"로 읽힌다. 사실은 아직 안 쌓인
-            # 것이라, 그 둘을 반드시 갈라 말해야 한다.
-            self.summary.setText(i18n.t("load.no_samples"))
+            # 것이라, 그 둘을 반드시 갈라 말해야 한다 - 그리고 왜 안 쌓였는지도.
+            self._show_why(payload.get("why"))
             for table in (self.hours_table, self.jobs_table, self.mounts_table):
                 table.setRowCount(0)
             return
 
+        self.empty_reason = None
+        self.why_row.setVisible(False)
         self._fill_summary(payload)
         self._fill_hours(payload["hours"])
         self._fill_jobs(payload["jobs"])
         self._fill_mounts(payload["mounts"])
+
+    def _show_why(self, reason) -> None:
+        """빈 까닭 한 줄과 알약 셋. 긴 말(오류 문장·시각)은 알약의 툴팁에."""
+
+        self.empty_reason = reason
+        if reason is None:
+            self.summary.setText(i18n.t("load.no_samples"))
+            self.why_row.setVisible(False)
+            return
+        now = datetime.now(timezone.utc)
+        newest_age = freshness.format_age(loadreport.age_seconds(reason.newest_at, now))
+        df_age = freshness.format_age(loadreport.age_seconds(reason.df_at, now))
+        self.summary.setText(i18n.t(
+            WHY_KEYS.get(reason.kind, "load.why.unknown"), ago=newest_age, df_ago=df_age,
+            host=reason.host or "?", outcome=reason.outcome, data_dir=str(self._data_dir)))
+
+        if reason.collected_at:
+            text = i18n.t("load.why.chip.collected",
+                          ago=freshness.format_age(loadreport.age_seconds(reason.collected_at, now)))
+            if reason.host:
+                text += " · " + reason.host
+            self.why_collected.setText(text)
+            self.why_collected.set_kind("soft")
+            self.why_collected.setToolTip(formatting.local_datetime_text(reason.collected_at))
+        else:
+            self.why_collected.setText(i18n.t("load.why.chip.never"))
+            self.why_collected.set_kind("stale")
+            self.why_collected.setToolTip("")
+
+        self.why_outcome.setVisible(bool(reason.collected_at))
+        key, kind = OUTCOME_CHIPS.get(reason.outcome_kind, OUTCOME_CHIPS[loadreport.OUTCOME_UNKNOWN])
+        outcome = i18n.t(key)
+        if reason.pending:
+            outcome += " · " + i18n.t("load.why.pending", count=reason.pending)
+        self.why_outcome.setText(outcome)
+        self.why_outcome.set_kind(kind)
+        self.why_outcome.setToolTip(reason.outcome or i18n.t("load.why.outcome_tip_none"))
+
+        if reason.total:
+            self.why_samples.setText(i18n.t("load.why.chip.samples", count=f"{reason.total:,}",
+                                            ago=newest_age))
+            self.why_samples.setToolTip(formatting.local_datetime_text(reason.newest_at))
+        else:
+            self.why_samples.setText(i18n.t("load.why.chip.no_samples"))
+            self.why_samples.setToolTip("")
+        self.why_row.setVisible(True)
 
     def _fill_summary(self, payload) -> None:
         split = payload["split"]

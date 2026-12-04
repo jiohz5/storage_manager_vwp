@@ -1527,15 +1527,18 @@ def _scan_under_lock(
 
             # 잠금을 잃었으면(지워졌거나 다른 장비가 가져갔으면) 멈춘다 - 겹쳐 돌지 않게.
             stop_now = lambda: lock_lost() or scan_lock.is_stop_requested(data_dir, run_id)  # noqa: E731
-            should_stop = stop_now
             gate = None
             if daytime:
                 # 폴더로 가기 전마다 묻는다 - 과부하면 잦아들 때까지 (`loadwatch.DayGate`).
                 gate = loadwatch.DayGate(watch, stop_now, deadline_reached)
 
-                def should_stop() -> bool:
+                def wait_then_ask() -> bool:
                     gate.wait()
                     return stop_now()
+
+                should_stop = wait_then_ask
+            else:
+                should_stop = stop_now
 
             if run_parallel and in_processes:
                 status = _run_groups_in_processes(

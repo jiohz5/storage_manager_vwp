@@ -162,7 +162,11 @@ class StageTests(unittest.TestCase):
 
 
 class ScanToVerdictTests(unittest.TestCase):
-    """실제 순회가 남긴 줄로 대조한다 - 기본 깊이(3)에서 백업이 된 run 이 보이는가."""
+    """실제 순회가 남긴 줄로 대조한다 - 기본 깊이(3)에서 백업이 된 run 이 보이는가.
+
+    파일은 수백 KB 로 둔다. 리눅스는 폴더도 블록(4KB)을 차지해 BACKUP 폴더 몫이
+    대조 크기에 들어가는데, 파일이 몇 KB 면 그 4KB 만으로 95% 에 못 미쳐 '일부' 가
+    된다 (CI 에서만 실패하던 것 - 윈도우는 폴더 크기가 0). 실제 BACKUP 은 GB 단위다."""
 
     def setUp(self):
         import tempfile
@@ -172,13 +176,13 @@ class ScanToVerdictTests(unittest.TestCase):
         base = Path(self.tmp.name)
         for root in ("proj", "bak"):
             run = base / root / "taskA" / "LAYOUT" / "01_run_0908"
-            for item, size in (("gds_v1", 8000), ("lvs", 4000)):
+            for item, size in (("gds_v1", 800_000), ("lvs", 400_000)):
                 (run / "BACKUP" / item).mkdir(parents=True)
                 (run / "BACKUP" / item / "f.bin").write_bytes(b"x" * size)
         for root in ("proj", "bak"):
             deep = base / root / "grp" / "team" / "taskB" / "LAYOUT" / "05_run_1120" / "BACKUP" / "gds"
             deep.mkdir(parents=True)
-            (deep / "f.bin").write_bytes(b"x" * 6000)
+            (deep / "f.bin").write_bytes(b"x" * 600_000)
         signoff = base / "proj" / "taskA" / "LAYOUT" / "02_run_1001" / "SIGNOFF"
         signoff.mkdir(parents=True)
         (signoff / "f.txt").write_bytes(b"x")

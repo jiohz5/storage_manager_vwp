@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 
 # ---------------------------------------------------------------------------
@@ -39,8 +39,12 @@ def save_server_sample(
     sample,
     source: str = SOURCE_COLLECTOR,
     run_id: Optional[str] = None,
+    commit: bool = True,
 ) -> Optional[int]:
     """`servermon.ServerSample` 한 벌을 저장한다. 표본 id를 돌려준다.
+
+    `commit=False` 면 커밋은 부르는 쪽이 - 미뤄 둔 여러 벌을 한 번에 넣다 잠기면 넣은
+    것까지 되돌려야 다음에 두 번 들어가지 않는다 (`cycle`).
 
     아무것도 못 잰 표본은 저장하지 않는다 - `/proc` 이 없는 환경에서 빈 행만
     쌓이면 나중에 "그 시각엔 한가했다"로 잘못 읽힌다."""
@@ -120,8 +124,18 @@ def save_server_sample(
                 for mount in sample.mounts
             ],
         )
-    conn.commit()
+    if commit:
+        conn.commit()
     return sample_id
+
+
+def has_server_sample(conn: sqlite3.Connection, sampled_at: str, source: str) -> bool:
+    """같은 시각·출처의 표본이 이미 있나 - 미뤄 둔 것을 두 번 넣지 않게 (`cycle`)."""
+
+    return conn.execute(
+        "SELECT 1 FROM server_samples WHERE sampled_at = ? AND source = ? LIMIT 1",
+        (sampled_at, source),
+    ).fetchone() is not None
 
 
 def _time_clauses(since, until, source=None, run_id=None, prefix=""):
@@ -160,6 +174,16 @@ def server_samples(
         "SELECT * FROM server_samples " + where + " ORDER BY sampled_at LIMIT ?",
         params,
     ).fetchall()
+
+
+def server_sample_overview(conn: sqlite3.Connection) -> Tuple[int, Optional[str]]:
+    """기간과 상관없이 표본이 모두 몇 벌이고 가장 최근 것이 언제인가.
+
+    '서버 부하' 창이 비었을 때만 묻는다 - 고른 기간 밖에 있는지, 한 번도 없는지를 가른다
+    (`loadreport.why_empty`)."""
+
+    row = conn.execute("SELECT COUNT(*), MAX(sampled_at) FROM server_samples").fetchone()
+    return int(row[0] or 0), row[1]
 
 
 BUSIEST_BY_CPU = "cpu"

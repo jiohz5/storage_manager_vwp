@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from . import atomic, collector, config as config_module, forecast_notify, notifications, reports
-from . import popup_queue, scan_store, servermon, sqlite_db, store, usage_log
+from . import formatting, popup_queue, scan_lock, scan_store, servermon, sqlite_db, store, usage_log
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,104 @@ def read_timing(data_dir: Path) -> Optional[dict]:
                 "server_sample": str(payload.get("server_sample", ""))}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
+
+
+# -- 스캔 DB 가 잠겼을 때 미뤄 둔 서버 표본 ------------------------------------------
+#
+# 실기 로그: '스캔 DB 가 잠겨 있어 이번 서버 부하 표본은 건너뜁니다' - 수집할 때마다 남(스캔
+# 이 볼륨 여럿에서 결과를 쓰는 중)이 쓰기 잠금을 30초 넘게 쥐어 표본이 한 벌도 안 쌓였다.
+# 이제 버리지 않고 이 파일에 미뤄 뒀다가 다음 수집 때 한 트랜잭션으로 넣는다.
+
+# 미뤄 둘 수 있는 만큼 (15분마다면 이틀 치). 넘치면 옛것부터 버린다.
+PENDING_LIMIT = 192
+
+
+def pending_path(data_dir: Path) -> Path:
+    return data_dir / "view" / "server_pending.json"
+
+
+def read_pending_samples(data_dir: Path) -> List[servermon.ServerSample]:
+    """미뤄 둔 서버 표본 (옛것부터). 없거나 깨졌으면 빈 목록."""
+
+    try:
+        raw = json.loads(pending_path(data_dir).read_text(encoding="utf-8"))
+        return [servermon.sample_from_dict(item) for item in raw]
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return []
+
+
+def _write_pending(data_dir: Path, samples: List[servermon.ServerSample]) -> None:
+    # 다 넣었으면 빈 목록을 쓴다 - 파일은 지우지 않는다.
+    try:
+        atomic.write_text(pending_path(data_dir),
+                          json.dumps([servermon.sample_to_dict(item) for item in samples]))
+    except Exception:  # pragma: no cover - 재는 일이 수집을 막으면 안 된다
+        logger.exception("미뤄 둔 서버 부하 표본을 쓰지 못했습니다")
+
+
+def _lock_holder(data_dir: Path) -> str:
+    """스캔 DB 가 잠겼을 때 그 시각에 스캔이 돌고 있었나 - 다음 손을 가른다."""
+
+    try:
+        info = scan_lock.read_lock(data_dir)
+        if info is None or not scan_lock.is_locked(data_dir):
+            return "스캔은 안 도는 중"
+        started = formatting.local_minute_text(info.started_at, fallback=str(info.started_at))
+        return f"스캔 중: {info.triggered_by} · {info.host or scan_lock.this_host()} · {started}부터"
+    except Exception:  # pragma: no cover - 방어적 처리
+        return "스캔 잠금 파일을 못 읽음"
+
+
+def _save_server_samples(data_dir: Path, settings, server_sample, watch: "_Stopwatch") -> None:
+    """이번 표본과 미뤄 둔 것을 스캔 DB 에 한 번에. 잠겼으면 모두 다시 미뤄 둔다."""
+
+    pending = read_pending_samples(data_dir)
+    waiting = pending + ([server_sample] if server_sample is not None else [])
+    if not waiting:
+        return
+    committed = False
+    try:
+        with watch.stage("server"), scan_store.session(data_dir) as scan_conn:
+            for item in pending:
+                # 넣고 나서 목록을 비우기 전에 죽었으면 이미 들어가 있다.
+                if scan_store.has_server_sample(scan_conn, item.sampled_at, scan_store.SOURCE_COLLECTOR):
+                    continue
+                scan_store.save_server_sample(scan_conn, item, source=scan_store.SOURCE_COLLECTOR,
+                                              commit=False)
+            sample_id = None
+            if server_sample is not None:
+                sample_id = scan_store.save_server_sample(
+                    scan_conn, server_sample, source=scan_store.SOURCE_COLLECTOR, commit=False)
+            scan_conn.commit()
+            committed = True
+            if pending:
+                _write_pending(data_dir, [])
+            caught_up = f" · 미뤄 둔 {len(pending)}벌도 넣음" if pending else ""
+            if server_sample is None:
+                watch.server_sample = watch.server_sample + caught_up
+            elif sample_id is None:
+                watch.server_sample = "빈 표본 (CPU·load 를 못 읽음) - 저장 안 함" + caught_up
+                logger.warning("서버 부하 표본: CPU·load 를 못 읽어 저장하지 않았습니다")
+            else:
+                watch.server_sample = f"저장 (id {sample_id}){caught_up}"
+            scan_store.prune_server_samples(scan_conn, settings.server_sample_retention_days)
+            scan_store.prune_usage_events(scan_conn, usage_log.DEFAULT_RETENTION_DAYS)
+    except Exception as exc:  # pragma: no cover - 방어적 처리
+        if committed:
+            # 표본은 들어갔다 - 옛것 정리만 못 했다 (다음 수집이 한다). 다시 미루면 두 번 들어간다.
+            logger.warning("서버 부하 표본은 넣었지만 옛 표본 정리를 못 했습니다 (%s)", exc)
+        elif sqlite_db.is_busy(exc):
+            # 다른 작업이 스캔 DB 를 잡고 있었다 - 고장이 아니다. 넣다 만 것은 연결을 닫으며
+            # 되돌려졌고, 모두 다음 수집으로 미룬다.
+            keep = [item for item in waiting if item.measured][-PENDING_LIMIT:]
+            _write_pending(data_dir, keep)
+            holder = _lock_holder(data_dir)
+            watch.server_sample = f"스캔 DB 잠김 - 미뤄 둠 ({len(keep)}벌 대기 · {holder} · {exc})"
+            logger.warning("스캔 DB 가 잠겨 있어 서버 부하 표본을 미뤄 둡니다 - 다음 수집 때 넣습니다 "
+                           "(%d벌 대기, %s, %s)", len(keep), holder, exc)
+        else:
+            watch.server_sample = f"저장 실패: {type(exc).__name__}: {exc}"
+            logger.exception("서버 부하 표본 저장 실패 (수집 결과는 이미 저장됨)")
 
 
 class _Stopwatch:
@@ -194,33 +292,8 @@ def run_collection_cycle(data_dir: Path, config: config_module.AppConfig,
     # "이 시각에 우리가 뭘 하고 있었나"를 조인 한 번으로 볼 수 있다.
     #
     # 여기서 실패해도 df 표본은 이미 저장돼 있다. 부가 정보 때문에 수집
-    # 자체가 실패로 끝나면 안 되므로 예외를 삼킨다.
-    if server_sample is not None:
-        try:
-            with watch.stage("server"), scan_store.session(data_dir) as scan_conn:
-                sample_id = scan_store.save_server_sample(
-                    scan_conn, server_sample, source=scan_store.SOURCE_COLLECTOR
-                )
-                if sample_id is None:
-                    watch.server_sample = "빈 표본 (CPU·load 를 못 읽음) - 저장 안 함"
-                    logger.warning("서버 부하 표본: CPU·load 를 못 읽어 저장하지 않았습니다")
-                else:
-                    watch.server_sample = f"저장 (id {sample_id})"
-                scan_store.prune_server_samples(
-                    scan_conn, settings.server_sample_retention_days
-                )
-                scan_store.prune_usage_events(
-                    scan_conn, usage_log.DEFAULT_RETENTION_DAYS
-                )
-        except Exception as exc:  # pragma: no cover - 방어적 처리
-            if sqlite_db.is_busy(exc):
-                # 다른 작업이 스캔 DB 를 잡고 있었다 - 고장이 아니다. 표본 한 벌을
-                # 건너뛸 뿐이고 df 표본은 이미 저장됐다.
-                watch.server_sample = f"스캔 DB 잠김 - 건너뜀 ({exc})"
-                logger.warning("스캔 DB 가 잠겨 있어 이번 서버 부하 표본은 건너뜁니다 (%s)", exc)
-            else:
-                watch.server_sample = f"저장 실패: {type(exc).__name__}: {exc}"
-                logger.exception("서버 부하 표본 저장 실패 (수집 결과는 이미 저장됨)")
+    # 자체가 실패로 끝나면 안 되므로 예외를 삼킨다. 스캔 DB 가 잠겼으면 미뤄 둔다.
+    _save_server_samples(data_dir, settings, server_sample, watch)
 
     accounts_by_id = {a.account_id: a for a in accounts}
     notify_started = time.monotonic()

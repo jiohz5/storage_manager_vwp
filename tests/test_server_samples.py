@@ -391,6 +391,172 @@ class CollectorWiringTests(unittest.TestCase):
             self.run_cycle(lambda work, with_cmdline: (work(), sample())[1])
         self.assertIn("스캔 DB 잠김", self.outcome())
 
+    # -- 스캔 DB 가 잠겼을 때 -------------------------------------------------
+    #
+    # 실기 로그: '스캔 DB 가 잠겨 있어 이번 서버 부하 표본은 건너뜁니다' - 수집할 때마다
+    # 남(스캔)이 쓰기 잠금을 30초 넘게 쥐고 있어 표본이 한 벌도 안 쌓였다. 표본은 잃지
+    # 않고 미뤄 뒀다가 다음 수집 때 넣는다.
+    def locked(self, after=0):
+        """`after` 벌은 넣고 그다음에 잠긴다 - 넣다 만 것이 남지 않는지 보려고."""
+
+        import sqlite3
+
+        from smvwp import cycle
+
+        real = cycle.scan_store.save_server_sample
+        calls = []
+
+        def save(*args, **kwargs):
+            calls.append(1)
+            if len(calls) > after:
+                raise sqlite3.OperationalError("database is locked")
+            return real(*args, **kwargs)
+
+        return patch.object(cycle.scan_store, "save_server_sample", side_effect=save)
+
+    def rows(self):
+        conn = scan_store.connect(self.data_dir)
+        try:
+            return scan_store.server_samples(conn)
+        finally:
+            conn.close()
+
+    def pending(self):
+        from smvwp import cycle
+
+        return cycle.read_pending_samples(self.data_dir)
+
+    def stamped(self, hours_ago):
+        return lambda work, with_cmdline: (work(), sample(sampled_at=iso(hours=hours_ago)))[1]
+
+    def test_a_locked_scan_database_keeps_the_sample_for_next_time(self):
+        with self.locked(), self.assertLogs("smvwp.cycle", "WARNING") as logs:
+            self.run_cycle(self.stamped(1))
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(len(self.pending()), 1)
+        self.assertIn("미뤄", self.outcome())
+        self.assertIn("미뤄", logs.output[0])
+
+        self.run_cycle(self.stamped(0))
+        rows = self.rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual([row["source"] for row in rows], [scan_store.SOURCE_COLLECTOR] * 2)
+        self.assertLess(rows[0]["sampled_at"], rows[1]["sampled_at"])
+        self.assertEqual(self.pending(), [])
+        self.assertTrue(self.outcome().startswith("저장 (id "), self.outcome())
+
+    def test_the_processes_and_mounts_wait_with_the_sample(self):
+        full = sample(processes=[process(7, "calibre", "bob", 80.0)], mounts=[mount()])
+        with self.locked(), self.assertLogs("smvwp.cycle", "WARNING"):
+            self.run_cycle(lambda work, with_cmdline: (work(), full)[1])
+        self.run_cycle(self.stamped(0))
+        conn = scan_store.connect(self.data_dir)
+        self.addCleanup(conn.close)
+        jobs = scan_store.busiest_processes(conn)
+        self.assertEqual([entry["comm"] for entry in jobs], ["calibre"])
+        self.assertEqual(len(scan_store.mount_activity(conn)), 1)
+
+    def test_a_lock_half_way_through_leaves_nothing_half_saved(self):
+        """미뤄 둔 것을 넣다가 잠기면 넣은 것도 되돌린다 - 다음에 두 번 들어가지 않게."""
+
+        with self.locked(), self.assertLogs("smvwp.cycle", "WARNING"):
+            self.run_cycle(self.stamped(2))
+        with self.locked(after=1), self.assertLogs("smvwp.cycle", "WARNING"):
+            self.run_cycle(self.stamped(1))
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(len(self.pending()), 2)
+
+        self.run_cycle(self.stamped(0))
+        self.assertEqual(len(self.rows()), 3)
+
+    def test_a_lock_after_the_samples_went_in_does_not_put_them_aside_again(self):
+        """넣고 커밋한 뒤 옛것 정리에서 잠기면 - 이미 들어간 것을 다시 미루면 두 번 들어간다."""
+
+        import sqlite3
+
+        from smvwp import cycle
+
+        with self.locked(), self.assertLogs("smvwp.cycle", "WARNING"):
+            self.run_cycle(self.stamped(2))
+        with patch.object(cycle.scan_store, "prune_server_samples",
+                          side_effect=sqlite3.OperationalError("database is locked")),                 self.assertLogs("smvwp.cycle", "WARNING"):
+            self.run_cycle(self.stamped(1))
+        self.assertEqual(len(self.rows()), 2)
+        self.assertEqual(self.pending(), [])
+        self.assertTrue(self.outcome().startswith("저장 (id "), self.outcome())
+
+        self.run_cycle(self.stamped(0))
+        self.assertEqual(len(self.rows()), 3)
+
+    def test_a_sample_already_in_is_not_put_in_twice(self):
+        """넣고 나서 미뤄 둔 목록을 비우기 전에 죽었다 - 다음 수집이 같은 것을 또 넣지 않는다."""
+
+        from smvwp import cycle
+
+        with self.locked(), self.assertLogs("smvwp.cycle", "WARNING"):
+            self.run_cycle(self.stamped(1))
+        left = cycle.pending_path(self.data_dir).read_text(encoding="utf-8")
+        self.run_cycle(self.stamped(0))
+        cycle.pending_path(self.data_dir).write_text(left, encoding="utf-8")
+        self.run_cycle(self.stamped(0.5))
+        self.assertEqual(len(self.rows()), 3)
+
+    def test_the_waiting_pile_is_capped(self):
+        from smvwp import cycle
+
+        with patch.object(cycle, "PENDING_LIMIT", 3), self.locked(),                 self.assertLogs("smvwp.cycle", "WARNING"):
+            for hours in (5, 4, 3, 2, 1):
+                self.run_cycle(self.stamped(hours))
+        stamps = [item.sampled_at for item in self.pending()]
+        self.assertEqual(len(stamps), 3)
+        self.assertEqual(stamps, sorted(stamps))
+        self.assertGreater(stamps[0], iso(hours=3.5))   # 가장 옛것 둘이 밀려났다
+
+    def test_the_lock_warning_says_whether_a_scan_holds_it(self):
+        """잠금을 누가 쥐었나 - 스캔이 돌고 있었는지가 다음 손을 가른다."""
+
+        import json
+        import os
+
+        from smvwp import scan_lock
+
+        scan_lock.lock_file(self.data_dir).write_text(json.dumps({
+            "run_id": "day-1", "pid": os.getpid(), "triggered_by": "daytime",
+            "started_at": iso(hours=1), "host": scan_lock.this_host(),
+        }), encoding="utf-8")
+        with self.locked(), self.assertLogs("smvwp.cycle", "WARNING") as logs:
+            self.run_cycle(self.stamped(0))
+        self.assertIn("daytime", self.outcome())
+        self.assertIn("daytime", logs.output[0])
+
+    def test_a_sample_survives_the_trip_through_a_file(self):
+        from dataclasses import asdict
+
+        full = sample(processes=[process(7, "calibre", "bob", 80.0)], mounts=[mount()])
+        back = servermon.sample_from_dict(servermon.sample_to_dict(full))
+        self.assertEqual(asdict(back), asdict(full))
+        self.assertEqual(back.mounts[0].avg_rtt_ms, full.mounts[0].avg_rtt_ms)
+
+    @unittest.skipUnless(procstat.available(), "/proc 이 있는 리눅스에서만 (CI)")
+    def test_a_real_collection_on_linux_leaves_a_sample(self):
+        """가짜 없이 이 장비의 /proc 으로 잰다 - 실기에서 표본이 한 번도 안 쌓였는데, 다른
+        시험은 모두 재는 쪽(`take_one`)을 가짜로 바꿔 리눅스에서 실제로 재고 남기는 길은
+        아무도 안 돌렸다."""
+
+        from smvwp import cycle
+
+        with patch.object(cycle.collector, "collect_all", return_value=[]), \
+             patch.object(cycle.reports, "ensure_scheduled"), \
+             patch.object(cycle.forecast_notify, "build_forecasts", return_value=[]), \
+             patch.object(cycle.forecast_notify, "notify_forecasts"):
+            cycle.run_collection_cycle(self.data_dir, self.config())
+        self.assertTrue(self.outcome().startswith("저장 (id "), self.outcome())
+        conn = scan_store.connect(self.data_dir)
+        self.addCleanup(conn.close)
+        rows = scan_store.server_samples(conn)
+        self.assertEqual(len(rows), 1)
+        self.assertIsNotNone(rows[0]["load_avg_1m"])
+
     def test_the_command_line_switch_is_honoured(self):
         """다른 사용자의 작업 내용이 그대로 남는 곳이라 끌 수 있어야 한다."""
 

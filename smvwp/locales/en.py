@@ -439,6 +439,36 @@ STRINGS = {
         "No load samples yet. The collector (every 15 minutes) has to run at least "
         "once before anything is recorded, and judging by hour needs a few days."
     ),
+    "load.why.out_of_range": "No samples in this range - the last one was {ago}. Why none since: see the pills below.",
+    "load.why.not_collected": "No collection has ever run on this data folder - check that cron runs `smvwp_cli.py collect`.",
+    "load.why.old_collector": (
+        "df was collected {df_ago}, but not by this version - cron seems to call an old copy in "
+        "an old place. Run `./setup_cron.csh` again from the newly unpacked folder."
+    ),
+    "load.why.no_proc": "The collecting machine ({host}) has no readable /proc, so nothing could be measured.",
+    "load.why.blank": "CPU and load could not be read while collecting, so the empty sample was dropped.",
+    "load.why.locked": (
+        "The scan database was locked while collecting, so the sample was put aside for the next "
+        "collection. Hover the pill to see whether a scan was running then."
+    ),
+    "load.why.pending": "{count} waiting",
+    "load.why.measure_failed": "Measuring failed while collecting - hover the pill for the error.",
+    "load.why.save_failed": "Saving the sample failed - hover the pill for the error.",
+    "load.why.unknown": "What the last collection said: {outcome}",
+    "load.why.gone": "The last collection says it saved a sample, but there is none here - this window reads the data folder {data_dir}",
+    "load.why.chip.collected": "Last collection {ago}",
+    "load.why.chip.never": "No collection record",
+    "load.why.chip.samples": "{count} samples · last {ago}",
+    "load.why.chip.no_samples": "Never sampled",
+    "load.why.outcome.saved": "Sample saved",
+    "load.why.outcome.no_proc": "No /proc",
+    "load.why.outcome.blank": "Empty sample",
+    "load.why.outcome.locked": "Scan DB locked",
+    "load.why.outcome.measure_failed": "Measuring failed",
+    "load.why.outcome.save_failed": "Saving failed",
+    "load.why.outcome.unknown": "Unknown note",
+    "load.why.outcome.none": "No note (old version)",
+    "load.why.outcome_tip_none": "This collector does not record what it did with the sample.",
     "load.summary": (
         "{samples} samples - other jobs used {idle} CPU while our scan was idle, "
         "{busy} while it ran - {best}"
