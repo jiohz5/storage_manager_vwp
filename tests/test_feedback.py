@@ -130,6 +130,122 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(feedback.summary_line(self.handler), "[SM Z-w2-e1]")
 
 
+class HandOverTests(unittest.TestCase):
+    """사람이 '아, 이 줄을 넘겨 줘야겠구나' 하고 바로 알아보게 (2026-12-05 요청).
+
+    - 경고·오류 줄마다 `▶` 표시, 터미널이면 코드에 색 (경고 노랑 · 오류 빨강).
+    - 그 실행의 첫 경고·오류 밑에 한 번 '▲ Claude 에게 넘겨 주세요'.
+    - 끝날 때 그동안의 코드를 한 줄로 모아 눈에 띄는 띠 안에 - 그 한 줄만 옮기면 된다.
+    """
+
+    def setUp(self):
+        self.stream = io.StringIO()
+        self.log = logging.getLogger("smvwp.test_feedback.hand_over")
+        self.log.propagate = False
+        self.log.setLevel(logging.DEBUG)
+
+    def attach(self, **options):
+        handler = feedback.FeedbackHandler(self.stream, **options)
+        self.log.addHandler(handler)
+        self.addCleanup(self.log.removeHandler, handler)
+        return handler
+
+    def lines(self):
+        return [line for line in self.stream.getvalue().splitlines() if line]
+
+    def test_every_code_line_carries_a_marker(self):
+        self.attach()
+        self.log.warning("하나")
+        [line] = self.lines()
+        self.assertIn("▶ [SM W-", line)
+
+    def test_the_first_one_in_a_terminal_says_to_hand_it_over(self):
+        self.attach(interactive=True, color=False)
+        self.log.warning("하나")
+        self.log.error("둘")
+        lines = self.lines()
+        self.assertEqual(len(lines), 3, lines)
+        self.assertIn("[SM W-", lines[0])
+        self.assertIn("Claude", lines[1])
+        self.assertIn("▲", lines[1])
+        self.assertIn("[SM E-", lines[2])
+        self.assertEqual(self.stream.getvalue().count("Claude"), 1)
+
+    def test_cron_logs_get_no_hint(self):
+        self.attach(interactive=False)
+        self.log.warning("하나")
+        self.assertNotIn("Claude", self.stream.getvalue())
+
+    def test_a_terminal_gets_colour_on_the_code(self):
+        self.attach(interactive=True, color=True)
+        self.log.warning("경고")
+        self.log.error("오류")
+        warn, _hint, error = self.lines()
+        self.assertIn("\x1b[", warn)
+        self.assertNotEqual(warn.split("▶")[0], error.split("▶")[0])   # 경고와 오류는 다른 색
+        self.assertIn("\x1b[0m", warn)
+
+    def test_colour_only_where_it_shows(self):
+        tty = io.StringIO()
+        tty.isatty = lambda: True
+        self.assertTrue(feedback.color_wanted(tty, {"TERM": "xterm"}))
+        self.assertFalse(feedback.color_wanted(tty, {"TERM": "xterm", "NO_COLOR": "1"}))
+        self.assertFalse(feedback.color_wanted(tty, {"TERM": "dumb"}))
+        self.assertFalse(feedback.color_wanted(io.StringIO(), {"TERM": "xterm"}))
+
+    def test_the_end_gathers_every_code_into_one_line(self):
+        handler = self.attach()
+        for _ in range(3):
+            self.log.warning("잠김 %d", 3)                    # 피드백-넘김-경고
+        try:
+            _outer()
+        except ZeroDivisionError:
+            self.log.exception("계산 실패")                   # 피드백-넘김-예외
+        warn = feedback.site_code(HERE, _line_of("피드백-넘김-경고"))
+        error = feedback.site_code(HERE, _line_of("피드백-넘김-예외"))
+        block = feedback.hand_over_lines(handler)
+        text = "\n".join(block)
+        self.assertIn("Claude", text)
+        [line] = [line for line in block if "SM V" in line]
+        self.assertIn(f"SM V{feedback.version_code()} W-{warn} E-{error}-", line)
+        self.assertIn("-ZDE Z-w3-e1", line)
+        self.assertNotIn("W-" + warn + "-3", line)           # 숫자는 빼고 - 칠 글자를 줄인다
+        self.assertTrue(block[0].startswith("━") and block[-1].startswith("━"), block)
+
+    def test_many_kinds_stay_short(self):
+        handler = self.attach()
+        for number in range(9):                              # 아홉 자리에서 하나씩
+            handler.handle(logging.LogRecord("smvwp.cycle", logging.WARNING,
+                                             str(ROOT / "smvwp" / "cycle.py"), 100 + number,
+                                             "말", (), None))
+        [line] = [line for line in feedback.hand_over_lines(handler) if "SM V" in line]
+        self.assertIn("+3", line)
+        self.assertIn("Z-w9-e0", line)
+        self.assertLess(len(line), 120)
+
+    def test_nothing_to_hand_over_is_one_quiet_line(self):
+        handler = self.attach()
+        self.assertEqual(feedback.hand_over_lines(handler), ["[SM Z-w0-e0]"])
+
+    def test_the_gathered_line_decodes(self):
+        handler = self.attach()
+        self.log.warning("잠김")                              # 피드백-넘김-되짚기
+        [line] = [line for line in feedback.hand_over_lines(handler) if "SM V" in line]
+        text = "\n".join(feedback.decode(line, feedback.working_tree_sources(ROOT)))
+        self.assertIn(f"{HERE}:{_line_of('피드백-넘김-되짚기')}", text)
+        self.assertIn("경고 1", text)
+
+    def test_a_terminal_that_cannot_show_the_marks_still_gets_the_line(self):
+        raw = io.BytesIO()
+        self.stream = io.TextIOWrapper(raw, encoding="ascii", errors="strict")
+        handler = self.attach()
+        with patch.object(handler, "handleError") as failed:
+            self.log.warning("한글 경고")
+        self.stream.flush()
+        failed.assert_not_called()
+        self.assertIn(b"[SM W-", raw.getvalue())
+
+
 class InstallTests(unittest.TestCase):
     def setUp(self):
         self.root = logging.getLogger()
@@ -157,6 +273,15 @@ class InstallTests(unittest.TestCase):
         self.assertIn(handler, self.root.handlers)
         year, month, day, *rest = __version__.split(".")
         self.assertIn(f"[SM V{month}{day}.{rest[0] if rest else '0'}]", stream.getvalue())
+
+    def test_leaving_a_terminal_shows_the_line_to_hand_over(self):
+        stream = io.StringIO()
+        feedback.install("gui", env={}, stream=stream, tty=True)
+        logging.getLogger("smvwp.cycle").warning("잠김")
+        feedback._goodbye()
+        tail = stream.getvalue().splitlines()[-4:]
+        self.assertTrue(any("Claude" in line for line in tail), tail)
+        self.assertTrue(any("SM V" in line and "Z-w1-e0" in line for line in tail), tail)
 
     def test_the_banner_is_only_for_a_terminal(self):
         stream = io.StringIO()

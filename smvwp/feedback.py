@@ -61,6 +61,17 @@ MAX_NUMBERS = 3
 # 경고가 아니어도 기본으로 보이는 알림 - 창이 뜨기까지 걸린 시간 (`stall_watch`).
 INFO_LOGGERS = ("smvwp.gui.stall_watch",)
 
+# 눈에 띄게 (2026-12-05 요청 - '아, 이 줄을 넘겨 줘야겠구나' 가 바로 보이게). 표시는 모두
+# KS X 1001 에 있는 글자라 EUC-KR 터미널에서도 보인다. 색은 터미널일 때만 (cron 로그 X).
+MARKS = {"W": "▶", "E": "▶", "I": "▷"}
+COLORS = {"W": "\x1b[30;43m", "E": "\x1b[1;37;41m", "I": "\x1b[1m"}
+RESET = "\x1b[0m"
+HINT = "      ▲ 이 [SM …] 대괄호 안을 Claude 에게 넘겨 주세요 - 끝날 때 한 줄로 모아 다시 보여 줍니다"
+RULE = "━" * 64
+HAND_OVER_TITLE = "★ Claude 에게 넘겨 주세요 ★  아래 ▶▶ ◀◀ 사이 한 줄만 그대로 옮기면 됩니다"
+# 끝 줄에 모으는 코드 가짓수 - 넘치면 `+N` (그것들은 위쪽 줄에 있다).
+HAND_OVER_LIMIT = 6
+
 
 # ---------------------------------------------------------------------------
 # 코드 만들기
@@ -172,16 +183,35 @@ class FeedbackHandler(logging.Handler):
 
     def __init__(self, stream: Optional[TextIO] = None,
                  clock: Callable[[], float] = time.monotonic,
-                 level: int = logging.WARNING, info_loggers=INFO_LOGGERS):
+                 level: int = logging.WARNING, info_loggers=INFO_LOGGERS,
+                 interactive: Optional[bool] = None, color: Optional[bool] = None):
         super().__init__(logging.DEBUG)
         self._stream = stream
         self._clock = clock
         self.threshold = level
         self._info_loggers = tuple(info_loggers)
+        # 사람이 보는 터미널인가 (안내 줄) · 색을 입히나. None 이면 찍을 때 스트림을 보고.
+        self.interactive = interactive
+        self.color = color
         self.counts = {"W": 0, "E": 0}
+        self._seen: Dict[str, None] = {}      # 나온 경고·오류 코드 (숫자 뺀 것), 나온 순서
+        self._hinted = False
         self._last: Dict[str, float] = {}
         self._held: Dict[str, int] = {}
         self._mutex = threading.Lock()
+
+    def stream(self) -> TextIO:
+        return self._stream or sys.stderr
+
+    def is_interactive(self) -> bool:
+        return self.interactive if self.interactive is not None else _isatty(self.stream())
+
+    def is_colored(self) -> bool:
+        return self.color if self.color is not None else color_wanted(self.stream())
+
+    def seen_codes(self) -> List[str]:
+        with self._mutex:
+            return list(self._seen)
 
     def wanted(self, record: logging.LogRecord) -> bool:
         if record.levelno >= logging.WARNING:
@@ -200,21 +230,46 @@ class FeedbackHandler(logging.Handler):
             with self._mutex:
                 if letter in self.counts:
                     self.counts[letter] += 1
+                    self._seen.setdefault(key, None)
                 last = self._last.get(key)
                 if last is not None and now - last < REPEAT_SECONDS:
                     self._held[key] = self._held.get(key, 0) + 1
                     return
                 self._last[key] = now
                 held = self._held.pop(key, 0)
+                hint = letter in self.counts and not self._hinted and self.is_interactive()
+                if hint:
+                    self._hinted = True
             stamp = datetime.fromtimestamp(record.created).strftime("%H:%M")
-            line = f"{stamp} [SM {code_for(record)}] {_message(record)}"
-            if held:
-                line += f" (+{held})"
-            stream = self._stream or sys.stderr
-            stream.write(line + "\n")
-            stream.flush()
+            tag = f"{MARKS[letter]} [SM {code_for(record)}]"
+            if self.is_colored():
+                tag = f"{COLORS[letter]}{tag}{RESET}"
+            lines = [f"{stamp} {tag} {_message(record)}" + (f" (+{held})" if held else "")]
+            if hint:
+                lines.append(HINT)
+            _write(self.stream(), "\n".join(lines) + "\n")
         except Exception:  # pragma: no cover - 찍다 실패해도 프로그램은 계속
             self.handleError(record)
+
+
+def _write(stream: TextIO, text: str) -> None:
+    """표시 글자를 못 내는 터미널(ascii 등)에서도 줄은 나가게 - 못 내는 글자만 `?`."""
+
+    try:
+        stream.write(text)
+    except UnicodeEncodeError:
+        encoding = getattr(stream, "encoding", None) or "ascii"
+        stream.write(text.encode(encoding, "replace").decode(encoding))
+    stream.flush()
+
+
+def color_wanted(stream, env: Optional[Mapping[str, str]] = None) -> bool:
+    """색을 입혀도 되나 - 터미널이고, NO_COLOR 가 없고, TERM 이 dumb 이 아닐 때."""
+
+    env = os.environ if env is None else env
+    if "NO_COLOR" in env or env.get("TERM", "") in ("", "dumb"):
+        return False
+    return _isatty(stream)
 
 
 def version_code(version: str = __version__) -> str:
@@ -231,11 +286,36 @@ def banner_line(command: str = "") -> str:
     python = ".".join(str(part) for part in sys.version_info[:2])
     what = f" {command}" if command else ""
     return (f"[SM V{version_code()}] storage manager{what} · 파이썬 {python} · {host} - "
-            f"문제가 생기면 [SM ...] 대괄호 안을 쳐 보내 주세요 (끄기: setenv {ENV} 0)")
+            f"경고·오류는 ▶ [SM …] 로 찍힙니다. 그 안을 Claude 에게 넘겨 주세요 "
+            f"(끄기: setenv {ENV} 0)")
 
 
 def summary_line(handler: FeedbackHandler) -> str:
     return f"[SM Z-w{handler.counts['W']}-e{handler.counts['E']}]"
+
+
+def hand_over_text(handler: FeedbackHandler) -> str:
+    """그 실행에서 나온 코드를 한 줄로 - `SM V1205.2 W-K3P9Q E-…-OE Z-w3-e1`.
+
+    숫자는 뺀다 (칠 글자를 줄인다 - 숫자가 궁금하면 위쪽 줄에 있다)."""
+
+    codes = handler.seen_codes()
+    parts = [f"V{version_code()}"] + codes[:HAND_OVER_LIMIT]
+    if len(codes) > HAND_OVER_LIMIT:
+        parts.append(f"+{len(codes) - HAND_OVER_LIMIT}")
+    parts.append(f"Z-w{handler.counts['W']}-e{handler.counts['E']}")
+    return "SM " + " ".join(parts)
+
+
+def hand_over_lines(handler: FeedbackHandler, color: bool = False) -> List[str]:
+    """끝날 때 찍는 것. 경고·오류가 없었으면 조용히 한 줄, 있었으면 눈에 띄는 띠."""
+
+    if not handler.seen_codes():
+        return [summary_line(handler)]
+    middle = f"  ▶▶  {hand_over_text(handler)}  ◀◀"
+    if color:
+        middle = f"{COLORS['W']}{middle}{RESET}"
+    return [RULE, HAND_OVER_TITLE, middle, RULE]
 
 
 _INSTALLED: Optional[FeedbackHandler] = None
@@ -264,9 +344,7 @@ def _goodbye() -> None:
     if handler is None:
         return
     try:
-        stream = handler._stream or sys.stderr
-        stream.write(summary_line(handler) + "\n")
-        stream.flush()
+        _write(handler.stream(), "\n".join(hand_over_lines(handler, handler.is_colored())) + "\n")
     except Exception:  # pragma: no cover - 끝나는 길
         pass
 
@@ -285,7 +363,10 @@ def install(command: str = "", env: Optional[Mapping[str, str]] = None,
     root = logging.getLogger()
     if _INSTALLED is not None and _INSTALLED in root.handlers:
         return _INSTALLED
-    handler = FeedbackHandler(stream, level=level)
+    target = stream or sys.stderr
+    interactive = tty if tty is not None else _isatty(target)
+    handler = FeedbackHandler(stream, level=level, interactive=interactive,
+                              color=interactive and color_wanted(target, os.environ if env is None else env))
     root.addHandler(handler)
     if level <= logging.INFO:
         if root.level == logging.NOTSET or root.level > logging.INFO:
@@ -297,10 +378,8 @@ def install(command: str = "", env: Optional[Mapping[str, str]] = None,
             if chosen.level == logging.NOTSET or chosen.level > logging.INFO:
                 chosen.setLevel(logging.INFO)
     _INSTALLED = handler
-    if tty if tty is not None else _isatty(stream or sys.stderr):
-        target = stream or sys.stderr
-        target.write(banner_line(command) + "\n")
-        target.flush()
+    if interactive:
+        _write(target, banner_line(command) + "\n")
         atexit.register(_goodbye)
     return handler
 
@@ -416,7 +495,10 @@ def decode(text: str, sources: Mapping[str, List[str]]) -> List[str]:
     out: List[str] = []
     after_z = False
     for token in re.split(r"[\s\[\]\-,]+", text):
-        if not token or token.upper() == "SM":
+        if not token or token.upper() == "SM" or not re.search(r"[A-Za-z0-9]", token):
+            continue
+        if re.fullmatch(r"\+\d+", token):
+            out.append(f"  그 밖에 {token[1:]}가지 더 (터미널 위쪽 ▶ 줄에)")
             continue
         upper = token.upper()
         if re.fullmatch(r"V\d{3,4}(\.\d+)?", upper):
