@@ -15,6 +15,12 @@ if ("$app_dir" == "$0") set app_dir = "."
 cd "$app_dir"
 set app_dir = "$cwd"
 
+# 압축을 풀며 실행 권한이 빠졌으면 옆 스크립트까지 되살린다 - 풀 때마다 `chmod +x` 를
+# 치지 않게 (그 한 번은 `csh run.csh` 처럼 부르면 된다). 남의 파일이라 못 바꾸면 조용히 넘어간다.
+set nonomatch
+chmod +x "$app_dir"/*.csh "$app_dir"/*.sh >& /dev/null
+unset nonomatch
+
 if (! $?STORAGE_MANAGER_PYTHON_BIN) then
     echo "ERROR: STORAGE_MANAGER_PYTHON_BIN이 설정되지 않았습니다."
     echo "Python 3.12 실행 파일 경로를 지정하세요, 예:"

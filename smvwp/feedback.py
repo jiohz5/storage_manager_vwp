@@ -1,0 +1,449 @@
+"""피드백 코드 - 폐쇄망 터미널의 경고·오류를 몇 글자로 돌려받는다 (2026-12).
+
+사내 장비의 로그는 밖으로 꺼낼 수 없다. 사람이 화면을 보고 손으로 칠 수 있는 것은 몇
+글자뿐이라, 터미널에 찍는 경고·오류 줄마다 꼬리표를 단다::
+
+    [SM V1204.2] storage manager gui 시작 ...        (판 - 맨 처음 한 번)
+    05:41 [SM W-K3P9Q-3-31.2] 스캔 DB 가 잠겨 있어 서버 부하 표본을 미뤄 둡니다 ...
+    05:42 [SM E-7HD2A-M3PZ1-QX4RB-OE] 서버 부하 표본 저장 실패
+    [SM Z-w3-e1] 끝 - 경고 3 · 오류 1                (끝날 때)
+
+대괄호 안만 쳐 보내면 된다. 개발 쪽은 `smvwp_cli.py fb <코드>` 로 (판이 다르면
+`--rev <커밋>` 으로 그 판의 소스에서) 어느 파일 몇째 줄인지 되짚는다.
+
+- 첫 글자: V 시작(판), I 알림(창이 뜨기까지 걸린 시간), W 경고, E 오류, Z 끝.
+- 다섯 글자: 그 줄을 남긴 자리(앱 폴더 기준 `파일:줄`)의 crc32 를 크록퍼드 base32 로.
+  O/0, I/L/1 을 헷갈려 쳐도, 소문자로 쳐도 같게 읽는다. 파이썬 `hash` 는 프로세스마다
+  달라 쓰지 않는다.
+- 예외면 다섯 글자가 둘 더: 우리 코드에서 예외가 난 마지막 자리와 그것을 부른 자리. 그리고
+  예외 종류의 머리글자 (OperationalError -> OE).
+- 끝의 숫자: 그 말에 든 숫자(몇 초·몇 벌) 앞의 셋.
+
+**켜 둔다 - 사용자가 그만하라 할 때까지** (`ENABLED_BY_DEFAULT`). 사람마다 끄려면
+`setenv SMVWP_FEEDBACK 0`, 평소 줄(INFO)까지 보려면 `setenv SMVWP_FEEDBACK all`.
+켜져 있으면 창 기록(`applog`)은 터미널에 따로 찍지 않는다 - 같은 말이 두 번 나오지 않게
+(파일에는 traceback 까지 그대로 남는다).
+"""
+
+from __future__ import annotations
+
+import atexit
+import builtins
+import logging
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import zlib
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Dict, List, Mapping, Optional, TextIO, Tuple
+
+from . import __version__
+
+# 사용자가 그만하라 할 때까지 켠다 (2026-12-05). 끌 때는 이것을 False 로.
+ENABLED_BY_DEFAULT = True
+ENV = "SMVWP_FEEDBACK"
+
+# 크록퍼드 base32 - 헷갈리는 I L O U 가 없다.
+ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_LOOKALIKE = str.maketrans({"O": "0", "I": "1", "L": "1", "U": "V"})
+
+APP_ROOT = Path(__file__).resolve().parent.parent
+
+# 같은 자리의 같은 말은 이 사이에 한 번만 (창의 작업자는 5초마다 같은 경고를 낼 수 있다).
+REPEAT_SECONDS = 60.0
+MESSAGE_CHARS = 110
+MAX_NUMBERS = 3
+# 경고가 아니어도 기본으로 보이는 알림 - 창이 뜨기까지 걸린 시간 (`stall_watch`).
+INFO_LOGGERS = ("smvwp.gui.stall_watch",)
+
+
+# ---------------------------------------------------------------------------
+# 코드 만들기
+# ---------------------------------------------------------------------------
+
+def normalize(code: str) -> str:
+    return code.strip().upper().translate(_LOOKALIKE)
+
+
+def site_code(rel: str, line: int) -> str:
+    """`파일:줄` 의 다섯 글자 지문 (25비트)."""
+
+    value = zlib.crc32(f"{rel}:{line}".encode("utf-8")) & 0x1FFFFFF
+    chars = []
+    for _ in range(5):
+        chars.append(ALPHABET[value & 31])
+        value >>= 5
+    return "".join(reversed(chars))
+
+
+def rel_path(path) -> str:
+    """앱 폴더 기준 경로 (`smvwp/cycle.py`). 앱 밖의 파일은 이름만."""
+
+    try:
+        return Path(os.path.realpath(str(path))).relative_to(APP_ROOT).as_posix()
+    except (ValueError, OSError):
+        return Path(str(path)).name
+
+
+def _ours(filename: str) -> bool:
+    try:
+        Path(os.path.realpath(filename)).relative_to(APP_ROOT)
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def type_code(kind) -> str:
+    name = getattr(kind, "__name__", str(kind))
+    capitals = "".join(ch for ch in name if ch.isupper())
+    return capitals or name[:2].upper()
+
+
+def _numbers(record: logging.LogRecord) -> List[str]:
+    args = record.args
+    if isinstance(args, Mapping):
+        values = list(args.values())
+    elif isinstance(args, tuple):
+        values = list(args)
+    else:
+        values = []
+    out = []
+    for value in values:
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            out.append(str(value))
+        elif isinstance(value, float):
+            out.append(f"{value:.1f}")
+        if len(out) >= MAX_NUMBERS:
+            break
+    return out
+
+
+def _level_letter(record: logging.LogRecord) -> str:
+    if record.levelno >= logging.ERROR:
+        return "E"
+    if record.levelno >= logging.WARNING:
+        return "W"
+    return "I"
+
+
+def code_for(record: logging.LogRecord, with_numbers: bool = True) -> str:
+    parts = [_level_letter(record), site_code(rel_path(record.pathname), record.lineno)]
+    if record.exc_info and record.exc_info[0] is not None:
+        kind, _value, tb = record.exc_info
+        frames: List[Tuple[str, int]] = []
+        while tb is not None:
+            frames.append((tb.tb_frame.f_code.co_filename, tb.tb_lineno))
+            tb = tb.tb_next
+        ours = [frame for frame in frames if _ours(frame[0])]
+        for filename, lineno in reversed(ours[-2:]):
+            parts.append(site_code(rel_path(filename), lineno))
+        parts.append(type_code(kind))
+    if with_numbers:
+        parts += _numbers(record)
+    return "-".join(parts)
+
+
+def _message(record: logging.LogRecord) -> str:
+    try:
+        text = record.getMessage()
+    except Exception:  # pragma: no cover - 형식이 틀린 기록
+        text = str(record.msg)
+    text = " ".join(text.split())
+    if len(text) > MESSAGE_CHARS:
+        text = text[: MESSAGE_CHARS - 1] + "…"
+    return text
+
+
+# ---------------------------------------------------------------------------
+# 터미널로
+# ---------------------------------------------------------------------------
+
+class FeedbackHandler(logging.Handler):
+    """경고·오류를 `시각 [SM 코드] 말` 한 줄로 터미널에. 같은 자리의 되풀이는 눌러 둔다."""
+
+    _smvwp_feedback = True
+
+    def __init__(self, stream: Optional[TextIO] = None,
+                 clock: Callable[[], float] = time.monotonic,
+                 level: int = logging.WARNING, info_loggers=INFO_LOGGERS):
+        super().__init__(logging.DEBUG)
+        self._stream = stream
+        self._clock = clock
+        self.threshold = level
+        self._info_loggers = tuple(info_loggers)
+        self.counts = {"W": 0, "E": 0}
+        self._last: Dict[str, float] = {}
+        self._held: Dict[str, int] = {}
+        self._mutex = threading.Lock()
+
+    def wanted(self, record: logging.LogRecord) -> bool:
+        if record.levelno >= logging.WARNING:
+            return True
+        if record.levelno < logging.INFO:
+            return False
+        return self.threshold <= logging.INFO or record.name.startswith(self._info_loggers)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            if not self.wanted(record):
+                return
+            letter = _level_letter(record)
+            key = code_for(record, with_numbers=False)
+            now = self._clock()
+            with self._mutex:
+                if letter in self.counts:
+                    self.counts[letter] += 1
+                last = self._last.get(key)
+                if last is not None and now - last < REPEAT_SECONDS:
+                    self._held[key] = self._held.get(key, 0) + 1
+                    return
+                self._last[key] = now
+                held = self._held.pop(key, 0)
+            stamp = datetime.fromtimestamp(record.created).strftime("%H:%M")
+            line = f"{stamp} [SM {code_for(record)}] {_message(record)}"
+            if held:
+                line += f" (+{held})"
+            stream = self._stream or sys.stderr
+            stream.write(line + "\n")
+            stream.flush()
+        except Exception:  # pragma: no cover - 찍다 실패해도 프로그램은 계속
+            self.handleError(record)
+
+
+def version_code(version: str = __version__) -> str:
+    """`2026.12.04.2` -> `1204.2` (해는 뺀다 - 칠 글자를 줄인다)."""
+
+    parts = version.split(".")
+    if len(parts) >= 3:
+        return f"{parts[1]}{parts[2]}.{parts[3] if len(parts) > 3 else '0'}"
+    return version
+
+
+def banner_line(command: str = "") -> str:
+    host = socket.gethostname().split(".")[0]
+    python = ".".join(str(part) for part in sys.version_info[:2])
+    what = f" {command}" if command else ""
+    return (f"[SM V{version_code()}] storage manager{what} · 파이썬 {python} · {host} - "
+            f"문제가 생기면 [SM ...] 대괄호 안을 쳐 보내 주세요 (끄기: setenv {ENV} 0)")
+
+
+def summary_line(handler: FeedbackHandler) -> str:
+    return f"[SM Z-w{handler.counts['W']}-e{handler.counts['E']}]"
+
+
+_INSTALLED: Optional[FeedbackHandler] = None
+
+
+def _mode(env: Mapping[str, str]) -> Optional[int]:
+    value = (env.get(ENV) or "").strip().lower()
+    if value in ("0", "off", "no", "false"):
+        return None
+    if value in ("all", "info", "debug"):
+        return logging.INFO
+    if value in ("1", "on", "yes", "true"):
+        return logging.WARNING
+    return logging.WARNING if ENABLED_BY_DEFAULT else None
+
+
+def _isatty(stream) -> bool:
+    try:
+        return bool(stream.isatty())
+    except Exception:
+        return False
+
+
+def _goodbye() -> None:
+    handler = _INSTALLED
+    if handler is None:
+        return
+    try:
+        stream = handler._stream or sys.stderr
+        stream.write(summary_line(handler) + "\n")
+        stream.flush()
+    except Exception:  # pragma: no cover - 끝나는 길
+        pass
+
+
+def install(command: str = "", env: Optional[Mapping[str, str]] = None,
+            stream: Optional[TextIO] = None, tty: Optional[bool] = None) -> Optional[FeedbackHandler]:
+    """루트 로거에 붙인다 (한 번만). 꺼져 있으면 None.
+
+    판 줄과 끝 줄은 사람이 보는 터미널일 때만 - cron 은 15분마다 로그 파일에 두 줄씩
+    쌓을 이유가 없다. 경고·오류 줄은 어디서든 (cron 로그에서도 같은 코드로 찾는다)."""
+
+    global _INSTALLED
+    level = _mode(os.environ if env is None else env)
+    if level is None:
+        return None
+    root = logging.getLogger()
+    if _INSTALLED is not None and _INSTALLED in root.handlers:
+        return _INSTALLED
+    handler = FeedbackHandler(stream, level=level)
+    root.addHandler(handler)
+    if level <= logging.INFO:
+        if root.level == logging.NOTSET or root.level > logging.INFO:
+            root.setLevel(logging.INFO)
+    else:
+        # 평소에는 이 알림만 - 루트를 INFO 로 내리면 모든 info 호출이 기록을 만든다.
+        for name in INFO_LOGGERS:
+            chosen = logging.getLogger(name)
+            if chosen.level == logging.NOTSET or chosen.level > logging.INFO:
+                chosen.setLevel(logging.INFO)
+    _INSTALLED = handler
+    if tty if tty is not None else _isatty(stream or sys.stderr):
+        target = stream or sys.stderr
+        target.write(banner_line(command) + "\n")
+        target.flush()
+        atexit.register(_goodbye)
+    return handler
+
+
+def uninstall() -> None:
+    """시험용 - 붙인 것을 뗀다."""
+
+    global _INSTALLED
+    if _INSTALLED is not None:
+        logging.getLogger().removeHandler(_INSTALLED)
+    atexit.unregister(_goodbye)
+    _INSTALLED = None
+
+
+def active() -> bool:
+    return _INSTALLED is not None and _INSTALLED in logging.getLogger().handlers
+
+
+def shows(record: logging.LogRecord) -> bool:
+    """이 기록을 피드백 줄이 터미널에 찍나 - 다른 터미널 처리기가 같은 말을 또 찍지 않게."""
+
+    return active() and _INSTALLED.wanted(record)
+
+
+# ---------------------------------------------------------------------------
+# 되짚기 (개발 쪽) - `smvwp_cli.py fb`
+# ---------------------------------------------------------------------------
+
+def _source_names(root: Path) -> List[Path]:
+    found = list(root.glob("*.py")) + list((root / "smvwp").rglob("*.py")) + list((root / "tests").glob("*.py"))
+    return sorted(path for path in found if "__pycache__" not in path.parts)
+
+
+def working_tree_sources(root: Optional[Path] = None) -> Dict[str, List[str]]:
+    root = root or APP_ROOT
+    return {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8", errors="replace").splitlines()
+            for path in _source_names(root)}
+
+
+def git_sources(rev: str, root: Optional[Path] = None) -> Dict[str, List[str]]:
+    """다른 판의 소스 - 코드를 보낸 장비의 판이 지금 소스와 다를 때."""
+
+    root = root or APP_ROOT
+    names = subprocess.run(["git", "ls-tree", "-r", "--name-only", rev], cwd=str(root),
+                           capture_output=True, text=True, check=True).stdout.split()
+    files = {}
+    for name in names:
+        if not name.endswith(".py") or not (name.count("/") == 0 or name.startswith(("smvwp/", "tests/"))):
+            continue
+        text = subprocess.run(["git", "show", f"{rev}:{name}"], cwd=str(root), capture_output=True,
+                              check=True).stdout.decode("utf-8", errors="replace")
+        files[name] = text.splitlines()
+    return files
+
+
+VERSION_FILE = "smvwp/__init__.py"
+
+
+def version_in(text: str) -> Optional[str]:
+    """보낸 글에 든 판 코드 (`V1204.2` -> `1204.2`). 없으면 None."""
+
+    match = re.search(r"(?<![A-Za-z0-9])V(\d{4})\.(\d+)(?![\d.])", text, re.IGNORECASE)
+    return f"{match.group(1)}.{match.group(2)}" if match else None
+
+
+def commit_for_version(code: str, root: Optional[Path] = None) -> Optional[str]:
+    """판 코드(`1204.2`)가 처음 들어간 커밋 - 그 장비가 받은 zip 의 소스.
+
+    해는 코드에 없으니 가장 최근 해의 것. git 이 없거나 기록이 얕으면(얕은 clone) None."""
+
+    root = root or APP_ROOT
+    needle = f'.{code[:2]}.{code[2:4]}.{code.split(".", 1)[1]}"'
+
+    def git(*args) -> str:
+        return subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", check=True, timeout=60).stdout
+
+    try:
+        hashes = git("log", "--format=%H", "-S", needle, "--", VERSION_FILE).split()
+        for commit in hashes:
+            if needle in git("show", f"{commit}:{VERSION_FILE}"):
+                return commit
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def _known_types() -> Dict[str, List[str]]:
+    import sqlite3
+
+    found: Dict[str, List[str]] = {}
+    kinds = [value for value in vars(builtins).values()
+             if isinstance(value, type) and issubclass(value, BaseException)]
+    kinds += [sqlite3.OperationalError, sqlite3.DatabaseError, sqlite3.IntegrityError,
+              subprocess.TimeoutExpired, subprocess.CalledProcessError]
+    for kind in kinds:
+        found.setdefault(type_code(kind), []).append(kind.__name__)
+    return found
+
+
+_KIND_NAMES = {"V": "시작 (판)", "I": "알림", "W": "경고", "E": "오류", "Z": "끝"}
+
+
+def decode(text: str, sources: Mapping[str, List[str]]) -> List[str]:
+    """사람이 쳐 보낸 글을 한 줄씩 풀어 말한다."""
+
+    index: Dict[str, List[Tuple[str, int, str]]] = {}
+    for rel, lines in sources.items():
+        for number, source in enumerate(lines, 1):
+            index.setdefault(site_code(rel, number), []).append((rel, number, source.strip()))
+    types = _known_types()
+
+    out: List[str] = []
+    after_z = False
+    for token in re.split(r"[\s\[\]\-,]+", text):
+        if not token or token.upper() == "SM":
+            continue
+        upper = token.upper()
+        if re.fullmatch(r"V\d{3,4}(\.\d+)?", upper):
+            out.append(f"{token}: 판 20xx.{upper[1:3]}.{upper[3:5]}{upper[5:]} 에서 보낸 것")
+            continue
+        if upper in _KIND_NAMES:
+            after_z = upper == "Z"
+            out.append(f"{upper}: {_KIND_NAMES[upper]}")
+            continue
+        if after_z and re.fullmatch(r"[WE]\d+", upper):
+            out.append(f"  {'경고' if upper[0] == 'W' else '오류'} {upper[1:]}번")
+            continue
+        if len(token) == 5 and set(normalize(token)) <= set(ALPHABET):
+            places = index.get(normalize(token), [])
+            if places:
+                for rel, number, source in places:
+                    out.append(f"  {normalize(token)} -> {rel}:{number}: {source[:120]}")
+                continue
+            if not re.fullmatch(r"\d+", token):
+                out.append(f"  {normalize(token)} -> 이 소스에서 못 찾음 (보낸 장비의 판이 다르면 --rev <커밋>)")
+                continue
+        if re.fullmatch(r"\d+(\.\d+)?", token):
+            out.append(f"  숫자 {token}")
+            continue
+        if re.fullmatch(r"[A-Za-z]{1,4}", token):
+            names = ", ".join(types.get(upper, [])) or "모르는 머리글자"
+            out.append(f"  {upper}: 예외 종류 머리글자 ({names})")
+            continue
+        out.append(f"  {token}: ?")
+    return out

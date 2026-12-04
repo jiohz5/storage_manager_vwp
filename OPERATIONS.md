@@ -290,12 +290,12 @@ smvwp_cli.py scan --stop           # 스캔이 돌고 있으면 (낮이면 pkill
 고르므로 동작은 같지만, 나중에 그 파일을 고치고 "왜 안 바뀌지" 를 겪게 된다.
 데이터 디렉터리는 따로 있으므로 프로그램 폴더를 지워도 쌓인 것은 남는다.
 
-교체가 끝나면 실행 권한을 되살리고(ZIP 은 실행 비트를 잃는다), **창을 모두 닫은 채**
-`prepare` 를 한 번 돌린 뒤 cron 을 다시 올린다.
+교체가 끝나면 **창을 모두 닫은 채** `prepare` 를 한 번 돌린 뒤 cron 을 다시 올린다.
+압축을 풀며 실행 권한이 빠졌어도 `chmod +x` 는 필요 없다 - 첫 줄처럼 `csh` 로 한 번
+부르면 옆 스크립트까지 되살린다 (cron 의 수집도 돌 때마다 되살린다).
 
 ```bash
-chmod +x run.csh setup_cron.csh check_env.sh
-./run.csh --diagnose               # 잘 붙었는지 확인
+csh run.csh --diagnose             # 잘 붙었는지 확인 (실행 권한도 여기서 돌아온다)
 smvwp_cli.py prepare               # DB 를 새 판에 맞추고, 창이 읽을 요약을 미리 남긴다
 ./setup_cron.csh                   # 다시 등록
 crontab -l | grep storage_manager_vwp

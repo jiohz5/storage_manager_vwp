@@ -917,6 +917,11 @@ def _child_logging(job: _GroupJob) -> None:
     form = logging.Formatter("%(asctime)s [%(processName)s] %(message)s", "%m-%d %H:%M:%S")
     stream = logging.StreamHandler()
     stream.setFormatter(form)
+    # 경고·오류는 부모처럼 `[SM W-…]` 한 줄로 (`feedback`) - spawn 이라 새로 붙인다.
+    from . import feedback
+
+    feedback.install(tty=False)
+    stream.addFilter(lambda record: not feedback.shows(record))
     root.addHandler(stream)
     for path in job.log_files:
         try:

@@ -23,6 +23,10 @@
 # 어느 디렉터리에서 실행해도 저장소를 찾도록 스크립트 자신의 위치를 쓴다.
 HERE=$(cd "$(dirname "$0")" && pwd)
 
+# 압축을 풀며 실행 권한이 빠졌으면 옆 스크립트까지 되살린다 - 풀 때마다 `chmod +x` 를
+# 치지 않게 (그 한 번은 `sh check_env.sh` 처럼 부르면 된다).
+chmod +x "$HERE"/*.csh "$HERE"/*.sh 2>/dev/null || true
+
 TO="timeout 10"
 command -v timeout >/dev/null 2>&1 || TO=""
 

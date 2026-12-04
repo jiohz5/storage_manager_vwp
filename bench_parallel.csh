@@ -15,6 +15,14 @@
 # 디렉터리는 **1~2분 안에 끝나는 것**으로 고르세요. 경로에 공백이 있으면
 # csh가 단어를 쪼개므로 쓸 수 없습니다.
 
+# 압축을 풀며 실행 권한이 빠졌으면 옆 스크립트까지 되살린다 - 풀 때마다 `chmod +x` 를
+# 치지 않게 (그 한 번은 `csh run.csh` 처럼 부르면 된다). 남의 파일이라 못 바꾸면 조용히 넘어간다.
+set here = "$0:h"
+if ("$here" == "$0") set here = "."
+set nonomatch
+chmod +x "$here"/*.csh "$here"/*.sh >& /dev/null
+unset nonomatch
+
 if ($#argv < 2) then
     echo "사용법: $0 <디렉터리> <디렉터리> [...]  (2개 이상)"
     exit 1

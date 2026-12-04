@@ -57,9 +57,11 @@ def log_to_file(path: Path) -> Optional[logging.Handler]:
     handler.setLevel(logging.WARNING)
     handler.setFormatter(logging.Formatter(FORMAT))
     root.addHandler(handler)
-    if not any(type(h) is logging.StreamHandler for h in root.handlers):
+    if not any(type(h) is logging.StreamHandler or getattr(h, "_smvwp_feedback", False)
+               for h in root.handlers):
         # 루트에 처리기가 하나라도 생기면 파이썬이 대신 찍어 주던 것이 멈춘다.
-        # 터미널에서 띄운 사람은 지금처럼 보이게 둔다.
+        # 터미널에서 띄운 사람은 지금처럼 보이게 둔다. 피드백 코드(`feedback`)가 켜져
+        # 있으면 그것이 터미널에 찍으니 또 붙이지 않는다 (같은 말이 두 번 나온다).
         stream = logging.StreamHandler()
         stream.setLevel(logging.WARNING)
         stream.setFormatter(logging.Formatter(FORMAT))

@@ -179,6 +179,38 @@ def suggest_data_dirs(home: Optional[Path] = None) -> List[LocationInfo]:
     return results
 
 
+SCRIPT_SUFFIXES = (".sh", ".csh")
+
+
+def restore_exec_bits(folder: Path) -> List[str]:
+    """`folder` 의 스크립트(*.sh, *.csh)에 빠진 실행 권한을 되살리고 그 이름을 돌려준다.
+
+    GitHub zip 에는 실려 있어도 들여오는 길이나 푸는 도구에서 빠지는 일이 있다 - 그때마다
+    사람이 `chmod +x` 를 치지 않게. 읽을 수 있는 사람에게만 실행을 준다 (644 -> 755,
+    600 -> 700). 이미 있으면 손대지 않고, 권한을 못 바꾸면(남의 파일) 조용히 넘어간다.
+    윈도에는 이런 권한이 없다."""
+
+    if os.name == "nt":
+        return []
+    fixed: List[str] = []
+    try:
+        entries = sorted(folder.iterdir())
+    except OSError:
+        return fixed
+    for path in entries:
+        if path.suffix not in SCRIPT_SUFFIXES:
+            continue
+        try:
+            if not path.is_file() or os.access(path, os.X_OK):
+                continue
+            mode = path.stat().st_mode
+            os.chmod(path, mode | ((mode & 0o444) >> 2))
+        except OSError:
+            continue
+        fixed.append(path.name)
+    return fixed
+
+
 def format_bytes(size_bytes: Optional[int]) -> str:
     if size_bytes is None:
         return "-"

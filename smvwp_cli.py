@@ -575,6 +575,10 @@ def scan_logging() -> None:
     handler = logging.StreamHandler()
     handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%m-%d %H:%M:%S"))
     handler._smvwp_scan = True
+    # 피드백 코드가 켜져 있으면 경고·오류는 그쪽이 `[SM W-…]` 로 찍는다 - 두 번 나오지 않게.
+    from smvwp import feedback
+
+    handler.addFilter(lambda record: not feedback.shows(record))
     root.addHandler(handler)
     if root.level == logging.NOTSET or root.level > logging.INFO:
         root.setLevel(logging.INFO)
@@ -821,6 +825,25 @@ def command_probe(args) -> int:
     return 0
 
 
+def command_fb(args) -> int:
+    from smvwp import feedback
+
+    text = " ".join(args.code)
+    rev = args.rev
+    sent = feedback.version_in(text)
+    if rev is None and sent and sent != feedback.version_code():
+        # 그 장비가 받은 zip 은 옛 판 - 줄 번호가 다르니 그 판의 소스로 되짚는다.
+        rev = feedback.commit_for_version(sent)
+        if rev:
+            print(f"판 V{sent} -> 커밋 {rev[:8]} 의 소스로 되짚습니다")
+        else:
+            print(f"판 V{sent} 의 커밋을 못 찾아 지금 소스로 되짚습니다 (줄이 어긋날 수 있음 - --rev <커밋>)")
+    sources = feedback.git_sources(rev) if rev else feedback.working_tree_sources()
+    for line in feedback.decode(text, sources):
+        print(line)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     import smvwp
 
@@ -993,6 +1016,14 @@ def build_parser() -> argparse.ArgumentParser:
     notify.add_argument("--status", action="store_true", help="미확인 알림 수만 출력하고 종료")
     notify.set_defaults(func=command_notify)
 
+    fb = sub.add_parser(
+        "fb", help="터미널의 [SM ...] 피드백 코드를 소스의 자리로 되짚는다 (개발 쪽에서)"
+    )
+    fb.add_argument("code", nargs="+", help="대괄호 안 글자 (여러 개, 소문자도 됨)")
+    fb.add_argument("--rev", default=None,
+                    help="코드를 보낸 장비의 판이 지금 소스와 다르면 그 판의 git 커밋")
+    fb.set_defaults(func=command_fb)
+
     return parser
 
 
@@ -1001,5 +1032,28 @@ def main(argv=None) -> int:
     return args.func(args)
 
 
+def run(argv=None) -> int:
+    """터미널·cron 에서 들어오는 길 - 피드백 코드를 켜고, 빠진 실행 권한을 되살리고 main.
+
+    압축을 다시 풀어 run.csh 등의 실행 권한이 빠져도, cron 의 collect 가 15분 안에
+    이 길로 돌며 되살린다 (`paths.restore_exec_bits`)."""
+
+    from smvwp import feedback
+
+    argv = list(sys.argv[1:] if argv is None else argv)
+    command = argv[0] if argv and not argv[0].startswith("-") else ""
+    if command != "fb":
+        feedback.install(command)
+    paths.restore_exec_bits(Path(__file__).resolve().parent)
+    try:
+        return main(argv)
+    except Exception:
+        if feedback.active():
+            import logging
+
+            logging.getLogger("smvwp_cli").exception("처리되지 않은 오류로 끝남 (%s)", command or "-")
+        raise
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run())
