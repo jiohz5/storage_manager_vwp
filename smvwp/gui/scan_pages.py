@@ -25,13 +25,17 @@ from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QCheckBox,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -41,10 +45,12 @@ from .. import workflow
 from . import path_actions, theme, visuals, widgets
 
 # 세부 탭. 순서가 곧 화면 순서다 - 현황(`overview_page`)이 먼저 열린다.
-TAB_KEYS = ["scan.tab.overview", "scan.tab.summary", "scan.tab.accounts", "scan.tab.growth",
-            "scan.tab.large", "scan.tab.dirs", "scan.tab.runs", "scan.tab.owners"]
-(TAB_OVERVIEW, TAB_SUMMARY, TAB_ACCOUNTS, TAB_GROWTH, TAB_LARGE, TAB_DIRS, TAB_RUNS,
- TAB_OWNERS) = range(8)
+# 정리 지침(`guide_page`)은 현황 바로 다음 - 상세 스캔에서 가장 먼저 답할 것이 '무엇부터
+# 어떻게 비우나' 다.
+TAB_KEYS = ["scan.tab.overview", "scan.tab.guide", "scan.tab.summary", "scan.tab.accounts",
+            "scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs", "scan.tab.owners"]
+(TAB_OVERVIEW, TAB_GUIDE, TAB_SUMMARY, TAB_ACCOUNTS, TAB_GROWTH, TAB_LARGE, TAB_DIRS, TAB_RUNS,
+ TAB_OWNERS) = range(9)
 
 OWNER_COLUMN_KEYS = ["owners.col.name", "owners.col.size", "owners.col.delta", "owners.col.files"]
 (OWNER_NAME, OWNER_SIZE, OWNER_DELTA, OWNER_FILES) = range(4)
@@ -102,19 +108,21 @@ DIR_COLUMN_KEYS = [
 ]
 (DIR_PATH, DIR_SIZE, DIR_FILES, DIR_AVG, DIR_SHARE, DIR_CHANGE, DIR_OWNER, DIR_AGE) = range(8)
 
-# 과제 run 폴더 - 그 아래 전부의 합. 계정 칸은 '모든 계정' 일 때만 보인다.
+# 과제 run 폴더 - 그 아래 전부의 합. 계정 칸은 '모든 계정' 일 때만 보인다. 백업 칸은
+# 백업 대조(`health`) - run/BACKUP 아래가 백업 쪽 계정에 있나.
 RUN_COLUMN_KEYS = [
     "runs.col.account",
     "runs.col.run",
     "runs.col.size",
     "large.col.change",
+    "runs.col.backup",
     "dirs.col.files",
     "runs.col.touched",
     "runs.col.cold",
     "paths.col.owner",
 ]
-(RUN_ACCOUNT, RUN_NAME, RUN_SIZE, RUN_CHANGE, RUN_FILES, RUN_TOUCHED, RUN_COLD,
- RUN_OWNER) = range(8)
+(RUN_ACCOUNT, RUN_NAME, RUN_SIZE, RUN_CHANGE, RUN_BACKUP, RUN_FILES, RUN_TOUCHED, RUN_COLD,
+ RUN_OWNER) = range(9)
 
 # 계정별 현황 표.
 #
@@ -1455,6 +1463,161 @@ class LargeDirsPage(QWidget):
 MANY_FILES = 10000
 
 
+# run 안의 큰 폴더 패널 - run 을 고르면 표 아래에 선다.
+INSIDE_COLUMN_KEYS = ["runs.inside.col.folder", "runs.col.size", "runs.inside.col.share",
+                      "dirs.col.files", "runs.col.cold", "runs.col.touched"]
+(IN_FOLDER, IN_SIZE, IN_SHARE, IN_FILES, IN_COLD, IN_TOUCHED) = range(6)
+
+# 백업 칸의 알약 - 상태마다 글과 종류 (`health`). 정렬은 위험한 것이 위로.
+BACKUP_CHIPS = {
+    "backed_up": "tier_normal",
+    "missing": "tier_emergency",
+    "partial": "tier_alert",
+    "no_backup_dir": "soft",
+    "unseen": "unseen",
+}
+
+
+class RunInsidePanel(QFrame):
+    """run 하나 안의 큰 폴더 - 스캔이 남긴 기록(`scan_store.subtree`)을 나무로.
+
+    run 폴더 표는 run 의 합만 말한다. 정리를 부탁하려면 '그 안에서 무엇이 큰가' 가
+    필요했고, 그것은 폴더 펼쳐 보기 창에서 계정 맨 위부터 내려가야 보였다. run 을 고르면
+    그 안의 큰 폴더(설정 `detail_scan_run_min_kb`, 1GB)를 바로 아래에 펼친다. 두 번
+    누르면 그 폴더에서 터미널 (다른 경로 표와 같다)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("card")
+        box = QVBoxLayout(self)
+        box.setContentsMargins(14, 10, 14, 10)
+        box.setSpacing(6)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        self.title = QLabel()
+        self.title.setStyleSheet(f"font-weight: {theme.WEIGHT_HEAVY};")
+        head.addWidget(self.title)
+        self.note = QLabel()
+        self.note.setObjectName("muted")
+        head.addWidget(self.note)
+        head.addStretch(1)
+        box.addLayout(head)
+        self.tree = QTreeWidget()
+        self.tree.setColumnCount(len(INSIDE_COLUMN_KEYS))
+        self.tree.setUniformRowHeights(True)
+        self.tree.setSelectionMode(QTreeWidget.SingleSelection)
+        self.tree.setEditTriggers(QTreeWidget.NoEditTriggers)
+        self.cells = widgets.ChangeBarDelegate(self.tree)
+        self.tree.setItemDelegate(self.cells)
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(IN_FOLDER, QHeaderView.Stretch)
+        for column in (IN_SHARE, IN_FILES, IN_TOUCHED):
+            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+        for column, width in ((IN_SIZE, 150), (IN_COLD, 110)):
+            header.setSectionResizeMode(column, QHeaderView.Interactive)
+            self.tree.setColumnWidth(column, width)
+        self.tree.itemDoubleClicked.connect(self._open_terminal)
+        box.addWidget(self.tree, 1)
+        self.retranslate()
+        self.show_hint()
+
+    def retranslate(self) -> None:
+        self.tree.setHeaderLabels([i18n.t(key) for key in INSIDE_COLUMN_KEYS])
+
+    def show_hint(self) -> None:
+        self.tree.clear()
+        self.title.setText(i18n.t("runs.inside.hint"))
+        self.note.setText("")
+
+    def show_loading(self, label: str) -> None:
+        self.tree.clear()
+        self.title.setText(i18n.t("runs.inside.loading", run=label))
+        self.note.setText("")
+
+    def show_rows(self, run_path: str, label: str, run_kb: int, rows, min_kb: int) -> None:
+        """`rows` 는 `scan_store.subtree` 줄 (경로순). 가장 가까운 조상 밑에 단다."""
+
+        tree = self.tree
+        tree.clear()
+        size = formatting.format_kb(min_kb)
+        rows = list(rows)
+        base = run_path.rstrip("/")
+        # 바로 아래 한 층만 있으면 이 run 은 아직 깊이 기록되지 않았다 (업데이트 전 스캔).
+        shallow = all("/" not in row["path"][len(base) + 1:] for row in rows)
+        if not rows:
+            self.title.setText(i18n.t("runs.inside.none", run=label, size=size))
+            self.note.setText(i18n.t("runs.inside.shallow"))
+            return
+        self.title.setText(i18n.t("runs.inside.title", run=label, size=size, count=len(rows)))
+        self.note.setText(i18n.t("runs.inside.shallow") if shallow else "")
+        total = max(int(run_kb or 0), 1)
+        biggest = max((row["size_kb"] or 0) for row in rows) or 1
+        placed = {}
+        children = {}
+        for row in rows:
+            path = row["path"]
+            parent = path.rsplit("/", 1)[0]
+            while parent not in placed and len(parent) > len(base):
+                parent = parent.rsplit("/", 1)[0]
+            children.setdefault(parent if parent in placed else base, []).append(row)
+            placed[path] = row
+        dash = i18n.t("common.none")
+
+        def add(parent_item, parent_path):
+            for row in sorted(children.get(parent_path, ()), key=lambda r: -(r["size_kb"] or 0)):
+                path, kb = row["path"], row["size_kb"] or 0
+                item = QTreeWidgetItem([path[len(parent_path) + 1:]])
+                item.setData(IN_FOLDER, path_actions.FULL_PATH_ROLE, path)
+                item.setData(IN_FOLDER, widgets.CellDelegate.PATH_ROLE, True)
+                item.setToolTip(IN_FOLDER, path)
+                item.setText(IN_SIZE, formatting.format_kb(kb))
+                item.setData(IN_SIZE, widgets.CellDelegate.BAR_ROLE, (kb / biggest, "accent"))
+                item.setText(IN_SHARE, f"{min(100.0, kb / total * 100):.0f}%")
+                files = row["file_count"]
+                item.setText(IN_FILES, f"{files:,}" if files is not None else dash)
+                cold = row["cold_kb"]
+                if cold is not None and kb:
+                    share = min(100.0, cold / kb * 100)
+                    item.setText(IN_COLD, f"{share:.0f}%")
+                    item.setData(IN_COLD, widgets.CellDelegate.BAR_ROLE, (share / 100, "neutral"))
+                else:
+                    item.setText(IN_COLD, dash)
+                newest = row["newest_mtime"]
+                item.setText(IN_TOUCHED, people.age_text(people.Spot(
+                    people.KIND_DIR, path, "", 0, newest)) if newest else dash)
+                for column in (IN_SIZE, IN_SHARE, IN_FILES, IN_COLD, IN_TOUCHED):
+                    item.setTextAlignment(column, Qt.AlignRight | Qt.AlignVCenter)
+                if parent_item is None:
+                    tree.addTopLevelItem(item)
+                else:
+                    parent_item.addChild(item)
+                add(item, path)
+
+        add(None, base)
+        for index in range(tree.topLevelItemCount()):
+            tree.topLevelItem(index).setExpanded(True)
+
+    def paths(self) -> list:
+        """나무에 든 경로 전부 (위에서부터) - 시험과 목록 넘기기용."""
+
+        out = []
+
+        def walk(item):
+            out.append(item.data(IN_FOLDER, path_actions.FULL_PATH_ROLE))
+            for index in range(item.childCount()):
+                walk(item.child(index))
+
+        for index in range(self.tree.topLevelItemCount()):
+            walk(self.tree.topLevelItem(index))
+        return out
+
+    def _open_terminal(self, item, _column) -> None:
+        path = item.data(IN_FOLDER, path_actions.FULL_PATH_ROLE)
+        if path:
+            path_actions.open_terminal(path, False, self)
+
+
 # -- run 폴더 ------------------------------------------------------------------
 class RunsPage(QWidget):
     """과제 run 폴더(`*_run_*`)마다 그 아래 합계와 지난 스캔 대비 - "어느 run 이 크고 어디서 늘었나".
@@ -1464,12 +1627,21 @@ class RunsPage(QWidget):
     것이다 (`scan_store.run_folders`) - 창이 다시 재지 않는다.
 
     상세 스캔 탭에서는 '모든 계정' 으로 계정을 가로질러 볼 수 있다 (계정 칸이 선다).
-    목록 보기·저장·주인별 정리 부탁은 다른 경로 표와 같다 (`path_actions.PathTable`)."""
+    목록 보기·저장·주인별 정리 부탁은 다른 경로 표와 같다 (`path_actions.PathTable`).
+
+    백업 칸은 백업 대조 결과(`set_health`). 상세 스캔 탭에서는 run 을 고르면 표 아래에
+    그 안의 큰 폴더가 선다 (`enable_inside`, `run_selected` 를 받은 쪽이 읽어 `inside` 에)."""
+
+    # 고른 run `(경로, 이름표, 합계 KB)` - 상세 스캔 탭이 그 안을 읽는다.
+    run_selected = pyqtSignal(str, str, int)
 
     def __init__(self, parent=None, compact: bool = False):
         super().__init__(parent)
         self._compact = compact
         self._inputs = None   # (스냅샷, 계정, 계정 목록) - '모든 계정' 을 바꾸면 다시 그린다
+        self._health: dict = {}   # run 경로 -> health.RunHealth
+        self._shown = None        # 마지막 `show_runs` 의 입력 - 백업 칸이 바뀌면 다시 그린다
+        self._inside_on = False
         self._stem = ""
         # '오래된 몫' 의 날 수 (설정 detail_scan_cold_days) - 부르는 쪽이 설정에서 넣는다.
         self.cold_days = people.OLD_DAYS
@@ -1508,12 +1680,40 @@ class RunsPage(QWidget):
         self.all_check.toggled.connect(self._redraw)
         bar.insertWidget(0, self.all_check)   # 맨 왼쪽 - 오른쪽 안내 글과 붙어 읽히지 않게
         layout.insertLayout(at, bar)
-        layout.addWidget(table, 1)
+        header.setSectionResizeMode(RUN_BACKUP, QHeaderView.ResizeToContents)
+        # run 안 큰 폴더 - 상세 스캔 탭만 켠다. 표와 위아래로 나눠 경계를 끌어 조절한다.
+        self.inside = RunInsidePanel()
+        self.inside.setVisible(False)
+        self.split = QSplitter(Qt.Vertical)
+        self.split.setChildrenCollapsible(False)
+        self.split.addWidget(table)
+        self.split.addWidget(self.inside)
+        self.split.setStretchFactor(0, 3)
+        self.split.setStretchFactor(1, 2)
+        layout.addWidget(self.split, 1)
         layout.addStretch(0)
+        table.itemSelectionChanged.connect(self._on_selection)
+
+    def enable_inside(self, on: bool = True) -> None:
+        """run 을 고르면 그 안의 큰 폴더를 표 아래에 (상세 스캔 탭)."""
+
+        self._inside_on = on
+        self.inside.setVisible(on)
+
+    def set_health(self, items) -> None:
+        """백업 대조 결과 `[health.RunHealth]` - 백업 칸을 채운다 (바뀌었으면 다시 그린다)."""
+
+        health_map = {item.run_path: item for item in (items or ())}
+        if health_map == self._health:
+            return
+        self._health = health_map
+        if self._shown is not None:
+            self.show_runs(*self._shown)
 
     def retranslate(self) -> None:
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in RUN_COLUMN_KEYS])
         self.all_check.setText(i18n.t("runs.all_accounts"))
+        self.inside.retranslate()
 
     def all_accounts(self) -> bool:
         return self.all_check.isChecked()
@@ -1554,6 +1754,8 @@ class RunsPage(QWidget):
 
         새로고침에서 없다고 본 run(`path_check`)은 '없어짐' 으로 맨 아래, 합계에서는 뺀다.
         잰 스캔 시각이 확인보다 나중이면 스캔이 맞다."""
+
+        self._shown = (blocks, name, everyone)
 
         removed = set()
         for block in blocks:
@@ -1675,6 +1877,7 @@ class RunsPage(QWidget):
                 files if not gone_row else None))
             table.setItem(index, RUN_TOUCHED, path_actions.age_item(
                 row["path"], None if gone_row else row.get("newest"), True))
+            table.setItem(index, RUN_BACKUP, self._backup_item(row["path"], gone_row))
             cold, kb = row.get("cold"), row["kb"]
             if cold is not None and kb and not gone_row:
                 share = min(100.0, cold / kb * 100)
@@ -1693,6 +1896,51 @@ class RunsPage(QWidget):
         table.setSortingEnabled(True)
         table.sortItems(RUN_SIZE, Qt.DescendingOrder)
         fit_table(table)
+
+    def _backup_item(self, path: str, gone: bool) -> QTableWidgetItem:
+        """백업 칸 - 대조 상태 알약과 찾은 곳 툴팁. 정렬은 위험한 것이 위로."""
+
+        from .. import health
+
+        found = None if gone else self._health.get(workflow.normalize(path))
+        if found is None or found.status == health.NO_LINK:
+            item = widgets.NumericItem(i18n.t("common.none"), None)
+            if found is not None:
+                item.setToolTip(i18n.t("runs.backup.no_link"))
+            return item
+        rank = health.STATUS_ORDER.index(found.status) if found.status in health.STATUS_ORDER else 99
+        item = widgets.NumericItem(i18n.t(f"runs.backup.{found.status}"), rank)
+        item.setData(widgets.CellDelegate.CHIP_ROLE, (item.text(), BACKUP_CHIPS.get(found.status, "soft")))
+        tips = []
+        if found.mirror_path:
+            tips.append(i18n.t("runs.backup.tip", account=found.mirror_account_id and self._account_name(
+                found.mirror_account_id) or "-", path=found.mirror_path))
+        if found.missing_items:
+            tips.append(i18n.t("runs.backup.missing_tip", names=", ".join(found.missing_items[:8])))
+        if found.auto_link:
+            tips.append(i18n.t("guide.chip.auto_tip"))
+        item.setToolTip("\n".join(tips))
+        return item
+
+    def _account_name(self, account_id: str) -> str:
+        accounts = self._inputs[2] if self._inputs else []
+        return next((item.name for item in accounts if item.account_id == account_id), account_id)
+
+    def _on_selection(self) -> None:
+        """run 하나를 골랐다 - 상세 스캔 탭이 그 안을 읽게 알린다."""
+
+        if not self._inside_on:
+            return
+        rows = {index.row() for index in self.table.selectedIndexes()}
+        if len(rows) != 1:
+            return
+        row = rows.pop()
+        name = self.table.item(row, RUN_NAME)
+        size = self.table.item(row, RUN_SIZE)
+        path = self.paths.path_at(row)
+        if not path or name is None:
+            return
+        self.run_selected.emit(path, name.text(), int(getattr(size, "_value", None) or 0))
 
     @staticmethod
     def _label(account: str, root: str, row: dict, everyone: bool) -> str:

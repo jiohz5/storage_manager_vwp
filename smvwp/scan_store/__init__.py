@@ -124,6 +124,7 @@ from .results import (
     save_large_dirs,
     save_large_files,
     save_tree_entries,
+    subtree,
     top_paths,
     tree_entries,
 )
@@ -240,6 +241,7 @@ __all__ = [
     "save_large_dirs",
     "save_large_files",
     "save_tree_entries",
+    "subtree",
     "top_paths",
     "tree_entries",
     "RUN_NOTE_COMPARED",

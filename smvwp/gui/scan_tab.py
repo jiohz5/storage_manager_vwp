@@ -46,13 +46,15 @@ from PyQt5.QtWidgets import (
 
 from .. import auto_scan, config as config_module, cron_status, formatting, i18n
 from .. import nightly_scan, path_check, procio, scan_digest, scan_overview, scan_store
-from .. import scan_window, usage_log
-from ..scheduler import NightlyScanWorker, ScanStatusWorker
+from .. import cleanup_guide, scan_window, usage_log
+from ..scheduler import NightlyScanWorker, ScanStatusWorker, ThreadWorker
+from .guide_page import GuidePage
 from .overview_page import OverviewPage
 from .scan_pages import (
     TAB_ACCOUNTS,
     TAB_DIRS,
     TAB_GROWTH,
+    TAB_GUIDE,
     TAB_LARGE,
     TAB_KEYS,
     TAB_OVERVIEW,
@@ -73,6 +75,34 @@ from .scan_progress_dialog import ScanProgressDialog
 from . import path_actions, stall_watch, theme
 
 logger = logging.getLogger(__name__)
+
+
+class _HealthWorker(ThreadWorker):
+    """백업 대조(`health.check_all`)를 작업 스레드에서 - 정리 지침과 run 폴더의 백업 칸이 쓴다.
+
+    야간 스캔이 남긴 결과가 입력과 같으면 그것을 읽을 뿐이지만, 어긋나면 두 계정의 기록을
+    전부 읽는다 (NFS 에서 수 MB). 창이 굳지 않게 스레드에서."""
+
+    THREAD_NAME = "smvwp-health"
+    COALESCE = True
+    KEEP_LAST_ON_BUSY = True
+
+    def _work(self, data_dir, config, cache):
+        from .. import health
+
+        return health.check_all(data_dir, config, cache=cache)
+
+
+class _RunInsideWorker(ThreadWorker):
+    """run 하나 안의 큰 폴더 (`scan_store.subtree`) - 고를 때마다 한 번, 마지막 것만."""
+
+    THREAD_NAME = "smvwp-run-inside"
+    COALESCE = True
+
+    def _work(self, data_dir, account_id, generation, path, min_kb):
+        with scan_store.session(data_dir) as conn:
+            rows = scan_store.subtree(conn, account_id, generation, path, min_kb)
+            return path, [dict(row) for row in rows]
 
 # 스캔이 도는 동안에는 촘촘히, 멈춰 있으면 느슨하게 본다. 조회 하나가 계정마다
 # 십여 개의 쿼리라 NFS 위에서는 이 간격이 그대로 부담이 된다.
@@ -140,7 +170,23 @@ class ScanTab(QFrame):
         # 보기 전용 창은 스캔을 시작·중지하지 않는다 (`set_view_only`).
         self._view_only = False
 
+        # 백업 대조 - 정리 지침과 run 폴더의 백업 칸 (`_refresh_health`).
+        self._health_summary = None
+        self._health_failed = False
+        self._health_cache: dict = {}
+        self._health_key = None
+        self._health_version = 0
+        # run 안 큰 폴더 - 지금 보여 주려는 run `(경로, 이름표, KB, 기준 KB)`.
+        self._inside_wanted = None
+
         self._build()
+
+        self._health_worker = _HealthWorker(self)
+        self._health_worker.finished.connect(self._on_health_ready)
+        self._health_worker.failed.connect(self._on_health_failed)
+        self._inside_worker = _RunInsideWorker(self)
+        self._inside_worker.finished.connect(self._on_inside_ready)
+        self._inside_worker.failed.connect(self._on_inside_failed)
 
         self._scan_worker = NightlyScanWorker(data_dir, get_config=get_config)
         self._scan_worker.finished.connect(self._on_scan_finished)
@@ -425,18 +471,24 @@ class ScanTab(QFrame):
         # 쪽은 그리기만 한다. 사람이 쪽에서 무엇을 고르면 신호로 알려 오고,
         # 계정 선택과 탭 옮기기는 여기서 한다 (`scan_pages` 참고).
         self.overview_page = OverviewPage()
+        # 정리 지침 - 무엇부터 어떻게 비우나 (`cleanup_guide`).
+        self.guide_page = GuidePage()
         self.summary_page = SummaryPage()
         self.accounts_page = AccountsPage()
         self.growth_page = GrowthPage()
         self.large_page = LargeFilesPage()
         self.dirs_page = LargeDirsPage()
-        # 과제 run 폴더마다 합계와 지난 스캔 대비 - 고른 계정 하나 또는 '모든 계정'.
+        # 과제 run 폴더마다 합계와 지난 스캔 대비 - 처음에는 '모든 계정' (모든 run 을 한 표에).
+        # run 을 고르면 그 안의 큰 폴더가 표 아래에 선다.
         self.runs_page = RunsPage()
+        self.runs_page.all_check.setChecked(True)
+        self.runs_page.enable_inside(True)
+        self.runs_page.run_selected.connect(self._on_run_selected)
         # 상세 스캔 탭의 사람별은 모든 계정을 사람으로 모은다 (계정 하나는 계정 상세 창).
         self.owners_page = PeoplePage()
         self._pages = (
-            self.overview_page, self.summary_page, self.accounts_page, self.growth_page,
-            self.large_page, self.dirs_page, self.runs_page, self.owners_page,
+            self.overview_page, self.guide_page, self.summary_page, self.accounts_page,
+            self.growth_page, self.large_page, self.dirs_page, self.runs_page, self.owners_page,
         )
         for page, key in zip(self._pages, TAB_KEYS):
             self.detail_stack.addWidget(page)
@@ -645,8 +697,84 @@ class ScanTab(QFrame):
         # 전부). 예전에는 30초마다(스캔이 도는 동안은 5초마다) 여섯 쪽을 다 다시 그렸다 -
         # 큰 파일 표 수백 줄과 주인 찾기까지. 그동안 단추가 굳었다 ("버튼 간 버벅임").
         self._refresh_overview(draw=False)
+        self._refresh_health(snapshot)
         self._draw_pages(everything=not self._drawn_once)
         self._drawn_once = True
+
+    # -- 백업 대조와 정리 지침 ---------------------------------------------
+    def _refresh_health(self, snapshot) -> None:
+        """끝난 세대나 계정 설정이 바뀌었으면 백업 대조를 다시 읽는다 (작업 스레드).
+
+        스냅샷은 5초(멈춰 있으면 30초)마다 오지만 대조의 입력은 하루 한 번 바뀐다."""
+
+        config = self._get_config()
+        key = (tuple((entry.account_id, entry.last_completed_generation)
+                     for entry in snapshot.accounts),
+               tuple((item.account_id, item.name, item.path, item.kind, item.backup_account_id,
+                      item.enabled) for item in config.accounts))
+        if key == self._health_key:
+            return
+        self._health_key = key
+        self._health_worker.start(self._data_dir, config, self._health_cache)
+
+    def _on_health_ready(self, summary) -> None:
+        self._health_summary = summary
+        self._health_failed = False
+        self._health_version += 1
+        self.runs_page.set_health(summary.items if summary is not None else ())
+        self._draw_pages()
+
+    def _on_health_failed(self, message: str) -> None:
+        logger.warning("백업 대조를 읽지 못했습니다 (정리 지침의 백업 단계가 빕니다): %s", message)
+        self._health_failed = True
+        self._health_version += 1
+        self._draw_pages()
+
+    def _draw_guide(self) -> None:
+        snapshot = self._scan_snapshot
+        if self._health_summary is None and not self._health_failed:
+            self.guide_page.show_guide(None)
+            return
+        config = self._get_config()
+        guide = cleanup_guide.build(self._health_summary, snapshot, config.accounts,
+                                    cold_days=config.settings.detail_scan_cold_days)
+        scanned = [entry.current_scan_at for entry in snapshot.accounts if entry.current_scan_at]
+        self.guide_page.show_guide(
+            guide, scanned_at=formatting.local_minute_text(max(scanned)) if scanned else "")
+
+    # -- run 안 큰 폴더 ----------------------------------------------------
+    def _on_run_selected(self, path: str, label: str, size_kb: int) -> None:
+        """run 폴더 표에서 run 하나를 골랐다 - 그 안의 큰 폴더를 읽는다."""
+
+        config = self._get_config()
+        min_kb = config.settings.detail_scan_run_min_kb or 1024 * 1024
+        owners = [item for item in config.accounts
+                  if path == item.path.rstrip("/") or path.startswith(item.path.rstrip("/") + "/")]
+        account = max(owners, key=lambda item: len(item.path), default=None)
+        entry = _entry_for(self._scan_snapshot, account.account_id) if account else None
+        generation = getattr(entry, "last_completed_generation", None)
+        panel = self.runs_page.inside
+        self._inside_wanted = (path, label, size_kb, min_kb)
+        if not generation:
+            panel.show_rows(path, label, size_kb, [], min_kb)
+            return
+        panel.show_loading(label)
+        self._inside_worker.start(self._data_dir, account.account_id, generation, path, min_kb)
+
+    def _on_inside_ready(self, result) -> None:
+        path, rows = result
+        wanted = self._inside_wanted
+        if wanted is None or wanted[0] != path:
+            return   # 그사이 다른 run 을 골랐다 - 그것이 곧 온다
+        _path, label, size_kb, min_kb = wanted
+        self.runs_page.inside.show_rows(path, label, size_kb, rows, min_kb)
+
+    def _on_inside_failed(self, message: str) -> None:
+        logger.warning("run 안 큰 폴더를 읽지 못했습니다: %s", message)
+        wanted = self._inside_wanted
+        if wanted is not None:
+            path, label, size_kb, min_kb = wanted
+            self.runs_page.inside.show_rows(path, label, size_kb, [], min_kb)
 
     # -- 현황 ------------------------------------------------------------
     def recheck_paths(self) -> bool:
@@ -720,6 +848,10 @@ class ScanTab(QFrame):
                     path_check.version())
         if index == TAB_OVERVIEW:
             return (self.overview,)
+        if index == TAB_GUIDE:
+            return (id(snapshot), self._health_version, path_check.version(),
+                    self._get_config().settings.detail_scan_cold_days,
+                    tuple((item.account_id, item.name) for item in self._get_config().accounts))
         if index == TAB_ACCOUNTS:
             return (snapshot, self._get_config().accounts, getattr(self, "_running", False))
         return (snapshot, self._get_config().settings)
@@ -734,6 +866,8 @@ class ScanTab(QFrame):
         if index == TAB_OVERVIEW:
             if self.overview is not None:
                 self.overview_page.show_overview(self.overview, self._get_config().settings)
+        elif index == TAB_GUIDE:
+            self._draw_guide()
         elif index == TAB_SUMMARY:
             self._refresh_digest(self._scan_snapshot)
         elif index == TAB_ACCOUNTS:

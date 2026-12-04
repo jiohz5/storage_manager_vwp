@@ -321,6 +321,23 @@ FOCUS_FILES = "files"   # 그 폴더에 **직접 있는 파일**이 변했다 (�
 FOCUS_SPREAD = "spread" # 하위 폴더 여럿에 고르게 퍼졌다 - 한 곳을 지목하지 않는다
 
 
+def subtree(conn: sqlite3.Connection, account_id: str, generation, path: str,
+            min_kb: int = 0) -> List[sqlite3.Row]:
+    """`path` 안(자신은 빼고)에 기록된 폴더 중 `min_kb` 이상, 경로순 - run 폴더 화면이 run 을 펼친다.
+
+    `path + "/"` 부터 `path + "0"` 앞까지가 정확히 그 아래다 ('0' 은 '/' 다음 글자).
+    `01_run_a` 를 물었는데 `01_run_ab` 가 섞이지 않는다."""
+
+    if not generation:
+        return []
+    return conn.execute(
+        "SELECT path, size_kb, depth, file_count, newest_mtime, cold_kb FROM baseline_results "
+        "WHERE account_id = ? AND generation = ? AND path > ? AND path < ? AND size_kb >= ? "
+        "ORDER BY path",
+        (account_id, generation, path + "/", path + "0", int(min_kb or 0)),
+    ).fetchall()
+
+
 def _rows_under(conn: sqlite3.Connection, account_id: str, generation, path: str) -> Dict[str, int]:
     if not generation:
         return {}
