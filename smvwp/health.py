@@ -35,8 +35,9 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Set
 
 from . import workflow
 
@@ -74,6 +75,11 @@ MATCH_ITEMS = "items"
 # 이름으로 성기게 맞춘다 - 판정은 되지만 항목 단위로는 말할 수 없다.
 MATCH_RUN_NAME = "run"
 
+# 역할을 정하지 않은 계정을 이름으로 백업 쪽으로 보는 말 (`looks_like_backup`).
+# 이름·폴더 이름을 영숫자 아닌 것으로 끊은 낱말이 이것이면 (뒤에 s·숫자는 붙어도 된다).
+# 'baker'·'feedback'·'archer' 가 걸리지 않게 낱말 전체로 본다.
+_BACKUP_WORD = re.compile(r"(backup|bkup|bak|archive)s?\d*")
+
 
 @dataclass
 class RunHealth:
@@ -94,6 +100,11 @@ class RunHealth:
     # 백업 계정에서 못 찾은 항목 이름들. 이것이 있으면 "무엇이 안 갔는지"까지
     # 말할 수 있다 - 사람이 바로 손댈 수 있는 형태다.
     missing_items: List[str] = field(default_factory=list)
+    # 대응을 찾은 백업 쪽 계정 (못 찾았으면 빈 값).
+    mirror_account_id: str = ""
+    # 연결해 둔 백업 계정이 아니라 백업 쪽으로 보이는 계정들 전체에서 찾았는가
+    # (`link_plan`). 화면이 '연결 없이 찾음' 을 밝힌다.
+    auto_link: bool = False
 
     @property
     def risky(self) -> bool:
@@ -296,6 +307,91 @@ def _match_run_name(item, path, mirror_index, backup_sizes, task) -> None:
         item.status = PARTIAL
 
 
+def looks_like_backup(account) -> bool:
+    """백업 쪽 계정으로 보이나 - 역할이 '백업' 이거나, 역할이 없고 이름이 그렇다.
+
+    실기는 역할을 정해 두지 않는다 (기본값 '미정'). 그래도 계정 이름은 대개
+    `pd_backup`·`cae_bak` 처럼 스스로 말한다. 역할을 정했으면 그것이 이긴다."""
+
+    if account.kind_is_backup:
+        return True
+    if account.kind_is_project:
+        return False
+    for text in (account.name, workflow.basename(account.path or "")):
+        for word in re.split(r"[^0-9a-z]+", (text or "").lower()):
+            if word and _BACKUP_WORD.fullmatch(word):
+                return True
+    return False
+
+
+@dataclass
+class LinkPlan:
+    """대조할 계정 하나와, 그 대응을 찾을 백업 쪽 계정들."""
+
+    account: object
+    backup_ids: List[str]
+    auto: bool = False      # 연결이 아니라 백업 쪽으로 보이는 계정 전체에서 찾는다
+
+
+def link_plan(config) -> List[LinkPlan]:
+    """켜진 계정 중 대조할 것과 어디서 찾을지.
+
+    - 연결해 둔 백업 계정이 있으면 그것만.
+    - 없으면 백업 쪽으로 보이는 켜진 계정 전부(`looks_like_backup`, 또는 누군가의
+      연결 대상). 대조 결과에 찾은 계정과 '저절로' 를 남긴다.
+    - 역할이 '미정' 인 계정도 대조한다 - 실기는 역할을 정해 두지 않는다. 다만 찾을
+      백업 쪽 계정이 하나도 없으면 미정 계정은 빼고 프로젝트만 '연결 없음' 으로.
+    - 백업 쪽 계정은 대조하지 않는다. 거기에도 run 사본이 있어 같은 과제가 두 번 나온다."""
+
+    from . import config as config_module
+
+    accounts = config_module.enabled_accounts(config)
+    targets = {account.backup_account_id for account in accounts if account.backup_account_id}
+    side = [account.account_id for account in accounts
+            if looks_like_backup(account) or account.account_id in targets]
+    plans: List[LinkPlan] = []
+    for account in accounts:
+        if account.account_id in side:
+            continue
+        if account.backup_account_id:
+            plans.append(LinkPlan(account, [account.backup_account_id]))
+        elif side:
+            plans.append(LinkPlan(account, list(side), auto=True))
+        elif account.kind_is_project:
+            plans.append(LinkPlan(account, []))
+    return plans
+
+
+def backup_item_names(sizes: Dict[str, int]) -> Set[str]:
+    """`<run>/BACKUP/` 바로 아래 항목 이름들 - 백업 쪽에서 찾을 이름."""
+
+    names: Set[str] = set()
+    for path in sizes:
+        parent, _, name = workflow.normalize(path).rpartition("/")
+        if not name or workflow.basename(parent) != workflow.BACKUP_STAGE_DIR:
+            continue
+        if workflow.is_run_path(parent.rpartition("/")[0]):
+            names.add(name)
+    return names
+
+
+def watch_names(conn, account_id: str) -> Set[str]:
+    """이 계정을 스캔할 때 깊이와 무관하게 남길 폴더 이름 (`save_results` 가 남긴 것).
+
+    백업 쪽 계정만 줄이 있다. 프로젝트의 `run/BACKUP` 아래 이름이라, 백업 계정이
+    `연도/팀/과제/<항목>` 처럼 run 없이 깊이 4 이상에 두어도 대조가 찾는다."""
+
+    import json
+
+    row = conn.execute("SELECT names FROM backup_watch WHERE account_id = ?", (account_id,)).fetchone()
+    if row is None:
+        return set()
+    try:
+        return set(json.loads(row["names"]))
+    except (TypeError, ValueError):
+        return set()
+
+
 def _sort_key(item: RunHealth):
     """위험한 것부터, 같은 상태 안에서는 큰 것부터."""
 
@@ -365,7 +461,7 @@ def _sizes_for(conn, account_id: str, generation) -> Optional[Dict[str, int]]:
 
 # 남겨 둔 대조 결과의 형식. `RunHealth` 의 열이나 대조 규칙을 바꾸면 올린다 - 옛 것은
 # 쓰지 않고 다시 대조한다. 깜빡해도 다음 야간 스캔이 새 규칙으로 다시 남긴다.
-STORED_FORMAT = 2
+STORED_FORMAT = 3
 
 
 def check_all(data_dir, config, cache: Optional[dict] = None) -> HealthSummary:
@@ -394,7 +490,7 @@ def check_all(data_dir, config, cache: Optional[dict] = None) -> HealthSummary:
             row["account_id"]: row
             for row in conn.execute("SELECT account_id, input_key, items FROM health_results")
         }
-        summary = summarize([items for _account, items in _each_project(conn, config, generations, stored)])
+        summary = summarize([items for _plan, items in _each_project(conn, config, generations, stored)])
     if cache is not None:
         cache["key"], cache["summary"] = key, summary
     return summary
@@ -403,7 +499,9 @@ def check_all(data_dir, config, cache: Optional[dict] = None) -> HealthSummary:
 def save_results(data_dir, config) -> int:
     """프로젝트 계정마다 대조해 스캔 DB 에 남긴다 - 야간 스캔이 끝날 때 부른다.
 
-    지금 설정의 프로젝트 계정 것만 남긴다 (예전 줄은 지운다). 남긴 줄 수를 준다."""
+    지금 설정의 대조할 계정 것만 남긴다 (예전 줄은 지운다). 남긴 줄 수를 준다.
+
+    백업 쪽 계정마다 '깊어도 남길 이름' 도 남긴다 (`watch_names`) - 다음 스캔이 쓴다."""
 
     import json
     from dataclasses import asdict
@@ -412,14 +510,24 @@ def save_results(data_dir, config) -> int:
 
     with scan_store.session(data_dir) as conn:
         generations = _generations(conn)
-        rows = [
-            (account.account_id, _input_key(account, generations),
-             json.dumps([asdict(item) for item in items], ensure_ascii=False),
-             scan_store.utc_now_iso())
-            for account, items in _each_project(conn, config, generations, stored={})
-        ]
+        sized: Dict[str, Optional[Dict[str, int]]] = {}
+        now = scan_store.utc_now_iso()
+        rows = []
+        watched: Dict[str, Set[str]] = {}
+        for plan, items in _each_project(conn, config, generations, stored={}, sized=sized):
+            rows.append((plan.account.account_id, _input_key(plan, generations),
+                         json.dumps([asdict(item) for item in items], ensure_ascii=False), now))
+            if plan.backup_ids:
+                names = backup_item_names(_read_sizes(conn, sized, generations, plan.account.account_id) or {})
+                for backup_id in plan.backup_ids:
+                    watched.setdefault(backup_id, set()).update(names)
         conn.execute("DELETE FROM health_results")
         conn.executemany("INSERT INTO health_results VALUES (?, ?, ?, ?)", rows)
+        conn.execute("DELETE FROM backup_watch")
+        conn.executemany("INSERT INTO backup_watch VALUES (?, ?, ?)", [
+            (backup_id, json.dumps(sorted(names), ensure_ascii=False), now)
+            for backup_id, names in watched.items() if names
+        ])
         conn.commit()
     return len(rows)
 
@@ -436,25 +544,28 @@ def _generations(conn) -> Dict[str, Optional[int]]:
 
 
 def _cache_key(accounts, generations) -> tuple:
-    """대조 결과를 바꾸는 것 전부 - 계정 설정과, 대조에 드는 계정들의 완료 세대."""
+    """대조 결과를 바꾸는 것 전부 - 계정 설정과 완료 세대.
 
-    return tuple(
-        (account.account_id, account.name, account.path, account.kind,
-         account.backup_account_id, generations.get(account.account_id),
-         generations.get(account.backup_account_id))
-        for account in accounts
+    연결이 없으면 백업 쪽 계정 전부에서 찾으므로 어느 계정의 세대든 답을 바꿀 수 있다 -
+    세대는 통째로 넣는다."""
+
+    return (
+        tuple((account.account_id, account.name, account.path, account.kind,
+               account.backup_account_id) for account in accounts),
+        tuple(sorted(generations.items())),
     )
 
 
-def _input_key(account, generations) -> str:
-    """프로젝트 계정 하나의 대조 입력. 이것이 같으면 대조 결과도 같다."""
+def _input_key(plan: LinkPlan, generations) -> str:
+    """계정 하나의 대조 입력. 이것이 같으면 대조 결과도 같다."""
 
     import json
 
-    backup = account.backup_account_id
+    account = plan.account
     return json.dumps([
-        STORED_FORMAT, account.account_id, account.name, account.path, backup,
-        generations.get(account.account_id), generations.get(backup) if backup else None,
+        STORED_FORMAT, account.account_id, account.name, account.path, plan.auto,
+        generations.get(account.account_id),
+        [[backup_id, generations.get(backup_id)] for backup_id in plan.backup_ids],
     ], ensure_ascii=False)
 
 
@@ -471,41 +582,50 @@ def _stored_items(row, key) -> Optional[List[RunHealth]]:
         return None
 
 
-def _each_project(conn, config, generations, stored):
-    """켜진 프로젝트 계정마다 `(계정, RunHealth 목록)`.
+def _read_sizes(conn, sized, generations, account_id: str):
+    """`_sizes_for` 를 계정마다 한 번만 (`sized` 에 담아 둔다)."""
 
-    남겨 둔 결과의 입력이 지금과 같으면 그것을, 아니면 두 계정의 디렉터리를 읽어
-    대조한다. 백업 계정은 설정에 없어도 id 로 스캔 DB 에서 읽는다."""
+    if account_id not in sized:
+        sized[account_id] = _sizes_for(conn, account_id, generations.get(account_id))
+    return sized[account_id]
 
-    from . import config as config_module
 
-    sized: Dict[str, Optional[Dict[str, int]]] = {}
+def _each_project(conn, config, generations, stored, sized=None):
+    """대조할 계정마다 `(LinkPlan, RunHealth 목록)` (`link_plan`).
 
-    def sizes(account_id: str):
-        if account_id not in sized:
-            sized[account_id] = _sizes_for(conn, account_id, generations.get(account_id))
-        return sized[account_id]
+    남겨 둔 결과의 입력이 지금과 같으면 그것을, 아니면 디렉터리를 읽어 대조한다.
+    연결된 백업 계정은 설정에 없어도 id 로 스캔 DB 에서 읽는다."""
 
-    for account in config_module.enabled_accounts(config):
-        if not account.kind_is_project:
-            # 백업 계정에는 프로젝트의 사본이 들어온다. 거기서도 run
-            # 디렉터리를 찾으면 같은 과제가 두 번 보고된다.
-            continue
-        remembered = _stored_items(stored.get(account.account_id), _input_key(account, generations))
+    sized = {} if sized is None else sized
+
+    for plan in link_plan(config):
+        account = plan.account
+        remembered = _stored_items(stored.get(account.account_id), _input_key(plan, generations))
         if remembered is not None:
-            yield account, remembered
+            yield plan, remembered
             continue
-        project_sizes = sizes(account.account_id)
+        project_sizes = _read_sizes(conn, sized, generations, account.account_id)
         if not project_sizes:
-            yield account, []
+            yield plan, []
             continue
 
-        backup_sizes = None
-        if account.backup_account_id:
-            # 연결은 있는데 아직 스캔이 없으면 **빈 사전**이다. 연결이
-            # 없는 것(None)과 달라야 판정 문구가 갈린다.
-            backup_sizes = sizes(account.backup_account_id) or {}
+        backup_sizes: Optional[Dict[str, int]] = None
+        owner: Dict[str, str] = {}
+        if plan.backup_ids:
+            merged: Dict[str, int] = {}
+            for backup_id in plan.backup_ids:
+                for path, size_kb in (_read_sizes(conn, sized, generations, backup_id) or {}).items():
+                    merged[path] = size_kb
+                    owner[workflow.normalize(path)] = backup_id
+            # 연결은 있는데 아직 스캔이 없으면 **빈 사전**이다 (연결이 없는 것과 달라야
+            # 판정 문구가 갈린다). 저절로 찾는데 찾을 곳이 한 번도 안 돌았으면 '연결
+            # 없음' 과 같다 - '안 보임' 이라고 겁주지 않는다.
+            backup_sizes = merged if (merged or not plan.auto) else None
 
-        yield account, check_account(
+        items = check_account(
             account.account_id, account.name, account.path, project_sizes, backup_sizes,
         )
+        for item in items:
+            item.mirror_account_id = owner.get(item.mirror_path, "")
+            item.auto_link = plan.auto and backup_sizes is not None
+        yield plan, items

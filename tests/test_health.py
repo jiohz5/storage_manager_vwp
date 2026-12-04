@@ -459,8 +459,10 @@ class RememberedCheckTests(_ScannedPairCase):
         self.reads(cache)
         config_module.set_backup_link(self.config, self.project.account_id, "")
         summary, reads = self.reads(cache)
-        self.assertEqual(reads, 1)
-        self.assertEqual({item.status for item in summary.items}, {health.NO_LINK})
+        # 연결을 끊어도 백업 역할의 계정이 있으면 거기서 저절로 찾는다 (`health.link_plan`).
+        self.assertEqual(reads, 2)
+        self.assertTrue(summary.items)
+        self.assertTrue(all(item.auto_link for item in summary.items))
 
 
 class StoredResultsTests(_ScannedPairCase):

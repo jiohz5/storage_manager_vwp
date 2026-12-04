@@ -245,6 +245,17 @@ CREATE TABLE IF NOT EXISTS health_results (
     computed_at TEXT NOT NULL
 );
 
+-- 백업 쪽 계정마다 '깊이와 무관하게 남길 폴더 이름' (`health.watch_names`).
+--
+-- 프로젝트의 `run/BACKUP` 아래 이름이다. 백업 계정은 `연도/팀/과제/<항목>` 처럼 run
+-- 없이 깊이 4 이상에 항목을 두기도 해, 깊이 제한대로 재면 대조가 못 찾았다. 대조가
+-- 끝날 때 남기고(`health.save_results`) 다음 스캔이 읽는다.
+CREATE TABLE IF NOT EXISTS backup_watch (
+    account_id TEXT PRIMARY KEY,
+    names TEXT NOT NULL,
+    computed_at TEXT NOT NULL
+);
+
 -- 야간 스캔이 끝날 때 남긴 스캔 탭 요약 (계정마다 한 줄, 완료된 세대의 것).
 --
 -- 상위·증가 경로, 이전 크기, 큰 파일 변화, 덜 센 경로는 세대가 끝나면 바뀌지 않는다.

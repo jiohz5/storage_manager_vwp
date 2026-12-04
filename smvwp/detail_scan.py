@@ -284,11 +284,14 @@ def measure_tree(
     workers: int = 1,
     cold_days: int = 180,
     deep_min_kb: Optional[int] = None,
+    run_min_kb: Optional[int] = None,
+    watch_names=None,
 ) -> DuTreeOutcome:
     """서브트리 하나를 잰다. 결과 모양은 엔진과 무관하게 같다.
 
-    `cold_days`, `deep_min_kb` 는 순회 엔진만 듣는다 (오래된 것의 기준, 깊이 제한
-    아래라도 남길 폴더의 크기) - `du` 는 합계만 준다.
+    `cold_days`, `deep_min_kb`, `run_min_kb`, `watch_names` 는 순회 엔진만 듣는다
+    (오래된 것의 기준, 깊이 제한 아래라도 남길 폴더의 크기 - 어디서나 / run 안에서,
+    깊이와 무관하게 남길 폴더 이름) - `du` 는 합계만 준다.
 
     ## 두 엔진의 차이 (고르기 전에 알아야 할 것)
 
@@ -314,6 +317,8 @@ def measure_tree(
             exclude_names=SNAPSHOT_DIR_NAMES,
             cold_days=cold_days,
             deep_min_kb=deep_min_kb,
+            run_min_kb=run_min_kb,
+            watch_names=watch_names,
         )
         return DuTreeOutcome(
             details=outcome.details,
@@ -396,6 +401,8 @@ def process_one_checkpoint(
     workers: int = 1,
     cold_days: int = 180,
     deep_min_kb: Optional[int] = None,
+    run_min_kb: Optional[int] = None,
+    watch_names=None,
 ) -> str:
     """체크포인트 하나(서브트리 하나)를 처리하고 상태 문자열을 반환한다.
 
@@ -414,6 +421,7 @@ def process_one_checkpoint(
     outcome = measure_tree(
         path, timeout_seconds, max_depth=max_depth, engine=engine, workers=workers,
         cold_days=cold_days, deep_min_kb=deep_min_kb,
+        run_min_kb=run_min_kb, watch_names=watch_names,
     )
 
     if not outcome.root_size_kb and not outcome.timed_out and not os.path.lexists(path):

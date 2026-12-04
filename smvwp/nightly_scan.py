@@ -51,6 +51,7 @@ from typing import Callable, List, Optional
 from . import (
     config as config_module,
     detail_scan,
+    health,
     loadwatch,
     notable,
     notifications,
@@ -493,6 +494,12 @@ def _process_baseline(
         scan_store.seed_checkpoints(conn, account.account_id, scan_store.BASELINE, generation, top_dirs)
 
     engine, checkpoint_workers, walk_workers = _engine_plan(settings)
+    # 백업 쪽 계정이면 지난 대조가 남긴 프로젝트의 `run/BACKUP` 아래 이름 - 깊어도 남긴다.
+    try:
+        watch = health.watch_names(conn, account.account_id) or None
+    except Exception:  # pragma: no cover - 방어적 처리 (이름 없이도 스캔은 돈다)
+        logger.exception("%s: 백업 대조용 이름을 읽지 못했습니다 (깊이 제한대로 잽니다)", account.name)
+        watch = None
 
     def handle(worker_conn, checkpoint):
         detail_scan.process_one_checkpoint(
@@ -505,6 +512,8 @@ def _process_baseline(
             workers=walk_workers,
             cold_days=settings.detail_scan_cold_days,
             deep_min_kb=settings.detail_scan_deep_min_kb or None,
+            run_min_kb=settings.detail_scan_run_min_kb or None,
+            watch_names=watch,
         )
 
     drained = _drain_checkpoints(

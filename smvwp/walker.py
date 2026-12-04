@@ -196,6 +196,8 @@ class ParallelWalker:
         exclude_names: Optional[Set[str]] = None,
         cold_days: int = 180,
         deep_min_kb: Optional[int] = None,
+        run_min_kb: Optional[int] = None,
+        watch_names: Optional[Set[str]] = None,
     ):
         self.root = root.rstrip("/") or root
         self.max_depth = max_depth
@@ -205,6 +207,14 @@ class ParallelWalker:
         # 깊이 제한 아래라도 이 크기를 넘는 폴더는 남긴다 (None 이면 깊이만 본다).
         # 큰 폴더의 조상도 크므로 사슬이 끊기지 않는다.
         self._deep_min_blocks = deep_min_kb * 2 if deep_min_kb else None
+        # run 폴더 안에서는 이 크기를 넘는 폴더를 깊이와 무관하게 남긴다 - run 폴더 화면이
+        # run 을 펼쳐 '이 안에서 무엇이 큰가' 를 보여 준다. 조상도 그만큼 크므로 사슬이
+        # 이어진다 (run 바로 아래는 `_keeps_for_backup_match` 가 이미 남긴다).
+        self._run_min_blocks = run_min_kb * 2 if run_min_kb else None
+        # 이 이름의 폴더는 깊이와 무관하게 (조상과 함께) 남긴다 - 백업 쪽 계정에서
+        # 프로젝트의 `run/BACKUP` 아래 이름을 찾게 (`health.watch_names`). 백업 계정은
+        # `연도/팀/과제/<항목>` 처럼 run 없이 깊이 4 이상에 항목을 두기도 한다.
+        self.watch_names = frozenset(watch_names or ())
         self.workers = max(1, workers)
         self.timeout_seconds = timeout_seconds
         self.exclude_names = exclude_names or set()
@@ -317,8 +327,7 @@ class ParallelWalker:
             if current.complete:
                 return
             current.complete = True
-            if (current.depth > self.max_depth and self._deep_min_blocks is not None
-                    and current.blocks >= self._deep_min_blocks and not current.kept):
+            if current.depth > self.max_depth and not current.kept and self._big_enough(current):
                 current.kept = True
                 self._kept.append(current)
             parent = current.parent
@@ -473,15 +482,24 @@ class ParallelWalker:
                 for child in children:
                     child.kept = True
                 self._kept.extend(children)
-            elif not node.in_run:
+            else:
                 # 깊이 제한 아래의 run - 작업 계정마다 run 이 나오는 깊이가 다르다. run 과
-                # 그 조상을 남겨 대조와 트리가 끊기지 않게 한다.
+                # 그 조상을 남겨 대조와 트리가 끊기지 않게 한다. 지켜볼 이름도 같게.
                 for child in children:
-                    if child.in_run:
+                    if ((child.in_run and not node.in_run)
+                            or os.path.basename(child.path) in self.watch_names):
                         self._keep_chain(child)
             self._settle(node)
 
         return files, 1, unreadable, children
+
+    def _big_enough(self, node: _Node) -> bool:
+        """깊이 제한 아래라도 크기로 남기나 - 어디서나 `deep_min`, run 안에서는 `run_min`."""
+
+        if self._deep_min_blocks is not None and node.blocks >= self._deep_min_blocks:
+            return True
+        return (node.in_run and self._run_min_blocks is not None
+                and node.blocks >= self._run_min_blocks)
 
     @staticmethod
     def _is_task_run(node: Optional[_Node]) -> bool:
@@ -651,6 +669,8 @@ def walk_tree(
     exclude_names: Optional[Set[str]] = None,
     cold_days: int = 180,
     deep_min_kb: Optional[int] = None,
+    run_min_kb: Optional[int] = None,
+    watch_names: Optional[Set[str]] = None,
 ) -> WalkOutcome:
     """`du -k --max-depth=N` 자리에 그대로 쓸 수 있는 순회."""
 
@@ -662,4 +682,6 @@ def walk_tree(
         exclude_names=exclude_names,
         cold_days=cold_days,
         deep_min_kb=deep_min_kb,
+        run_min_kb=run_min_kb,
+        watch_names=watch_names,
     ).run()
