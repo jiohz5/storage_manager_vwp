@@ -1893,10 +1893,17 @@ class ManyAccountsTests(_GuiCase):
 
     GB = 1024 * 1024
 
+    # 찾기 칸은 경로도 본다 - 계정 경로가 무작위 임시 폴더 아래면, 그 이름이 'ba' 를 품을 때
+    # proj 도 걸려 'ba' 로 좁히기 시험이 '2개 중 2개 보임' 으로 실패했다 (CI 역순, 2026-12-05).
+    # 창은 이 경로를 열지 않는다 (작업 스레드는 `_BACKGROUND` 로 막혀 있다).
+    FIXED_ROOT = "/vol/nas01"
+
     def setUp(self):
         super().setUp()
         from smvwp.gui.main_window import MainWindow
 
+        for account in self.config.accounts:
+            account.path = f"{self.FIXED_ROOT}/{account.name}"
         self.window = MainWindow(self.data_dir, self.config)
         self.window._render_table(self.samples())
         _app().processEvents()
@@ -1904,6 +1911,10 @@ class ManyAccountsTests(_GuiCase):
     def tearDown(self):
         self.window.close()
         super().tearDown()
+
+    def test_paths_do_not_depend_on_the_temp_folder(self):
+        for account in self.config.accounts:
+            self.assertTrue(account.path.startswith(self.FIXED_ROOT + "/"), account.path)
 
     def samples(self):
         from datetime import datetime, timezone
