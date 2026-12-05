@@ -404,6 +404,8 @@ def hue_table() -> Dict[str, Tuple[str, str, str, str]]:
     table = dict(HUES)
     for tier, kind in _TIER_CHIPS.items():
         table[kind] = (tier_color(tier), tier_text(tier), tier_color(tier), CHIPS[kind][0])
+    # 홈 '지난 스캔 대비' 타일 - 변화(늘어남)의 청록 (`CHANGE_*`, 용량 변화 막대·알약과 같은 색).
+    table["change"] = (CHANGE_UP_FILL, CHANGE_UP, CHANGE_UP_FILL, CHIPS["change_up"][0])
     return table
 
 
@@ -722,6 +724,8 @@ QFrame#well {{
 
 /* ---------- 타이포 ---------- */
 QLabel#display {{ font-size: {FONT_DISPLAY}px; font-weight: {WEIGHT_HEAVY}; }}
+QLabel#display[change="up"] {{ color: {CHANGE_UP}; }}
+QLabel#display[change="down"] {{ color: {CHANGE_DOWN}; }}
 QLabel#title {{ font-size: {FONT_TITLE}px; font-weight: {WEIGHT_HEAVY}; }}
 QLabel#pageTitle {{ font-size: {FONT_PAGE_TITLE}px; font-weight: {WEIGHT_HEAVY}; }}
 QLabel#sectionTitle {{ font-size: {FONT_SUBTITLE}px; font-weight: {WEIGHT_BOLD}; color: {TEXT}; }}

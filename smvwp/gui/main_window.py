@@ -78,6 +78,7 @@ from .overview_widgets import Chip, MiniBar, ProgressLine, SegmentBar, TimelineB
 from .visuals import ActionDelegate, ChangeList, CollectStrip
 from .scan_tab import ScanTab
 from .scan_pages import TAB_KEYS as SCAN_PAGE_KEYS
+from .scan_pages import TAB_GROWTH as SCAN_TAB_GROWTH
 from .scan_pages import TAB_RUNS as SCAN_TAB_RUNS
 from .account_dialog import AccountDialog
 from .first_run import FirstRunDialog
@@ -178,6 +179,18 @@ def is_writable(data_dir: Path) -> bool:
         path = path.parent
     return os.access(str(path), os.W_OK)
 
+# 홈 표 보기 - 모두 / 손볼 것 (주의 이상).
+VIEW_ALL, VIEW_ATTENTION = "all", "attention"
+NEWLINE = chr(10)
+
+
+def needs_attention(sample) -> bool:
+    """손볼 계정 - 수집이 됐고 주의 이상. '손볼 계정' 타일의 수와 표 '손볼 것' 이 같은 기준."""
+
+    return sample is not None and bool(getattr(sample, "ok", True)) and tiers.is_at_least(
+        sample.overall_tier, tiers.WARN)
+
+
 class _Tile(QFrame):
     """홈 맨 위의 타일 하나 - 이름, 큰 값, 그 옆 한마디, 막대나 알약, 설명 한두 줄.
 
@@ -186,20 +199,27 @@ class _Tile(QFrame):
     `link` 면 눌러서 다른 쪽으로 간다 - 손 모양 커서와 테두리로 알린다.
 
     타일마다 색이 하나 있다 (2026-12 시안): 오른쪽 위에서 그 색이 옅게 번지고 (`set_hue`,
-    QSS `[hue=...]`), 이름 오른쪽에 같은 색 아이콘 칸. 손볼 계정은 가장 급한 등급의 색이다."""
+    QSS `[hue=...]`), 이름 오른쪽에 같은 색 아이콘 칸. 손볼 계정은 가장 급한 등급의 색이다.
+    `aside` 는 오른쪽에 세우는 그림 (가장 찬 곳의 반원 계기판) - 그때는 아이콘 칸을 안 둔다."""
 
     clicked = pyqtSignal()
 
-    def __init__(self, link: bool = False, icon: str = "", color: str = "", parent=None):
+    def __init__(self, link: bool = False, icon: str = "", color: str = "",
+                 aside: Optional[QWidget] = None, parent=None):
         super().__init__(parent)
         self._link = link
         self._icon = icon
         self.setObjectName("tileLink" if link else "card")
         if link:
             self.setCursor(Qt.PointingHandCursor)
-        box = QVBoxLayout(self)
-        box.setContentsMargins(18, 14, 18, 14)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(18, 14, 18, 14)
+        outer.setSpacing(14)
+        box = QVBoxLayout()
         box.setSpacing(6)
+        outer.addLayout(box, 1)
+        if aside is not None:
+            outer.addWidget(aside, 0, Qt.AlignVCenter)
         head = QHBoxLayout()
         head.setSpacing(8)
         self.caption = QLabel()
@@ -491,6 +511,12 @@ class MainWindow(QMainWindow):
         self.list_hint.setObjectName("caption")
         self.list_hint.setWordWrap(True)
         list_head.addWidget(self.list_hint, 1)
+        # 모두 / 손볼 것 - 계정이 많으면 급한 몇 줄이 정상 줄 사이에 묻힌다 (시안 v2).
+        self._table_view = VIEW_ALL
+        self._attention_count = 0
+        self.table_view = shell.Segmented([(VIEW_ALL, ""), (VIEW_ATTENTION, "")])
+        self.table_view.chosen.connect(self._set_table_view)
+        list_head.addWidget(self.table_view, 0, Qt.AlignVCenter)
         left.addLayout(list_head)
 
         # 데이터를 읽는 동안의 진행. 실기(NFS)에서 창은 바로 떴지만 홈 데이터가
@@ -687,30 +713,38 @@ class MainWindow(QMainWindow):
         self.sidebar.scan_head.set_note(f"{self._overview.percent}%" if self._overview is not None else "")
 
     def _build_tiles(self) -> QHBoxLayout:
-        """타일 넷 - 가장 찬 곳, 손볼 계정, 상세 스캔 한 바퀴, 끝 예상."""
+        """타일 넷 - 가장 찬 곳(반원 계기판), 손볼 계정, 상세 스캔 한 바퀴, 지난 스캔 대비.
+
+        한 바퀴 끝 예상은 옆 메뉴 스캔 칸과 상세 스캔 현황에 있다 - 넷째 자리는 시안대로
+        '지난 스캔 대비' (2026-12-06)."""
 
         row = QHBoxLayout()
         row.setSpacing(theme.GAP_SECTION)
         self.tiles: Dict[str, _Tile] = {}
         # 가장 찬 곳은 홈 파랑, 손볼 계정은 등급 색 (`_update_summary` 가 고른다), 상세
-        # 스캔 둘은 보라.
-        looks = {"fullest": ("db", shell.HOME), "attention": ("warn", shell.HOME),
-                 "scan": ("moon", shell.SCAN), "finish": ("clock", shell.SCAN)}
-        for key in ("fullest", "attention", "scan", "finish"):
+        # 스캔은 보라, 지난 스캔 대비는 변화의 청록.
+        looks = {"fullest": ("", shell.HOME), "attention": ("warn", shell.HOME),
+                 "scan": ("moon", shell.SCAN), "change": ("trend", "change")}
+        self.fullest_gauge = shell.ArcGauge()
+        for key in ("fullest", "attention", "scan", "change"):
             icon, color = looks[key]
-            tile = _Tile(link=(key == "scan"), icon=icon, color=color)
+            tile = _Tile(link=(key != "fullest"), icon=icon, color=color,
+                         aside=self.fullest_gauge if key == "fullest" else None)
             row.addWidget(tile, 1)
             self.tiles[key] = tile
-        self.tiles["fullest"].bar.setVisible(True)
         self.tiles["scan"].bar.setVisible(True)
         # 손볼 계정 - 등급마다 계정 수만큼의 칸 (긴급·경고·주의·정상·수집 실패).
         # 예전에는 그 자리가 "정상 9개 · 사용률은 15분마다 df 로 잰 지금 값입니다" 한 줄이었다.
         self.tiles["attention"].bar.setVisible(True)
-        self.tiles["finish"].value.setStyleSheet(
-            f"font-size: 22px; font-weight: {theme.WEIGHT_HEAVY};"
-        )
+        # 지난 스캔 대비 - 늘어난 곳 합 / 줄어든 곳 합 두 칸.
+        self.tiles["change"].bar.setVisible(True)
         self.tiles["scan"].clicked.connect(
             lambda: self.tabs.setCurrentIndex(self.tabs.indexOf(self._scan_page))
+        )
+        # 손볼 계정을 누르면 아래 표가 그 계정만, 지난 스캔 대비는 상세 스캔 › 용량 변화로.
+        self.tiles["attention"].clicked.connect(lambda: self._set_table_view(VIEW_ATTENTION))
+        self.tiles["change"].clicked.connect(
+            lambda: self._on_sidebar_chosen(shell.SCAN, SCAN_TAB_GROWTH)
         )
         return row
 
@@ -1068,9 +1102,14 @@ class MainWindow(QMainWindow):
         self.collect_btn.setText(i18n.t("dashboard.btn.collect_now"))
         self.collect_btn.setToolTip(i18n.t("dashboard.btn.collect_now_tooltip"))
         for key, caption_key in (("fullest", "home.tile.fullest"), ("attention", "home.tile.attention"),
-                                 ("scan", "home.tile.scan"), ("finish", "home.tile.finish")):
+                                 ("scan", "home.tile.scan"), ("change", "home.tile.change")):
             self.tiles[key].caption.setText(i18n.t(caption_key))
-        self.tiles["attention"].setToolTip(i18n.t("dashboard.df_caveat"))
+        self.tiles["attention"].setToolTip(
+            i18n.t("dashboard.df_caveat") + NEWLINE + i18n.t("home.tile.attention_tip")
+        )
+        self.tiles["change"].setToolTip(i18n.t("home.tile.change_tip"))
+        self.table_view.setToolTip(i18n.t("home.view.tip"))
+        self._show_view_counts()
         note = i18n.t("home.tonight.note", days=self._config.settings.detail_scan_max_age_days)
         self.tonight_note.setText(note)
         self.tonight_card.setToolTip(note)
@@ -1366,9 +1405,25 @@ class MainWindow(QMainWindow):
         else:
             self._filter_timer.start()
 
-    def _visible_accounts(self, accounts) -> list:
-        """찾기 칸에 친 글자가 이름이나 경로에 든 계정만."""
+    def _set_table_view(self, key: str) -> None:
+        """표에 모두 / 손볼 것만 (표 머리의 고르기, '손볼 계정' 타일)."""
 
+        self.table_view.set_current(key)
+        if key == self._table_view:
+            return
+        self._table_view = key
+        self._render_table(self._latest_samples)
+
+    def _show_view_counts(self) -> None:
+        self.table_view.set_text(VIEW_ALL, i18n.t("home.view.all", count=len(self._config.accounts)))
+        self.table_view.set_text(VIEW_ATTENTION, i18n.t("home.view.attention", count=self._attention_count))
+
+    def _visible_accounts(self, accounts, latest=None) -> list:
+        """'손볼 것' 이면 주의 이상인 계정만, 찾기 칸에 친 글자가 이름이나 경로에 든 계정만."""
+
+        if self._table_view == VIEW_ATTENTION:
+            latest = self._latest_samples if latest is None else latest
+            accounts = [account for account in accounts if needs_attention(latest.get(account.account_id))]
         if not self._filter_text:
             return accounts
         needle = self._filter_text
@@ -1379,12 +1434,15 @@ class MainWindow(QMainWindow):
 
     def _render_table(self, latest: Dict[str, store.SampleRecord]) -> None:
         every = self._sorted_accounts(latest)
-        accounts = self._visible_accounts(every)
+        accounts = self._visible_accounts(every, latest)
         # 거른 상태를 말해 준다. 안 그러면 "계정이 사라졌다" 로 읽힌다.
-        self.list_hint.setText(
-            i18n.t("dashboard.list_filtered", shown=len(accounts), total=len(every))
-            if self._filter_text else i18n.t("dashboard.list_hint")
-        )
+        if self._table_view == VIEW_ATTENTION and not self._filter_text and not accounts:
+            hint = i18n.t("home.view.none")
+        elif self._filter_text or self._table_view == VIEW_ATTENTION:
+            hint = i18n.t("dashboard.list_filtered", shown=len(accounts), total=len(every))
+        else:
+            hint = i18n.t("dashboard.list_hint")
+        self.list_hint.setText(hint)
         layout = self._storage_layout(accounts, latest)
         self.table.setRowCount(len(layout))
 
@@ -1674,7 +1732,7 @@ class MainWindow(QMainWindow):
                 continue
             self._ok_count += 1
             self._tier_counts[sample.overall_tier] = self._tier_counts.get(sample.overall_tier, 0) + 1
-            if tiers.is_at_least(sample.overall_tier, "warn"):
+            if needs_attention(sample):
                 warn_or_worse_count += 1
             if tiers.severity(sample.overall_tier) > tiers.severity(worst_tier):
                 worst_tier = sample.overall_tier
@@ -1751,6 +1809,8 @@ class MainWindow(QMainWindow):
             widgets.UsageBar.PILL_TIERS.get(worst_tier, "tier_warn"),
         )
         self._update_collected_label()
+        self._attention_count = warn_or_worse_count
+        self._show_view_counts()
 
         fullest = self.tiles["fullest"]
         attention = self.tiles["attention"]
@@ -1760,7 +1820,7 @@ class MainWindow(QMainWindow):
             fullest.value.setText(i18n.t("common.none"))
             fullest.detail.setText(i18n.t("dashboard.no_accounts"))
             fullest.set_chips([])
-            fullest.bar.set_segments([])
+            self.fullest_gauge.set_value(None, tiers.UNKNOWN)
             attention.value.setText("0")
             attention.set_chips([])
             return
@@ -1770,10 +1830,7 @@ class MainWindow(QMainWindow):
         tier = self._worst_tier
         kind = widgets.UsageBar.PILL_TIERS.get(tier, "tier_normal")
         fullest.set_chips([(tiers.label(tier), kind)] if pct is not None else [])
-        fullest.bar.set_segments(
-            [(1, max(0.0, min(1.0, (pct or 0) / 100)), theme.tier_color(tier), theme.BORDER, "")]
-            if pct is not None else []
-        )
+        self.fullest_gauge.set_value(pct, tier)
         forecast = self._forecasts.get(self._worst_account_id) if self._worst_account_id else None
         fullest.detail.setText(
             i18n.t("home.tile.fullest_detail", account=self._worst_account_name,
@@ -1887,22 +1944,7 @@ class MainWindow(QMainWindow):
             for item in overview.accounts
         ])
         self._show_scan_tile_detail()
-
-        finish = self.tiles["finish"]
-        if overview.remaining and not overview.beyond and overview.finish_at is not None:
-            finish.value.setText(scan_overview.when_text(overview.finish_at))
-        else:
-            finish.value.setText(scan_overview.finish_text(overview))
-        finish.detail.setText(scan_overview.finish_detail(overview))
-        stalest = overview.stalest
-        if stalest is not None:
-            age, kind = scan_overview.age_text(stalest, overview.now)
-            finish.set_note(
-                i18n.t("home.tile.stalest", name=stalest.name, age=age),
-                theme.CHIPS["stale"][1] if kind == "stale" else "",
-            )
-        else:
-            finish.set_note("")
+        self._show_change_tile(overview)
 
         self._show_tonight(overview)
         self._show_changes(overview)
@@ -1919,6 +1961,55 @@ class MainWindow(QMainWindow):
             account_id = self._account_id_at_row(row)
             if account_id and self._chip_key(account_id) != self._drawn_chips.get(account_id):
                 self.table.setCellWidget(row, COL_SCAN, self._scan_cell(account_id))
+
+    def _show_change_tile(self, overview) -> None:
+        """'지난 스캔 대비' 타일 - 두 바퀴를 견줄 수 있는 계정의 변화 합, 늘어난 곳 합 / 줄어든
+        곳 합 두 칸, 가장 많이 변한 계정. 계정마다는 오른쪽 '용량 변화' 카드, 폴더까지는
+        상세 스캔 › 용량 변화 (타일을 누르면 간다).
+
+        합은 `change_kb` (`scan_store.comparable_change` - 두 바퀴 다 잰 곳끼리)를 더한 것이다.
+        못 잰 곳을 뺀 값이라 계정 크기의 차이와 다를 수 있다."""
+
+        tile = self.tiles["change"]
+        compared = [item for item in overview.accounts if item.change_kb is not None]
+        if not compared:
+            tile.value.setText(i18n.t("common.none"))
+            self._set_change_look(tile.value, "")
+            tile.side.setVisible(False)
+            tile.bar.set_segments([])
+            tile.detail.setText(i18n.t("home.changes.empty"))
+            return
+        total = sum(item.change_kb for item in compared)
+        tile.value.setText(formatting.format_kb_delta(total))
+        self._set_change_look(tile.value, "up" if total > 0 else "down" if total < 0 else "")
+        tile.side.setVisible(True)
+        tile.side.setText(i18n.t("home.tile.change_of", count=len(compared)))
+        grew = [item.change_kb for item in compared if item.change_kb > 0]
+        shrank = [-item.change_kb for item in compared if item.change_kb < 0]
+        segments = []
+        if grew:
+            segments.append((sum(grew), 1.0, theme.CHANGE_UP_FILL, theme.BORDER, i18n.t(
+                "home.tile.change_grew", count=len(grew), delta=formatting.format_kb_delta(sum(grew)))))
+        if shrank:
+            segments.append((sum(shrank), 1.0, theme.CHANGE_DOWN_FILL, theme.BORDER, i18n.t(
+                "home.tile.change_shrank", count=len(shrank), delta=formatting.format_kb_delta(-sum(shrank)))))
+        tile.bar.set_segments(segments)
+        top = max(compared, key=lambda item: (abs(item.change_kb), item.change_kb))
+        if top.change_kb == 0:
+            tile.detail.setText(i18n.t("home.tile.change_flat"))
+        else:
+            tile.detail.setText(i18n.t(
+                "home.tile.change_top_up" if top.change_kb > 0 else "home.tile.change_top_down",
+                name=top.name, delta=formatting.format_kb_delta(top.change_kb)))
+
+    @staticmethod
+    def _set_change_look(label, change: str) -> None:
+        """큰 숫자의 색 - 늘면 청록, 줄면 회청 (QSS `QLabel#display[change=...]`, 테마를 따라간다)."""
+
+        if label.property("change") != change:
+            label.setProperty("change", change)
+            label.style().unpolish(label)
+            label.style().polish(label)
 
     def _show_scan_tile_detail(self) -> None:
         """한 바퀴 타일의 설명 - 도는 중이면 어디를 재는지, 아니면 상태별 계정 수."""

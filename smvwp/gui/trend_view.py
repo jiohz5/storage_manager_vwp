@@ -67,6 +67,9 @@ class Sparkline(QWidget):
         # 위젯이 칸 왼쪽 위에 붙는다 - 0~100 축에서 사용률 높은 계정의 선은 그
         # 작은 상자의 맨 위라, **행 윗선처럼** 보였다. 그림은 칸 가운데 띠에 그린다.
         self.setMinimumSize(SPARK_WIDTH, SPARK_HEIGHT)
+        # 칸 위젯은 표(행 색) 위에 얹힌다 - 자기 바탕을 칠하면 '추세' 칸만 창 바탕색 띠가 된다
+        # (표를 다시 그린 뒤에 그랬다 - 전역 `QWidget {background}` 규칙. `UsageBar` 와 같이).
+        self.setStyleSheet("background: transparent;")
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt 규약
         return QSize(SPARK_WIDTH + 2 * SPARK_INSET, SPARK_HEIGHT)

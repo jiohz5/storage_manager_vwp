@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import socket
 from typing import Dict, List, Optional, Tuple
@@ -238,6 +239,127 @@ class ThemeChoice(QFrame):
         moon = hue(SCAN)[1] if self.dark_btn.isChecked() else theme.TEXT_FAINT
         self.light_btn.setIcon(icons.icon("sun", sun))
         self.dark_btn.setIcon(icons.icon("moon", moon))
+
+
+
+class Segmented(QFrame):
+    """몇 칸 중 하나를 고르는 단추 묶음 (라이트/다크, 보고서 종류와 같은 모양).
+
+    `options` 는 `[(열쇠, 글), ...]`. 고르면 `chosen(열쇠)` - `set_current` 는 신호를 내지 않는다."""
+
+    chosen = pyqtSignal(str)
+
+    def __init__(self, options, parent=None):
+        super().__init__(parent)
+        self.setObjectName("segmented")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(3, 3, 3, 3)
+        row.setSpacing(2)
+        self.buttons: Dict[str, QPushButton] = {}
+        for key, text in options:
+            button = QPushButton(text)
+            button.setObjectName("segment")
+            button.setCheckable(True)
+            button.setAutoExclusive(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda _checked=False, k=key: self.chosen.emit(k))
+            row.addWidget(button)
+            self.buttons[key] = button
+        if self.buttons:
+            next(iter(self.buttons.values())).setChecked(True)
+
+    def set_current(self, key: str) -> None:
+        if key in self.buttons:
+            self.buttons[key].setChecked(True)
+
+    def current(self) -> str:
+        return next((key for key, button in self.buttons.items() if button.isChecked()), "")
+
+    def set_text(self, key: str, text: str) -> None:
+        if key in self.buttons:
+            self.buttons[key].setText(text)
+
+
+class ArcGauge(QWidget):
+    """반원 계기판 (시안 v2 - 홈 '가장 찬 스토리지') - 0~100% 를 왼쪽에서 오른쪽 반원으로.
+
+    주의·경고·긴급 문턱(`tiers` 90·95·98)에 그 등급 색 눈금이 호를 가로지른다 - 값의 끝이
+    눈금을 넘었는지가 숫자를 안 읽어도 보인다. 값의 호는 정상이면 홈 파랑, 주의부터는 그
+    등급 색. 바탕 호는 가라앉은 홈. 값이 없으면 바탕만."""
+
+    WIDTH, HEIGHT = 124, 72
+    RADIUS = 48
+    STROKE = 10
+    TICKS = (tiers.WARN, tiers.ALERT, tiers.EMERGENCY)
+    THRESHOLDS = {tiers.WARN: tiers.WARN_THRESHOLD, tiers.ALERT: tiers.ALERT_THRESHOLD,
+                  tiers.EMERGENCY: tiers.EMERGENCY_THRESHOLD}
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._pct: Optional[float] = None
+        self._tier = tiers.UNKNOWN
+        self.setFixedSize(self.WIDTH, self.HEIGHT)
+
+    def set_value(self, pct: Optional[float], tier: str) -> None:
+        self._pct = None if pct is None else max(0.0, min(100.0, float(pct)))
+        self._tier = tier
+        ticks = i18n.t("home.gauge.ticks", warn=tiers.WARN_THRESHOLD, alert=tiers.ALERT_THRESHOLD,
+                       emergency=tiers.EMERGENCY_THRESHOLD)
+        self.setToolTip(chr(10).join([tiers.display_text(tier, pct), ticks]) if pct is not None else ticks)
+        self.update()
+
+    def value(self) -> Optional[float]:
+        return self._pct
+
+    def fill_color(self) -> str:
+        """값의 호 색 - 정상(과 모름)은 홈 파랑, 주의부터는 등급 색."""
+
+        if tiers.is_at_least(self._tier, tiers.WARN):
+            return theme.tier_color(self._tier)
+        return hue(HOME)[0]
+
+    def center(self):
+        return self.width() / 2, self.height() - self.STROKE
+
+    @staticmethod
+    def angle(pct: float) -> float:
+        """퍼센트 -> 각도 (도, 3시 방향 0, 반시계 +). 0% 는 180, 100% 는 0."""
+
+        return 180.0 - 180.0 * max(0.0, min(100.0, pct)) / 100.0
+
+    def tick_line(self, pct: float) -> QLineF:
+        cx, cy = self.center()
+        rad = math.radians(self.angle(pct))
+        inner, outer = self.RADIUS - self.STROKE + 2, self.RADIUS + self.STROKE - 2
+        return QLineF(cx + inner * math.cos(rad), cy - inner * math.sin(rad),
+                      cx + outer * math.cos(rad), cy - outer * math.sin(rad))
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        cx, cy = self.center()
+        r = self.RADIUS
+        arc = QRectF(cx - r, cy - r, 2 * r, 2 * r)
+        # 가라앉은 홈 - 바깥 어두운 테 위에 안쪽 면.
+        for color, width in ((theme.EDGE_DARK, self.STROKE + 3), (theme.SURFACE_SUNKEN, self.STROKE)):
+            pen = QPen(QColor(color), width)
+            pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(pen)
+            painter.drawArc(arc, 180 * 16, -180 * 16)
+        if self._pct is not None and self._pct > 0:
+            base = QColor(self.fill_color())
+            gradient = QLinearGradient(arc.left(), 0, arc.right(), 0)
+            gradient.setColorAt(0.0, base)
+            gradient.setColorAt(1.0, base.lighter(135))
+            pen = QPen(gradient, self.STROKE)
+            pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(pen)
+            painter.drawArc(arc, 180 * 16, -int(round(180 * 16 * self._pct / 100.0)))
+        for tier in self.TICKS:
+            pen = QPen(QColor(theme.tier_color(tier)), 2.5)
+            painter.setPen(pen)
+            painter.drawLine(self.tick_line(self.THRESHOLDS[tier]))
+        painter.end()
 
 
 # -- 옆 메뉴 항목 ----------------------------------------------------------------

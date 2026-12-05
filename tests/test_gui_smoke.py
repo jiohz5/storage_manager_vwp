@@ -2473,8 +2473,9 @@ class HomeOverviewTests(_GuiCase):
         tiles = self.window.tiles
         self.assertEqual(tiles["scan"].value.text(), f"{self.overview.percent}%")
         self.assertEqual(len(tiles["scan"].bar.segments()), len(self.config.accounts))
-        self.assertTrue(tiles["finish"].value.text())
-        self.assertTrue(tiles["finish"].detail.text())
+        # 넷째 타일은 '지난 스캔 대비' - 견줄 두 바퀴가 없으면 '-' 와 그 까닭.
+        self.assertTrue(tiles["change"].value.text())
+        self.assertTrue(tiles["change"].detail.text())
 
     def test_each_account_row_says_where_its_detail_scan_is(self):
         from PyQt5.QtCore import Qt
@@ -2582,7 +2583,8 @@ class HomeOverviewTests(_GuiCase):
         self.window._change_language("en")
         self.addCleanup(i18n.set_language, "ko")
         self.assertEqual(self.window.tiles["scan"].caption.text(), i18n.t("home.tile.scan"))
-        self.assertEqual(self.window.tiles["finish"].value.text() != "", True)
+        self.assertEqual(self.window.tiles["change"].caption.text(), i18n.t("home.tile.change"))
+        self.assertEqual(self.window.tiles["change"].value.text() != "", True)
 
 
 class HomePicturesTests(_GuiCase):
@@ -2857,7 +2859,8 @@ class HomeV2Tests(_GuiCase):
 
     def test_each_tile_wears_its_colour(self):
         """시안 - 타일마다 색이 옅게 번진다: 가장 찬 곳은 홈 파랑, 손볼 계정은 가장 급한
-        등급의 색(모두 정상이면 초록), 상세 스캔 둘은 보라. 두 테마 모두 그려 본다."""
+        등급의 색(모두 정상이면 초록), 상세 스캔은 보라, 지난 스캔 대비는 청록. 두 테마 모두
+        그려 본다."""
 
         from smvwp.gui import theme
 
@@ -2868,7 +2871,7 @@ class HomeV2Tests(_GuiCase):
         self.assertEqual(tiles["fullest"].property("hue"), "home")
         self.assertEqual(tiles["attention"].property("hue"), "tier_alert")
         self.assertEqual(tiles["scan"].property("hue"), "scan")
-        self.assertEqual(tiles["finish"].property("hue"), "scan")
+        self.assertEqual(tiles["change"].property("hue"), "change")
         self.window._render_table({proj.account_id: self.sample(proj, 40.0),
                                    bak.account_id: self.sample(bak, 41.0)})
         self.assertEqual(tiles["attention"].property("hue"), "tier_normal")
@@ -2883,7 +2886,7 @@ class HomeV2Tests(_GuiCase):
         for mode in (theme.DARK, theme.LIGHT):
             theme.use(mode)
             sheet = theme.stylesheet()
-            for name in ("home", "scan", "tier_alert", "tier_normal", "tier_emergency"):
+            for name in ("home", "scan", "change", "tier_alert", "tier_normal", "tier_emergency"):
                 self.assertIn(f'QFrame#card[hue="{name}"]', sheet)
             theme.restyle(app)
             for tile in tiles.values():
