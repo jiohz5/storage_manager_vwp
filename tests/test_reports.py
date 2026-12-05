@@ -380,8 +380,8 @@ class ScanProgressInReportTests(unittest.TestCase):
 
             text = reports.build_weekly_report(data_dir, config, datetime.now(timezone.utc))
 
-        # 오늘 완료한 스캔이므로 오늘 날짜(YYMMDD)로 표기된다
-        today = datetime.now(timezone.utc).strftime("%y%m%d")
+        # 오늘 완료한 스캔이므로 오늘 날짜(YYMMDD, 이 장비 날짜)로 표기된다
+        today = datetime.now(timezone.utc).astimezone().strftime("%y%m%d")
         self.assertIn(f"({today} 스캔)", text)
         self.assertNotIn("generation ", text)
         self.assertNotIn("번째 스캔", text)

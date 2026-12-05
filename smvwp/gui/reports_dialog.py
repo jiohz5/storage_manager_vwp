@@ -8,16 +8,21 @@
 나눠(`report_view.parse`) 절마다 카드 - 계정 사용률은 등급 알약과 사용률 막대가 있는 표, 나머지
 절은 제목과 본문(계정 줄 굵게, 늘어난 양 청록, 칸 맞춤은 고정폭 그대로). 위 띠에 언제 만든
 보고서인지와 등급별 계정 수(색 막대 · 알약). 원문은 '원문' 탭에 그대로 (복사·대조용).
+
+2026-12-05 (시안 v2 6단계): 가장 최근 보고서 하나만 보였다 -> 왼쪽에 날짜 목록, 날마다 그날 가장
+무거운 등급의 점 (점검 9). 점을 칠하려면 파일을 다 읽어야 해서 작업 스레드에서 읽는다 (데이터 폴더는
+NFS - 한 달 치를 화면 스레드에서 열면 창이 굳는다). 띠의 시각은 `12/03(목) 06:00`, 이 장비 시각
+(점검 8 - ISO·UTC 그대로였다).
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QColor, QFontDatabase
+from PyQt5.QtCore import QRectF, Qt
+from PyQt5.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -25,6 +30,8 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -36,6 +43,7 @@ from PyQt5.QtWidgets import (
 
 from .. import config as config_module
 from .. import formatting, i18n, report_view, reports, tiers
+from ..scheduler import ThreadWorker
 from . import icons, theme, visuals, widgets
 
 # 보고서 종류 - (종류, 이름 열쇠, 아이콘).
@@ -47,6 +55,60 @@ KINDS = (
 ACC_COLUMN_KEYS = ["reports.view.col.name", "reports.view.col.tier", "reports.view.col.cap",
                    "reports.view.col.inode", "reports.view.col.quota", "reports.view.col.fs"]
 (ACC_NAME, ACC_TIER, ACC_CAP, ACC_INODE, ACC_QUOTA, ACC_FS) = range(6)
+
+# 날짜 목록 - 항목에 그 파일 경로와 (읽은 뒤) 그날 가장 무거운 등급.
+DAY_PATH_ROLE = Qt.UserRole
+DAY_TIER_ROLE = Qt.UserRole + 1
+# 점을 칠하려 읽는 파일 수 - 보관은 1년(`report_retention_days`)이라 다 읽지 않는다.
+# 넘는 날은 목록에 있고 누르면 보이되 점만 빈 고리다.
+DAY_DOTS = 62
+DAY_LIST_WIDTH = 150
+DOT_SIZE = 10
+
+
+def day_tier(path: Path) -> Tuple[Optional[str], List[Tuple[str, int]]]:
+    """보고서 파일 하나의 `(가장 무거운 등급, [(등급, 계정 수), ...])` - 계정 표가 없으면 `(None, [])`.
+
+    작업 스레드에서 부른다 (`_DayTierReader`)."""
+
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None, []
+    counts = report_view.parse(text).tier_counts()
+    return (counts[0][0] if counts else None), counts
+
+
+class _DayTierReader(ThreadWorker):
+    """날짜 목록의 파일들을 읽어 날마다 등급을 센다. 결과 `{경로: day_tier(경로)}`."""
+
+    THREAD_NAME = "smvwp-report-days"
+    # 종류를 바꾸는 사이 들어온 요청은 버리지 않고 끝난 뒤 한 번 더 (마지막 것만).
+    COALESCE = True
+
+    def _work(self, paths):
+        return {str(path): day_tier(path) for path in paths}
+
+
+def dot_icon(color: str, hollow: bool = False) -> QIcon:
+    """날짜 옆 등급 점. 아직 안 읽었거나 계정 표가 없는 보고서는 빈 고리."""
+
+    ratio = 2
+    image = QPixmap(DOT_SIZE * ratio, DOT_SIZE * ratio)
+    image.setDevicePixelRatio(ratio)
+    image.fill(Qt.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.Antialiasing)
+    box = QRectF(1.5, 1.5, DOT_SIZE - 3, DOT_SIZE - 3)
+    if hollow:
+        painter.setPen(QPen(QColor(color), 1.4))
+        painter.setBrush(Qt.NoBrush)
+    else:
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(color))
+    painter.drawEllipse(box)
+    painter.end()
+    return QIcon(image)
 
 
 class SectionCard(QFrame):
@@ -76,9 +138,17 @@ class ReportsDialog(QDialog):
         self._config = config
         self.section_cards: List[SectionCard] = []
         self.account_table = None
+        # 점을 칠하려 읽어 달라고 했는데 아직 안 온 파일들.
+        self._waiting_days = set()
+        self._day_reader = _DayTierReader(self)
+        self._day_reader.finished.connect(self._on_day_tiers)
+        self._day_reader.failed.connect(lambda _message: self._waiting_days.clear())
         self.setWindowTitle(i18n.t("reports.title"))
-        self.resize(1000, 720)
+        self.resize(1100, 720)
         self._build_ui()
+        from .shell import Toast
+
+        self.toast = Toast(self, bottom=72)   # 아래 '닫기' 줄 위에
         self._load_selected()
 
     def _build_ui(self) -> None:
@@ -147,7 +217,29 @@ class ReportsDialog(QDialog):
         # 보고서는 열을 맞춰 쓰므로 고정폭 글꼴이 아니면 표가 어긋난다.
         self.viewer.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         self.tabs.addTab(self.viewer, i18n.t("reports.view.tab_raw"))
-        root.addWidget(self.tabs, 1)
+
+        # 왼쪽 날짜 목록 (점검 9) - 날마다 그날 가장 무거운 등급의 점.
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        days = QFrame()
+        days.setObjectName("card")
+        days.setProperty("hue", "report")
+        days.setFixedWidth(DAY_LIST_WIDTH)
+        days_box = QVBoxLayout(days)
+        days_box.setContentsMargins(8, 12, 8, 8)
+        days_box.setSpacing(6)
+        self.day_title = QLabel(i18n.t("reports.view.days"))
+        self.day_title.setObjectName("sectionTitle")
+        self.day_title.setContentsMargins(6, 0, 0, 0)
+        days_box.addWidget(self.day_title)
+        self.day_list = QListWidget()
+        self.day_list.setObjectName("dayList")
+        self.day_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.day_list.currentItemChanged.connect(self._on_day_changed)
+        days_box.addWidget(self.day_list, 1)
+        body.addWidget(days)
+        body.addWidget(self.tabs, 1)
+        root.addLayout(body, 1)
 
         bottom = QHBoxLayout()
         self.path_label = QLabel("")
@@ -181,12 +273,69 @@ class ReportsDialog(QDialog):
         self.account_table = None
 
     def _load_selected(self) -> None:
+        """고른 종류의 날짜 목록을 채우고 가장 최근 날을 보인다."""
+
+        self._fill_days()
+
+    def _fill_days(self) -> None:
         kind = self._selected_kind()
-        path = reports.latest_path(self._data_dir, kind, i18n.get_language())
+        language = i18n.get_language()
+        days = [(formatting.day_text(day), path)
+                for day, path in reports.report_days(self._data_dir, kind, language)]
+        if not days:
+            # 날짜 파일이 없는 옛 자리 - 'latest' 하나라도 보인다.
+            latest = reports.latest_path(self._data_dir, kind, language)
+            if latest.exists():
+                days = [(i18n.t("reports.view.latest"), latest)]
+        hollow = dot_icon(theme.TEXT_FAINT, hollow=True)
+        self.day_list.blockSignals(True)
+        try:
+            self.day_list.clear()
+            for text, path in days:
+                item = QListWidgetItem(hollow, text)
+                item.setData(DAY_PATH_ROLE, str(path))
+                item.setToolTip(path.name)
+                self.day_list.addItem(item)
+        finally:
+            self.day_list.blockSignals(False)
+        wanted = [path for _text, path in days[:DAY_DOTS]]
+        self._waiting_days = {str(path) for path in wanted}
+        if wanted:
+            self._day_reader.start(wanted)
+        if days:
+            self.day_list.setCurrentRow(0)    # -> _on_day_changed -> _show_path
+        else:
+            self._show_path(None)
+
+    def day_tiers_done(self) -> bool:
+        """점을 칠하려 읽어 달라고 한 파일을 다 받았나 (시험이 기다린다)."""
+
+        return not self._waiting_days
+
+    def _on_day_changed(self, current, _previous=None) -> None:
+        path = current.data(DAY_PATH_ROLE) if current is not None else None
+        self._show_path(Path(path) if path else None)
+
+    def _on_day_tiers(self, result) -> None:
+        for row in range(self.day_list.count()):
+            item = self.day_list.item(row)
+            key = item.data(DAY_PATH_ROLE)
+            if key not in result:
+                continue
+            tier, counts = result[key]
+            item.setData(DAY_TIER_ROLE, tier)
+            if tier:
+                item.setIcon(dot_icon(theme.tier_color(tier)))
+                item.setToolTip(" · ".join(f"{tiers.label(code)} {count}" for code, count in counts)
+                                + "\n" + Path(key).name)
+        self._waiting_days -= set(result)
+
+    def _show_path(self, path: Optional[Path]) -> None:
+        kind = self._selected_kind()
         self._clear_cards()
         self.band.caption.setText(self._kind_label(kind))
         self.band.set_icon(next(icon for value, _key, icon in KINDS if value == kind))
-        if not path.exists():
+        if path is None or not path.exists():
             self.viewer.setPlainText(i18n.t("reports.none"))
             self.path_label.setText("")
             self.band.set_value("-")
@@ -228,8 +377,9 @@ class ReportsDialog(QDialog):
 
     def _show_band(self, parsed, path: Path) -> None:
         stamp = parsed.stamp or datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
-        self.band.set_value(formatting.local_minute_text(stamp))
-        self.band.sub.setText(path.name)
+        # 파일에는 UTC ISO 로 적혀 있다 - 화면은 이 장비 시각, 요일까지 (점검 8).
+        self.band.set_value(formatting.local_day_minute_text(stamp))
+        self.band.sub.setText(f"{i18n.t('reports.view.local_time')} · {path.name}")
         self.band.sub.setToolTip(str(path))
         counts = parsed.tier_counts()
         total = sum(count for _tier, count in counts)
@@ -294,6 +444,8 @@ class ReportsDialog(QDialog):
             self._data_dir, self._config, kinds=[self._selected_kind()]
         )
         path = created.get(self._selected_kind())
-        self._load_selected()
+        self._fill_days()     # 오늘 것이 새로 생겼거나 다시 쓰였다 - 목록과 점도 다시
         if path is not None:
             self.path_label.setText(i18n.t("reports.generated", path=path))
+            self.toast.show_text(i18n.t("toast.report_made", kind=self._kind_label(self._selected_kind()),
+                                        file=Path(path).name))

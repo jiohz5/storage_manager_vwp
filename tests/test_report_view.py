@@ -210,7 +210,8 @@ class DialogTests(_ReportCase):
         """주간 보고서의 경로는 띄어쓰기 없이 길다 - 카드를 넓히지 않고 칸 안에서 접힌다."""
 
         deep = "/".join(f"level_{index:02d}_directory" for index in range(14))
-        weekly = reports.latest_path(self.data_dir, reports.WEEKLY, i18n.get_language())
+        # 창은 날짜 목록의 가장 최근 날 파일을 연다 (6단계).
+        weekly = reports.report_days(self.data_dir, reports.WEEKLY, i18n.get_language())[0][1]
         weekly.write_text("\n".join([
             "Storage Manager VWP - 주간 보고서", "=" * 72, "", "[주간 보고서] 용량 변화", "",
             "- eda_pnr (261205 스캔)", f"      1.5 GB  +1.5 GB   /{deep}/tran.tr0", "",

@@ -31,7 +31,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from . import atomic, config as config_module
 from . import formatting, i18n, large_files, loadreport, loadstat, scan_store, store, tiers, workflow
@@ -53,6 +53,31 @@ def report_path(data_dir: Path, kind: str, day: date, language: str) -> Path:
 
 def latest_path(data_dir: Path, kind: str, language: str) -> Path:
     return reports_dir(data_dir) / f"latest_{kind}_{language}.txt"
+
+
+def report_days(data_dir: Path, kind: str, language: str) -> List[Tuple[date, Path]]:
+    """그 종류의 날짜별 보고서 `[(날짜, 경로), ...]` - 최근 것부터 (보고서 창의 날짜 목록)."""
+
+    directory = reports_dir(data_dir) / kind
+    if not directory.exists():
+        return []
+    found = []
+    for path in directory.glob(f"*_{language}.txt"):
+        try:
+            found.append((date.fromisoformat(path.stem.split("_")[0]), path))
+        except ValueError:
+            continue
+    return sorted(found, key=lambda pair: pair[0], reverse=True)
+
+
+def local_day(now: datetime) -> date:
+    """보고서 파일의 날짜 - **이 장비의 날짜**.
+
+    UTC 날짜를 쓰면 한국 아침 6시(UTC 전날 21시)에 만든 보고서가 전날 파일로 들어가, 아침에
+    오늘 날짜를 여는 사람이 못 본다 (`formatting.to_local` 의 까닭과 같다)."""
+
+    moment = formatting.to_local(now.isoformat())
+    return moment.date() if moment is not None else now.date()
 
 
 def _write_text(path: Path, text: str) -> Path:
@@ -213,21 +238,12 @@ def _append_failures(lines: List[str], failed: List[tuple], total: int) -> None:
 
 
 def _scan_label(completed_at, fallback_generation=None) -> str:
-    """보고서에서 스캔을 가리키는 이름 (날짜 우선).
+    """보고서에서 스캔을 가리키는 이름 - 화면과 같은 `formatting.scan_label` (이 장비 날짜).
 
-    GUI의 `widgets.scan_label`과 같은 규칙이지만, 보고서 생성은 Qt 없이
-    돌아야 하므로(cron 경로) 여기 따로 둔다."""
+    예전에는 여기서 ISO 글의 앞 열 자를 잘라 썼다 - UTC 날짜라 한국 새벽에 끝난 스캔이 전날
+    스캔으로 불렸다 (화면은 이미 지역시간이라 같은 스캔이 화면과 보고서에서 이름이 달랐다)."""
 
-    if completed_at:
-        text = str(completed_at)
-        year, month, day = text[:4], text[5:7], text[8:10]
-        if year and month and day:
-            if i18n.get_language() == i18n.KOREAN:
-                return f"{year[2:]}{month}{day}"
-            return f"{year}-{month}-{day}"
-    if fallback_generation is not None:
-        return i18n.t("scan.nth", n=fallback_generation)
-    return i18n.t("common.none")
+    return formatting.scan_label(completed_at, fallback_generation)
 
 
 
@@ -562,7 +578,7 @@ def generate(
     kinds = kinds or [DAILY, CLEANUP]
     languages = languages or i18n.available_languages()
     original_language = i18n.get_language()
-    day = now.date()
+    day = local_day(now)
     result: Dict[str, Path] = {}
 
     builders = {
@@ -629,7 +645,7 @@ def due_kinds(
     language = i18n.get_language()
     kinds: List[str] = []
 
-    if not report_path(data_dir, DAILY, now.date(), language).exists():
+    if not report_path(data_dir, DAILY, local_day(now), language).exists():
         kinds.append(DAILY)
         kinds.append(CLEANUP)
 

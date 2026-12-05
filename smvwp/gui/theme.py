@@ -735,6 +735,19 @@ QLabel#statValue {{ font-size: {FONT_TITLE}px; font-weight: {WEIGHT_HEAVY}; }}
 QListWidget#findings {{ background: transparent; border: none; }}
 QListWidget#findings::item {{ padding: 9px 4px; border-bottom: 1px solid {BORDER}; }}
 QListWidget#findings::item:hover {{ background: {SURFACE_SUNKEN}; }}
+/* 토스트 - 오른쪽 아래에 잠깐 (`shell.Toast`). 떠 있는 것이라 올라온 면. */
+QFrame#toast {{
+    background: {raised_face}; border: 1px solid {BORDER_STRONG};
+    border-top-color: {EDGE_LIGHT}; border-bottom-color: {EDGE_DARK}; border-radius: 12px;
+}}
+QLabel#toastText {{ color: {TEXT}; font-weight: {WEIGHT_BOLD}; }}
+QToolButton#toastClose {{ background: transparent; border: none; border-radius: 6px; padding: 3px; }}
+QToolButton#toastClose:hover {{ background: {SURFACE_SUNKEN}; }}
+/* 보고서 날짜 목록 - 등급 점과 날짜 (`reports_dialog.day_list`). */
+QListWidget#dayList {{ background: transparent; border: none; }}
+QListWidget#dayList::item {{ padding: 7px 6px; border-radius: 8px; color: {TEXT}; }}
+QListWidget#dayList::item:hover {{ background: {SURFACE_SUNKEN}; }}
+QListWidget#dayList::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
 
 /* ---------- 버튼 ---------- */
 /* 올라온 단추 - 카드처럼 위가 밝다. 누르면 가라앉는다(테두리 밝고 어두운 쪽이 뒤바뀜). */

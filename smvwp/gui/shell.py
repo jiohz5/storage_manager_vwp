@@ -16,14 +16,18 @@
 
 from __future__ import annotations
 
+import os
 import socket
 from typing import Dict, List, Optional, Tuple
 
-from PyQt5.QtCore import QLineF, QRectF, QSize, Qt, pyqtSignal
+from PyQt5.QtCore import (
+    QEvent, QLineF, QObject, QPropertyAnimation, QRectF, QSize, Qt, QTimer, pyqtSignal,
+)
 from PyQt5.QtGui import QColor, QLinearGradient, QPainter, QPen
 from PyQt5.QtWidgets import (
     QAbstractButton,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -925,3 +929,154 @@ class PageHeader(QWidget):
 
     def shown_actions(self) -> List[QWidget]:
         return list(self._shown)
+
+
+class Toast(QFrame):
+    """화면 오른쪽 아래에 잠깐 떴다 사라지는 알림 (시안 v2 7단계).
+
+    새로고침·보고서 만들기처럼 **누른 사람이 끝났는지 궁금한 일**에만 쓴다 - 아래 상태 줄의
+    글자는 눈이 안 가는 곳이라 끝난 줄 모르고 또 눌렀다. 몇 초 뒤 저절로 사라지고 X 로 바로
+    닫는다. 창 크기가 바뀌면 그 모서리에 따라 붙는다. 나타나고 사라질 때 짧게 흐려진다
+    (`motion_enabled` 가 꺼져 있으면 바로)."""
+
+    SHOW_MS = 4500
+    FADE_MS = 180
+    MARGIN = 24
+    KINDS = {"done": ("check", "tier_normal"), "error": ("warn", "tier_emergency")}
+
+    def __init__(self, host: QWidget, bottom: int = MARGIN):
+        super().__init__(host)
+        # 아래 여백 - 대화상자는 아래 단추 줄(닫기) 위에 뜨게 더 띄운다.
+        self.bottom = bottom
+        self.setObjectName("toast")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        box = QHBoxLayout(self)
+        box.setContentsMargins(12, 10, 8, 10)
+        box.setSpacing(12)
+        self.badge = IconTile("check", "tier_normal", 26)
+        box.addWidget(self.badge, 0, Qt.AlignVCenter)
+        self.label = QLabel()
+        self.label.setObjectName("toastText")
+        box.addWidget(self.label, 1, Qt.AlignVCenter)
+        self.close_button = QToolButton()
+        self.close_button.setObjectName("toastClose")
+        self.close_button.setIcon(icons.icon("x", theme.TEXT_MUTED))
+        self.close_button.setCursor(Qt.PointingHandCursor)
+        self.close_button.setToolTip(i18n.t("common.close"))
+        self.close_button.clicked.connect(self.dismiss)
+        box.addWidget(self.close_button, 0, Qt.AlignVCenter)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.dismiss)
+        self._effect = QGraphicsOpacityEffect(self)
+        self._effect.setOpacity(1.0)
+        self.setGraphicsEffect(self._effect)
+        self._fade = QPropertyAnimation(self._effect, b"opacity", self)
+        self._fade.setDuration(self.FADE_MS)
+        self._fade.finished.connect(self._faded)
+        host.installEventFilter(self)
+        self.hide()
+
+    def text(self) -> str:
+        return self.label.text()
+
+    def show_text(self, text: str, kind: str = "done") -> None:
+        icon, color = self.KINDS.get(kind, self.KINDS["done"])
+        self.badge.set_icon(icon, color)
+        self.label.setText(text)
+        self._fade.stop()
+        if not self.isVisible():
+            self._effect.setOpacity(0.0)
+        self.adjustSize()
+        self._place()
+        self.raise_()
+        self.show()
+        self._fade_to(1.0)
+        self._timer.start(self.SHOW_MS)
+
+    def dismiss(self) -> None:
+        self._timer.stop()
+        if self.isVisible():
+            self._fade_to(0.0)
+
+    def _fade_to(self, target: float) -> None:
+        if not motion_enabled():
+            self._effect.setOpacity(target)
+            self._faded()
+            return
+        self._fade.stop()
+        self._fade.setStartValue(self._effect.opacity())
+        self._fade.setEndValue(target)
+        self._fade.start()
+
+    def _faded(self) -> None:
+        if self._effect.opacity() <= 0.01:
+            self.hide()
+            self._effect.setOpacity(1.0)
+
+    def _place(self) -> None:
+        host = self.parentWidget()
+        if host is None:
+            return
+        size = self.sizeHint().expandedTo(self.minimumSizeHint())
+        width = min(size.width(), max(120, host.width() - 2 * self.MARGIN))
+        self.setGeometry(host.width() - width - self.MARGIN, host.height() - size.height() - self.bottom,
+                         width, size.height())
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 규약
+        if watched is self.parentWidget() and event.type() == QEvent.Resize and self.isVisible():
+            self._place()
+        return False
+
+
+def motion_enabled() -> bool:
+    """흐려지기·쪽 바꿈 같은 움직임을 쓸까. `STORAGE_MANAGER_MOTION=off` 면 끈다.
+
+    원격 화면(VNC · X 전달)에서는 움직임 한 번이 화면 전체를 몇 번 다시 보내 오히려 느리다."""
+
+    return os.environ.get("STORAGE_MANAGER_MOTION", "").strip().lower() not in ("off", "0", "no", "false")
+
+
+class PageFade(QObject):
+    """쪽을 바꿀 때 새 쪽이 짧게 떠오른다 (`QStackedWidget`/`QTabWidget` 의 currentChanged).
+
+    끝나면 흐림 효과를 뗀다 - 표가 큰 쪽에 효과가 붙어 있으면 그리기마다 한 번 더 그린다."""
+
+    FADE_MS = 140
+
+    def __init__(self, stack, parent=None):
+        super().__init__(parent or stack)
+        self._stack = stack
+        self._animation = None
+        stack.currentChanged.connect(self._changed)
+
+    def _changed(self, _index: int) -> None:
+        page = self._stack.currentWidget()
+        if page is None or not motion_enabled() or not page.isVisible():
+            return
+        if self._animation is not None:
+            self._animation.stop()
+            self._finish()
+        effect = QGraphicsOpacityEffect(page)
+        effect.setOpacity(0.0)
+        page.setGraphicsEffect(effect)
+        animation = QPropertyAnimation(effect, b"opacity", self)
+        animation.setDuration(self.FADE_MS)
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.finished.connect(self._finish)
+        self._animation = animation
+        self._page = page
+        animation.start()
+
+    def running(self) -> bool:
+        return self._animation is not None
+
+    def _finish(self) -> None:
+        if self._animation is None:
+            return
+        self._animation = None
+        page = getattr(self, "_page", None)
+        self._page = None
+        if page is not None:
+            page.setGraphicsEffect(None)

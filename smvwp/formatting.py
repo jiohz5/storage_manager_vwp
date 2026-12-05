@@ -120,6 +120,25 @@ def local_date_text(iso_text, fallback: str = "-", tz=None) -> str:
     return moment.strftime("%Y-%m-%d") if moment else fallback
 
 
+def day_text(day) -> str:
+    """`12/03(목)` (영어 `Thu 12/03`) - 날짜 목록처럼 무슨 요일인지가 같이 읽혀야 하는 곳에서."""
+
+    weekdays = i18n.t("time.weekdays").split(",")
+    return i18n.t("time.day", md=day.strftime("%m/%d"), weekday=weekdays[day.weekday()])
+
+
+def local_day_minute_text(iso_text, fallback: str = "-", tz=None) -> str:
+    """`12/03(목) 06:00` - 이 장비 시각. 보고서 띠처럼 '언제 것' 을 한눈에 볼 곳에서.
+
+    ISO·UTC 를 그대로 보이면 (`2026-12-02T21:00:00+00:00`) 한국 아침 6시 보고서가 전날 밤
+    9시로 읽힌다 (시안 v2 점검 8)."""
+
+    moment = to_local(iso_text, tz)
+    if moment is None:
+        return fallback
+    return i18n.t("time.day_minute", day=day_text(moment.date()), time=moment.strftime("%H:%M"))
+
+
 def tier_badge_text(tier: str, pct: Optional[float]) -> str:
     return tiers.display_text(tier, pct)
 

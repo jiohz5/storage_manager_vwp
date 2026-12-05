@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import sys
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, Iterator, Optional
@@ -60,6 +62,95 @@ CONNECT_TIMEOUT_SECONDS = 30
 # 읽기다. 상한일 뿐이라 실제로 읽은 만큼만 쓰고, 연결을 닫으면 돌려준다.
 CACHE_KIB = 64 * 1024
 
+# 쓰기 잠금을 이만큼 넘게 쥔 트랜잭션은 로그에 남긴다 (어디서 · 몇 초 · 어느 스레드).
+#
+# 실기에서 수집기가 '스캔 DB 가 잠겨 있어 이번 서버 부하 표본은 건너뜁니다' 를 되풀이했는데,
+# 누가 쓰기 잠금을 `CONNECT_TIMEOUT_SECONDS` 넘게 쥐는지 몰랐다. 쓰기는 첫 INSERT·UPDATE 에서
+# 잠금을 잡고 commit 까지 놓지 않는다 - 그 사이가 남의 쓰기를 막는 시간이다. 잠금을 기다린
+# 시간은 들지 않는다 (잡은 뒤부터 잰다). `diagnose` 가 이 줄을 자리별로 모은다.
+LONG_WRITE_SECONDS = 10.0
+LONG_WRITE_PREFIX = "쓰기 잠금을 오래 쥠: "
+
+
+def _caller() -> str:
+    """트랜잭션을 연 코드 자리 `모듈.함수:줄` - 이 파일과 contextlib 밖의 첫 자리."""
+
+    frame = sys._getframe(1)
+    while frame is not None:
+        module = frame.f_globals.get("__name__", "")
+        if module != __name__ and not module.startswith("contextlib"):
+            name = module[len("smvwp."):] if module.startswith("smvwp.") else module
+            return f"{name}.{frame.f_code.co_name}:{frame.f_lineno}"
+        frame = frame.f_back
+    return "?"
+
+
+class TimedConnection(sqlite3.Connection):
+    """쓰기 트랜잭션이 잠금을 쥔 시간을 재는 연결 (`LONG_WRITE_SECONDS` 를 넘으면 로그).
+
+    sqlite3 는 첫 쓰기 문장 앞에 BEGIN 을 넣는다 - 문장 뒤 `in_transaction` 이 켜지면 시작,
+    commit · rollback · `with` 끝 · close 에서 끝."""
+
+    _write_started = None
+    _write_where = ""
+    db_label = ""
+
+    def _write_begun(self) -> None:
+        if self._write_started is None and self.in_transaction:
+            self._write_started = time.monotonic()
+            self._write_where = _caller()
+
+    def _write_ended(self) -> None:
+        started, self._write_started = self._write_started, None
+        if started is None:
+            return
+        held = time.monotonic() - started
+        if held >= LONG_WRITE_SECONDS:
+            logger.warning("%s%.1f초 - %s - %s (%s)", LONG_WRITE_PREFIX, held, self.db_label or "?",
+                           self._write_where, threading.current_thread().name)
+
+    def execute(self, *args, **kwargs):
+        cursor = super().execute(*args, **kwargs)
+        self._write_begun()
+        return cursor
+
+    def executemany(self, *args, **kwargs):
+        cursor = super().executemany(*args, **kwargs)
+        self._write_begun()
+        return cursor
+
+    def executescript(self, *args, **kwargs):
+        # 스크립트는 열린 트랜잭션을 먼저 commit 한다.
+        self._write_ended()
+        cursor = super().executescript(*args, **kwargs)
+        self._write_begun()
+        return cursor
+
+    def commit(self):
+        try:
+            return super().commit()
+        finally:
+            self._write_ended()
+
+    def rollback(self):
+        try:
+            return super().rollback()
+        finally:
+            self._write_ended()
+
+    def close(self):
+        try:
+            return super().close()
+        finally:
+            self._write_ended()
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            if not self.in_transaction:
+                self._write_ended()
+
 
 def is_busy(exc: BaseException) -> bool:
     """다른 연결이 잡고 있어 못 한 것인가 (잠시 뒤 다시 하면 되는 실패)."""
@@ -86,7 +177,8 @@ def connect(
     # 지우면 연결이 빈 파일을 새로 만드는데, '이미 만들었다' 는 기억만 믿으면 창을
     # 다시 켤 때까지 모든 화면이 `no such table` 이다.
     existed = path.exists()
-    conn = sqlite3.connect(str(path), timeout=CONNECT_TIMEOUT_SECONDS)
+    conn = sqlite3.connect(str(path), timeout=CONNECT_TIMEOUT_SECONDS, factory=TimedConnection)
+    conn.db_label = path.name
     conn.row_factory = sqlite3.Row
     key = str(path)
     try:

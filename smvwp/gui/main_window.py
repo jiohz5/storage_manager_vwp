@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -77,6 +78,7 @@ from .overview_widgets import Chip, MiniBar, ProgressLine, SegmentBar, TimelineB
 from .visuals import ActionDelegate, ChangeList, CollectStrip
 from .scan_tab import ScanTab
 from .scan_pages import TAB_KEYS as SCAN_PAGE_KEYS
+from .scan_pages import TAB_RUNS as SCAN_TAB_RUNS
 from .account_dialog import AccountDialog
 from .first_run import FirstRunDialog
 from .reports_dialog import ReportsDialog
@@ -349,6 +351,7 @@ class MainWindow(QMainWindow):
             self.status_bar_label.setText(i18n.t("dashboard.view_only"))
         self._scan_tab.banner_changed.connect(self._update_home_scan_banner)
         self._scan_tab.overview_changed.connect(self._on_overview_changed)
+        self._scan_tab.new_runs_changed.connect(self._show_new_runs)
         self._scan_tab.page_changed.connect(lambda _index: self._show_page_header())
 
         self.retranslate()
@@ -463,6 +466,10 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.tabs, 1)
         frame.addWidget(main_area, 1)
         self.setCentralWidget(central)
+        # 누른 새로고침이 끝나면 오른쪽 아래에 잠깐 (상태 줄 글자는 눈이 안 간다), 쪽은 짧게 떠오른다.
+        self.toast = shell.Toast(main_area)
+        self.page_fade = shell.PageFade(self.tabs)
+        self._manual_refresh_at = None
 
         home = QWidget()
         layout = QVBoxLayout(home)
@@ -1851,6 +1858,13 @@ class MainWindow(QMainWindow):
         return len(keys)
 
     # -- 상세 스캔 현황 (스캔 탭이 넘겨 준다) -------------------------------
+    def _show_new_runs(self, count: int) -> None:
+        """옆 메뉴 'run 폴더' 옆 '새 N' - 지난 스캔 뒤 새로 생긴 run (그 쪽을 안 열어도 보인다)."""
+
+        item = self.sidebar.scan_items[SCAN_TAB_RUNS]
+        item.set_badge(i18n.t("shell.badge.new", count=count) if count else "", "change_up")
+        item.setToolTip(i18n.t("shell.badge.new_runs_tip", count=count) if count else "")
+
     def _on_overview_changed(self, overview) -> None:
         self._overview = overview
         self._show_overview(overview)
@@ -2077,12 +2091,14 @@ class MainWindow(QMainWindow):
             self._refresh_table_from_store()
             self._scan_tab.refresh()
             self._measured_count = 0
+            self._manual_refresh_at = time.monotonic()
             self._scheduler.trigger_now(live=True)
             return
         usage_log.record_soon(self._data_dir, usage_log.REFRESHED)
         if not self._scheduler.trigger_now():
             self.status_bar_label.setText(i18n.t("dashboard.already_measuring"))
             return
+        self._manual_refresh_at = time.monotonic()
         self.status_bar_label.setText(i18n.t("dashboard.collecting"))
         self._measured_count = 0
 
@@ -2109,8 +2125,23 @@ class MainWindow(QMainWindow):
         if self._latest_samples and not self._closed:
             self._render_table(self._latest_samples)
 
+    def _toast_refreshed(self, records, seconds: float) -> None:
+        """누른 새로고침이 끝났다 - 몇 계정을 몇 초에 읽었나 (못 읽은 것이 있으면 그 수도)."""
+
+        failed = sum(1 for record in records if not record.ok)
+        text = i18n.t("toast.refreshed", count=len(records), seconds=f"{seconds:.1f}")
+        if failed:
+            text += " · " + i18n.t("toast.refresh_failed_some", failed=failed)
+        self.toast.show_text(text, "error" if records and failed == len(records) else "done")
+
     def _on_collection_finished(self, records: Optional[List[store.SampleRecord]]) -> None:
         self._measured_count = 0
+        pressed, self._manual_refresh_at = self._manual_refresh_at, None
+        if pressed is not None:
+            if records is None:
+                self.toast.show_text(i18n.t("toast.elsewhere"))
+            else:
+                self._toast_refreshed(records, time.monotonic() - pressed)
         # 수집 신선도를 다시 판정한다. 예전에는 창을 열 때 한 번뿐이라 '수집이 멈춰 있습니다'
         # 와 '최근 수집' 칸의 막대가 창을 연 순간에 굳어 있었다 (작업 스레드, 겹치면 건너뜀).
         self._freshness_reader.start()
@@ -2154,6 +2185,9 @@ class MainWindow(QMainWindow):
 
     def _on_collection_failed(self, message: str) -> None:
         self.status_bar_label.setText(i18n.t("dashboard.collect_error", message=message))
+        if self._manual_refresh_at is not None:
+            self._manual_refresh_at = None
+            self.toast.show_text(i18n.t("toast.refresh_error", message=message), "error")
 
     def _open_account_dialog(self) -> None:
         usage_log.record_soon(self._data_dir, usage_log.ACCOUNTS_OPENED)

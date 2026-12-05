@@ -641,6 +641,39 @@ def _logs(report: Report, data_dir: Path, lines: List[str]) -> None:
         lines.append(f"  [{name}] {line[:240]}")
     report.note(f"로그 ERROR {len(errors)}개")
     _gui_speed(report, files, lines)
+    _long_writes(report, files, lines)
+
+
+def _long_writes(report: Report, files, lines: List[str]) -> None:
+    """쓰기 잠금을 오래 쥔 자리 (`sqlite_db.LONG_WRITE_PREFIX` 줄) - 수집기가 '스캔 DB 가 잠겨'
+    서버 부하 표본을 건너뛰는 까닭을 찾는다. 남의 쓰기가 포기하는 시간을 넘긴 자리는 맨 위 요약에도."""
+
+    from .sqlite_db import CONNECT_TIMEOUT_SECONDS, LONG_WRITE_PREFIX, LONG_WRITE_SECONDS
+
+    places: dict = {}
+    for log in files:
+        for line in _tail_lines(log):
+            if LONG_WRITE_PREFIX not in line:
+                continue
+            parts = line.split(LONG_WRITE_PREFIX, 1)[1].strip().split(" - ")
+            try:
+                seconds = float(parts[0].split("초", 1)[0])
+            except ValueError:
+                continue
+            at = " - ".join(parts[1:]).split(" (", 1)[0] if len(parts) > 1 else "?"
+            total, count, longest = places.get(at, (0.0, 0, 0.0))
+            places[at] = (total + seconds, count + 1, max(longest, seconds))
+    held = sum(count for _total, count, _longest in places.values())
+    lines.append("")
+    lines.append(f"쓰기 잠금을 {LONG_WRITE_SECONDS:.0f}초 넘게 쥔 것: {held}번")
+    for at, (total, count, longest) in sorted(places.items(), key=lambda kv: -kv[1][0])[:8]:
+        lines.append(f"  {count}번 합 {total:.0f}초 (가장 긴 것 {longest:.1f}초) - {at[:200]}")
+    blocking = [(longest, at) for at, (_total, _count, longest) in places.items()
+                if longest >= CONNECT_TIMEOUT_SECONDS]
+    if blocking:
+        longest, at = max(blocking)
+        report.note(f"! 쓰기 잠금 {longest:.0f}초 - {at[:160]} (남의 쓰기는 "
+                    f"{CONNECT_TIMEOUT_SECONDS}초 기다리다 포기)")
 
 
 def _gui_speed(report: Report, files, lines: List[str]) -> None:

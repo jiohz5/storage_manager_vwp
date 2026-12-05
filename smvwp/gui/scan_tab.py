@@ -135,6 +135,15 @@ class BannerState:
     total: int = 0
 
 
+def new_run_count(snapshot) -> int:
+    """지난 스캔 뒤 새로 생긴 과제 run 폴더 수 - 모든 계정 (옆 메뉴 'run 폴더' 의 '새 N')."""
+
+    if snapshot is None:
+        return 0
+    return sum(int((getattr(entry, "runs", None) or {}).get("new") or 0)
+               for entry in (getattr(snapshot, "accounts", None) or ()))
+
+
 class ScanTab(QFrame):
     """야간 상세 스캔 화면 하나. 창은 이것을 탭에 붙이고 신호만 듣는다.
 
@@ -153,6 +162,8 @@ class ScanTab(QFrame):
     # 보이는 쪽이 바뀌었다 (옆 메뉴로 골랐든, 살펴볼 것을 눌러 옮겨 갔든) - 창이 옆 메뉴와
     # 화면 머리를 맞춘다.
     page_changed = pyqtSignal(int)
+    # 지난 스캔 뒤 새로 생긴 run 폴더 수 (모든 계정) - 옆 메뉴 'run 폴더' 의 '새 N'.
+    new_runs_changed = pyqtSignal(int)
 
     def __init__(self, data_dir: Path, get_config, parent: QWidget = None):
         super().__init__(parent)
@@ -463,6 +474,9 @@ class ScanTab(QFrame):
         self.detail_stack = QStackedWidget()
         self.detail_stack.setObjectName("subPages")
         pages_box.addWidget(self.detail_stack, 1)
+        from .shell import PageFade
+
+        self.page_fade = PageFade(self.detail_stack)
         self.detail_tabs.currentChanged.connect(self.detail_stack.setCurrentIndex)
         # 보이지 않던 쪽은 보일 때 그린다 - 그사이 입력이 바뀌었을 때만 (`_draw_page`).
         self.detail_tabs.currentChanged.connect(self._draw_page)
@@ -599,6 +613,7 @@ class ScanTab(QFrame):
         stall_watch.mark("상세 스캔 상태")
         self.first_load_bar.setVisible(False)
         self._scan_snapshot = snapshot
+        self.new_runs_changed.emit(new_run_count(snapshot))
         running = snapshot.is_running or self._scan_worker.is_running()
 
         latest = snapshot.latest_run
