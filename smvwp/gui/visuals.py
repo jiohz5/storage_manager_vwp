@@ -424,9 +424,12 @@ class SummaryBand(QFrame):
     용량 변화·큰 파일·폴더 펼쳐 보기 표 위의 설명은 두세 줄 글이었다 ("proj_layout:
     261109 스캔 기준, 261108 스캔과 같은 경로끼리 비교 · 계정 전체 +2.1 TB (30.7 TB →
     32.8 TB) · 경로는 ..."). 답(계정이 얼마나 변했나, 큰 파일이 얼마나 차지하나)을
-    큰 값과 막대로 세우고, 경고는 알약으로 접고 자세한 말은 알약 툴팁에 둔다."""
+    큰 값과 막대로 세우고, 경고는 알약으로 접고 자세한 말은 알약 툴팁에 둔다.
 
-    def __init__(self, graphic: Optional[QWidget] = None, parent=None):
+    `icon` 을 주면 맨 왼쪽에 아이콘 칸, `hue` 로 띠가 그 색으로 옅게 물든다 (홈 타일·요약
+    카드와 같은 QSS `[hue=...]`)."""
+
+    def __init__(self, graphic: Optional[QWidget] = None, parent=None, icon: str = "", hue: str = ""):
         super().__init__(parent)
         self.setObjectName("card")
         # 자기 내용 높이만 - 아래 표가 짧으면 남는 세로를 띠가 받아 부풀었다.
@@ -434,6 +437,14 @@ class SummaryBand(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(18, 12, 18, 12)
         row.setSpacing(22)
+        self._icon = icon
+        self.icon_tile = None
+        if icon:
+            # shell 은 이 모듈을 안 가져오지만, 창 모듈들이 가져오는 순서에 기대지 않는다.
+            from .shell import IconTile
+
+            self.icon_tile = IconTile(icon, hue or "home", 34)
+            row.addWidget(self.icon_tile, 0, Qt.AlignVCenter)
         left = QVBoxLayout()
         left.setSpacing(2)
         self.caption = QLabel()
@@ -457,6 +468,17 @@ class SummaryBand(QFrame):
         right.addStretch(1)
         row.addLayout(right, 1)
         self.set_value("-")
+        self.set_hue(hue)
+
+    def set_hue(self, name: str) -> None:
+        """물들 색 - 구역 이름(`report`)이나 등급 알약 이름(`tier_alert`). 빈 글이면 물들지 않는다."""
+
+        if self.property("hue") != name:
+            self.setProperty("hue", name)
+            self.style().unpolish(self)
+            self.style().polish(self)
+        if self.icon_tile is not None and name:
+            self.icon_tile.set_icon(self._icon, name)
 
     def set_value(self, text: str, color: str = "") -> None:
         self.value.setText(text)

@@ -30,6 +30,7 @@ from PyQt5.QtWidgets import (
 from .. import i18n, tiers
 from ..formatting import tier_badge_text
 from . import theme
+from .overview_widgets import Chip
 
 
 class CountingLabel(QLabel):
@@ -302,6 +303,9 @@ def bar_color(kind: str) -> str:
         return theme.TEXT_FAINT
     if kind == "attention":
         return theme.tier_color(tiers.ALERT)
+    if kind in theme.HUES:
+        # 구역 색 - 계정마다 다른 색이 필요한 막대 (계정별 찾은 용량 몫).
+        return theme.HUES[kind][0]
     return theme.tier_color(kind)
 
 
@@ -366,10 +370,14 @@ class CellDelegate(QStyledItemDelegate):
         extra = 0
         chip = index.data(self.CHIP_ROLE)
         if chip:
-            font = option.font
+            text = index.data(Qt.DisplayRole) or ""
+            # 알약이 칸의 말 전부면 알약만 그린다 (`paint`) - 글자 몫은 빼고 알약 몫만 잡는다.
+            # 둘 다 잡으면 칸이 두 배로 넓어 작은 창에서 표가 옆으로 밀렸다 (계정별 성격 칸).
+            text_width = QFontMetrics(QFont(option.font)).horizontalAdvance(text) if chip[0] == text else 0
+            font = QFont(option.font)
             font.setPixelSize(theme.FONT_CAPTION)
             font.setBold(True)
-            extra += QFontMetrics(font).horizontalAdvance(chip[0]) + 26
+            extra += QFontMetrics(font).horizontalAdvance(chip[0]) + 26 - text_width
         if index.data(self.BAR_ROLE):
             extra += self.BAR_MIN + 10
         return QSize(size.width() + extra, size.height())
@@ -615,30 +623,120 @@ class StatCard(QFrame):
 
     값이 없으면 '-' 를 세운다. 0 을 세우면 "없다"가 되는데 "아직 모른다"와는
     다른 이야기다.
+
+    `icon` 을 주면 이름 오른쪽에 아이콘 칸, `set_hue` 로 카드가 그 색으로 옅게 물든다
+    (홈 타일과 같은 QSS `[hue=...]`). 값 옆의 알약(`set_chips`)은 값을 거드는 짧은 말 -
+    상태 하나, 늘어난/줄어든 계정 수 같은 것.
     """
 
-    def __init__(self, label: str = "", parent=None):
+    def __init__(self, label: str = "", parent=None, icon: str = "", hue: str = ""):
         super().__init__(parent)
         self.setObjectName("card")
         box = QVBoxLayout(self)
         box.setContentsMargins(14, 10, 14, 10)
         box.setSpacing(1)
 
+        head = QHBoxLayout()
+        head.setSpacing(8)
         self.label = QLabel(label)
         self.label.setObjectName("statLabel")
-        box.addWidget(self.label)
+        head.addWidget(self.label, 1)
+        self._icon = icon
+        self.icon_tile = None
+        if icon:
+            # shell 이 이 모듈을 가져온다 - 거꾸로는 쓸 때 가져온다 (돌림 가져오기).
+            from .shell import IconTile
 
+            self.icon_tile = IconTile(icon, hue or "home", 24)
+            head.addWidget(self.icon_tile, 0, Qt.AlignTop)
+        box.addLayout(head)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
         self.value = QLabel("-")
         self.value.setObjectName("statValue")
-        box.addWidget(self.value)
+        row.addWidget(self.value, 0, Qt.AlignVCenter)
+        # 알약은 남는 폭만 쓴다 - 모자라면 뒤의 것부터 숨긴다 (`_fit_chips`). 알약이 카드를
+        # 넓히면 카드 넷의 폭이 들쭉날쭉해지고 창 최소 폭이 커졌다.
+        self.chip_box = QWidget()
+        self.chip_box.setObjectName("statChips")
+        self.chip_box.setStyleSheet("QWidget#statChips { background: transparent; }")
+        self.chip_box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.chips = QHBoxLayout(self.chip_box)
+        self.chips.setContentsMargins(0, 0, 0, 0)
+        self.chips.setSpacing(4)
+        self.chip_box.installEventFilter(self)
+        row.addWidget(self.chip_box, 1)
+        box.addLayout(row)
 
         self.detail = QLabel("")
         self.detail.setObjectName("caption")
         self.detail.setWordWrap(True)
         box.addWidget(self.detail)
+        self.set_hue(hue)
 
     def set_label(self, text: str) -> None:
         self.label.setText(text)
+
+    def set_hue(self, name: str) -> None:
+        """물들 색 - 구역 이름(`scan`)이나 등급 알약 이름(`tier_alert`). 빈 글이면 물들지 않는다."""
+
+        if self.property("hue") != name:
+            self.setProperty("hue", name)
+            self.style().unpolish(self)
+            self.style().polish(self)
+        if self.icon_tile is not None and name:
+            self.icon_tile.set_icon(self._icon, name)
+
+    def set_icon(self, icon: str) -> None:
+        self._icon = icon
+        if self.icon_tile is not None:
+            self.icon_tile.set_icon(icon)
+
+    def set_chips(self, chips) -> None:
+        """`[(글, 알약 종류[, 툴팁]), ...]` - 지난 것은 지운다."""
+
+        clear_layout(self.chips)
+        for chip_spec in chips:
+            chip = Chip(chip_spec[0], chip_spec[1])
+            if len(chip_spec) > 2:
+                chip.setToolTip(chip_spec[2])
+            self.chips.addWidget(chip, 0, Qt.AlignVCenter)
+        self.chips.addStretch(1)
+        self._fit_chips()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 규약
+        if watched is self.chip_box and event.type() == QEvent.Resize:
+            self._fit_chips()
+        return super().eventFilter(watched, event)
+
+    def _fit_chips(self) -> None:
+        """남는 폭에 드는 알약만 보인다 - 앞에서부터, 하나가 안 들면 그 뒤는 모두 숨긴다."""
+
+        room = self.chip_box.width()
+        used = 0
+        hidden = False
+        for index in range(self.chips.count()):
+            chip = self.chips.itemAt(index).widget()
+            if chip is None:
+                continue
+            need = chip.sizeHint().width() + (self.chips.spacing() if used else 0)
+            fits = room >= 0 and used + need <= room
+            chip.setVisible(fits)
+            if fits:
+                used += need
+            else:
+                room = -1
+                hidden = True
+        # 숨은 것이 있으면 알약 자리에 마우스를 두면 전부 보인다.
+        self.chip_box.setToolTip("  ·  ".join(self.chip_texts()) if hidden else "")
+
+    def chip_texts(self) -> list:
+        return [
+            self.chips.itemAt(index).widget().text()
+            for index in range(self.chips.count())
+            if self.chips.itemAt(index).widget() is not None
+        ]
 
     def show_value(self, value: str, detail: str = "", color: Optional[str] = None):
         """값과 그 밑의 한 줄을 세운다. `color` 를 주면 값만 물들인다.

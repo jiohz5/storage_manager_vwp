@@ -31,6 +31,7 @@ from PyQt5.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QScrollArea,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -69,6 +70,25 @@ FINDING_TABS = {
 }
 FINDING_ACCOUNT_ROLE = Qt.UserRole
 FINDING_TAB_ROLE = Qt.UserRole + 1
+# 살펴볼 것 한 줄의 알약 `(글 열쇠, 알약 종류)` - 순서가 곧 '살펴볼 것' 카드의 알약 순서다
+# (급한 것부터).
+FINDING_CHIPS = {
+    scan_digest.FINDING_FAILED: ("digest.chip.failed", "tier_emergency"),
+    scan_digest.FINDING_UNAVAILABLE: ("digest.chip.unavailable", "tier_alert"),
+    scan_digest.FINDING_PARTIAL: ("digest.chip.partial", "tier_warn"),
+    scan_digest.FINDING_GROWTH: ("digest.chip.growth", "change_up"),
+    scan_digest.FINDING_LARGE_FILE: ("digest.chip.large_file", "done"),
+    scan_digest.FINDING_COLD: ("digest.chip.cold", "stale"),
+}
+# 지난 스캔이 어떻게 끝났나 -> (카드 색, 알약 종류). 아침에 멈춘 것은 긴 바퀴의 보통
+# 모습이라(다음 밤에 이어 돈다) 경고 색이 아니다.
+RUN_LOOKS = {
+    "completed": ("tier_normal", "tier_normal"),
+    "running": ("scan", "doing"),
+    "paused": ("scan", "soft"),
+    "stopped": ("tier_warn", "tier_warn"),
+    "error": ("tier_alert", "tier_alert"),
+}
 
 # 주인 칸은 맨 끝 - 앞 칸 번호를 바꾸지 않는다. 화면을 그릴 때 stat 해서 채운다
 # (`path_actions`) - 공용 계정이라 누구에게 말할지 알아야 손을 쓴다.
@@ -508,11 +528,16 @@ def scan_failure_text(entry, account_name: str) -> str:
 
 # -- 1. 요약 -------------------------------------------------------------------
 class SummaryPage(QWidget):
-    """카드 넷과 살펴볼 것.
+    """카드 넷과 살펴볼 것, 계정별 증감.
 
     표를 읽고 스스로 요약을 만들라고 하면 대부분 안 읽는다. 아침에 사람이
     실제로 묻는 넷을 카드 하나씩으로 세운다: 잘 돌았나, 얼마나 늘었나, 어느
-    계정이, 손댈 것이 있나. 근거는 다른 탭에 그대로 있다."""
+    계정이, 손댈 것이 있나. 근거는 다른 탭에 그대로 있다.
+
+    2026-12-05: 카드가 글자뿐이었고 살펴볼 것은 같은 회색 문장이 줄줄이였다 ("밋밋함").
+    카드마다 아이콘 칸과 상태를 따르는 색 · 알약, 살펴볼 것은 줄마다 종류 알약 · 계정 ·
+    오른쪽 값 · 아래 설명 (`visuals.ActionDelegate`, 홈의 '무엇부터 할까' 와 같은 모양), 옆에
+    계정마다 지난 스캔 대비 막대 (`visuals.ChangeList`)."""
 
     # 살펴볼 것 한 줄을 눌렀다 (계정 id, 갈 탭).
     finding_chosen = pyqtSignal(str, int)
@@ -523,10 +548,10 @@ class SummaryPage(QWidget):
 
         cards = QHBoxLayout()
         cards.setSpacing(10)
-        self.card_run = widgets.StatCard()
-        self.card_delta = widgets.StatCard()
-        self.card_biggest = widgets.StatCard()
-        self.card_findings = widgets.StatCard()
+        self.card_run = widgets.StatCard(icon="moon", hue="scan")
+        self.card_delta = widgets.StatCard(icon="trend", hue="report")
+        self.card_biggest = widgets.StatCard(icon="users", hue="accounts")
+        self.card_findings = widgets.StatCard(icon="warn", hue="")
         for card in (
             self.card_run, self.card_delta, self.card_biggest, self.card_findings
         ):
@@ -534,13 +559,17 @@ class SummaryPage(QWidget):
         layout.addLayout(cards)
 
         layout.addSpacing(6)
+        body = QHBoxLayout()
+        body.setSpacing(18)
+        left = QVBoxLayout()
+        left.setSpacing(4)
         self.findings_caption = QLabel()
         self.findings_caption.setObjectName("sectionTitle")
-        layout.addWidget(self.findings_caption)
+        left.addWidget(self.findings_caption)
         self.findings_hint = QLabel()
         self.findings_hint.setObjectName("caption")
         self.findings_hint.setWordWrap(True)
-        layout.addWidget(self.findings_hint)
+        left.addWidget(self.findings_hint)
 
         # 실패·권한 부족·튀는 파일·크게 는 계정을 한 목록으로 모은다. 한 줄을
         # 누르면 그 계정의 해당 탭으로 간다 - 요약이 근거로 가는 입구다.
@@ -555,11 +584,52 @@ class SummaryPage(QWidget):
         self.findings_list.setResizeMode(QListWidget.Adjust)
         self.findings_list.viewport().setCursor(Qt.PointingHandCursor)
         self.findings_list.itemClicked.connect(self._on_finding_clicked)
-        layout.addWidget(self.findings_list, 1)
+        # 한 줄을 알약(종류) + 계정 + 값 + 설명으로 그린다. 칸의 글자는 예전 문장 그대로.
+        self.findings_list.setMouseTracking(True)
+        self.findings_list.setItemDelegate(visuals.ActionDelegate(self.findings_list))
+        left.addWidget(self.findings_list, 1)
+        body.addLayout(left, 3)
+
+        # 오른쪽 - 계정마다 지난 스캔 대비. 누르면 그 계정의 용량 변화.
+        right = QVBoxLayout()
+        right.setSpacing(4)
+        self.growth_caption = QLabel()
+        self.growth_caption.setObjectName("sectionTitle")
+        right.addWidget(self.growth_caption)
+        self.growth_hint = QLabel()
+        self.growth_hint.setObjectName("caption")
+        right.addWidget(self.growth_hint)
+        self.growth_list = visuals.ChangeList()
+        self.growth_list.chosen.connect(
+            lambda account_id: self.finding_chosen.emit(account_id, TAB_GROWTH))
+        holder = QWidget()
+        holder.setObjectName("subPage")
+        holder_box = QVBoxLayout(holder)
+        holder_box.setContentsMargins(0, 4, 6, 0)
+        holder_box.addWidget(self.growth_list)
+        holder_box.addStretch(1)
+        # 계정이 많으면 막대가 창 최소 높이를 끌어올리지 않게 굴린다.
+        self.growth_scroll = QScrollArea()
+        self.growth_scroll.setWidgetResizable(True)
+        self.growth_scroll.setFrameShape(QFrame.NoFrame)
+        self.growth_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.growth_scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        self.growth_scroll.setWidget(holder)
+        right.addWidget(self.growth_scroll, 1)
+        self.growth_empty = QLabel()
+        self.growth_empty.setObjectName("muted")
+        self.growth_empty.setWordWrap(True)
+        self.growth_empty.setVisible(False)
+        right.addWidget(self.growth_empty)
+        right.addStretch(0)
+        body.addLayout(right, 2)
+        layout.addLayout(body, 1)
 
     def retranslate(self) -> None:
         self.findings_caption.setText(i18n.t("digest.findings_heading"))
         self.findings_hint.setText(i18n.t("digest.findings_hint"))
+        self.growth_caption.setText(i18n.t("digest.growth_heading"))
+        self.growth_hint.setText(i18n.t("digest.growth_hint"))
 
     def show_digest(self, digest) -> None:
         """아침에 사람이 실제로 묻는 것은 넷뿐이다 - 잘 돌았나, 얼마나 늘었나,
@@ -572,24 +642,30 @@ class SummaryPage(QWidget):
             self.card_run.show_value(
                 i18n.t("digest.running"), i18n.t("digest.running_detail")
             )
+            self.card_run.set_hue("scan")
+            self.card_run.set_chips([])
         elif digest.scanned_at:
+            look = RUN_LOOKS.get(digest.run_status, ("", "soft"))
             self.card_run.show_value(
                 formatting.scan_label(digest.scanned_at),
-                i18n.t(
-                    "digest.run_detail",
-                    status=status_text(digest.run_status),
-                    duration=self._duration_text(digest.run_seconds),
-                ),
+                i18n.t("digest.run_took", duration=self._duration_text(digest.run_seconds)),
             )
+            self.card_run.set_hue(look[0])
+            self.card_run.set_chips(
+                [(status_text(digest.run_status), look[1])] if digest.run_status else [])
         else:
             # 아직 한 번도 안 끝났다. '-' 를 세우고 무엇을 하면 되는지 적는다 -
             # 빈 카드는 고장으로 읽힌다.
             self.card_run.show_value("-", i18n.t("digest.never_run"))
+            self.card_run.set_hue("")
+            self.card_run.set_chips([])
 
-        # 2. 얼마나 늘었나
+        # 2. 얼마나 늘었나 - 늘어난 계정·줄어든 계정 수를 알약으로.
         self.card_delta.set_label(i18n.t("digest.delta"))
+        compared = [item for item in digest.growth if item.delta_kb is not None]
         if digest.total_delta_kb is None:
             self.card_delta.show_value("-", i18n.t("digest.no_compare"))
+            self.card_delta.set_chips([])
         else:
             self.card_delta.show_value(
                 formatting.format_kb_delta(digest.total_delta_kb),
@@ -599,12 +675,21 @@ class SummaryPage(QWidget):
                     theme.CHANGE_UP if digest.total_delta_kb > 0 else None
                 ),
             )
+            grown = sum(1 for item in compared if item.delta_kb > 0)
+            shrunk = sum(1 for item in compared if item.delta_kb < 0)
+            chips = []
+            if grown:
+                chips.append((i18n.t("digest.chip.grown", count=grown), "change_up"))
+            if shrunk:
+                chips.append((i18n.t("digest.chip.shrunk", count=shrunk), "change_down"))
+            self.card_delta.set_chips(chips)
 
-        # 3. 어느 계정이
+        # 3. 어느 계정이 - 그 계정이 지난번보다 몇 % 늘었나를 알약으로.
         self.card_biggest.set_label(i18n.t("digest.biggest"))
         biggest = digest.biggest
         if biggest is None:
             self.card_biggest.show_value("-", i18n.t("digest.no_compare"))
+            self.card_biggest.set_chips([])
         else:
             self.card_biggest.show_value(
                 biggest.name,
@@ -614,19 +699,60 @@ class SummaryPage(QWidget):
                     total=formatting.format_kb(biggest.total_kb),
                 ),
             )
+            self.card_biggest.set_chips(self._growth_chip(biggest))
 
-        # 4. 손댈 것
+        # 4. 손댈 것 - 종류마다 몇 건인지 알약 둘.
         self.card_findings.set_label(i18n.t("digest.findings"))
         if not digest.findings:
             self.card_findings.show_value("0", i18n.t("digest.findings_none"))
+            self.card_findings.set_hue("tier_normal")
+            self.card_findings.set_icon("check")
+            self.card_findings.set_chips([])
         else:
             self.card_findings.show_value(
                 str(len(digest.findings)),
                 i18n.t("digest.findings_detail", urgent=digest.urgent_count),
                 color=theme.tier_text(tiers.ALERT) if digest.urgent_count else None,
             )
+            self.card_findings.set_hue("tier_alert" if digest.urgent_count else "tier_warn")
+            self.card_findings.set_icon("warn")
+            counts = {}
+            for finding in digest.findings:
+                counts[finding.kind] = counts.get(finding.kind, 0) + 1
+            chips = []
+            for kind, (key, chip_kind) in FINDING_CHIPS.items():
+                if counts.get(kind):
+                    chips.append((f"{i18n.t(key)} {counts[kind]}", chip_kind))
+            self.card_findings.set_chips(chips[:3])
 
         self._show_findings(digest)
+        self._show_growth(compared)
+
+    @staticmethod
+    def _growth_chip(growth) -> list:
+        """지난번 크기 대비 몇 % 늘었나. 지난번이 0 이면 (새로 생긴 계정) 알약 없음."""
+
+        before = (growth.total_kb or 0) - (growth.delta_kb or 0)
+        if before <= 0 or not growth.delta_kb:
+            return []
+        pct = growth.delta_kb * 100 / before
+        text = f"{pct:+.0f}%" if abs(pct) >= 10 else f"{pct:+.1f}%"
+        return [(text, "change_up" if pct > 0 else "change_down")]
+
+    def _show_growth(self, compared) -> None:
+        """오른쪽 막대 - 견준 계정만, 많이 는 순 (`scan_digest.build` 가 정렬해 둔다)."""
+
+        rows = [
+            (item.account_id, item.name, item.delta_kb,
+             i18n.t("digest.growth_tip", name=item.name,
+                    delta=formatting.format_kb_delta(item.delta_kb),
+                    total=formatting.format_kb(item.total_kb)))
+            for item in compared
+        ]
+        self.growth_list.set_rows(rows)
+        self.growth_scroll.setVisible(bool(rows))
+        self.growth_empty.setVisible(not rows)
+        self.growth_empty.setText(i18n.t("digest.no_compare"))
 
     def _show_findings(self, digest) -> None:
         self.retranslate()
@@ -637,14 +763,43 @@ class SummaryPage(QWidget):
             self.findings_list.addItem(item)
             return
         for finding in digest.findings:
-            item = QListWidgetItem(self._finding_text(finding))
+            text = self._finding_text(finding)
+            item = QListWidgetItem(text)
             if finding.urgent:
                 item.setForeground(QColor(theme.tier_text(tiers.ALERT)))
-            if finding.path:
-                item.setToolTip(finding.path)
+            item.setToolTip(text + (chr(10) + finding.path if finding.path else ""))
             item.setData(FINDING_ACCOUNT_ROLE, finding.account_id)
             item.setData(FINDING_TAB_ROLE, FINDING_TABS.get(finding.kind, TAB_GROWTH))
+            item.setData(visuals.ActionDelegate.CARD_ROLE, self._finding_card(finding, text))
             self.findings_list.addItem(item)
+
+    @staticmethod
+    def _finding_card(finding, text: str) -> dict:
+        """살펴볼 것 한 줄의 카드 재료 - 종류 알약, 계정, 오른쪽 값, 아래 설명.
+
+        설명은 문장에서 앞의 `계정: ` 을 뗀 것이다 - 계정은 제목에 이미 있다."""
+
+        key, chip_kind = FINDING_CHIPS.get(finding.kind, ("digest.chip.growth", "soft"))
+        metric, metric_tier, metric_change = "", None, False
+        if finding.kind in (scan_digest.FINDING_FAILED, scan_digest.FINDING_PARTIAL):
+            metric = i18n.t("digest.metric.places", count=finding.count)
+            metric_tier = tiers.EMERGENCY if finding.kind == scan_digest.FINDING_FAILED else tiers.WARN
+        elif finding.kind == scan_digest.FINDING_GROWTH:
+            metric = formatting.format_kb_delta(finding.delta_kb)
+            metric_change = True
+        elif finding.size_kb:
+            metric = formatting.format_kb(finding.size_kb)
+        prefix = f"{finding.account}: "
+        detail = text[len(prefix):] if text.startswith(prefix) else text
+        return {
+            "level": 1 if finding.urgent else 2,
+            "chip": (i18n.t(key), chip_kind),
+            "title": finding.account,
+            "metric": metric,
+            "metric_tier": metric_tier,
+            "metric_change": metric_change,
+            "detail": detail,
+        }
 
     def _on_finding_clicked(self, item) -> None:
         """살펴볼 것 한 줄에서 그 계정의 해당 탭으로 간다.
@@ -719,8 +874,18 @@ class SummaryPage(QWidget):
 
 
 # -- 2. 계정별 -------------------------------------------------------------------
+# 계정마다 다른 색 (요약 띠의 몫 막대와 표의 찾은 용량 막대가 같은 색) - 구역 색 넷을 돌려 쓴다.
+ACCOUNT_HUES = ("home", "scan", "report", "accounts")
+# 계정 성격 -> 알약 종류.
+KIND_CHIPS = {"project": "done", "backup": "change_up"}
+
+
 class AccountsPage(QWidget):
-    """계정별 진행·측정량·예상 남은 시간."""
+    """계정별 진행·측정량·예상 남은 시간.
+
+    2026-12-05: 흰 바탕 표 하나였다 ("밋밋함"). 위에 요약 띠 - 이번 바퀴 찾은 용량 합계, 진행률,
+    계정마다 몫(색 막대), 실패·남은 작업 알약. 표의 진행·찾은 용량 칸에 막대, 성격·비고는 알약
+    (`widgets.CellDelegate`)."""
 
     # 행을 골랐다 / 두 번 눌렀다 (계정 id). 고르면 탭 줄의 계정 선택이 따라오고,
     # 두 번 누르면 그 계정의 증가 경로로 간다 - "이 계정이 이상한데" 에서
@@ -731,6 +896,11 @@ class AccountsPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = _page_box(self)
+        # 이번 바퀴 - 찾은 용량 합계, 진행률, 계정마다 몫 (`visuals.SummaryBand`).
+        self.share = visuals.ShareStack()
+        self.band = visuals.SummaryBand(self.share, icon="users", hue="scan")
+        self.band.setVisible(False)
+        layout.addWidget(self.band)
         self.caption = _caption()
         layout.addWidget(self.caption)
 
@@ -741,10 +911,15 @@ class AccountsPage(QWidget):
         # 격자선을 끈 표라, 열이 내용 폭에 딱 붙으면 옆 칸 값과 한 덩어리로
         # 읽힌다 ("약 21분 아직 없음"). 최소 폭으로 숨 쉴 자리를 만든다.
         header.setMinimumSectionSize(80)
+        self.cells = widgets.CellDelegate(table)
+        for column in (SCAN_ACCT_KIND, SCAN_ACCT_PROGRESS, SCAN_ACCT_MEASURED, SCAN_ACCT_NOTE):
+            table.setItemDelegateForColumn(column, self.cells)
         table.itemSelectionChanged.connect(self._on_row_selected)
         table.cellDoubleClicked.connect(self._on_row_opened)
         self.table = table
         layout.addWidget(table, 1)
+        # 계정이 몇 개뿐이면 표가 줄 수만큼만 서고 남는 자리는 바탕이다 (`fit_table`).
+        layout.addStretch(0)
 
     def retranslate(self) -> None:
         self.caption.setText(i18n.t("scan.acct.heading"))
@@ -792,6 +967,9 @@ class AccountsPage(QWidget):
         # 매번 비우고 다시 채운다.
         table.setRowCount(0)
         table.setRowCount(len(accounts))
+        hues = self._show_band(entries, accounts)
+        largest = max((entries[account.account_id].measured_kb or 0
+                       for account in accounts if account.account_id in entries), default=0)
 
         for row, account in enumerate(accounts):
             entry = entries.get(account.account_id)
@@ -799,9 +977,10 @@ class AccountsPage(QWidget):
             name_item.setData(Qt.UserRole, account.account_id)
             name_item.setToolTip(account.path)
             table.setItem(row, SCAN_ACCT_NAME, name_item)
-            table.setItem(
-                row, SCAN_ACCT_KIND, QTableWidgetItem(i18n.t(f"account.kind.{account.kind}"))
-            )
+            kind_text = i18n.t(f"account.kind.{account.kind}")
+            kind_item = QTableWidgetItem(kind_text)
+            kind_item.setData(widgets.CellDelegate.CHIP_ROLE, (kind_text, KIND_CHIPS.get(account.kind, "soft")))
+            table.setItem(row, SCAN_ACCT_KIND, kind_item)
 
             if entry is None:
                 for column in (
@@ -815,16 +994,25 @@ class AccountsPage(QWidget):
                     table.setItem(row, column, QTableWidgetItem(dash))
                 continue
 
+            # 칸에는 막대와 % 만, 완료/전체 디렉터리 수는 툴팁 - 둘 다 칸에 두면 막대까지 얹은
+            # 칸이 넓어 가장 작은 창에서 표가 옆으로 밀렸다.
+            counts = ""
             if entry.baseline_total:
                 percent = int(entry.baseline_done * 100 / entry.baseline_total)
-                progress = f"{entry.baseline_done:,}/{entry.baseline_total:,}  ({percent}%)"
+                progress = f"{percent}%"
+                counts = i18n.t("scan.acct.progress_counts", done=f"{entry.baseline_done:,}",
+                                total=f"{entry.baseline_total:,}") + "\n\n"
             else:
                 progress = dash
             progress_item = QTableWidgetItem(progress)
             # 분모가 도중에 늘어날 수 있다는 사실은 숨기지 않는다 - 모르면
             # 진행률이 뒤로 가는 것을 고장으로 읽는다.
-            progress_item.setToolTip(i18n.t("scan.acct.progress_tip"))
+            progress_item.setToolTip(counts + i18n.t("scan.acct.progress_tip"))
             progress_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            if entry.baseline_total:
+                fraction = entry.baseline_done / entry.baseline_total
+                progress_item.setData(widgets.CellDelegate.BAR_ROLE,
+                                      (fraction, "good" if fraction >= 1 else "accent"))
             table.setItem(row, SCAN_ACCT_PROGRESS, progress_item)
 
             pending = entry.pending_baseline_count
@@ -837,6 +1025,10 @@ class AccountsPage(QWidget):
             )
             measured_item.setToolTip(i18n.t("scan.acct.measured_tip"))
             measured_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            if entry.measured_kb and largest:
+                # 가장 큰 계정이 칸을 다 채운다. 색은 위 띠의 그 계정 몫과 같다.
+                measured_item.setData(widgets.CellDelegate.BAR_ROLE,
+                                      (entry.measured_kb / largest, hues.get(account.account_id, "accent")))
             table.setItem(row, SCAN_ACCT_MEASURED, measured_item)
 
             # 남은 시간은 **도는 중일 때만** 뜻이 있다. 멈춰 있는데 "약 2시간"이
@@ -875,7 +1067,56 @@ class AccountsPage(QWidget):
             note_item = QTableWidgetItem("  ·  ".join(notes) if notes else "")
             if entry.failed_count or entry.partial_paths:
                 note_item.setForeground(QColor(theme.tier_text(tiers.WARN)))
+                # 칸의 말 전부를 알약으로 - 실패는 경고, 덜 센 것만이면 자료 품질 (돌빛).
+                note_item.setData(widgets.CellDelegate.CHIP_ROLE, (
+                    note_item.text(), "tier_warn" if entry.failed_count else "stale"))
             table.setItem(row, SCAN_ACCT_NOTE, note_item)
+        fit_table(table)
+
+    def _show_band(self, entries, accounts) -> dict:
+        """표 위 요약 띠. 계정 id -> 막대 색 이름을 돌려준다 (표의 찾은 용량 막대가 같은 색)."""
+
+        seen = [(account, entries[account.account_id]) for account in accounts
+                if account.account_id in entries]
+        self.band.setVisible(bool(seen))
+        if not seen:
+            return {}
+        total = sum(entry.measured_kb or 0 for _account, entry in seen)
+        done = sum(entry.baseline_done or 0 for _account, entry in seen)
+        planned = sum(entry.baseline_total or 0 for _account, entry in seen)
+        self.band.caption.setText(i18n.t("scan.acct.band.caption"))
+        self.band.set_value(formatting.format_kb(total) if total else i18n.t("common.none"))
+        if planned:
+            self.band.sub.setText(i18n.t(
+                "scan.acct.band.sub", done=f"{done:,}", total=f"{planned:,}",
+                pct=int(done * 100 / planned), count=len(seen)))
+        else:
+            self.band.sub.setText(i18n.t("scan.acct.band.sub_accounts", count=len(seen)))
+        # 큰 계정부터 - 색은 표 순서(계정 순서)로 정해 화면을 다시 그려도 같은 계정은 같은 색.
+        hues = {account.account_id: ACCOUNT_HUES[index % len(ACCOUNT_HUES)]
+                for index, (account, _entry) in enumerate(seen)}
+        parts = []
+        for account, entry in sorted(seen, key=lambda pair: -(pair[1].measured_kb or 0)):
+            size = entry.measured_kb or 0
+            parts.append((size, hues[account.account_id], i18n.t(
+                "scan.acct.band.share_tip", name=account.name, size=formatting.format_kb(size),
+                pct=f"{size * 100 / total:.0f}" if total else "0")))
+        self.share.set_parts(parts, total)
+        chips = []
+        failed = sum(entry.failed_count or 0 for _account, entry in seen)
+        partial = sum(len(entry.partial_paths or []) for _account, entry in seen)
+        pending = sum(entry.pending_baseline_count or 0 for _account, entry in seen)
+        if failed:
+            chips.append((i18n.t("scan.acct.note_failed", count=failed), "tier_warn",
+                          i18n.t("scan.acct.band.failed_tip")))
+        if partial:
+            chips.append((i18n.t("scan.acct.note_partial", count=partial), "stale",
+                          i18n.t("scan.acct.band.partial_tip")))
+        if pending:
+            chips.append((i18n.t("scan.acct.band.pending", count=f"{pending:,}"), "soft",
+                          i18n.t("scan.acct.band.pending_tip")))
+        self.band.set_chips(chips)
+        return hues
 
 
 # -- 3. 증가 경로 ---------------------------------------------------------------
@@ -889,7 +1130,7 @@ class GrowthPage(QWidget):
         layout = _page_box(self)
         # 계정 전체가 얼마나 변했나 - 큰 값과 전후 막대 (`visuals.SummaryBand`).
         self.delta_bar = visuals.DeltaBar()
-        self.band = visuals.SummaryBand(self.delta_bar)
+        self.band = visuals.SummaryBand(self.delta_bar, icon="trend", hue="report")
         layout.addWidget(self.band)
         self.caption = _caption()
         layout.addWidget(self.caption)
@@ -1065,6 +1306,17 @@ class GrowthPage(QWidget):
                     formatting.relative_path(path, account.path) for path in excluded[:10]
                 )),
             ))
+        if previous:
+            # 늘어난 경로 · 줄어든 경로 수 - 경고 다음에 (표 줄마다의 막대를 세지 않아도 보인다).
+            changes = [growth_change(row) for row in (entry.growth or [])]
+            grown = sum(1 for value in changes if value is not None and value > 0)
+            shrunk = sum(1 for value in changes if value is not None and value < 0)
+            if grown:
+                chips.append((i18n.t("scan.band.grown", count=grown), "change_up",
+                              i18n.t("scan.band.counts_tip")))
+            if shrunk:
+                chips.append((i18n.t("scan.band.shrunk", count=shrunk), "change_down",
+                              i18n.t("scan.band.counts_tip")))
         band.set_chips(chips)
 
     def _show_biggest(self, entry, account, notice: str) -> int:
