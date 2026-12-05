@@ -136,6 +136,7 @@ class _Steps:
                 "홈 데이터를 읽는 데 %.1f초 걸렸습니다 (%s)",
                 total,
                 " · ".join(f"{i18n.t(key)} {seconds:.1f}초" for key, seconds in self._spent),
+                extra={"smvwp_slow": True},   # 오류 보고가 '느림' 으로 (`feedback.SLOW_KEY`)
             )
 
 

@@ -123,4 +123,5 @@ class StallWatch:
 
     def report(self, seconds: float, at: str) -> None:
         self.stalls.append((seconds, at))
-        logger.warning("%s%.1f초 - %s", STALL_PREFIX, seconds, at)
+        # 오류 보고가 '느림' 으로 따로 센다 (`feedback.SLOW_KEY`).
+        logger.warning("%s%.1f초 - %s", STALL_PREFIX, seconds, at, extra={"smvwp_slow": True})

@@ -182,6 +182,11 @@ def command_gui(args) -> int:
 
     applog.log_to_file(applog.gui_log_path(data_dir))
     applog.keep_running_on_errors()
+    # 오류 보고 - 경고·오류를 [SM 코드] 줄로 logs/feedback-<호스트>.log 에 쌓고 옆 메뉴
+    # '진단' 아래에 센다. 터미널 피드백 코드를 꺼 둔 사람(setenv SMVWP_FEEDBACK 0)도.
+    from smvwp import feedback
+
+    feedback.attach_log(feedback.log_path(data_dir))
 
     from smvwp.gui.main_window import MainWindow
 

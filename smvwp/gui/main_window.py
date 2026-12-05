@@ -59,6 +59,7 @@ from .. import priority
 from .. import usage_log
 from .. import (
     dashboard,
+    feedback,
     scan_overview,
     scan_window,
     diagnostics,
@@ -574,8 +575,15 @@ class MainWindow(QMainWindow):
         새로고침, 상세 스캔은 계정 고르기(그 계정을 보는 쪽에서만)와 새로고침."""
 
         tools = [("load", "pulse"), ("trend", "trend"), ("search", "search"),
-                 ("data", "folder"), ("diagnose", "tool")]
+                 ("data", "folder"), ("diagnose", "tool"), ("report", "warn")]
         self.sidebar = shell.Sidebar(SCAN_PAGE_KEYS, tools)
+        # 오류 보고 - 이 창에서 난 경고·오류(화면 멈춤 포함)가 쌓이면 '진단' 아래 빨간 숫자.
+        # 기록은 창을 띄울 때 붙인다 (`smvwp_cli.command_gui` -> `feedback.attach_log`).
+        from .report_issue import LogBridge
+
+        self._feedback_log = feedback.attached_log()
+        self._log_bridge = LogBridge(self._feedback_log, self)
+        self._log_bridge.changed.connect(self._show_report_badge)
         # 검색 색인은 보류다 (`search_index.SHELVED`) - 메뉴도 숨긴다.
         self.sidebar.tool_items["search"].setVisible(not search_index.SHELVED)
         self.sidebar.page_chosen.connect(self._on_sidebar_chosen)
@@ -657,7 +665,7 @@ class MainWindow(QMainWindow):
         opener = {
             "load": self._open_load_dialog, "trend": self._open_trend_dialog,
             "search": self._open_search_dialog, "data": self._open_data_dialog,
-            "diagnose": self._open_diagnostics,
+            "diagnose": self._open_diagnostics, "report": self._open_report_issue,
         }.get(name)
         if opener is not None:
             opener()
@@ -1046,6 +1054,7 @@ class MainWindow(QMainWindow):
         self.sidebar.retranslate()
         for name in self.sidebar.tool_items:
             self.sidebar.set_tool_text(name, i18n.t(f"shell.tool.{name}"))
+        self._show_report_badge()
         self.list_title.setText(i18n.t("dashboard.list_title"))
         self.list_hint.setText(i18n.t("dashboard.list_hint"))
         self.filter_edit.setPlaceholderText(i18n.t("dashboard.filter"))
@@ -2229,6 +2238,30 @@ class MainWindow(QMainWindow):
         box.setIcon(QMessageBox.Information if result["ok"] else QMessageBox.Warning)
         box.setText(report)
         box.exec_()
+
+    def _open_report_issue(self):
+        """넘길 한 줄과 복사 단추만 - 자세한 줄은 `logs/feedback-<호스트>.log` 에."""
+
+        from .report_issue import ReportIssueDialog
+
+        dialog = ReportIssueDialog(self._feedback_log, self)
+        dialog.exec_()
+        return dialog
+
+    def _show_report_badge(self) -> None:
+        """옆 메뉴 '오류 보고' 오른쪽 빨간 숫자 - 적힌 줄 수 (같은 자리는 1분에 한 번)."""
+
+        item = self.sidebar.tool_items.get("report")
+        log = self._feedback_log
+        if item is None:
+            return
+        if log is None or not log.reported:
+            item.set_badge("")
+            item.setToolTip(i18n.t("report_issue.badge_none"))
+            return
+        item.set_badge(str(log.reported) if log.reported < 100 else "99+", "alarm")
+        item.setToolTip(i18n.t("report_issue.badge_tip", error=log.counts["E"],
+                               warn=log.counts["W"], slow=log.slow))
 
 
 

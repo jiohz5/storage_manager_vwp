@@ -280,7 +280,7 @@ class _Item(QAbstractButton):
 class NavItem(_Item):
     """큰 메뉴 - 아이콘 칸 + 이름 (홈·보고서·계정관리 설정)."""
 
-    HEIGHT = 42
+    HEIGHT = 38
 
     def __init__(self, icon: str, color="home", parent=None):
         super().__init__(color, parent)
@@ -307,7 +307,7 @@ class NavItem(_Item):
 class SectionHead(_Item):
     """하위 메뉴를 거느린 머리 (상세 스캔) - 누르면 첫 쪽(현황)으로 간다. 오른쪽은 흐린 글."""
 
-    HEIGHT = 42
+    HEIGHT = 38
 
     def __init__(self, icon: str, color="scan", parent=None):
         super().__init__(color, parent)
@@ -351,7 +351,8 @@ class SectionHead(_Item):
 class SubItem(_Item):
     """하위 메뉴 한 줄 - 왼쪽 점이 지금 있는 곳이면 빛난다."""
 
-    HEIGHT = 32
+    # 1080 화면(창 900px)에서 진단·오류 보고까지 굴리지 않고 보이게 줄인 높이 (2026-12-05).
+    HEIGHT = 28
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
@@ -384,7 +385,7 @@ class SubItem(_Item):
 class ToolItem(_Item):
     """도구 - 창을 여는 것. 고른 상태가 없다."""
 
-    HEIGHT = 32
+    HEIGHT = 29
 
     def __init__(self, icon: str, parent=None):
         super().__init__("home", parent)
@@ -398,9 +399,11 @@ class ToolItem(_Item):
         self._paint_face(painter, rect, 9, 0.2)
         color = theme.TEXT if self.underMouse() else theme.TEXT_MUTED
         icons.paint(painter, self._icon, QRectF(14, (self.height() - 16) / 2, 16, 16), color, 1.9)
+        # 오른쪽 알약 (오류 보고의 빨간 숫자) - 이름은 그 왼쪽까지만.
+        right = self._paint_badge(painter, self.width() - 8)
         _font(painter, theme.FONT_CAPTION + 1)
         painter.setPen(QColor(color))
-        painter.drawText(QRectF(42, 0, self.width() - 48, self.height()), Qt.AlignVCenter, self.text())
+        painter.drawText(QRectF(42, 0, max(0.0, right - 48), self.height()), Qt.AlignVCenter, self.text())
         if self.hasFocus():
             painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(QColor(theme.ACCENT), 1.5))
@@ -431,7 +434,7 @@ class GroupLabel(QLabel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("navGroup")
-        self.setContentsMargins(10, 0, 10, 4)
+        self.setContentsMargins(10, 0, 10, 2)
 
 
 # -- 옆 메뉴 아래 - 상세 스캔 상태 ------------------------------------------------
@@ -560,8 +563,8 @@ class Sidebar(QFrame):
         holder = QWidget()
         holder.setObjectName("sidebarBody")
         body = QVBoxLayout(holder)
-        body.setContentsMargins(12, 18, 12, 10)
-        body.setSpacing(14)
+        body.setContentsMargins(12, 12, 12, 4)
+        body.setSpacing(8)
         scroll.setWidget(holder)
         scroll.viewport().setAutoFillBackground(False)
         outer.addWidget(scroll, 1)
@@ -570,7 +573,7 @@ class Sidebar(QFrame):
         brand = QHBoxLayout()
         brand.setSpacing(10)
         brand.setContentsMargins(6, 0, 6, 0)
-        brand.addWidget(IconTile("db", "home", 36, solid=True))
+        brand.addWidget(IconTile("db", "home", 32, solid=True))
         names = QVBoxLayout()
         names.setSpacing(0)
         self.brand_name = QLabel()
@@ -631,8 +634,8 @@ class Sidebar(QFrame):
         foot = QWidget()
         foot.setObjectName("sidebarFoot")
         foot_box = QVBoxLayout(foot)
-        foot_box.setContentsMargins(12, 8, 12, 12)
-        foot_box.setSpacing(10)
+        foot_box.setContentsMargins(12, 6, 12, 10)
+        foot_box.setSpacing(6)
         self.status_card = ScanStatusCard()
         foot_box.addWidget(self.status_card)
         line = QHBoxLayout()

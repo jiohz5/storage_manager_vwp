@@ -163,6 +163,8 @@ CHIPS = {
     "tier_alert": ("#ffe8d6", "#8a3800"),
     "tier_emergency": ("#ffe1e1", "#8e1c1c"),
     "tier_full": ("#f3e5f5", "#5a1780"),
+    # 옆 메뉴 '오류 보고' 의 빨간 숫자 - 꽉 찬 빨강에 흰 글자 (등급 알약보다 세게, 눈에 띄라고).
+    "alarm": ("#c62828", "#ffffff"),
 }
 # 등급 색 - 막대·선(`TIER_FILL`)은 `tiers.py` 그대로, 글자(`TIER_TEXT`)는 같은 색조의
 # 짙은 쪽, 행 바탕(`ROW_TINTS`)은 `tiers.py` 그대로.
@@ -285,6 +287,7 @@ DARK_TOKENS = {
         "tier_alert": ("#2e2629", "#fdba74"),
         "tier_emergency": ("#321c2f", "#fda4af"),
         "tier_full": ("#2a2748", "#e9d5ff"),
+        "alarm": ("#be123c", "#ffffff"),
     },
     "TIER_FILL": {
         tiers.NORMAL: "#34d399",

@@ -23,6 +23,9 @@
 `setenv SMVWP_FEEDBACK 0`, 평소 줄(INFO)까지 보려면 `setenv SMVWP_FEEDBACK all`.
 켜져 있으면 창 기록(`applog`)은 터미널에 따로 찍지 않는다 - 같은 말이 두 번 나오지 않게
 (파일에는 traceback 까지 그대로 남는다).
+
+창은 이것과 따로 `FeedbackLog` 를 붙인다 (`attach_log`): 같은 줄을
+`<데이터>/logs/feedback-<호스트>.log` 에 쌓고, 옆 메뉴 '오류 보고' 의 빨간 숫자가 그 줄 수다.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from __future__ import annotations
 import atexit
 import builtins
 import logging
+import logging.handlers
 import os
 import re
 import socket
@@ -316,6 +320,155 @@ def hand_over_lines(handler: FeedbackHandler, color: bool = False) -> List[str]:
     if color:
         middle = f"{COLORS['W']}{middle}{RESET}"
     return [RULE, HAND_OVER_TITLE, middle, RULE]
+
+
+# ---------------------------------------------------------------------------
+# 창의 오류 보고 - 파일에 쌓고 옆 메뉴에 센다 (2026-12-05)
+# ---------------------------------------------------------------------------
+
+# 느린 것(화면 멈춤·홈 읽기)을 따로 세게 - 남기는 쪽이 `extra={SLOW_KEY: True}` 로 표시한다.
+SLOW_KEY = "smvwp_slow"
+LOG_MAX_BYTES = 1_000_000
+LOG_BACKUP_COUNT = 2
+# 창이 들고 있는 최근 줄 (파일에는 모두).
+KEEP_ENTRIES = 200
+
+
+def log_path(data_dir: Path) -> Path:
+    """`<데이터>/logs/feedback-<호스트>.log` - 창 기록(`applog`)처럼 호스트마다 따로.
+
+    NFS 에서는 여러 장비가 한 파일 끝에 덧붙이는 것이 안전하지 않다."""
+
+    host = socket.gethostname().split(".")[0] or "host"
+    return Path(data_dir) / "logs" / f"feedback-{host}.log"
+
+
+class FeedbackLog(logging.Handler):
+    """창에서 난 경고·오류를 세고 `[SM 코드]` 줄로 파일에 쌓는다.
+
+    터미널 줄(`FeedbackHandler`)과 같은 코드·같은 되풀이 규칙이다 - 같은 자리는 1분에 한
+    번만 적고 `reported` 에 센다 (5초마다 같은 경고가 옆 메뉴 숫자를 부풀리지 않게).
+    `counts` 는 되풀이까지 센다 (끝 줄 `Z-w3-e1` 과 같은 뜻). 파일을 못 쓰더라도 세기는
+    계속한다. 줄이 새로 생기면 `add_listener` 로 건 함수를 부른다 - 기록을 남긴 스레드에서."""
+
+    def __init__(self, path: Optional[Path], clock: Callable[[], float] = time.monotonic):
+        super().__init__(logging.WARNING)
+        self.path = Path(path) if path is not None else None
+        self._clock = clock
+        self.counts = {"W": 0, "E": 0}
+        self.reported = 0
+        self.slow = 0
+        self.entries: List[Tuple[float, str, str]] = []   # (시각, 코드, 말)
+        self._seen: Dict[str, None] = {}
+        self._last: Dict[str, float] = {}
+        self._held: Dict[str, int] = {}
+        self._listeners: List[Callable[[], None]] = []
+        self._mutex = threading.Lock()
+        self._file: Optional[logging.Handler] = None
+        self._headed = False
+
+    def seen_codes(self) -> List[str]:
+        with self._mutex:
+            return list(self._seen)
+
+    def add_listener(self, listener: Callable[[], None]) -> None:
+        with self._mutex:
+            self._listeners.append(listener)
+
+    def remove_listener(self, listener: Callable[[], None]) -> None:
+        with self._mutex:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.levelno < logging.WARNING:
+            return
+        try:
+            letter = _level_letter(record)
+            key = code_for(record, with_numbers=False)
+            now = self._clock()
+            with self._mutex:
+                self.counts[letter] += 1
+                self._seen.setdefault(key, None)
+                last = self._last.get(key)
+                if last is not None and now - last < REPEAT_SECONDS:
+                    self._held[key] = self._held.get(key, 0) + 1
+                    return
+                self._last[key] = now
+                held = self._held.pop(key, 0)
+                self.reported += 1
+                if getattr(record, SLOW_KEY, False):
+                    self.slow += 1
+                code = code_for(record)
+                message = _message(record) + (f" (+{held})" if held else "")
+                self.entries.append((record.created, code, message))
+                del self.entries[:-KEEP_ENTRIES]
+                listeners = list(self._listeners)
+                head = not self._headed
+                self._headed = True
+            stamp = datetime.fromtimestamp(record.created).strftime("%Y-%m-%d %H:%M:%S")
+            lines = []
+            if head:
+                lines.append(f"{stamp} {banner_line('gui')}")
+            lines.append(f"{stamp} {MARKS[letter]} [SM {code}] {message}")
+            self._write_lines(lines)
+            for listener in listeners:
+                listener()
+        except Exception:  # pragma: no cover - 남기다 실패해도 창은 계속
+            self.handleError(record)
+
+    def _write_lines(self, lines: List[str]) -> None:
+        if self.path is None:
+            return
+        try:
+            if self._file is None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                handler = logging.handlers.RotatingFileHandler(
+                    str(self.path), maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUP_COUNT,
+                    encoding="utf-8", delay=True)
+                handler.setFormatter(logging.Formatter("%(message)s"))
+                self._file = handler
+            for line in lines:
+                self._file.handle(logging.makeLogRecord({"msg": line, "levelno": logging.WARNING}))
+        except OSError:
+            # 파일을 못 쓰는 것이 창을 막으면 안 된다 - 세기는 계속 (`reported`).
+            self.path = None
+            self.handleError(logging.makeLogRecord({"msg": "feedback log"}))
+
+    def close(self) -> None:
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+        super().close()
+
+
+_LOG: Optional[FeedbackLog] = None
+
+
+def attach_log(path: Optional[Path]) -> FeedbackLog:
+    """루트 로거에 오류 보고 기록을 붙인다 (한 번만 - 두 번째는 붙인 것을 돌려준다)."""
+
+    global _LOG
+    root = logging.getLogger()
+    if _LOG is not None and _LOG in root.handlers:
+        return _LOG
+    _LOG = FeedbackLog(path)
+    root.addHandler(_LOG)
+    return _LOG
+
+
+def attached_log() -> Optional[FeedbackLog]:
+    return _LOG if _LOG is not None and _LOG in logging.getLogger().handlers else None
+
+
+def detach_log() -> None:
+    """시험용 - 붙인 것을 뗀다."""
+
+    global _LOG
+    if _LOG is not None:
+        logging.getLogger().removeHandler(_LOG)
+        _LOG.close()
+    _LOG = None
 
 
 _INSTALLED: Optional[FeedbackHandler] = None
