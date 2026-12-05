@@ -463,6 +463,7 @@ def palette_values(name: str) -> list:
                 collect(inner)
 
     collect(list(tokens.values()))
+    collect(list(raised_colors(tokens).values()))
     return values
 
 
@@ -587,6 +588,47 @@ def _vertical(*stops) -> str:
     return "qlineargradient(x1:0, y1:0, x2:0, y2:1, " + ", ".join(pairs) + ")"
 
 
+def _mix(color: str, other: str, amount: float) -> str:
+    """두 색을 섞는다 - `amount` 만큼 `other` 쪽으로 (0 이면 그대로, 1 이면 `other`)."""
+
+    first = [int(color[index:index + 2], 16) for index in (1, 3, 5)]
+    second = [int(other[index:index + 2], 16) for index in (1, 3, 5)]
+    mixed = [round(a + (b - a) * amount) for a, b in zip(first, second)]
+    return "#" + "".join(f"{value:02x}" for value in mixed)
+
+
+# 색을 입힌 단추 - (이름, 바탕 토큰, 테두리 토큰). `raised_colors` 가 올라온 면 색을 만든다.
+RAISED_ROLES = (("open", "OPEN_BG", "OPEN_BORDER"), ("run", "RUN_BG", "RUN_BORDER"),
+                ("danger", "DANGER_SOFT", "DANGER_BORDER"))
+
+
+def raised_colors(tokens: dict) -> dict:
+    """색을 입힌 단추의 올라온 면 색 - `{이름: (면 위, 면 아래, 위 테두리, 아래 테두리)}`.
+
+    바탕·테두리 색을 위는 흰색 쪽, 아래는 검정 쪽으로 섞는다 - 색조는 그대로다. 어두운
+    화면의 `EDGE_LIGHT`(남색) 쪽으로 섞었더니 빨간 '지우기' 위가 보랏빛이 됐다. 옅은 바탕(밝은
+    화면)은 위를 많이 밝히고, 어두운 바탕은 조금 밝히고 아래를 더 가라앉힌다. 토큰에서만
+    나오는 색이라 화면을 바꾸면 같이 바뀐다 (`palette_values` 도 이 색을 센다)."""
+
+    if _luminance(tokens["BG"]) < 0.2:
+        lift, sink, edge_lift, edge_sink = 0.07, 0.3, 0.15, 0.35
+    else:
+        lift, sink, edge_lift, edge_sink = 0.55, 0.05, 0.45, 0.18
+    colors = {}
+    for name, base_key, border_key in RAISED_ROLES:
+        base, border = tokens[base_key], tokens[border_key]
+        colors[name] = (_mix(base, "#ffffff", lift), _mix(base, "#000000", sink),
+                        _mix(border, "#ffffff", edge_lift), _mix(border, "#000000", edge_sink))
+    return colors
+
+
+def _raised(base: str, colors) -> tuple:
+    """`(면, 위 테두리, 아래 테두리)` - 주요 단추(`primary_face`)와 같은 세 자리 그라데이션."""
+
+    face_top, face_bottom, edge_top, edge_bottom = colors
+    return _vertical(face_top, (0.52, base), face_bottom), edge_top, edge_bottom
+
+
 def _hue_rules() -> str:
     """구역 색으로 물든 카드 (`setProperty("hue", "scan")`) - 오른쪽 위에서 그 색이 옅게 번진다.
     등급 이름(`tier_alert` 등)으로도 물든다 (`hue_table`)."""
@@ -613,6 +655,10 @@ def stylesheet(arrows: "dict | None" = None) -> str:
     primary_hover = _vertical(ACCENT_FILL_TOP, (0.6, ACCENT_HOVER), ACCENT_FILL_BOTTOM)
     chunk_face = _vertical(ACCENT_FILL_TOP, ACCENT_FILL)
     sidebar_face = _vertical(SIDEBAR_TOP, SIDEBAR_BOTTOM)
+    raised = raised_colors(DARK_TOKENS if _mode == DARK else LIGHT_TOKENS)
+    open_face, open_top, open_bottom = _raised(OPEN_BG, raised["open"])
+    run_face, run_top, run_bottom = _raised(RUN_BG, raised["run"])
+    danger_face, danger_top, danger_bottom = _raised(DANGER_SOFT, raised["danger"])
     return _arrow_rules(arrows or {}) + _hue_rules() + f"""
 /* ---------- 전역 ---------- */
 QWidget {{
@@ -718,11 +764,25 @@ QPushButton#primary:disabled {{
     background: {PRIMARY_DISABLED}; border-color: {PRIMARY_DISABLED}; color: {PRIMARY_DISABLED_TEXT};
 }}
 
-/* 무엇을 하는 단추인지 (`role` 속성) - 창을 연다 / 서버에 일을 시킨다 / 닫는다 */
-QPushButton[role="open"] {{ background: {OPEN_BG}; color: {OPEN_TEXT}; border-color: {OPEN_BORDER}; }}
+/* 무엇을 하는 단추인지 (`role` 속성) - 창을 연다 / 서버에 일을 시킨다 / 닫는다.
+   색을 입힌 단추도 올라온 면이다 (주요 단추처럼 위가 밝고, 누르면 가라앉는다) - 한 색 납작한
+   면이라 새로고침 옆에서 종이처럼 보였다. */
+QPushButton[role="open"] {{
+    background: {open_face}; color: {OPEN_TEXT}; border-color: {OPEN_BORDER};
+    border-top-color: {open_top}; border-bottom-color: {open_bottom};
+}}
 QPushButton[role="open"]:hover {{ border-color: {OPEN_TEXT}; }}
-QPushButton[role="run"] {{ background: {RUN_BG}; color: {RUN_TEXT}; border-color: {RUN_BORDER}; }}
+QPushButton[role="open"]:pressed {{
+    background: {OPEN_BG}; border-top-color: {open_bottom}; border-bottom-color: {open_top};
+}}
+QPushButton[role="run"] {{
+    background: {run_face}; color: {RUN_TEXT}; border-color: {RUN_BORDER};
+    border-top-color: {run_top}; border-bottom-color: {run_bottom};
+}}
 QPushButton[role="run"]:hover {{ border-color: {RUN_TEXT}; }}
+QPushButton[role="run"]:pressed {{
+    background: {RUN_BG}; border-top-color: {run_bottom}; border-bottom-color: {run_top};
+}}
 QPushButton[role="quiet"] {{
     background: transparent; color: {TEXT_MUTED}; border-color: {BORDER}; font-weight: normal;
 }}
@@ -730,8 +790,14 @@ QPushButton[role="quiet"]:hover {{ color: {TEXT}; background: {SURFACE_SUNKEN}; 
 QPushButton[role]:disabled {{ color: {TEXT_FAINT}; background: {SURFACE_SUNKEN}; border-color: {BORDER}; }}
 
 /* 되돌리기 어려운 동작은 색으로 구분한다 */
-QPushButton#danger {{ color: {DANGER}; background: {DANGER_SOFT}; border-color: {DANGER_BORDER}; }}
-QPushButton#danger:hover {{ background: {DANGER_SOFT}; border-color: {DANGER}; }}
+QPushButton#danger {{
+    color: {DANGER}; background: {danger_face}; border-color: {DANGER_BORDER};
+    border-top-color: {danger_top}; border-bottom-color: {danger_bottom};
+}}
+QPushButton#danger:hover {{ border-color: {DANGER}; }}
+QPushButton#danger:pressed {{
+    background: {DANGER_SOFT}; border-top-color: {danger_bottom}; border-bottom-color: {danger_top};
+}}
 QPushButton#danger:disabled {{ color: {TEXT_FAINT}; border-color: {BORDER}; background: {SURFACE_SUNKEN}; }}
 
 /* ---------- 입력 ---------- */
