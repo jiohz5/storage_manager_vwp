@@ -141,6 +141,8 @@ def build_daily_report(
     lines.append("-" * 72)
 
     warn_or_worse = 0
+    # 가장 급한 계정 - 무거운 순으로 도므로 처음 만나는 주의 이상 계정이다.
+    worst = ""
     for account in sorted(config.accounts, key=sort_key):
         sample = latest.get(account.account_id)
         if sample is None:
@@ -154,6 +156,8 @@ def build_daily_report(
             continue
         if tiers.is_at_least(sample.overall_tier, tiers.WARN):
             warn_or_worse += 1
+            if not worst:
+                worst = f"{account.name} ({tiers.label(sample.overall_tier)})"
         quota_text = _fmt_pct(sample.quota_pct) if sample.quota_pct is not None else "-"
         lines.append(
             f"{pad(account.name, 18)} {pad(tiers.label(sample.overall_tier), 10)} "
@@ -164,7 +168,8 @@ def build_daily_report(
 
     lines.append("-" * 72)
     if warn_or_worse:
-        lines.append(i18n.t("dashboard.warn_summary", count=warn_or_worse, worst=""))
+        # 예전에는 worst="" 를 넘겨 '가장 급함: ' 뒤가 비었다.
+        lines.append(i18n.t("dashboard.warn_summary", count=warn_or_worse, worst=worst))
     else:
         lines.append(i18n.t("dashboard.all_normal", count=len(config.accounts)))
 

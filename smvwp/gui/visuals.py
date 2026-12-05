@@ -470,6 +470,14 @@ class SummaryBand(QFrame):
         self.set_value("-")
         self.set_hue(hue)
 
+    def set_icon(self, icon: str) -> None:
+        self._icon = icon
+        if self.icon_tile is not None:
+            self.icon_tile.set_icon(icon)
+
+    def icon_name(self) -> str:
+        return self._icon
+
     def set_hue(self, name: str) -> None:
         """물들 색 - 구역 이름(`report`)이나 등급 알약 이름(`tier_alert`). 빈 글이면 물들지 않는다."""
 
