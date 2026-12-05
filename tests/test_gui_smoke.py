@@ -30,7 +30,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from PyQt5.QtWidgets import QApplication, QComboBox
+    from PyQt5.QtWidgets import QApplication
     HAVE_QT = True
 except ImportError:  # pragma: no cover - PyQt5 없는 환경
     HAVE_QT = False
@@ -398,8 +398,11 @@ class MainWindowSmokeTests(_GuiCase):
         self.assertEqual(tab.detail_stack.parentWidget().objectName(), "card")
 
 
-class AccountDialogComboTests(_GuiCase):
-    """콤보가 든 칸이 잘리지 않는가 - 세 번 되살아난 문제를 픽셀로 못박는다."""
+class AccountDialogCellWidgetTests(_GuiCase):
+    """칸 위젯이 든 칸이 잘리지 않는가 - 세 번 되살아난 문제를 픽셀로 못박는다.
+
+    예전에는 성격 · 연결 백업 칸마다 콤보 상자였고 지금은 누르면 고르는 알약과 행 끝 ⋯ 이다
+    (시안 v2 5단계). 잘리는 까닭은 같다 - 표는 칸 위젯을 보고 칸 폭을 정하지 않는다."""
 
     def setUp(self):
         super().setUp()
@@ -413,63 +416,80 @@ class AccountDialogComboTests(_GuiCase):
         self.dialog.close()
         super().tearDown()
 
-    def _combos(self):
-        from smvwp.gui.account_dialog import COMBO_COLUMNS
+    def _cells(self):
+        from smvwp.gui.account_dialog import WIDGET_COLUMNS
 
         table = self.dialog.account_table
-        for column in COMBO_COLUMNS:
+        for column in WIDGET_COLUMNS:
             for row in range(table.rowCount()):
                 widget = table.cellWidget(row, column)
-                if isinstance(widget, QComboBox):
+                if widget is not None:
                     yield row, column, widget
 
-    def test_there_are_combos_to_measure(self):
-        self.assertGreaterEqual(len(list(self._combos())), 2)
+    def _chips(self):
+        from smvwp.gui.account_dialog import ChipButton
 
-    def test_combos_actually_receive_the_size_they_need(self):
+        for row, column, widget in self._cells():
+            if isinstance(widget, ChipButton):
+                yield row, column, widget
+
+    def test_there_are_cell_widgets_to_measure(self):
+        self.assertGreaterEqual(len(list(self._chips())), 2)
+
+    def test_cell_widgets_actually_receive_the_size_they_need(self):
         """**칸이 아니라 위젯이 실제로 받은 크기**를 잰다.
 
         칸만 재면 놓친다. 행을 42px 로 키워 놓고도 콤보는 23px 만 받고 있었다 -
-        `QTableWidget::item` 의 세로 패딩이 글자뿐 아니라 칸 위젯의 기하까지
+        `QTableWidget::item` 의 여백이 글자뿐 아니라 칸 위젯의 기하까지
         밀어 넣기 때문이다. 칸 높이만 보는 시험은 그때도 통과했다."""
 
-        for row, column, combo in self._combos():
+        for row, column, widget in self._cells():
             with self.subTest(row=row, column=column):
                 self.assertGreaterEqual(
-                    combo.height(), combo.sizeHint().height(),
-                    f"콤보가 필요한 높이({combo.sizeHint().height()})보다 "
-                    f"작게({combo.height()}) 놓였습니다",
+                    widget.height(), widget.sizeHint().height(),
+                    f"칸 위젯이 필요한 높이({widget.sizeHint().height()})보다 "
+                    f"작게({widget.height()}) 놓였습니다",
                 )
                 self.assertGreaterEqual(
-                    combo.width(), combo.sizeHint().width(),
-                    "콤보가 필요한 폭보다 좁게 놓였습니다",
+                    widget.width(), widget.sizeHint().width(),
+                    "칸 위젯이 필요한 폭보다 좁게 놓였습니다",
                 )
 
     def test_the_text_has_room_left_after_padding(self):
         """마지막으로 남는 것이 글자 자리다 - 여기가 음수면 글자가 잘린다."""
 
-        for row, column, combo in self._combos():
-            # 테마의 콤보 여백: 위아래 8px, 테두리 1px.
-            room = combo.height() - (8 + 8) - (1 + 1)
+        for row, column, chip in self._chips():
+            # 테마의 알약 여백: 위아래 3px, 테두리 1px.
+            room = chip.height() - (3 + 3) - (1 + 1)
             with self.subTest(row=row, column=column):
                 self.assertGreaterEqual(
-                    room, combo.fontMetrics().height(),
+                    room, chip.fontMetrics().height(),
                     f"글자 자리가 {room}px 뿐입니다 "
-                    f"(글자 높이 {combo.fontMetrics().height()}px)",
+                    f"(글자 높이 {chip.fontMetrics().height()}px)",
                 )
 
-    def test_every_option_fits_in_the_column(self):
-        """가장 긴 선택지 기준이어야 한다 - 짧은 값이 선택된 행에 맞추면 긴 값이 잘린다."""
+    def test_the_longest_choice_fits_after_picking_it(self):
+        """고르면 알약 글자가 바뀐다 - 가장 긴 선택지를 골라도 잘리지 않아야 한다.
+
+        콤보 때는 칸 폭을 가장 긴 선택지에 맞췄다. 알약은 고른 뒤 목록을 다시 그리며
+        칸을 다시 잰다 - 그 다시 재기가 빠지면 긴 이름만 잘린다."""
+
+        from smvwp.gui.account_dialog import ACCOUNT_COL_KIND
 
         table = self.dialog.account_table
-        for row, column, combo in self._combos():
-            metrics = combo.fontMetrics()
-            longest = max(
-                (metrics.horizontalAdvance(combo.itemText(i)) for i in range(combo.count())),
-                default=0,
-            )
+        chip = table.cellWidget(0, ACCOUNT_COL_KIND)
+        actions = chip.menu().actions()
+        metrics = chip.fontMetrics()
+        longest = max(actions, key=lambda action: metrics.horizontalAdvance(action.text()))
+        wanted = longest.text()     # 고르면 목록을 다시 그려 이 메뉴는 지워진다
+        with patch("smvwp.gui.account_dialog.QMessageBox"):
+            longest.trigger()
+            for _ in range(3):
+                _app().processEvents()
+        self.assertEqual(table.cellWidget(0, ACCOUNT_COL_KIND).text(), wanted)
+        for row, column, widget in self._cells():
             with self.subTest(row=row, column=column):
-                self.assertGreater(table.columnWidth(column), longest)
+                self.assertGreaterEqual(widget.width(), widget.sizeHint().width())
 
 
 class CronStatusRefreshTests(_GuiCase):

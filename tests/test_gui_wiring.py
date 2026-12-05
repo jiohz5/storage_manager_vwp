@@ -365,8 +365,8 @@ class InitOrderTests(unittest.TestCase):
         self._check("account_dialog.py", "AccountDialog")
 
 
-class ComboColumnWidthTests(unittest.TestCase):
-    """콤보가 든 열이 잘리지 않는가 - 여러 번 되살아난 문제다.
+class CellWidgetColumnWidthTests(unittest.TestCase):
+    """칸 위젯(예전 콤보, 지금 알약 · ⋯)이 든 열이 잘리지 않는가 - 여러 번 되살아난 문제다.
 
     ## 왜 자꾸 되살아났나
 
@@ -389,7 +389,7 @@ class ComboColumnWidthTests(unittest.TestCase):
         """이 한 줄이 잘림의 원인이었다."""
 
         text = self._source()
-        self.assertIn("for column in COMBO_COLUMNS:", text)
+        self.assertIn("for column in WIDGET_COLUMNS:", text)
         self.assertIn("QHeaderView.Interactive", text)
 
     def test_the_width_is_set_on_the_column_not_only_the_widget(self):
@@ -415,7 +415,7 @@ class ComboColumnWidthTests(unittest.TestCase):
         tree = ast.parse(self._source())
         fn = next(
             n for n in ast.walk(tree)
-            if isinstance(n, ast.FunctionDef) and n.name == "_fit_combo_cells"
+            if isinstance(n, ast.FunctionDef) and n.name == "_fit_cell_widgets"
         )
         measured = any(
             isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
@@ -425,18 +425,18 @@ class ComboColumnWidthTests(unittest.TestCase):
         self.assertTrue(measured, "높이를 위젯에게 묻지 않고 있습니다")
 
     def test_every_combo_column_is_measured(self):
-        """열을 더하면서 `COMBO_COLUMNS` 를 잊으면 그 열만 다시 잘린다."""
+        """열을 더하면서 `WIDGET_COLUMNS` 를 잊으면 그 열만 다시 잘린다."""
 
         tree = ast.parse(self._source())
         combo_columns = None
         for node in ast.walk(tree):
             if (isinstance(node, ast.Assign)
-                    and any(isinstance(x, ast.Name) and x.id == "COMBO_COLUMNS"
+                    and any(isinstance(x, ast.Name) and x.id == "WIDGET_COLUMNS"
                             for x in node.targets)):
                 combo_columns = {
                     e.id for e in ast.walk(node.value) if isinstance(e, ast.Name)
                 }
-        self.assertIsNotNone(combo_columns, "COMBO_COLUMNS 가 없습니다")
+        self.assertIsNotNone(combo_columns, "WIDGET_COLUMNS 가 없습니다")
 
         # `setCellWidget(row, X, ...)` 로 위젯을 넣는 열은 전부 목록에 있어야 한다.
         placed = set()
@@ -447,7 +447,7 @@ class ComboColumnWidthTests(unittest.TestCase):
                 placed.add(node.args[1].id)
         self.assertEqual(
             placed - combo_columns, set(),
-            f"칸 위젯을 넣는데 COMBO_COLUMNS 에 없는 열: {placed - combo_columns}",
+            f"칸 위젯을 넣는데 WIDGET_COLUMNS 에 없는 열: {placed - combo_columns}",
         )
 
     def test_the_measurement_runs_after_the_rows_are_filled(self):
@@ -461,9 +461,9 @@ class ComboColumnWidthTests(unittest.TestCase):
         calls = [
             n.lineno for n in ast.walk(reload_fn)
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-            and n.func.attr == "_fit_combo_cells"
+            and n.func.attr == "_fit_cell_widgets"
         ]
-        self.assertTrue(calls, "_reload_list 가 _fit_combo_cells 를 부르지 않습니다")
+        self.assertTrue(calls, "_reload_list 가 _fit_cell_widgets 를 부르지 않습니다")
         widget_calls = [
             n.lineno for n in ast.walk(reload_fn)
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
@@ -669,8 +669,8 @@ class TableFactoryTests(unittest.TestCase):
     ALLOWED = {
         # 공통 함수 자체.
         ("widgets.py", "read_only_table"),
-        # 칸에 콤보를 넣고 행 높이를 콤보에 맞춰 잰다 - 일반 표와 규칙이 다르다.
-        ("account_dialog.py", "_build_ui"),
+        # 칸에 알약·⋯ 을 넣고 행 높이를 칸 위젯에 맞춰 잰다 - 일반 표와 규칙이 다르다.
+        ("account_dialog.py", "_build_accounts_card"),
         # 막대·추세선이 칸 위젯이고 등급 색을 대리자가 칠한다. 정렬도 직접 한다.
         ("main_window.py", "_build_ui"),
     }

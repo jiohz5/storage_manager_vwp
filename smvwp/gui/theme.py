@@ -574,6 +574,10 @@ QSpinBox::up-arrow:disabled, QSpinBox::up-arrow:off {{ image: url({images["up_of
 QSpinBox::down-arrow {{ image: url({images["down"]}); width: 9px; height: 9px; }}
 QSpinBox::down-arrow:disabled, QSpinBox::down-arrow:off {{ image: url({images["down_off"]}); }}
 QCheckBox::indicator:checked {{ image: url({images["check_on"]}); }}
+QPushButton#chipButton::menu-indicator {{
+    image: url({images["down"]}); subcontrol-origin: padding; subcontrol-position: right center;
+    right: 7px; width: 9px; height: 9px;
+}}
 """
 
 
@@ -1035,6 +1039,30 @@ QPushButton#segment:checked {{
     background: {raised_face}; color: {TEXT};
     border-color: {BORDER_STRONG}; border-top-color: {EDGE_LIGHT}; border-bottom-color: {EDGE_DARK};
 }}
+/* 계정관리 - 표 칸의 알약 단추 (성격 · 연결 백업, 누르면 고르는 메뉴 - `account_dialog.ChipButton`).
+   흰 콤보 상자가 칸마다 서 있던 것 (점검 13). 성격 색은 단추 역할 색을 빌린다 - 프로젝트 파랑,
+   데이터 백업 청록, 미지정은 점선. */
+QPushButton#chipButton {{
+    background: {SURFACE_SUNKEN}; color: {TEXT_MUTED}; border: 1px dashed {BORDER_STRONG};
+    border-radius: 11px; padding: 3px 22px 3px 10px; min-height: 0px;
+    font-size: {FONT_CAPTION + 1}px; font-weight: {WEIGHT_BOLD};
+}}
+QPushButton#chipButton[tone="project"] {{ background: {OPEN_BG}; color: {OPEN_TEXT}; border: 1px solid {OPEN_BORDER}; }}
+QPushButton#chipButton[tone="backup"] {{ background: {RUN_BG}; color: {RUN_TEXT}; border: 1px solid {RUN_BORDER}; }}
+QPushButton#chipButton[tone="plain"] {{ background: {SURFACE_SUNKEN}; color: {TEXT}; border: 1px solid {BORDER_STRONG}; }}
+QPushButton#chipButton:hover {{ border-color: {ACCENT}; }}
+QPushButton#chipButton:disabled {{
+    background: transparent; color: {TEXT_FAINT}; border: 1px solid transparent; padding-right: 10px;
+}}
+/* 행 끝 ⋯ - 성격 바꾸기 · 연결 백업 · 목록에서 빼기 (점검 4). */
+QToolButton#rowMenu {{ background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 4px; }}
+QToolButton#rowMenu:hover {{ background: {raised_face}; border-color: {BORDER_STRONG}; }}
+QFrame#addRow {{ background: transparent; border: 1px dashed {BORDER_STRONG}; border-radius: 12px; }}
+QLabel#addRowTitle {{ color: {TEXT}; font-weight: {WEIGHT_BOLD}; }}
+/* 창 아래에 붙은 저장 줄 - 바뀐 설정 수 (점검 6). */
+QFrame#saveBar {{ background: {SURFACE}; border: none; border-top: 1px solid {BORDER_STRONG}; }}
+QLabel#changesLabel {{ color: {TEXT_MUTED}; font-weight: {WEIGHT_BOLD}; }}
+QLabel#changesLabel[changed="true"] {{ color: {ACCENT}; }}
 /* 현황 범례 알약 - 막대 색 견본과 '끝남 4' (`overview_page.LegendChip`). */
 QFrame#legendChip {{ background: {SURFACE_SUNKEN}; border: 1px solid {BORDER}; border-radius: 11px; }}
 /* 화면 머리의 df 칩 - 가라앉은 알약 안에 빛나는 점과 시각 (`shell.DfChip`). */
