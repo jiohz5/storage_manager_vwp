@@ -95,6 +95,34 @@ class IconTile(QWidget):
         painter.end()
 
 
+class InfoTip(QWidget):
+    """ⓘ - 제목 옆 작은 아이콘, 마우스를 올리면 긴 설명 (점검 3: 회색 설명 줄을 화면에서 뺀다).
+
+    색은 그릴 때마다 테마에서 꺼낸다 - 흐린 글자 색, 올리면 강조색."""
+
+    SIZE = 18
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(parent)
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setCursor(Qt.WhatsThisCursor)
+        self.setAttribute(Qt.WA_Hover)
+        self.set_text(text)
+
+    def set_text(self, text: str) -> None:
+        self.setToolTip(text)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt 규약
+        return QSize(self.SIZE, self.SIZE)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        color = theme.ACCENT if self.underMouse() else theme.TEXT_FAINT
+        icons.paint(painter, "info", QRectF(1, 1, self.SIZE - 2, self.SIZE - 2), color, 1.9)
+        painter.end()
+
+
 def paint_tile(painter: QPainter, rect: QRectF, icon: str, color, solid: bool) -> None:
     base, ink, deep, _soft = hue(color)
     painter.setRenderHint(QPainter.Antialiasing)

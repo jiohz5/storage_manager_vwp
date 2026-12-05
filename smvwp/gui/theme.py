@@ -485,6 +485,8 @@ RADIUS_CARD = "16px"  # 카드
 # `::item` 세로 패딩에서 빠진다 - 그 패딩이 글자뿐 아니라 **칸 위젯의 기하까지**
 # 밀어 넣기 때문이다. 테마와 화면이 같은 문자열을 봐야 하므로 여기 한 곳에 둔다.
 TABLE_WITH_WIDGETS = "cellWidgetTable"
+# 그 표의 칸 안쪽 좌우 여백 - 칸 위젯은 이만큼 좁아진다 (칸 폭을 위젯에 맞출 때 더한다).
+CELL_WIDGET_PAD = 8
 
 # 카드 안쪽 여백과 카드 사이 간격. 레이아웃 코드가 같은 값을 쓰도록 여기 둔다.
 PAD_CARD = 20
@@ -870,7 +872,7 @@ QTableWidget::item, QListWidget::item {{ padding: 9px 8px; border: none; }}
  *
  * 가로 패딩은 남긴다. 글자 칸이 격자에 딱 붙는 것을 막아 준다.
  * 글자는 어차피 세로 가운데 정렬이라 세로 패딩이 없어도 자리가 같다. */
-QTableWidget#{TABLE_WITH_WIDGETS}::item {{ padding: 0px 8px; }}
+QTableWidget#{TABLE_WITH_WIDGETS}::item {{ padding: 0px {CELL_WIDGET_PAD}px; }}
 QTableWidget::item:selected, QListWidget::item:selected {{
     background: {ACCENT_SOFT};
     color: {TEXT};
@@ -1033,6 +1035,8 @@ QPushButton#segment:checked {{
     background: {raised_face}; color: {TEXT};
     border-color: {BORDER_STRONG}; border-top-color: {EDGE_LIGHT}; border-bottom-color: {EDGE_DARK};
 }}
+/* 현황 범례 알약 - 막대 색 견본과 '끝남 4' (`overview_page.LegendChip`). */
+QFrame#legendChip {{ background: {SURFACE_SUNKEN}; border: 1px solid {BORDER}; border-radius: 11px; }}
 /* 화면 머리의 df 칩 - 가라앉은 알약 안에 빛나는 점과 시각 (`shell.DfChip`). */
 QFrame#dfChip {{
     background: {INPUT_BG}; border: 1px solid {BORDER}; border-top-color: {EDGE_DARK};

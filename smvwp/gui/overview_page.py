@@ -5,6 +5,10 @@
 가장 먼저 이 쪽이 보인다. 위에서부터 묻는 순서대로 놓는다 - 전체가 어디까지 왔나,
 언제 끝나나, 계정마다는 어떤가, 밤마다 무엇을 했나.
 
+넷은 카드로 나눈다 (시안 v2 4단계). 긴 설명 문장(도는 순서, 시각 어림, 측정 기간, 칸의 폭)은
+화면에 회색 줄로 두지 않고 제목 옆 ⓘ(`shell.InfoTip`)에 - 점검 3 "설명 문장이 회색 한 줄로
+길게 3곳". 범례는 상태마다 수를 단 알약이다.
+
 숫자는 `smvwp.scan_overview` 가 내고 여기는 그리기만 한다.
 """
 
@@ -28,6 +32,7 @@ from PyQt5.QtWidgets import (
 from .. import i18n, scan_overview, scan_window
 from . import theme, widgets
 from .overview_widgets import Chip, MiniBar, SegmentBar, Swatch, TimelineBar
+from .shell import IconTile, InfoTip
 
 def state_colors(state: str):
     """상태의 `(채운 색, 바탕 색)`. 그릴 때마다 묻는다 - 모듈을 읽을 때 표로 담아 두면
@@ -39,6 +44,13 @@ def state_colors(state: str):
         scan_overview.WAITING: (theme.SCAN_WAITING, theme.SCAN_WAITING),
         scan_overview.UNSEEN: (theme.SCAN_UNSEEN, theme.SCAN_UNSEEN),
     }[state]
+
+LEGEND_KEYS = (
+    (scan_overview.DONE, "overview.legend.done"),
+    (scan_overview.DOING, "overview.legend.doing"),
+    (scan_overview.WAITING, "overview.legend.waiting"),
+    (scan_overview.UNSEEN, "overview.legend.unseen"),
+)
 
 STATE_KEYS = {
     scan_overview.DONE: "overview.state.done",
@@ -68,6 +80,54 @@ def _label(object_name: str = "", text: str = "", wrap: bool = False) -> QLabel:
 
 def _clear(layout) -> None:
     widgets.clear_layout(layout)
+
+
+def _card(hue: str = ""):
+    """`(카드, 안쪽 세로 줄)`. `hue` 면 그 구역 색이 오른쪽 위에서 번진다."""
+
+    card = QFrame()
+    card.setObjectName("card")
+    if hue:
+        card.setProperty("hue", hue)
+    box = QVBoxLayout(card)
+    box.setContentsMargins(18, 14, 18, 16)
+    box.setSpacing(10)
+    return card, box
+
+
+def _head(icon: str, title: QLabel, tip: Optional[InfoTip] = None) -> QHBoxLayout:
+    """카드 머리 - 아이콘 칸, 제목, (있으면) ⓘ."""
+
+    head = QHBoxLayout()
+    head.setSpacing(10)
+    head.addWidget(IconTile(icon, "scan", 26), 0, Qt.AlignVCenter)
+    head.addWidget(title, 0, Qt.AlignVCenter)
+    if tip is not None:
+        head.addWidget(tip, 0, Qt.AlignVCenter)
+    head.addStretch(1)
+    return head
+
+
+class LegendChip(QFrame):
+    """범례 알약 - 막대 색 견본과 `끝남 4` 같은 글. 면은 앱 QSS (`QFrame#legendChip`)."""
+
+    def __init__(self, state: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("legendChip")
+        self.state = state
+        box = QHBoxLayout(self)
+        box.setContentsMargins(9, 3, 11, 3)
+        box.setSpacing(6)
+        box.addWidget(Swatch(lambda: state_colors(state)[0]), 0, Qt.AlignVCenter)
+        self.label = QLabel()
+        self.label.setObjectName("caption")
+        box.addWidget(self.label, 0, Qt.AlignVCenter)
+
+    def set_text(self, text: str) -> None:
+        self.label.setText(text)
+
+    def text(self) -> str:
+        return self.label.text()
 
 
 class _NightBox(QFrame):
@@ -148,19 +208,20 @@ class OverviewPage(QWidget):
         self.scroll.setWidget(body)
         box = QVBoxLayout(body)
         box.setContentsMargins(4, 12, 8, 12)
-        box.setSpacing(22)
 
-        box.addLayout(self._build_pass())
-        box.addLayout(self._build_schedule())
-        box.addLayout(self._build_accounts())
-        box.addLayout(self._build_runs())
+        box.setSpacing(16)
+        self.cards = {}
+        for name, build in (("pass", self._build_pass), ("schedule", self._build_schedule),
+                            ("accounts", self._build_accounts), ("runs", self._build_runs)):
+            card = build()
+            self.cards[name] = card
+            box.addWidget(card)
         box.addStretch(1)
         self.retranslate()
 
     # -- 짜기 ------------------------------------------------------------
     def _build_pass(self):
-        section = QVBoxLayout()
-        section.setSpacing(10)
+        card, section = _card("scan")
         top = QHBoxLayout()
         top.setSpacing(28)
         left = QVBoxLayout()
@@ -194,53 +255,36 @@ class OverviewPage(QWidget):
         section.addWidget(self.segments)
 
         legend = QHBoxLayout()
-        legend.setSpacing(6)
-        self.legend_labels = {}
-        for state, key in ((scan_overview.DONE, "overview.legend.done"),
-                           (scan_overview.DOING, "overview.legend.doing"),
-                           (scan_overview.WAITING, "overview.legend.waiting"),
-                           (scan_overview.UNSEEN, "overview.legend.unseen")):
-            legend.addWidget(Swatch(lambda state=state: state_colors(state)[0]))
-            label = _label("caption")
-            legend.addWidget(label)
-            legend.addSpacing(10)
-            self.legend_labels[key] = label
-        self.legend_width = _label("caption")
-        legend.addWidget(self.legend_width)
+        legend.setSpacing(8)
+        self.legend_chips = {}
+        for state, _key in LEGEND_KEYS:
+            chip = LegendChip(state)
+            legend.addWidget(chip, 0, Qt.AlignVCenter)
+            self.legend_chips[state] = chip
+        self.legend_tip = InfoTip()
+        legend.addWidget(self.legend_tip, 0, Qt.AlignVCenter)
         legend.addStretch(1)
         section.addLayout(legend)
-        return section
+        return card
 
     def _build_schedule(self):
-        section = QVBoxLayout()
-        section.setSpacing(10)
-        head = QHBoxLayout()
-        head.setSpacing(12)
+        card, section = _card()
         self.schedule_title = _label("sectionTitle")
-        head.addWidget(self.schedule_title)
-        self.schedule_hint = _label("caption", wrap=True)
-        head.addWidget(self.schedule_hint, 1)
-        section.addLayout(head)
+        self.schedule_tip = InfoTip()
+        section.addLayout(_head("clock", self.schedule_title, self.schedule_tip))
         self.nights_row = QHBoxLayout()
         self.nights_row.setSpacing(14)
         section.addLayout(self.nights_row)
         self.schedule_more = _label("caption")
         section.addWidget(self.schedule_more)
-        self.schedule_note = _label("caption", wrap=True)
-        section.addWidget(self.schedule_note)
         self.night_boxes: List[_NightBox] = []
-        return section
+        return card
 
     def _build_accounts(self):
-        section = QVBoxLayout()
-        section.setSpacing(8)
-        head = QHBoxLayout()
-        head.setSpacing(12)
+        card, section = _card()
         self.accounts_title = _label("sectionTitle")
-        head.addWidget(self.accounts_title)
-        self.accounts_hint = _label("caption", wrap=True)
-        head.addWidget(self.accounts_hint, 1)
-        section.addLayout(head)
+        self.accounts_tip = InfoTip()
+        section.addLayout(_head("users", self.accounts_title, self.accounts_tip))
 
         self.table = widgets.read_only_table(len(COLUMN_KEYS), row_height=40, stretch_column=None)
         self.table.setObjectName(theme.TABLE_WITH_WIDGETS)
@@ -248,17 +292,17 @@ class OverviewPage(QWidget):
         header.setSectionResizeMode(QHeaderView.ResizeToContents)
         header.setSectionResizeMode(COL_PROGRESS, QHeaderView.Fixed)
         self.table.setColumnWidth(COL_PROGRESS, 240)
+        header.setSectionResizeMode(COL_LAST, QHeaderView.Fixed)   # 알약에 맞춘다 (`_fit_chips`)
         header.setSectionResizeMode(COL_NEXT, QHeaderView.Stretch)
         self.table.itemSelectionChanged.connect(self._on_selection)
         self.table.cellDoubleClicked.connect(self._on_double_click)
         section.addWidget(self.table)
-        return section
+        return card
 
     def _build_runs(self):
-        section = QVBoxLayout()
-        section.setSpacing(8)
+        card, section = _card()
         self.runs_title = _label("sectionTitle")
-        section.addWidget(self.runs_title)
+        section.addLayout(_head("list", self.runs_title))
         self.runs_grid = QGridLayout()
         self.runs_grid.setHorizontalSpacing(14)
         self.runs_grid.setVerticalSpacing(8)
@@ -266,7 +310,8 @@ class OverviewPage(QWidget):
         section.addLayout(self.runs_grid)
         self.runs_empty = _label("caption")
         section.addWidget(self.runs_empty)
-        return section
+        self.run_rows = []
+        return card
 
     def retranslate(self) -> None:
         self.pass_title.setText(i18n.t("overview.pass.title"))
@@ -274,14 +319,14 @@ class OverviewPage(QWidget):
                                  ("finish", "overview.pass.finish"),
                                  ("stalest", "overview.pass.stalest")):
             self.pass_stats[key][0].setText(i18n.t(caption_key))
-        for key, label in self.legend_labels.items():
-            label.setText(i18n.t(key))
-        self.legend_width.setText("· " + i18n.t("overview.legend.width"))
+        self.legend_tip.set_text(i18n.t("overview.legend.width"))
         self.schedule_title.setText(i18n.t("overview.schedule.title"))
-        self.schedule_hint.setText(i18n.t("overview.schedule.hint"))
-        self.schedule_note.setText(i18n.t("overview.schedule.note"))
+        self.schedule_tip.set_text(
+            i18n.t("overview.schedule.hint") + "\n\n" + i18n.t("overview.schedule.note"))
         self.accounts_title.setText(i18n.t("overview.accounts.title"))
-        self.accounts_hint.setText(i18n.t("overview.accounts.hint"))
+        self.accounts_tip.set_text(i18n.t("overview.accounts.hint"))
+        if self._overview is None:
+            self._show_legend(None)
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in COLUMN_KEYS])
         self.table.horizontalHeaderItem(COL_SIZE).setToolTip(i18n.t("overview.size.tip"))
         self.runs_title.setText(i18n.t("overview.runs.title"))
@@ -324,6 +369,16 @@ class OverviewPage(QWidget):
             segments.append((max(1, item.total_dirs), item.fraction if item.state != scan_overview.UNSEEN else 1.0,
                              color, track, tip))
         self.segments.set_segments(segments)
+        self._show_legend(overview)
+
+    def _show_legend(self, overview) -> None:
+        """상태마다 `끝남 4` - 경로를 못 본 계정이 없으면 그 알약은 숨긴다."""
+
+        for state, key in LEGEND_KEYS:
+            count = overview.count(state) if overview is not None else 0
+            chip = self.legend_chips[state]
+            chip.set_text(i18n.t("overview.legend.count", label=i18n.t(key), count=count))
+            chip.setVisible(overview is None or state != scan_overview.UNSEEN or count > 0)
 
     def _show_schedule(self, overview, settings) -> None:
         _clear(self.nights_row)
@@ -367,9 +422,26 @@ class OverviewPage(QWidget):
             size.setToolTip(i18n.t("overview.size.tip"))
             self.table.setItem(row, COL_SIZE, size)
             self.table.setItem(row, COL_NEXT, QTableWidgetItem(scan_overview.next_text(item, overview)))
+        self._fit_chips()
         # 표가 스크롤 안에 있으므로 제 높이를 다 쓴다 (표 안에 스크롤을 또 두지 않는다).
         height = self.table.horizontalHeader().height() + 40 * len(items) + 6
         self.table.setFixedHeight(max(height, 80))
+
+    def _fit_chips(self) -> None:
+        """'마지막 완료' 칸 폭 = 가장 넓은 알약 + 칸 안쪽 좌우 여백.
+
+        내용 맞춤 폭은 칸 위젯이 표 칸 여백(`theme.CELL_WIDGET_PAD`)만큼 좁아지는 것을 몰라
+        '아직 없음' 이 '가직 없음' 처럼 잘렸다. 알약의 글꼴은 스타일을 입혀야 정해진다."""
+
+        need = 0
+        for row in range(self.table.rowCount()):
+            cell = self.table.cellWidget(row, COL_LAST)
+            if cell is not None:
+                cell.ensurePolished()
+                need = max(need, cell.sizeHint().width())
+        header = self.table.horizontalHeader()
+        self.table.setColumnWidth(
+            COL_LAST, max(need + 2 * theme.CELL_WIDGET_PAD, header.sectionSizeHint(COL_LAST)))
 
     def _show_runs(self, overview, settings) -> None:
         _clear(self.runs_grid)
@@ -396,10 +468,7 @@ class OverviewPage(QWidget):
                 f"{scan_overview.clock(run.ended_at) if run.ended_at else '…'}"
             )
             time_label = _label("muted", span)
-            why_label = _label("", why)
-            why_color = theme.CHIPS["stale"][1] if kind == "stale" else (
-                theme.GOOD_TEXT if kind == "done" else theme.TEXT_MUTED)
-            why_label.setStyleSheet(f"font-weight: {theme.WEIGHT_BOLD}; color: {why_color};")
+            why_label = Chip(why, kind)
             done = _label("muted", scan_overview.run_done_text(run))
             for column, widget in enumerate((date, bar, time_label, why_label, done)):
                 self.runs_grid.addWidget(widget, row, column, Qt.AlignVCenter)
