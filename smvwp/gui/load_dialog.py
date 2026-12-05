@@ -42,7 +42,7 @@ from PyQt5.QtWidgets import (
 from .. import config as config_module
 from .. import cycle, formatting, freshness, i18n, loadreport, scan_store, store, tiers, usage_log
 from ..scheduler import ThreadWorker
-from . import theme, widgets
+from . import icons, theme, widgets
 from .overview_widgets import Chip
 
 HOUR_COLUMNS = (
@@ -148,10 +148,14 @@ def _table(column_keys, height: int, bar_columns=()) -> QTableWidget:
 
 
 class LoadDialog(QDialog):
-    def __init__(self, data_dir: Path, config: config_module.AppConfig, parent=None):
+    def __init__(self, data_dir: Path, config: config_module.AppConfig, parent=None,
+                 view_only: bool = False):
         super().__init__(parent)
         self._data_dir = data_dir
         self._config = config
+        self._view_only = view_only
+        # 스캔 세기 창에서 저장했나 - 닫힌 뒤 창이 설정을 다시 읽는다 (`MainWindow._open_load_dialog`).
+        self.speed_changed = False
         self.setWindowTitle(i18n.t("load.title"))
         self.resize(1000, 720)
 
@@ -194,6 +198,23 @@ class LoadDialog(QDialog):
         top.addWidget(refresh)
         top.addStretch(1)
         root.addLayout(top)
+
+        # 지금 세기 - 부하를 보고 그 자리에서 정하게 (2026-12-05 "8 16 32 메뉴를 못 찾겠다").
+        speed = QHBoxLayout()
+        speed.setSpacing(6)
+        self.speed_chips = [Chip("", "doing"), Chip("", "soft"), Chip("", "soft")]
+        for chip in self.speed_chips:
+            chip.setToolTip(i18n.t("load.speed_tip"))
+            speed.addWidget(chip)
+        speed.addStretch(1)
+        self.speed_btn = QPushButton(i18n.t("load.speed_btn"))
+        self.speed_btn.setObjectName("primary")
+        self.speed_btn.setIcon(icons.icon("gauge", theme.ON_ACCENT))
+        self.speed_btn.setToolTip(i18n.t("load.speed_tip"))
+        self.speed_btn.clicked.connect(self._open_speed)
+        speed.addWidget(self.speed_btn)
+        root.addLayout(speed)
+        self._show_speed()
 
         self.summary = QLabel()
         self.summary.setWordWrap(True)
@@ -246,6 +267,24 @@ class LoadDialog(QDialog):
         close_btn.clicked.connect(self.accept)
         bottom.addWidget(close_btn)
         root.addLayout(bottom)
+
+    def _show_speed(self) -> None:
+        settings = self._config.settings
+        self.speed_chips[0].setText(i18n.t("load.speed.night", volumes=settings.nightly_parallel_accounts,
+                                           workers=settings.checkpoint_workers))
+        self.speed_chips[1].setText(i18n.t("load.speed.weekend", volumes=settings.weekend_parallel_accounts,
+                                           workers=settings.checkpoint_workers))
+        self.speed_chips[2].setText(i18n.t("load.speed.day", volumes=settings.daytime_parallel_volumes,
+                                           workers=settings.daytime_walk_workers))
+
+    def _open_speed(self) -> None:
+        from .speed_dialog import SpeedDialog
+
+        dialog = SpeedDialog(self._data_dir, view_only=self._view_only, parent=self)
+        if dialog.exec_():
+            self.speed_changed = True
+            self._config = config_module.load_config(self._data_dir)
+            self._show_speed()
 
     # -- 불러오기 -----------------------------------------------------
     def _reload(self) -> None:

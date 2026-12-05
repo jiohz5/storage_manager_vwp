@@ -2222,13 +2222,18 @@ class MainWindow(QMainWindow):
         DataFolderDialog(self._data_dir, self._config, parent=self).exec_()
 
     def _open_load_dialog(self) -> None:
-        """서버 부하 이력 창.
+        """서버 부하 이력 창 - 위쪽에 지금 스캔 세기와 '스캔 세기' 단추 (`speed_dialog`).
 
         수집기가 남긴 기록만 읽는다 - 창을 연다고 새로 재지 않는다."""
 
         from .load_dialog import LoadDialog
 
-        LoadDialog(self._data_dir, self._config, parent=self).exec_()
+        dialog = LoadDialog(self._data_dir, self._config, parent=self, view_only=self._view_only)
+        dialog.exec_()
+        if dialog.speed_changed:
+            # 스캔 세기를 저장했다 - 창이 쥔 설정도 새로 (상세 스캔·창이 띄우는 스캔이 쓴다).
+            self._config = config_module.load_config(self._data_dir)
+            self._scan_tab.refresh()
 
     def _open_diagnostics(self) -> None:
         result = diagnostics.run_diagnostics(self._data_dir)
