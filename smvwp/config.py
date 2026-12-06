@@ -337,6 +337,10 @@ class Settings:
     weekly_report_weekday: int = 4  # 월=0 ... 금=4 (Python weekday 기준)
     cleanup_min_size_kb: int = 100 * 1024 * 1024  # 100GB
     report_retention_days: int = 365
+    # 알림 감사 기록(`notify_audit/`)과 상세 스캔 실행 기록(`scan_runs`)을 남기는 날 수.
+    # 예전에는 정리 코드가 없어 끝없이 쌓였다 - 1년 (2026-12-06 사용자 결정). 이 도구가 쓴
+    # 기록만 지운다. 수집기가 하루 한 번 (`cycle`).
+    history_retention_days: int = 365
     # 검색 인덱스 (계정별 opt-in, 기본 꺼짐)
     search_result_limit: int = 500
     # '많이 늘었다' 의 문턱 (`notable.growth_threshold_kb`): 계정 크기의
@@ -471,6 +475,7 @@ _NUMBER_RANGES = (
     ("weekly_report_weekday", 0, 6, "0=월 ~ 6=일"),
     ("cleanup_min_size_kb", 0, None, ""),
     ("report_retention_days", 1, None, ""),
+    ("history_retention_days", 1, None, ""),
     ("search_result_limit", 1, 10000, ""),
     ("growth_alert_min_kb", 0, None, ""),
     ("growth_notice_pct", 0, 100, "0이면 바닥값만"),

@@ -100,7 +100,7 @@ def build(data_dir: Path, config, on_step: Optional[Callable[[int, int, str], No
             "data.item.outbox", data_dir / "outbox", KEEP_DAYS, popup_queue.EVENT_RETENTION_DAYS
         ),
         "data.item.audit": lambda: _folder_item(
-            "data.item.audit", data_dir / "notify_audit", KEEP_FOREVER, None
+            "data.item.audit", data_dir / "notify_audit", KEEP_DAYS, settings.history_retention_days
         ),
         "data.item.reports": lambda: _folder_item(
             "data.item.reports", data_dir / "reports", KEEP_DAYS, settings.report_retention_days
@@ -175,7 +175,7 @@ def _scan_item(data_dir: Path, settings) -> Item:
         child("data.scan.results", results, KEEP_GENERATIONS, keep_generations, oldest=first_run),
         child("data.scan.checkpoints", checkpoints, KEEP_GENERATIONS, keep_generations),
         child("data.scan.large_files", large, KEEP_GENERATIONS, keep_generations),
-        child("data.scan.runs", runs, KEEP_FOREVER),
+        child("data.scan.runs", runs, KEEP_DAYS, settings.history_retention_days),
         child("data.scan.load_samples", loads, KEEP_DAYS, settings.load_sample_retention_days),
         child("data.scan.server_samples", servers, KEEP_DAYS,
               settings.server_sample_retention_days),

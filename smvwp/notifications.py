@@ -30,7 +30,7 @@ import urllib.error
 import urllib.request
 import uuid
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Optional, Sequence
 
@@ -218,6 +218,51 @@ def deliver(
 
     write_audit(data_dir, event, result)
     return result
+
+
+# 알림 상태 파일 안에서 감사 기록을 마지막으로 정리한 날 (`prune_audit_daily`).
+AUDIT_PRUNED_KEY = "_audit_pruned"
+
+
+def prune_old_audit(data_dir: Path, retention_days: int, now: Optional[datetime] = None) -> int:
+    """보존 기간이 지난 감사 기록 파일을 지운다 - 이 도구가 쓴 `notify_audit/*.json` 만.
+
+    파일 이름 앞의 날짜(`generated_at`, UTC)로 고른다 - 수천 개를 NFS 에서 열어 읽지 않는다.
+    이름이 그 꼴이 아닌 파일은 두고 넘어간다."""
+
+    folder = audit_dir(data_dir)
+    if not folder.is_dir():
+        return 0
+    moment = now or datetime.now(timezone.utc)
+    cutoff = (moment - timedelta(days=retention_days)).date().isoformat()
+    removed = 0
+    for path in folder.glob("*.json"):
+        day = path.name[:10]
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            continue
+        if day < cutoff:
+            try:
+                path.unlink()
+                removed += 1
+            except OSError:
+                continue
+    return removed
+
+
+def prune_audit_daily(data_dir: Path, retention_days: int, state: Dict[str, dict],
+                      now: Optional[datetime] = None) -> int:
+    """`prune_old_audit` 을 하루 한 번만 (수집은 15분마다다). 한 날은 `state` 에 적는다 -
+    부르는 쪽이 `save_notify_state` 로 남긴다."""
+
+    moment = now or datetime.now(timezone.utc)
+    today = moment.date().isoformat()
+    if (state.get(AUDIT_PRUNED_KEY) or {}).get("on") == today:
+        return 0
+    removed = prune_old_audit(data_dir, retention_days, moment)
+    state[AUDIT_PRUNED_KEY] = {"on": today, "removed": removed}
+    return removed
 
 
 def load_notify_state(data_dir: Path) -> Dict[str, dict]:

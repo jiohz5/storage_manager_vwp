@@ -855,7 +855,8 @@ CPU도 남는데 왕복 지연을 혼자 다 맞는 상태입니다.
 `growth_notice_pct`(기본 2.0, 0 이면 바닥값만)와 `growth_alert_min_kb`(바닥값)로
 바꿉니다. 정리를 따로 권하는 크기는 `cleanup_min_size_kb`(기본 100GB) 하나입니다.
 
-어떤 모드든 **원문과 전송 결과가 `<data_dir>/notify_audit/`에 남습니다.**
+어떤 모드든 **원문과 전송 결과가 `<data_dir>/notify_audit/`에 남습니다** (1년 —
+`history_retention_days`, 지난 것은 수집기가 하루 한 번 지웁니다. 이 도구가 쓴 기록만).
 command/webhook은 JSON 배열/URL 형식이라 설정 화면에서 형식을 검사합니다.
 
 ### 어느 것을 골라야 하나
@@ -974,10 +975,10 @@ https://internal.example/hooks/storage-alert
 <data_dir>/
   config.json            # 계정 목록 + 전역 설정
   samples.db              # 15분 표본 (기본 90일 보존)
-  detail_scan.db           # 야간 스캔 체크포인트·기준선·실행 기록
+  detail_scan.db           # 야간 스캔 체크포인트·기준선·실행 기록 (실행 기록 1년)
   search_index.db           # 이름 검색 인덱스 (켠 계정만)
   outbox/                    # 알림 JSON
-  notify_audit/               # 알림 감사 기록
+  notify_audit/               # 알림 감사 기록 (1년 보존)
   reports/                     # 일간·주간·정리후보 (언어별)
   logs/                         # cron 로그, 창의 오류 기록(gui-<호스트>.log)
 ```

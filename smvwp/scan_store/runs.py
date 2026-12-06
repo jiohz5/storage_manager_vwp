@@ -112,6 +112,23 @@ def record_parallelism(
     conn.commit()
 
 
+def prune_runs(conn: sqlite3.Connection, retention_days: int, now: Optional[datetime] = None) -> int:
+    """보존 기간이 지난 실행 기록(`scan_runs`)을 지운다 - **가장 최근 실행 하나는 남긴다.**
+
+    스캔이 1년 넘게 안 돌았어도 '마지막 실행' 은 상태 화면과 진단이 읽는다. 실행 중 리소스
+    시계열(`scan_load_samples`)과 서버 표본은 자기 보존 기간으로 따로 지운다."""
+
+    moment = now or datetime.now(timezone.utc)
+    cutoff = (moment - timedelta(days=retention_days)).isoformat()
+    cursor = conn.execute(
+        "DELETE FROM scan_runs WHERE started_at < ? AND run_id NOT IN "
+        "(SELECT run_id FROM scan_runs ORDER BY started_at DESC LIMIT 1)",
+        (cutoff,),
+    )
+    conn.commit()
+    return cursor.rowcount
+
+
 def last_runs(conn: sqlite3.Connection, limit: int = 5) -> List[sqlite3.Row]:
     """가장 최근 실행 몇 개 (최신순).
 

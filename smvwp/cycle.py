@@ -128,6 +128,8 @@ def _save_server_samples(data_dir: Path, settings, server_sample, watch: "_Stopw
                 watch.server_sample = f"저장 (id {sample_id}){caught_up}"
             scan_store.prune_server_samples(scan_conn, settings.server_sample_retention_days)
             scan_store.prune_usage_events(scan_conn, usage_log.DEFAULT_RETENTION_DAYS)
+            # 상세 스캔 실행 기록 - 1년 (`history_retention_days`). 마지막 실행 하나는 남긴다.
+            scan_store.prune_runs(scan_conn, settings.history_retention_days)
     except Exception as exc:  # pragma: no cover - 방어적 처리
         if committed:
             # 표본은 들어갔다 - 옛것 정리만 못 했다 (다음 수집이 한다). 다시 미루면 두 번 들어간다.
@@ -319,6 +321,14 @@ def run_collection_cycle(data_dir: Path, config: config_module.AppConfig,
             timeout_seconds=settings.notification_timeout_seconds,
             immediate_pct=settings.immediate_notify_pct,
         )
+    # 알림 감사 기록 - 1년 지난 파일을 하루 한 번 (`history_retention_days`).
+    try:
+        removed = notifications.prune_audit_daily(data_dir, settings.history_retention_days, state)
+        if removed:
+            logger.info("알림 감사 기록 %d개를 정리했습니다 (%d일 지난 것)",
+                        removed, settings.history_retention_days)
+    except Exception:  # pragma: no cover - 정리 실패가 수집을 막으면 안 된다
+        logger.exception("오래된 알림 감사 기록 정리 실패 (수집 결과는 이미 저장됨)")
     notifications.save_notify_state(data_dir, state)
 
     # 오래된 알림 파일을 치운다.

@@ -667,6 +667,7 @@ df -P /계정경로1 /계정경로2 /계정경로3 | awk 'NR>1{print $1}' | sort
 | `server_sample_retention_days` | 90 | 15분마다의 서버 부하 표본을 남기는 날 |
 | `weekly_report_weekday` | 4 | 주간 보고서를 만드는 요일 (0=월 … 6=일) |
 | `report_retention_days` | 365 | 보고서 파일을 남기는 날 |
+| `history_retention_days` | 365 | 알림 감사 기록(`notify_audit/`)과 상세 스캔 실행 기록을 남기는 날 - 수집기가 하루 한 번 지운다, 마지막 실행 하나는 남긴다 |
 | `full_prediction_enabled` | true | FULL 예측(언제 가득 차나)을 낼지 |
 | `full_prediction_min_samples` | 4 | 급한 예측에 필요한 최소 표본 수 |
 | `full_warn_hours` / `full_critical_hours` | 6 / 2 | 이 시간 안에 가득 찰 것으로 보이면 경고 / 위험 |
