@@ -484,7 +484,13 @@ def command_diagnose(args) -> int:
     print("== 요약 ==" + summary.rstrip())
     print("")
     print(f"보고서: {written}")
-    print("이 파일을 통째로 Claude 에게 붙여 주세요 (복사가 안 되면 위 '요약' 만).")
+    print("이 파일을 통째로 Claude 에게 붙여 주세요.")
+    # 폐쇄망이라 파일을 못 꺼내면 - 요약의 수를 몇 글자로 (2026-12-06).
+    from smvwp import feedback
+
+    for line in field_check.code_band(field_check.code_lines_in(text),
+                                      color=feedback.color_wanted(sys.stdout)):
+        print(line)
     return 0
 
 

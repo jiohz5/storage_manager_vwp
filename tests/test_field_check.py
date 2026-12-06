@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from smvwp import config as config_module
-from smvwp import cycle, field_check, home_view, scan_store, store, tiers
+from smvwp import cycle, feedback, field_check, home_view, scan_store, store, tiers
 
 COMBINED = (
     "Filesystem     1K-blocks     Used    Avail Use%  Inodes  IUsed   IFree IUse% Mounted on\n"
@@ -287,6 +287,111 @@ class ProgressTests(_Case):
             return field_check.build(self.data_dir, self.config, progress=progress)
 
 
+LONG_WRITES = (
+    "2026-12-06 05:41:00 WARNING smvwp.sqlite_db [m] 쓰기 잠금을 오래 쥠: 31.5초 - scan - "
+    "nightly_scan._process_account:120 (MainThread)\n"
+    "2026-12-06 05:51:00 WARNING smvwp.sqlite_db [m] 쓰기 잠금을 오래 쥠: 12.0초 - scan - "
+    "scan_store.checkpoints.mark_done:80 (w1)\n"
+)
+WINDOW_LOG = (
+    "2026-11-20 09:00:01 INFO smvwp.gui.stall_watch [m] 창 시작 뒤 창이 뜰 때까지 2.1초\n"
+    "2026-11-20 09:00:09 INFO smvwp.gui.stall_watch [m] 창 시작 뒤 홈 데이터까지 9.8초\n"
+    "2026-11-20 09:01:00 WARNING smvwp.gui.stall_watch [m] 화면 멈춤 3.2초 - "
+    "scan_pages.py:1100 show_files < scan_tab.py:600 _draw_page\n"
+    "2026-11-20 09:02:00 WARNING smvwp.gui.stall_watch [m] 화면 멈춤 1.5초 - "
+    "scan_pages.py:1100 show_files < scan_tab.py:600 _draw_page\n"
+)
+
+
+class DiagnosisCodeTests(_Case):
+    """폐쇄망이라 보고서 파일을 못 꺼낸다 - 요약의 수를 `[SM …]` 경고 코드처럼 몇 글자로
+    (2026-12-06). 개발 쪽은 `smvwp_cli.py fb` 로 푼다."""
+
+    def fields(self, text=None):
+        found = {}
+        for line in field_check.code_lines_in(text or self.build()):
+            for part in line.split()[2:]:
+                found[part[0]] = part[1:]
+        return found
+
+    def add_logs(self):
+        logs = self.data_dir / "logs"
+        (logs / "collect_cron.log").write_text(LONG_WRITES, encoding="utf-8")
+        (logs / "gui-host.log").write_text(WINDOW_LOG, encoding="utf-8")
+
+    def test_two_short_lines_with_every_field_and_no_names(self):
+        self.fill()
+        text = self.build()
+        lines = field_check.code_lines_in(text)
+        self.assertEqual(len(lines), 2, text)
+        for line, letters in zip(lines, field_check.CODE_LINES):
+            self.assertTrue(line.startswith(f"SM D{feedback.version_code()} "), line)
+            self.assertEqual([part[0] for part in line.split()[2:]], list(letters), line)
+            self.assertLess(len(line), 90, line)
+        joined = " ".join(lines)
+        self.assertNotIn("proj", joined)
+        self.assertNotIn("very_secret", joined)
+        # 보고서 파일에도 요약 바로 아래 같은 줄
+        self.assertLess(text.index("== 진단 코드"), text.index("== 1."))
+
+    def test_the_numbers_follow_the_report(self):
+        self.fill()
+        fields = self.fields()
+        self.assertEqual(fields["E"], "1")          # 로그 ERROR 1줄
+        self.assertEqual(fields["H"], "2-1")        # 결과 파일에서 2번, 느린 DB 1번
+        self.assertTrue(fields["N"].startswith("c-"), fields["N"])   # completed
+        self.assertEqual(fields["K"], "0")
+        self.assertEqual(fields["M"], "0")
+        self.assertEqual(fields["R"], "0")
+        self.assertEqual(fields["F"][:2], "11")     # df 한 번 묻기 됨 · 홈 파일 정상
+        self.assertEqual(fields["G"], "0-0-0-0")
+        self.assertEqual(fields["U"], "0-0")
+
+    def test_long_writes_and_stalls_carry_their_place(self):
+        self.fill()
+        self.add_logs()
+        fields = self.fields()
+        self.assertEqual(fields["K"], "2-31.5-{}-{}".format(
+            feedback.site_code("smvwp/nightly_scan.py", 120),
+            feedback.site_code("smvwp/scan_store/checkpoints.py", 80)))
+        self.assertEqual(fields["M"], "2-3.2-" + feedback.site_code("smvwp/gui/scan_pages.py", 1100))
+        self.assertEqual(fields["A"], "9.8-9.8")
+
+    def test_fb_reads_it_back_even_typed_in_lowercase(self):
+        self.fill()
+        self.add_logs()
+        typed = " ".join(field_check.code_lines_in(self.build())).lower()
+        decoded = "\n".join(feedback.decode(typed, feedback.working_tree_sources()))
+        self.assertIn("smvwp/nightly_scan.py:120", decoded)
+        self.assertIn("smvwp/scan_store/checkpoints.py:80", decoded)
+        self.assertIn("smvwp/gui/scan_pages.py:1100", decoded)
+        for title in ("쓰기 잠금을 오래 쥠", "화면 멈춤", "로그 ERROR", "창의 홈 읽기", "df 한 번 묻기: 됨",
+                      "결과: 끝"):
+            self.assertIn(title, decoded)
+        self.assertNotIn(": ?", decoded)
+        self.assertNotIn("못 찾음", decoded)
+
+    def test_only_the_first_line_says_what_is_missing(self):
+        self.fill()
+        first = field_check.code_lines_in(self.build())[0]
+        decoded = "\n".join(feedback.decode(first.replace(" E1", ""), {}))
+        self.assertIn("이 줄에 없는 칸: E", decoded)
+        self.assertNotIn("이 줄에 없는 칸: G", decoded)
+
+    def test_a_part_that_could_not_be_read_is_named(self):
+        self.fill()
+        with patch("smvwp.field_check._home", side_effect=OSError("Stale file handle")):
+            fields = self.fields()
+        self.assertEqual(fields["R"], "5")          # 5. 홈 결과 파일
+        self.assertEqual(fields["F"][1], "?")
+        self.assertNotIn("H", fields)
+
+    def test_a_fresh_folder_still_gives_a_code(self):
+        fields = self.fields()
+        self.assertEqual(fields["S"], "9")
+        self.assertIn("T", fields)
+
+
 class CommandTests(_Case):
     def test_writes_the_report_and_prints_the_summary(self):
         import smvwp_cli
@@ -305,6 +410,11 @@ class CommandTests(_Case):
         self.assertNotIn("== 1.", printed)   # 화면에는 요약만
         self.assertIn("[ 4/13] df 한 번 묻기", printed)   # 돌리는 동안 진행 줄
         self.assertIn("점검 끝 - ", printed)
+        # 맨 끝은 진단 코드 띠 - 파일을 못 꺼내면 이 두 줄만 옮겨 친다
+        tail = printed[printed.index(str(target)):]
+        self.assertIn(f"▶▶  SM D{feedback.version_code()} S", tail)
+        self.assertEqual(tail.count("▶▶"), 2)
+        self.assertNotIn("\x1b[", printed)   # 파일로 돌린 출력에는 색 없음
 
     def test_falls_back_to_home_when_the_folder_is_not_writable(self):
         target = self.root / "missing_dir" / "r.txt"

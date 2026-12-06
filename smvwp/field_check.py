@@ -22,14 +22,20 @@
   보고서 요약에도 총 시간과 가장 오래 걸린 절이 들어간다.
 - 맨 위 '요약' 은 짧은 줄 몇 개다. 폐쇄망이라 복사가 안 되면 그것만 옮겨 적어도
   대부분의 결정을 내릴 수 있게 한다.
+- 파일을 못 꺼내고 요약 문장을 옮겨 적기도 버거우면 **진단 코드** 두 줄 (2026-12-06):
+  요약의 수를 터미널의 `[SM …]` 경고 코드처럼 몇 글자로 (`CODE_FIELDS`). 쓰기 잠금 ·
+  화면 멈춤의 자리는 다섯 글자 지문(`feedback.site_code`)이라 개발 쪽이 `smvwp_cli.py fb`
+  로 그 판의 소스 줄까지 되짚는다 (`decode_code`).
 """
 
 from __future__ import annotations
 
+import functools
 import glob
 import importlib.util
 import os
 import platform
+import re
 import socket
 import sqlite3
 import subprocess
@@ -39,9 +45,9 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
-from . import __version__
+from . import __version__, feedback
 
 # 로그에서 볼 꼬리 (파일마다). cron 로그는 덧붙이기만 해서 클 수 있다.
 LOG_TAIL_BYTES = 2 * 1024 * 1024
@@ -55,7 +61,8 @@ HOW_TO_RETURN = """\
 돌려주는 법
   1. 이 파일을 통째로 복사해 Claude 대화창에 붙여 넣어 주세요.
      너무 길어 안 들어가면 '요약' 절과 '!' 로 시작하는 줄만.
-  2. 복사가 안 되면(폐쇄망) '요약' 절만 사진으로 찍거나 옮겨 적어 주세요.
+  2. 복사가 안 되면(폐쇄망) '진단 코드' 두 줄(SM D…)만 옮겨 쳐 주세요 - 요약의 수가
+     다 들어 있습니다. 둘 다 어려우면 첫 줄만.
   3. 붙이기 전에 한 번 훑어 주세요. 계정 이름·호스트 이름은 들어 있고,
      계정 경로·파일 이름·남의 프로세스 명령줄은 넣지 않았습니다.
   이 명령은 읽기만 했습니다 - 데이터를 지우거나 바꾸지 않았습니다."""
@@ -78,6 +85,8 @@ class Report:
         self.summary: List[str] = []
         self.sections: List[Tuple[str, List[str]]] = []
         self.spent: List[Tuple[str, float]] = []
+        self.codes: Dict[str, list] = {}            # 진단 코드의 칸 (`CODE_FIELDS`)
+        self.flags: Dict[str, Optional[bool]] = {}  # 되나 / 안 되나 (`FLAGS`)
         self.progress = progress
         self.total = total
         self.tick_seconds = tick_seconds
@@ -127,13 +136,40 @@ class Report:
         slow = sorted(self.spent, key=lambda item: item[1], reverse=True)[:3]
         slow = [f"{title.split(' (')[0]} {spent:.0f}초" for title, spent in slow if spent >= 1.0]
         self.note(f"점검 걸린 시간: {total:.0f}초" + (f" (오래: {', '.join(slow)})" if slow else ""))
+        self.code("T", total)
 
     def note(self, line: str) -> None:
         self.summary.append(line)
 
+    def code(self, letter: str, *values) -> None:
+        """진단 코드의 한 칸 - 값은 수 · 글자 · None(모름 -> x)."""
+
+        self.codes[letter] = list(values)
+
+    def flag(self, name: str, value: Optional[bool]) -> None:
+        self.flags[name] = value
+
+    def code_lines(self) -> List[str]:
+        """`SM D1206.6 S0 C3.2-15-1 ...` 두 줄 - 앞 줄이 먼저 볼 것 (`CODE_LINES`)."""
+
+        failed = [index for index, (_title, lines) in enumerate(self.sections, start=1)
+                  if any(line.startswith("! 읽지 못함") for line in lines)]
+        codes = dict(self.codes)
+        codes["R"] = failed or [0]
+        codes["F"] = ["".join(_flag_char(self.flags.get(name)) for name, _label in FLAGS)]
+        head = f"SM D{feedback.version_code()}"
+        out = []
+        for letters in CODE_LINES:
+            parts = [letter + "-".join(_code_value(value) for value in codes[letter])
+                     for letter in letters if letter in codes]
+            out.append(" ".join([head] + parts))
+        return out
+
     def render(self, header: str) -> str:
         out = [header, "", HOW_TO_RETURN, "", "== 요약 =="]
         out += [f"  {line}" for line in self.summary] or ["  (없음)"]
+        out += ["", f"== {CODE_TITLE} =="]
+        out += [f"  {line}" for line in self.code_lines()]
         for index, (title, lines) in enumerate(self.sections, start=1):
             out += ["", f"== {index}. {title} =="]
             out += [f"  {line}" for line in lines] or ["  (없음)"]
@@ -275,12 +311,17 @@ def _status(report: Report, data_dir: Path, config, lines: List[str]) -> None:
     if missing:
         lines.append(f"! DB 가 없어 건너뜀: {', '.join(missing)}")
         report.note("상태: DB 없음 - 수집이 한 번도 안 돈 데이터 폴더")
+        report.code("S", 9)
         return
     items = status_check.gather(data_dir, config)
     lines.extend(status_check.render(items).splitlines())
     worst = status_check.worst(items)
     flagged = [item.label for item in items if item.level in (status_check.WARN, status_check.BAD)]
     report.note(f"상태 {worst}" + (f" ({', '.join(flagged)})" if flagged else ""))
+    letters = "".join(STATUS_LETTERS.get(item.key, ("?", ""))[0] for item in items
+                      if item.level in (status_check.WARN, status_check.BAD))
+    level = {status_check.OK: 0, status_check.WARN: 1, status_check.BAD: 2}.get(worst, 1)
+    report.code("S", level, *([letters] if letters else []))
     for item in items:
         if item.key == "summaries" and item.level != status_check.OK:
             report.note("! prepare 필요: " + item.value)
@@ -293,6 +334,7 @@ def _cycle(report: Report, data_dir: Path, config, lines: List[str]) -> None:
     if timing is None:
         lines.append("기록 없음 (view/cycle.json) - 이 판으로 수집이 아직 한 번도 안 돌았다")
         report.note("수집 시간: 기록 없음")
+        report.code("C", None)
         return
     interval = max(60, int(config.settings.collector_interval_seconds))
     lines.append(f"마지막 한 바퀴: {_local(timing['finished_at'])} 끝, 장비 {timing['host']}, "
@@ -306,6 +348,7 @@ def _cycle(report: Report, data_dir: Path, config, lines: List[str]) -> None:
     mark = "" if outcome.startswith("저장 (") else "! "
     lines.append(f"{mark}이 바퀴의 서버 부하 표본: {outcome}")
     report.note(f"{mark}마지막 수집의 서버 부하 표본: {outcome[:120]}")
+    report.code("C", float(timing["total"]), interval // 60, outcome.startswith("저장 ("))
 
 
 def _df(report: Report, config, lines: List[str]) -> None:
@@ -329,11 +372,13 @@ def _df(report: Report, config, lines: List[str]) -> None:
         lines.append(f"  용량 {bytes_part.pct:.0f}%  inode "
                      f"{'모름(-)' if inode_part.pct is None else f'{inode_part.pct:.0f}%'}")
         report.note("df 한 번 묻기: 됨")
+        report.flag("df", True)
     else:
         reason = text.splitlines()[-1] if text else f"exit={code}"
         lines.append(f"! 한 번 묻기(--output): 안 됨 - {reason[:200]}")
         lines.append("  (그래도 수집은 예전 두 번 묻기로 돈다)")
         report.note("! df 한 번 묻기: 안 됨")
+        report.flag("df", False)
     started = time.monotonic()
     code_k, _ = _run(["df", "-Pk", "--", account.path])
     code_i, _ = _run(["df", "-Pi", "--", account.path])
@@ -349,6 +394,8 @@ def _home(report: Report, data_dir: Path, config, lines: List[str]) -> None:
     except FileNotFoundError:
         lines.append("! view/home.json 없음 - 창은 DB 에서 읽는다")
         report.note("! 홈 결과 파일 없음")
+        report.flag("home", False)
+        report.code("H", None)
         return
     readable = bool(info.st_mode & 0o004) if os.name == "posix" else True
     problem = home_view.problem(data_dir, config)
@@ -370,6 +417,9 @@ def _home(report: Report, data_dir: Path, config, lines: List[str]) -> None:
         lines.append(f"  {line[:240]}")
     report.note(f"홈 파일 {'정상' if problem is None else problem}, 남이 읽기 "
                 f"{'됨' if readable else '안 됨'}, 창이 파일에서 {from_file}번 / 느린 DB {from_db}번")
+    report.flag("home", problem is None)
+    report.flag("home_read", readable)
+    report.code("H", from_file, from_db)
 
     from . import scan_view
 
@@ -382,6 +432,7 @@ def _home(report: Report, data_dir: Path, config, lines: List[str]) -> None:
                      f", 창이 쓸 수 있나: {'예' if scan_problem is None else '아니오 - ' + scan_problem}")
     except FileNotFoundError:
         lines.append("! view/scan.json 없음 - 창은 상세 스캔 상태를 스캔 DB 에서 읽는다")
+    report.flag("scan_view", scan_problem is None)
     report.note(f"{'' if scan_problem is None else '! '}상세 스캔 파일 "
                 f"{'정상' if scan_problem is None else scan_problem}")
 
@@ -411,6 +462,11 @@ def _night(report: Report, data_dir: Path, config, lines: List[str]) -> None:
             def value(name, fmt):
                 return fmt.format(row[name]) if name in wanted and row[name] is not None else "-"
 
+            if row is rows[0]:
+                state = "r" if row["ended_at"] is None else RUN_LETTERS.get(row["status"], "?")
+                report.code("N", state, hours, dirs / hours if hours else None,
+                            row["cpu_system_percent_avg"] if "cpu_system_percent_avg" in wanted else None,
+                            row["cpu_system_percent_peak"] if "cpu_system_percent_peak" in wanted else None)
             lines.append(
                 f"  {_local(row['started_at'])} / {f'{hours:.1f}h' if hours is not None else '도는 중'}"
                 f" / {row['status']} / {row['triggered_by']} / {dirs} / {rate}"
@@ -420,6 +476,8 @@ def _night(report: Report, data_dir: Path, config, lines: List[str]) -> None:
         if rows:
             last = rows[0]
             report.note(f"야간 마지막 {_local(last['started_at'])} {last['status']}, 기록 {total}줄")
+        else:
+            report.code("N", None)
     _night_order(report, data_dir, config, lines)
 
 
@@ -439,6 +497,8 @@ def _night_order(report: Report, data_dir: Path, config, lines: List[str]) -> No
         lines.append(f"  {item.order:>3}. {item.name}  {_STATES.get(item.state, item.state)}"
                      f"  까닭={_REASONS.get(item.reason, item.reason)}"
                      f"  디렉터리 {item.done_dirs}/{item.total_dirs}{'(어림)' if item.estimated_total else ''}")
+    report.code("B", overview.count(scan_overview.DONE), len(overview.remaining),
+                overview.count(scan_overview.UNSEEN))
     report.note(f"스캔 바퀴: 끝 {overview.count(scan_overview.DONE)} / 남음 {len(overview.remaining)}"
                 f" / 못 봄 {overview.count(scan_overview.UNSEEN)}")
 
@@ -483,6 +543,7 @@ def _search(report: Report, data_dir: Path, config, lines: List[str]) -> None:
     for line in spent[-8:]:
         lines.append(f"  {line[:200]}")
     report.note(f"이름 목록: 켠 계정 {len(on)}개 · 목록 있음 {ready}개 · {_mb(total)}")
+    report.code("G", len(on), ready, (total or 0) / 1024 / 1024, float(sum(seconds)))
 
 
 def _server_load(report: Report, data_dir: Path, lines: List[str]) -> None:
@@ -507,6 +568,9 @@ def _server_load(report: Report, data_dir: Path, lines: List[str]) -> None:
     for line in mentions[-5:]:
         lines.append(f"  {line[:240]}")
     expected = 7 * 96
+    last = _utc(newest) if newest else None
+    report.code("L", counts.get("collector", 0), counts.get("scan", 0),
+                (datetime.now(timezone.utc) - last).total_seconds() / 3600 if last else None)
     report.note(f"부하 표본 7일: 수집기 {counts.get('collector', 0)}개 (기대 약 {expected})"
                 f" · 스캔 {counts.get('scan', 0)}개 · 마지막 "
                 f"{_ago(newest, datetime.now(timezone.utc)) if newest else '없음'}")
@@ -536,6 +600,7 @@ def _usage(report: Report, data_dir: Path, lines: List[str]) -> None:
     if not people:
         lines.append(f"! 최근 {USAGE_DAYS}일 사용 기록 없음")
         report.note(f"사용 {USAGE_DAYS}일: 기록 없음")
+        report.code("U", 0, 0)
         return
     lines.append(f"최근 {USAGE_DAYS}일 - 쓴 사람 {len(people)}명")
     for row in people:
@@ -551,6 +616,7 @@ def _usage(report: Report, data_dir: Path, lines: List[str]) -> None:
         lines.append("안 쓰임: " + ", ".join(unused))
     top = " · ".join(f"{usage_log.LABELS.get(row['action'], row['action'])} {row['events']}"
                      for row in actions[:4])
+    report.code("U", len(people), sum(row["events"] for row in people))
     report.note(f"사용 {USAGE_DAYS}일: {len(people)}명 · 많이: {top}"
                 + (f" · 안 쓰임 {len(unused)}개" if unused else ""))
 
@@ -578,6 +644,7 @@ def _inventory(report: Report, data_dir: Path, config, lines: List[str]) -> None
     audit = by_key.get("data.item.audit")
     runs = next((child for item in inventory.items for child in item.children
                  if child.key == "data.scan.runs"), None)
+    report.code("P", None if inventory.total_bytes is None else inventory.total_bytes / 1024 / 1024)
     report.note(f"데이터 폴더 {_mb(inventory.total_bytes)} | 알림 감사 "
                 f"{audit.count if audit else '?'}개 {_mb(audit.size_bytes) if audit else ''}"
                 f" | 스캔 실행 기록 {runs.count if runs else '?'}줄")
@@ -601,6 +668,8 @@ def _qt(report: Report, lines: List[str]) -> None:
     lines.append(f"PySide6: {pyside6}")
     lines.append(f"libxcb-cursor: {'있음 (' + ', '.join(Path(p).name for p in cursor) + ')' if cursor else '없음'}")
     lines.append(f"DISPLAY={os.environ.get('DISPLAY', '')!r}  QT_QPA_PLATFORM={os.environ.get('QT_QPA_PLATFORM', '')!r}")
+    report.flag("pyqt5", not pyqt5.startswith("없음"))
+    report.flag("xcb", bool(cursor))
     report.note(f"Qt: PyQt5 {pyqt5.split(' ')[0]} | PySide6 {pyside6.split(' ')[0]} | xcb-cursor "
                 f"{'있음' if cursor else '없음'}")
 
@@ -616,6 +685,9 @@ def _cron(report: Report, lines: List[str]) -> None:
     lines.append(f"수집(15분) 항목: {'있음' if status.collector else '없음'}")
     lines.append(f"야간 스캔 항목: {'있음' if status.nightly else '없음'}")
     lines.append(f"낮 스캔 항목: {'있음' if status.daytime else '없음 - ./setup_cron.csh 를 다시 돌리면 생김'}")
+    report.flag("cron_collect", bool(status.collector))
+    report.flag("cron_night", bool(status.nightly))
+    report.flag("cron_day", bool(status.daytime))
     report.note(f"cron(이 사용자): 수집 {'있음' if status.collector else '없음'}"
                 f" · 야간 {'있음' if status.nightly else '없음'}"
                 f" · 낮 {'있음' if status.daytime else '없음'}")
@@ -626,6 +698,7 @@ def _logs(report: Report, data_dir: Path, lines: List[str]) -> None:
     files = sorted(folder.glob("*.log*")) if folder.exists() else []
     if not files:
         lines.append("logs/ 에 기록 없음")
+        report.code("E", 0)
         return
     errors = []
     for log in files:
@@ -641,6 +714,7 @@ def _logs(report: Report, data_dir: Path, lines: List[str]) -> None:
     for name, line in errors[-8:]:
         lines.append(f"  [{name}] {line[:240]}")
     report.note(f"로그 ERROR {len(errors)}개")
+    report.code("E", len(errors))
     _gui_speed(report, files, lines)
     _long_writes(report, files, lines)
 
@@ -669,6 +743,9 @@ def _long_writes(report: Report, files, lines: List[str]) -> None:
     lines.append(f"쓰기 잠금을 {LONG_WRITE_SECONDS:.0f}초 넘게 쥔 것: {held}번")
     for at, (total, count, longest) in sorted(places.items(), key=lambda kv: -kv[1][0])[:8]:
         lines.append(f"  {count}번 합 {total:.0f}초 (가장 긴 것 {longest:.1f}초) - {at[:200]}")
+    ranked = sorted(places.items(), key=lambda kv: -kv[1][0])
+    report.code("K", held, *([max(longest for _total, _count, longest in places.values())]
+                             + [_write_site(at) for at, _ in ranked[:2]] if places else []))
     blocking = [(longest, at) for at, (_total, _count, longest) in places.items()
                 if longest >= CONNECT_TIMEOUT_SECONDS]
     if blocking:
@@ -707,12 +784,191 @@ def _gui_speed(report: Report, files, lines: List[str]) -> None:
         places[at] = (total + seconds, count + 1, max(longest, seconds))
     for at, (total, count, longest) in sorted(places.items(), key=lambda kv: -kv[1][0])[:8]:
         lines.append(f"  {count}번 합 {total:.0f}초 (가장 긴 것 {longest:.1f}초) - {at[:200]}")
+    seconds = [float(match.group(1)) for match in
+               (re.search(r"([\d.]+)초\s*$", line) for line in startup[-6:]) if match]
+    report.code("A", *([seconds[-1], max(seconds)] if seconds else [None]))
+    ranked = sorted(places.items(), key=lambda kv: -kv[1][0])
+    report.code("M", len(stalls), *([max(s for s, _ in stalls)] + [_stall_site(at) for at, _ in ranked[:2]]
+                                    if stalls else []))
     if startup:
         report.note("창 시작: " + " / ".join(startup[-3:]))
     if stalls:
         worst = max(places.items(), key=lambda kv: kv[1][0])
         report.note(f"! 화면 멈춤 {len(stalls)}번, 가장 긴 것 {max(s for s, _ in stalls):.1f}초"
                     f" - 가장 많이 멈춘 자리: {worst[0][:160]}")
+
+
+# -- 진단 코드 (2026-12-06) -----------------------------------------------------
+#
+# 파일을 꺼낼 수 없고 요약 문장을 옮겨 적기도 버겁다 - 요약의 수만 `[SM …]` 경고 코드처럼
+# 몇 글자로. 칸마다 글자 하나 + 값을 '-' 로 잇는다 (`C3.2-15-1`). 모르는 값은 x.
+# 값의 종류: n 수, site 자리(다섯 글자 - `feedback.site_code`, 파일:줄), state 야간 결과
+# 글자, items 걸린 상태 항목 글자, flags 0/1/? 줄 (`FLAGS` 차례), parts 절 번호.
+
+CODE_TITLE = "진단 코드 (파일을 못 꺼내면 이 두 줄만 옮겨 쳐 주세요)"
+CODE_FIELDS: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
+    "S": ("상태", [("가장 나쁜 것 (0 정상 · 1 주의 · 2 문제 · 9 DB 없음)", "n"),
+                  ("걸린 항목", "items")]),
+    "C": ("수집 한 바퀴", [("초", "n"), ("간격 분", "n"), ("서버 부하 표본 저장 (1 됨)", "n")]),
+    "L": ("서버 부하 표본 7일", [("수집기 (기대 약 672)", "n"), ("스캔", "n"),
+                              ("마지막 표본 몇 시간 전", "n")]),
+    "N": ("야간 마지막 실행", [("결과", "state"), ("걸린 시간 h", "n"), ("시간당 디렉터리", "n"),
+                           ("CPU 평균 %", "n"), ("CPU 최고 %", "n")]),
+    "B": ("스캔 바퀴", [("끝", "n"), ("남음", "n"), ("못 봄", "n")]),
+    "E": ("로그 ERROR 줄", [("개수", "n")]),
+    "K": ("쓰기 잠금을 오래 쥠", [("번", "n"), ("가장 긴 초", "n"), ("자리 (합이 큰 차례)", "site"),
+                              ("자리", "site")]),
+    "M": ("화면 멈춤", [("번", "n"), ("가장 긴 초", "n"), ("자리 (합이 큰 차례)", "site"),
+                     ("자리", "site")]),
+    "G": ("이름 목록", [("켠 계정", "n"), ("목록 있음", "n"), ("크기 MB", "n"), ("잇기 합계 초", "n")]),
+    "H": ("창의 홈 읽기", [("결과 파일에서 번", "n"), ("5초 넘게 DB 에서 번", "n")]),
+    "A": ("창 시작", [("마지막 초", "n"), ("최근 6번 중 가장 긴 초", "n")]),
+    "F": ("되나 (1 됨 · 0 안 됨 · ? 모름)", [("차례대로", "flags")]),
+    "U": (f"사용 {USAGE_DAYS}일", [("사람", "n"), ("기록 수", "n")]),
+    "P": ("데이터 폴더", [("크기 MB", "n")]),
+    "T": ("점검", [("걸린 초", "n")]),
+    "R": ("읽지 못한 절", [("절 번호 (0 = 없음)", "parts")]),
+}
+# 앞 줄이 먼저 볼 것 - 둘 다 옮기기 어려우면 앞 줄만 받아도 된다.
+CODE_LINES = ("SCLNBEKM", "GHAFUPTR")
+FLAGS = [("df", "df 한 번 묻기"), ("home", "홈 결과 파일 정상"), ("home_read", "홈 파일 남이 읽기"),
+         ("scan_view", "상세 스캔 결과 파일 정상"), ("cron_collect", "cron 수집"),
+         ("cron_night", "cron 야간"), ("cron_day", "cron 낮"), ("xcb", "libxcb-cursor"),
+         ("pyqt5", "PyQt5")]
+STATUS_LETTERS = {"data_dir": ("d", "데이터 폴더"), "accounts": ("a", "계정"),
+                  "summaries": ("s", "스캔 탭 요약"), "collect": ("c", "마지막 수집"),
+                  "cycle_time": ("t", "수집 걸린 시간"), "home": ("h", "홈 결과 파일"),
+                  "scan_view": ("v", "상세 스캔 결과 파일"), "scan": ("n", "야간 스캔"),
+                  "db": ("b", "DB 크기"), "version": ("p", "판")}
+RUN_LETTERS = {"completed": "c", "paused": "p", "stopped": "s", "error": "e"}
+RUN_NAMES = {"c": "끝", "p": "쉼 (시간이 다 됨)", "s": "멈춤", "e": "오류", "r": "도는 중"}
+_DIAGNOSIS = re.compile(r"(?<![A-Za-z0-9])D\d{4}\.\d+(?![\d.])", re.IGNORECASE)
+
+
+def _code_value(value) -> str:
+    if value is None:
+        return "x"
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if abs(value) >= 100:
+            return f"{value:.0f}"
+        text = f"{value:.1f}"
+        return text[:-2] if text.endswith(".0") else text
+    return str(value).replace("-", "").replace(" ", "") or "x"
+
+
+def _flag_char(value: Optional[bool]) -> str:
+    return "?" if value is None else "1" if value else "0"
+
+
+def _rel_for_module(module: str) -> Optional[str]:
+    """`scan_store.checkpoints` -> `smvwp/scan_store/checkpoints.py` (없으면 None)."""
+
+    stem = module.replace(".", "/")
+    for rel in (f"smvwp/{stem}.py", f"smvwp/{stem}/__init__.py", f"{stem}.py"):
+        if (feedback.APP_ROOT / rel).is_file():
+            return rel
+    return None
+
+
+@functools.lru_cache(maxsize=None)
+def _rel_for_basename(name: str) -> Optional[str]:
+    """화면 멈춤은 파일 이름만 남긴다 (`stall_watch.where`) - 앱 폴더에서 찾는다."""
+
+    root = feedback.APP_ROOT
+    found = sorted(path.relative_to(root).as_posix()
+                   for path in [root / name] + list((root / "smvwp").rglob(name)) if path.is_file())
+    return found[0] if found else None
+
+
+def _write_site(at: str) -> str:
+    """`scan - nightly_scan._process_account:812` -> 다섯 글자 (`sqlite_db._caller`)."""
+
+    match = re.fullmatch(r"([\w.]+)\.\w+:(\d+)", at.rsplit(" - ", 1)[-1].strip())
+    rel = _rel_for_module(match.group(1)) if match else None
+    return feedback.site_code(rel, int(match.group(2))) if rel else "x"
+
+
+def _stall_site(at: str) -> str:
+    """`scan_pages.py:1100 show_files < ...` -> 다섯 글자 (가장 안쪽 자리)."""
+
+    match = re.match(r"([\w.]+\.py):(\d+)", at.split(" < ", 1)[0].strip())
+    rel = _rel_for_basename(match.group(1)) if match else None
+    return feedback.site_code(rel, int(match.group(2))) if rel else "x"
+
+
+def code_lines_in(text: str) -> List[str]:
+    """보고서 글에서 진단 코드 줄만."""
+
+    return [line.strip() for line in text.splitlines() if line.strip().startswith("SM D")]
+
+
+def code_band(codes: List[str], color: bool = False) -> List[str]:
+    """터미널 맨 끝에 찍는 띠 - 경고 코드의 '넘겨 주세요' 띠와 같은 모양."""
+
+    if not codes:
+        return []
+    out = [feedback.RULE,
+           "★ 파일을 못 꺼내면 ★  아래 두 줄(SM D…)만 옮겨 쳐 주세요 - 어려우면 첫 줄만"]
+    for line in codes:
+        middle = f"  ▶▶  {line}  ◀◀"
+        out.append(f"{feedback.COLORS['W']}{middle}{feedback.RESET}" if color else middle)
+    out.append(feedback.RULE)
+    return out
+
+
+def is_code(text: str) -> bool:
+    return bool(_DIAGNOSIS.search(text))
+
+
+def decode_code(text: str, places: Callable[[str], List[str]]) -> List[str]:
+    """`SM D…` 한 줄을 칸마다 풀어 말한다 (`smvwp_cli.py fb`). `places(다섯 글자)` 는 소스 줄."""
+
+    out: List[str] = []
+    seen = set()
+    for token in re.split(r"[\s\[\]▶◀]+", text):
+        if not token or token.upper() == "SM":
+            continue
+        letter, rest = token[0].upper(), token[1:]
+        if letter == "D" and re.fullmatch(r"\d{4}\.\d+", rest):
+            out.append(f"{token}: 진단 코드 - 판 20xx.{rest[:2]}.{rest[2:4]}.{rest.split('.', 1)[1]}")
+            continue
+        if letter not in CODE_FIELDS:
+            out.append(f"  {token}: ?")
+            continue
+        seen.add(letter)
+        title, labels = CODE_FIELDS[letter]
+        values = rest.split("-") if rest else []
+        out.append(f"{letter} {title}")
+        for position, value in enumerate(values):
+            label, kind = labels[min(position, len(labels) - 1)]
+            if kind == "parts":
+                out.append(f"  {label}: {', '.join(values)}")
+                break
+            if value.lower() in ("x", ""):
+                out.append(f"  {label}: 모름")
+            elif kind == "site":
+                out.append(f"  {label}:")
+                out += places(value)
+            elif kind == "state":
+                out.append(f"  {label}: {RUN_NAMES.get(value.lower(), value + ' ?')}")
+            elif kind == "items":
+                names = {code: name for code, name in STATUS_LETTERS.values()}
+                out.append(f"  {label}: " + ", ".join(names.get(ch, ch + " ?") for ch in value.lower()))
+            elif kind == "flags":
+                words = {"1": "됨", "0": "안 됨", "?": "모름"}
+                for (_name, flag_label), ch in zip(FLAGS, value):
+                    out.append(f"  {flag_label}: {words.get(ch, ch + ' ?')}")
+            else:
+                out.append(f"  {label}: {value}")
+    for letters in CODE_LINES:
+        missing = [letter for letter in letters if letter not in seen]
+        if missing and len(missing) < len(letters):
+            out.append(f"(이 줄에 없는 칸: {' '.join(missing)} - 그 절을 읽지 못했거나 옮기다 빠짐)")
+    return out
 
 
 # -- 묶기 ---------------------------------------------------------------------

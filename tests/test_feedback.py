@@ -382,6 +382,17 @@ class DecodeTests(unittest.TestCase):
         self.assertIn("1204.2", text)
         self.assertIn("3", text)
 
+    def test_a_diagnosis_code_and_warning_codes_in_one_message(self):
+        line = _line_of("피드백-시험-안쪽")
+        code = feedback.site_code(HERE, line)
+        text = "\n".join(feedback.decode(
+            f"[SM W-{code}-3] SM D1206.6 S1-ch E3 K2-31.5-{code}", self.sources))
+        self.assertEqual(text.count(f"{HERE}:{line}"), 2, text)
+        self.assertIn("진단 코드 - 판 20xx.12.06.6", text)
+        self.assertIn("마지막 수집, 홈 결과 파일", text)
+        self.assertIn("로그 ERROR 줄", text)
+        self.assertIn("가장 긴 초: 31.5", text)
+
     def test_the_command_line_decodes(self):
         from contextlib import redirect_stdout
 
@@ -426,6 +437,7 @@ class VersionLookupTests(unittest.TestCase):
         self.assertEqual(feedback.version_in("[SM V1205.1] storage manager gui"), "1205.1")
         self.assertEqual(feedback.version_in("v1204.2 W-K3P9Q-3"), "1204.2")
         self.assertIsNone(feedback.version_in("W-K3P9Q-3-31.2"))
+        self.assertEqual(feedback.version_in("SM D1206.6 S0 C3.2-15-1"), "1206.6")   # 진단 코드
 
     def test_the_commit_that_brought_that_version(self):
         self.assertEqual(feedback.commit_for_version("1205.1", self.repo), self.commits["2026.12.05.1"])

@@ -592,9 +592,9 @@ VERSION_FILE = "smvwp/__init__.py"
 
 
 def version_in(text: str) -> Optional[str]:
-    """보낸 글에 든 판 코드 (`V1204.2` -> `1204.2`). 없으면 None."""
+    """보낸 글에 든 판 코드 (`V1204.2` -> `1204.2`, 진단 코드 `D1206.6` 도). 없으면 None."""
 
-    match = re.search(r"(?<![A-Za-z0-9])V(\d{4})\.(\d+)(?![\d.])", text, re.IGNORECASE)
+    match = re.search(r"(?<![A-Za-z0-9])[VD](\d{4})\.(\d+)(?![\d.])", text, re.IGNORECASE)
     return f"{match.group(1)}.{match.group(2)}" if match else None
 
 
@@ -636,13 +636,40 @@ def _known_types() -> Dict[str, List[str]]:
 _KIND_NAMES = {"V": "시작 (판)", "I": "알림", "W": "경고", "E": "오류", "Z": "끝"}
 
 
-def decode(text: str, sources: Mapping[str, List[str]]) -> List[str]:
-    """사람이 쳐 보낸 글을 한 줄씩 풀어 말한다."""
-
+def _site_index(sources: Mapping[str, List[str]]) -> Dict[str, List[Tuple[str, int, str]]]:
     index: Dict[str, List[Tuple[str, int, str]]] = {}
     for rel, lines in sources.items():
         for number, source in enumerate(lines, 1):
             index.setdefault(site_code(rel, number), []).append((rel, number, source.strip()))
+    return index
+
+
+def _places(token: str, index: Mapping[str, List[Tuple[str, int, str]]]) -> List[str]:
+    places = index.get(normalize(token), [])
+    if not places:
+        return [f"  {normalize(token)} -> 이 소스에서 못 찾음 (보낸 장비의 판이 다르면 --rev <커밋>)"]
+    return [f"  {normalize(token)} -> {rel}:{number}: {source[:120]}" for rel, number, source in places]
+
+
+def decode(text: str, sources: Mapping[str, List[str]]) -> List[str]:
+    """사람이 쳐 보낸 글을 한 줄씩 풀어 말한다. `SM` 마다 나눠 - 진단 코드(`SM D…`,
+    `field_check.decode_code`)와 경고 코드를 한 번에 보내도 된다."""
+
+    from . import field_check
+
+    index = _site_index(sources)
+    out: List[str] = []
+    for segment in re.split(r"(?<![A-Za-z0-9])(?=\[?SM(?![A-Za-z0-9]))", text, flags=re.IGNORECASE):
+        if not segment.strip():
+            continue
+        if field_check.is_code(segment):
+            out += field_check.decode_code(segment, lambda token: _places(token, index))
+        else:
+            out += _decode_feedback(segment, index)
+    return out
+
+
+def _decode_feedback(text: str, index: Mapping[str, List[Tuple[str, int, str]]]) -> List[str]:
     types = _known_types()
 
     out: List[str] = []
@@ -665,13 +692,8 @@ def decode(text: str, sources: Mapping[str, List[str]]) -> List[str]:
             out.append(f"  {'경고' if upper[0] == 'W' else '오류'} {upper[1:]}번")
             continue
         if len(token) == 5 and set(normalize(token)) <= set(ALPHABET):
-            places = index.get(normalize(token), [])
-            if places:
-                for rel, number, source in places:
-                    out.append(f"  {normalize(token)} -> {rel}:{number}: {source[:120]}")
-                continue
-            if not re.fullmatch(r"\d+", token):
-                out.append(f"  {normalize(token)} -> 이 소스에서 못 찾음 (보낸 장비의 판이 다르면 --rev <커밋>)")
+            if index.get(normalize(token)) or not re.fullmatch(r"\d+", token):
+                out += _places(token, index)
                 continue
         if re.fullmatch(r"\d+(\.\d+)?", token):
             out.append(f"  숫자 {token}")
