@@ -118,5 +118,29 @@ class FilledFolderTests(_Case):
         self.assertEqual(items["data.item.outbox"].count, 2)
 
 
+class NameListTests(_Case):
+    """이름 목록 (`names/`, 2026-12-06) - 목록이 있는 계정 수와 크기. 예전 검색 DB 가 남아
+    있으면 안쪽 줄로 크기만 (열지 않는다 - 이제 쓰지 않는 파일)."""
+
+    def test_lists_and_the_old_db(self):
+        from smvwp import search_index
+
+        chunk = search_index.Collector(self.data_dir, self.account.account_id, 1).chunk(1)
+        chunk.write([search_index.line("/a/x.dat", False)])
+        chunk.finish()
+        search_index.merge(self.data_dir, self.account.account_id, 1, self.account.path, "t")
+        item = self.items(data_inventory.build(self.data_dir, self.config))["data.item.search"]
+        self.assertEqual((item.count, item.count_unit), (1, "accounts"))
+        self.assertGreater(item.size_bytes, 0)
+        self.assertEqual(item.children, [])
+
+        search_index.legacy_db_path(self.data_dir).write_bytes(b"x" * 4096)
+        with patch("sqlite3.connect", side_effect=AssertionError("예전 DB 를 열면 안 된다")):
+            item = self.items(data_inventory.build(self.data_dir, self.config))["data.item.search"]
+        self.assertEqual([child.key for child in item.children], ["data.item.search_legacy"])
+        self.assertEqual(item.children[0].size_bytes, 4096)
+        self.assertGreaterEqual(item.size_bytes, 4096)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

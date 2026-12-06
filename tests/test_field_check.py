@@ -150,34 +150,44 @@ class SearchAndServerSampleTests(_Case):
         summary = self.build().split("== 요약 ==")[1].split("\n== ")[0]
         self.assertIn("! 마지막 수집의 서버 부하 표본: 빈 표본", summary)
 
-    def test_shelved_search_index_is_not_a_section_and_not_opened(self):
-        """검색 색인은 보류다 - 절도 없고 그 DB 를 열지도 않는다."""
+    def test_name_lists_per_account_without_paths(self):
+        """이름 목록 절 - 켠 계정마다 몇 개 · 언제 것 · 일부인지, 바퀴 끝에 잇는 데 든 시간.
+        경로는 적지 않는다 (보고서는 밖으로 나간다)."""
 
-        self.fill()
-        self.config.accounts[0].search_indexing = True
-        with patch("smvwp.search_index.session", side_effect=AssertionError("열면 안 된다")),                 patch("smvwp.field_check.read_only", wraps=field_check.read_only) as opened:
-            text = self.build()
-        self.assertNotIn("검색 색인", text)
-        self.assertFalse([c for c in opened.call_args_list if "search_index" in str(c)])
-
-    @patch("smvwp.search_index.SHELVED", False)
-    def test_search_index_accounts_and_minutes_from_the_log(self):
         from smvwp import search_index
 
         self.fill()
-        self.config.accounts[0].search_indexing = True
-        with search_index.session(self.data_dir) as conn:
-            search_index.index_account(conn, self.config.accounts[0].account_id, self.secret_path)
+        account = self.config.accounts[0]
+        account.search_indexing = True
+        collector = search_index.Collector(self.data_dir, account.account_id, 4, late=True)
+        chunk = collector.chunk(1)
+        chunk.write([search_index.line(str(self.secret_path / "a.dat"), False)])
+        chunk.finish()
+        search_index.merge(self.data_dir, account.account_id, 4, str(self.secret_path),
+                           "2026-12-06T01:00:00+00:00")
+        search_index.Collector(self.data_dir, account.account_id, 5)
+        search_index.legacy_db_path(self.data_dir).write_bytes(b"x" * 2048)
         (self.data_dir / "logs" / "scan-night.log").write_text(
-            "2026-11-19 02:00:00 INFO smvwp.nightly_scan [n] 검색 색인 proj: done, 1234개, 41.5분\n"
-            "2026-11-20 02:00:00 INFO smvwp.nightly_scan [n] 검색 색인 proj: done, 1240개, 40.0분\n",
+            "2026-12-06 02:00:00 INFO smvwp.nightly_scan [n] 이름 목록 proj: 1234개, 0.1MB, 2.5초\n"
+            "2026-12-07 02:00:00 INFO smvwp.nightly_scan [n] 이름 목록 proj: 1240개, 0.1MB, 3.5초 (일부)\n",
             encoding="utf-8")
         text = self.build()
-        self.assertIn("색인을 켠 계정: 1개", text)
-        self.assertIn("proj: 0개, 마지막 완주", text)
-        self.assertIn("합계 82분", text)
-        self.assertIn("검색 색인: 켠 계정 1개", text.split("== 요약 ==")[1].split("\n== ")[0])
+        part = text.split("이름 목록 (이름 검색")[1].split("\n== ")[0]
+        self.assertIn("이름 목록을 켠 계정: 1개 / 1개", part)
+        self.assertIn("예전 search_index.db", part)
+        self.assertIn("proj: 1개", part)
+        self.assertIn("바퀴 4 끝", part)
+        self.assertIn("일부 (바퀴 도중에 켬)", part)
+        self.assertIn("다음 바퀴 모으는 중", part)
+        self.assertIn("합계 6초", part)
+        self.assertIn("이름 목록: 켠 계정 1개 · 목록 있음 1개", text.split("== 요약 ==")[1].split("\n== ")[0])
         self.assertNotIn("very_secret_project_path", text)
+
+    def test_a_turned_on_account_without_a_list_says_so(self):
+        self.fill()
+        self.config.accounts[0].search_indexing = True
+        part = self.build().split("이름 목록 (이름 검색")[1].split("\n== ")[0]
+        self.assertIn("proj: 아직 없음", part)
 
 
 class UsageTests(_Case):
@@ -236,10 +246,10 @@ class ProgressTests(_Case):
             text = field_check.build(self.data_dir, self.config, progress=said.append)
         starts = [line for line in said if line.endswith(" ...")]
         ends = [line for line in said if "초 (지금까지" in line]
-        self.assertEqual(len(starts), 12)
-        self.assertEqual(len(ends), 12)
-        self.assertTrue(starts[0].startswith("[ 1/12] 장비"))
-        self.assertTrue(said[-1].startswith("[12/12] 로그 - "))
+        self.assertEqual(len(starts), 13)
+        self.assertEqual(len(ends), 13)
+        self.assertTrue(starts[0].startswith("[ 1/13] 장비"))
+        self.assertTrue(said[-1].startswith("[13/13] 로그 - "))
         summary = text.split("== 요약 ==")[1].split("\n== ")[0]
         self.assertIn("점검 걸린 시간:", summary)
 
@@ -262,7 +272,7 @@ class ProgressTests(_Case):
         with patch("smvwp.field_check._home", side_effect=OSError("Stale file handle")), \
                 patch("subprocess.run", side_effect=_fake_run()):
             field_check.build(self.data_dir, self.config, progress=said.append)
-        self.assertTrue(any(line.startswith("[ 5/12] 홈 결과 파일 - ") and "(실패)" in line
+        self.assertTrue(any(line.startswith("[ 5/13] 홈 결과 파일 - ") and "(실패)" in line
                             for line in said), said)
 
     def test_a_broken_terminal_does_not_stop_the_report(self):
@@ -293,7 +303,7 @@ class CommandTests(_Case):
         self.assertIn("== 요약 ==", printed)
         self.assertIn(str(target), printed)
         self.assertNotIn("== 1.", printed)   # 화면에는 요약만
-        self.assertIn("[ 4/12] df 한 번 묻기", printed)   # 돌리는 동안 진행 줄
+        self.assertIn("[ 4/13] df 한 번 묻기", printed)   # 돌리는 동안 진행 줄
         self.assertIn("점검 끝 - ", printed)
 
     def test_falls_back_to_home_when_the_folder_is_not_writable(self):

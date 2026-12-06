@@ -3872,11 +3872,9 @@ class SearchPinTests(_GuiCase):
             self.assertTrue(dialog._prompt_for_pin())
 
 
-class SearchDoesNotFreezeTests(_GuiCase):
-    """PIN 을 치면 창이 움직이지 않았다 - 화면 스레드에서 색인 항목을 COUNT(*) 로 셌다.
-
-    색인이 수천만 줄인 NFS 의 DB 에서는 몇 분이다. 이제 검색 DB 일은 전부 작업 스레드에서,
-    항목 수는 완주 때 적어 둔 한 줄(`known_count`)이다."""
+class SearchWindowTests(_GuiCase):
+    """이름 검색 창 (2026-12-06) - 목록은 밤 크기 순회가 남긴 파일, 창은 그것을 작업 스레드에서
+    훑기만 한다. 켜도 그 자리에서 훑지 않고, 끄면 그 계정의 목록을 지운다."""
 
     def setUp(self):
         super().setUp()
@@ -3884,16 +3882,22 @@ class SearchDoesNotFreezeTests(_GuiCase):
         from smvwp.gui.search_dialog import SearchDialog
 
         self.account = self.config.accounts[0]
-        root = Path(self.account.path)
-        for name in ("alpha.v", "beta.v", "gamma.log"):
-            (root / name).write_text("x", encoding="utf-8")
+        self.root = Path(self.account.path)
+        (self.root / "results").mkdir()
+        for name in ("alpha.v", "beta.v", "gamma.log", "results/beta_old.v"):
+            (self.root / name).write_text("x", encoding="utf-8")
         self.account.search_indexing = True
-        with search_index.session(self.data_dir) as conn:
-            search_index.index_account(conn, self.account.account_id, root)
+        config_module.save_config(self.data_dir, self.config)
+        collector = search_index.Collector(self.data_dir, self.account.account_id, 1)
+        chunk = collector.chunk(1)
+        chunk.write([search_index.line(str(self.root / "results" / "beta_old.v"), False)])
+        chunk.finish()
+        search_index.merge(self.data_dir, self.account.account_id, 1, str(self.root),
+                           "2026-12-06T01:00:00+00:00")
         self.dialog = SearchDialog(self.data_dir, self.config)
         self.addCleanup(self.dialog.close)
-        index = self.dialog.account_combo.findData(self.account.account_id)
-        self.dialog.account_combo.setCurrentIndex(index)
+        self.dialog.account_combo.setCurrentIndex(
+            self.dialog.account_combo.findData(self.account.account_id))
 
     def wait(self, done):
         import time
@@ -3904,25 +3908,9 @@ class SearchDoesNotFreezeTests(_GuiCase):
             time.sleep(0.01)
         self.assertTrue(done(), self.dialog.status_label.text())
 
-    def test_opening_never_counts_the_whole_index(self):
-        import threading
-
-        main = threading.current_thread()
-
-        def no_counting(*_args, **_kwargs):
-            raise AssertionError("COUNT(*) 로 세면 큰 색인에서 창이 멈춘다")
-
-        def off_the_screen_thread(*args, **kwargs):
-            self.assertIsNot(threading.current_thread(), main)
-            return real(*args, **kwargs)
-
-        from smvwp import search_index
-
-        real = search_index.known_count
-        with patch("smvwp.search_index.entry_count", side_effect=no_counting), \
-                patch("smvwp.search_index.known_count", side_effect=off_the_screen_thread):
-            self.dialog._refresh_state()
-            self.wait(lambda: self.dialog.status_label.text().endswith("|  3"))
+    def names(self):
+        table = self.dialog.results
+        return sorted(table.item(row, 0).text() for row in range(table.rowCount()))
 
     def test_search_runs_off_the_screen_thread_and_fills_the_table(self):
         import threading
@@ -3937,19 +3925,91 @@ class SearchDoesNotFreezeTests(_GuiCase):
             seen.append(threading.current_thread() is main)
             return real(*args, **kwargs)
 
-        self.dialog.query_edit.setText("beta.v")
-        with patch("smvwp.search_index.search", side_effect=search), \
-                patch("smvwp.search_index.entry_count", side_effect=AssertionError("COUNT")):
+        self.dialog.query_edit.setText("BETA")
+        with patch("smvwp.search_index.search", side_effect=search):
             self.dialog._run_search()
-            self.wait(lambda: self.dialog.results.rowCount() == 1)
+            self.wait(lambda: self.dialog.results.rowCount() == 2)
         self.assertEqual(seen, [False])
-        self.assertEqual(self.dialog.results.item(0, 0).text(), "beta.v")
+        self.assertEqual(self.names(), ["beta.v", "beta_old.v"])
+        rows = {self.dialog.results.item(row, 0).text(): row for row in range(2)}
+        self.assertEqual(self.dialog.results.item(rows["beta_old.v"], 1).text(), "results")
+        self.assertEqual(self.dialog.results.item(rows["beta.v"], 1).text(), ".")
+        self.assertEqual(self.dialog.results.item(rows["beta.v"], 2).text(), "proj")
+        self.assertIn("2", self.dialog.status_label.text())
+
+    def test_the_state_chip_says_how_many_and_when(self):
+        self.dialog._refresh_state()
+        self.wait(lambda: self.dialog.list_chip.isVisible() or self.dialog.list_chip.text())
+        self.assertIn("5", self.dialog.list_chip.text())   # 루트 넷 + results 안 하나
+        self.assertFalse(self.dialog.partial_chip.isVisibleTo(self.dialog))
+
+    def test_name_or_whole_path(self):
+        self.dialog.query_edit.setText("results")
+        self.dialog._run_search()
+        self.wait(lambda: "results" in self.names() or "results/" in self.names())
+        self.assertEqual(self.names(), ["results/"])
+        self.dialog.scope.set_current("path")
+        self.dialog._run_search()
+        self.wait(lambda: self.dialog.results.rowCount() == 2)
+        self.assertEqual(self.names(), ["beta_old.v", "results/"])
+
+    def test_a_file_gone_since_the_list_shows_no_owner(self):
+        from smvwp import i18n
+
+        (self.root / "gamma.log").unlink()
+        self.dialog.query_edit.setText("gamma")
+        self.dialog._run_search()
+        self.wait(lambda: self.dialog.results.rowCount() == 1
+                  and self.dialog.results.item(0, 3).text() != "…")
+        self.assertEqual(self.dialog.results.item(0, 3).text(), i18n.t("paths.owner.gone"))
+
+    def test_turning_on_does_not_walk_and_off_deletes_the_list(self):
+        from smvwp import search_index
+
+        other = self.config.accounts[1]
+        self.dialog.account_combo.setCurrentIndex(self.dialog.account_combo.findData(other.account_id))
+        with patch("smvwp.walker.ParallelWalker.run", side_effect=AssertionError("켤 때 훑으면 안 된다")), \
+                patch("smvwp.search_index.merge", side_effect=AssertionError("켤 때 이으면 안 된다")):
+            self.dialog.indexing_check.setChecked(True)
+            self.wait(lambda: not self.dialog._task.is_running() and not self.dialog._queue)
+        self.assertTrue(config_module.load_config(self.data_dir).accounts[1].search_indexing)
+        self.assertIn("bak", self.dialog.status_label.text())
+
+        self.dialog.account_combo.setCurrentIndex(
+            self.dialog.account_combo.findData(self.account.account_id))
+        self.dialog.indexing_check.setChecked(False)
+        path = search_index.list_path(self.data_dir, self.account.account_id)
+        self.wait(lambda: not path.exists())
+        self.assertFalse(config_module.load_config(self.data_dir).accounts[0].search_indexing)
+
+    def test_all_accounts_names_those_without_a_list(self):
+        self.config.accounts[1].search_indexing = True
+        self.dialog.account_combo.setCurrentIndex(0)
+        self.dialog.query_edit.setText("alpha")
+        self.dialog._run_search()
+        self.wait(lambda: self.dialog.results.rowCount() == 1)
+        self.assertIn("bak", self.dialog.status_label.text())
+
+    def test_nothing_turned_on_says_how_to_start(self):
+        from smvwp import i18n
+
+        self.account.search_indexing = False
+        self.dialog.query_edit.setText("alpha")
+        self.dialog._run_search()
+        self.assertEqual(self.dialog.status_label.text(), i18n.t("search.not_indexed_hint"))
 
     def test_reading_and_searching_queue_up_instead_of_dropping(self):
         self.dialog.query_edit.setText("alpha.v")
         self.dialog._refresh_state()
-        self.dialog._run_search()   # 상태를 읽는 중에 누른 검색도 버려지지 않는다
+        self.dialog._run_search()   # 상태를 읽는 중에 누른 찾기도 버려지지 않는다
         self.wait(lambda: self.dialog.results.rowCount() == 1)
+
+    def test_the_sidebar_shows_search_again(self):
+        from smvwp.gui.main_window import MainWindow
+
+        window = MainWindow(self.data_dir, self.config)
+        self.addCleanup(window.close)
+        self.assertFalse(window.sidebar.tool_items["search"].isHidden())
 
 
 class SmoothHomeTests(_GuiCase):

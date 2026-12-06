@@ -26,6 +26,7 @@ DESIGN.md 1부 7절의 안전장치를 그대로 따른다:
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
@@ -33,6 +34,8 @@ from dataclasses import dataclass
 from typing import List, Optional
 
 from . import procio, scan_store, walker
+
+logger = logging.getLogger(__name__)
 
 
 _priority_prefix_cache: Optional[List[str]] = None
@@ -286,8 +289,11 @@ def measure_tree(
     deep_min_kb: Optional[int] = None,
     run_min_kb: Optional[int] = None,
     watch_names=None,
+    names=None,
 ) -> DuTreeOutcome:
     """서브트리 하나를 잰다. 결과 모양은 엔진과 무관하게 같다.
+
+    `names` (`search_index.Chunk`) 는 순회 엔진만 듣는다 - 읽은 디렉터리의 이름을 넘긴다.
 
     `cold_days`, `deep_min_kb`, `run_min_kb`, `watch_names` 는 순회 엔진만 듣는다
     (오래된 것의 기준, 깊이 제한 아래라도 남길 폴더의 크기 - 어디서나 / run 안에서,
@@ -319,6 +325,7 @@ def measure_tree(
             deep_min_kb=deep_min_kb,
             run_min_kb=run_min_kb,
             watch_names=watch_names,
+            names=names,
         )
         return DuTreeOutcome(
             details=outcome.details,
@@ -403,8 +410,12 @@ def process_one_checkpoint(
     deep_min_kb: Optional[int] = None,
     run_min_kb: Optional[int] = None,
     watch_names=None,
+    names=None,
 ) -> str:
     """체크포인트 하나(서브트리 하나)를 처리하고 상태 문자열을 반환한다.
+
+    `names` (`search_index.Collector`) 가 있으면 순회가 본 이름을 이 체크포인트의 조각으로
+    남긴다 (`_finish_names` - 끊겼으면 다시 잴 폴더 안의 것은 뺀다).
 
     예전에는 `du -sk`로 **숫자 하나**만 받았다. 그래서 시간 초과가 나면 그때까지
     쓴 시간이 통째로 버려지고, 하위로 쪼개서 같은 파일을 처음부터 다시 걸어야
@@ -418,11 +429,20 @@ def process_one_checkpoint(
     generation = generation if generation is not None else checkpoint["generation"]
     path = checkpoint["path"]
 
-    outcome = measure_tree(
-        path, timeout_seconds, max_depth=max_depth, engine=engine, workers=workers,
-        cold_days=cold_days, deep_min_kb=deep_min_kb,
-        run_min_kb=run_min_kb, watch_names=watch_names,
-    )
+    chunk = names.chunk(checkpoint["id"]) if names is not None and engine == ENGINE_PYTHON else None
+    try:
+        outcome = measure_tree(
+            path, timeout_seconds, max_depth=max_depth, engine=engine, workers=workers,
+            cold_days=cold_days, deep_min_kb=deep_min_kb,
+            run_min_kb=run_min_kb, watch_names=watch_names, names=chunk,
+        )
+    except BaseException:
+        if chunk is not None:
+            chunk.discard()
+        raise
+    # 이름 조각은 잰 것을 저장(커밋)하기 **전에** 제 이름으로 바꾼다 - 저장이 실패하면 이
+    # 체크포인트는 대기로 남아 다시 재고, 같은 조각을 새로 쓴다.
+    _finish_names(chunk, path, outcome)
 
     if not outcome.root_size_kb and not outcome.timed_out and not os.path.lexists(path):
         # 큐에 넣은 뒤 디렉터리가 사라졌다 (낮 동안 지워졌거나, 어젯밤 남긴
@@ -446,6 +466,27 @@ def process_one_checkpoint(
         # 함께 실려 버린다.
         conn.rollback()
         raise
+
+
+def _finish_names(chunk, path: str, outcome) -> None:
+    """체크포인트 하나의 이름 조각을 닫는다. 실패해도 크기 스캔은 그대로 간다.
+
+    끊겼으면(`timed_out`) 끝나지 못한 바로 아래 폴더 **안의** 이름은 뺀다 - 그 폴더는 새
+    체크포인트가 다시 재며 또 적는다 (`_save_outcome` 의 `remaining` 과 같은 기준)."""
+
+    if chunk is None:
+        return
+    from . import search_index
+
+    try:
+        if outcome.timed_out and not outcome.completed:
+            finished = [entry_path for entry_path, _ in outcome.entries]
+            chunk.finish(keep=search_index.keep_after_timeout(path, finished))
+        else:
+            chunk.finish()
+    except OSError:
+        logger.warning("이름 목록 조각을 남기지 못했습니다: %s", path, exc_info=True)
+        chunk.discard()
 
 
 def _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds) -> str:

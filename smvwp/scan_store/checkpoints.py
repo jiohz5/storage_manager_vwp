@@ -348,6 +348,19 @@ def failed_paths(
     return [(row["path"], row["error_message"] or "") for row in rows]
 
 
+def has_progress(conn: sqlite3.Connection, account_id: str, kind: str, generation: int) -> bool:
+    """이 (계정, 종류, 세대)에 이미 처리한 체크포인트가 있나 (대기 말고 하나라도).
+
+    이름 목록을 바퀴 도중에 켰는지 가른다 - 그러면 그 바퀴의 목록은 일부다."""
+
+    row = conn.execute(
+        "SELECT 1 FROM scan_checkpoints WHERE account_id = ? AND kind = ? AND generation = ? "
+        "AND status != 'pending' LIMIT 1",
+        (account_id, kind, generation),
+    ).fetchone()
+    return row is not None
+
+
 def failed_count(conn: sqlite3.Connection, account_id: str, generation: int) -> int:
     return conn.execute(
         "SELECT COUNT(*) FROM scan_checkpoints WHERE account_id = ? AND kind = 'baseline' "

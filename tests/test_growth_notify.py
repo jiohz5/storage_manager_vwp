@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from smvwp import admin_auth
 from smvwp import config as config_module
-from smvwp import detail_scan, nightly_scan, notifications, scan_store, search_index, tiers
+from smvwp import detail_scan, nightly_scan, notifications, scan_store, tiers
 from smvwp.config import Account
 from tests import support
 
@@ -137,7 +137,7 @@ class MaybeNotifyGrowthTests(unittest.TestCase):
 
 
 class NightlyGrowthIntegrationTests(unittest.TestCase):
-    """야간 스캔 -> 급증 알림 -> 검색 인덱스 갱신까지 한 흐름."""
+    """야간 스캔 -> 급증 알림까지 한 흐름 (이름 목록은 test_search_index)."""
 
     def setUp(self):
         # 우선순위 접두사(nice) 탐색은 `nice -n 19 true` 를 실제로 띄우고 그
@@ -257,73 +257,6 @@ class NightlyGrowthIntegrationTests(unittest.TestCase):
         self._run_scan(dir1_kb=10)
         self._run_scan(dir1_kb=500 * GB_KB)
         self.assertEqual(self._growth_events(), [])
-
-    def test_shelved_search_index_is_neither_built_nor_opened(self):
-        """검색 색인은 보류다 - 켠 계정이어도 밤에 훑지 않고 그 DB 를 만들지도 열지도 않는다."""
-
-        self.account.search_indexing = True
-        config_module.save_config(self.data_dir, self.config)
-        with patch("smvwp.search_index.session", side_effect=AssertionError("열면 안 된다")):
-            summary = self._run_scan(dir1_kb=10)
-        self.assertEqual(summary.accounts[0].search_status, "skipped")
-        self.assertFalse(search_index.db_path(self.data_dir).exists())
-
-    @patch.object(search_index, "SHELVED", False)
-    def test_search_index_updates_only_when_enabled(self):
-        summary = self._run_scan(dir1_kb=10)
-        self.assertEqual(summary.accounts[0].search_status, "skipped")
-        self.assertFalse(search_index.db_path(self.data_dir).exists())
-
-        self.account.search_indexing = True
-        config_module.save_config(self.data_dir, self.config)
-        summary = self._run_scan(dir1_kb=10)
-
-        self.assertEqual(summary.accounts[0].search_status, "done")
-        self.assertGreater(summary.accounts[0].search_entries, 0)
-
-        conn = search_index.connect(self.data_dir)
-        try:
-            hits = search_index.search(conn, self.account.account_id, "file.dat")
-            self.assertEqual([h.relative_path for h in hits], ["dir1/file.dat"])
-        finally:
-            conn.close()
-
-    @patch.object(search_index, "SHELVED", False)
-    def test_orphan_search_index_is_pruned_on_next_scan(self):
-        self.account.search_indexing = True
-        config_module.save_config(self.data_dir, self.config)
-        self._run_scan(dir1_kb=10)
-
-        # 설정에 없는 계정의 인덱스를 심어 두고 다음 실행에서 정리되는지 본다.
-        conn = search_index.connect(self.data_dir)
-        try:
-            search_index.index_account(conn, "removed-account", self.account_path)
-            self.assertGreater(search_index.entry_count(conn, "removed-account"), 0)
-        finally:
-            conn.close()
-
-        self._run_scan(dir1_kb=10)
-
-        conn = search_index.connect(self.data_dir)
-        try:
-            self.assertEqual(search_index.entry_count(conn, "removed-account"), 0)
-            self.assertGreater(search_index.entry_count(conn, self.account.account_id), 0)
-        finally:
-            conn.close()
-
-    @patch.object(search_index, "SHELVED", False)
-    def test_scan_still_succeeds_when_search_indexing_fails(self):
-        """부가 기능 실패가 이미 저장된 기준선을 무효로 만들면 안 된다."""
-
-        self.account.search_indexing = True
-        config_module.save_config(self.data_dir, self.config)
-
-        with patch("smvwp.search_index.index_account", side_effect=OSError("디스크 오류")):
-            summary = self._run_scan(dir1_kb=10)
-
-        self.assertEqual(summary.status, nightly_scan.STATUS_COMPLETED)
-        self.assertEqual(summary.accounts[0].baseline_status, "done")
-        self.assertEqual(summary.accounts[0].search_status, "error")
 
 
 class GrowthAgainstHowLastNightWasMeasuredTests(unittest.TestCase):

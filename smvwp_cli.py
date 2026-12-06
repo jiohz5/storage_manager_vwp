@@ -240,7 +240,7 @@ def command_prepare(args) -> int:
 
     import time
 
-    from smvwp import health, nightly_scan, scan_lock, scan_store, search_index, store
+    from smvwp import health, nightly_scan, scan_lock, scan_store, store
 
     data_dir = _resolve_or_fail(args.data_dir)
     try:
@@ -261,8 +261,6 @@ def command_prepare(args) -> int:
         ("표본 DB 맞추기", lambda: opened(store)),
         ("스캔 DB 맞추기", lambda: opened(scan_store)),
     ]
-    if not search_index.SHELVED and search_index.db_path(data_dir).exists():
-        steps.append(("검색 색인 DB 맞추기", lambda: opened(search_index)))
     steps += [
         ("헬스체크 대조 남기기", lambda: f"{health.save_results(data_dir, config)}개 프로젝트 계정"),
         ("스캔 탭 요약 남기기", lambda: f"{nightly_scan.save_summaries(data_dir, config)}개 계정 새로"),

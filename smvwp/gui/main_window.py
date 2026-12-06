@@ -67,7 +67,6 @@ from .. import (
     forecast_notify,
     freshness,
     i18n,
-    search_index,
     store,
     tiers,
 )
@@ -618,8 +617,6 @@ class MainWindow(QMainWindow):
         self._feedback_log = feedback.attached_log()
         self._log_bridge = LogBridge(self._feedback_log, self)
         self._log_bridge.changed.connect(self._show_report_badge)
-        # 검색 색인은 보류다 (`search_index.SHELVED`) - 메뉴도 숨긴다.
-        self.sidebar.tool_items["search"].setVisible(not search_index.SHELVED)
         self.sidebar.page_chosen.connect(self._on_sidebar_chosen)
         self.sidebar.tool_chosen.connect(self._open_tool)
         self.sidebar.language_btn.setMenu(self.language_menu)

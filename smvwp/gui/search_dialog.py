@@ -1,15 +1,13 @@
-"""관리자 전용 이름 검색 다이얼로그.
+"""관리자 전용 이름 검색 창 - 파일·폴더 **이름**으로 어디 있는지 찾는다 (내용은 보지 않는다).
 
-PIN을 맞춰야 열린다. 다만 이것은 **화면 노출 제한**이지 보안 경계가 아니며
-(`smvwp.admin_auth` 참고), 그 사실을 화면에도 그대로 적어 둔다 - 실제보다 강한
-보호로 오해하면 안 되기 때문이다.
+PIN 을 맞춰야 열린다. 다만 이것은 **화면 노출 제한**이지 보안 경계가 아니며
+(`smvwp.admin_auth` 참고), 그 사실을 ⓘ 에 그대로 적어 둔다 - 실제보다 강한 보호로 오해하면
+안 되기 때문이다. 이름 목록은 스캔을 도는 계정의 권한으로 만들어져, 자기가 못 여는 폴더의
+이름도 보일 수 있다 (2026-12-06 사용자 결정 'PIN 관리자만').
 
-인덱싱은 파일시스템 전체를 훑을 수 있으므로 백그라운드 스레드에서 돌린다.
-
-**검색 DB 읽기도 전부 작업 스레드에서 한다** (상태·검색·색인 지우기). 예전에는 PIN 을
-받은 뒤 화면 스레드에서 항목 수를 `COUNT(*)` 로 셌는데, 색인이 수천만 줄인 NFS 의 DB
-에서는 몇 분이 걸려 창이 움직이지 않았다 (밤 색인이 DB 를 쥐고 있으면 연결도 최대
-30초 기다린다). 이제 항목 수는 완주 때 적어 둔 값(`search_index.known_count`)이다.
+목록은 밤 크기 순회가 남긴다 (`smvwp.search_index`) - 여기서 훑지 않는다. 켜면 다음 밤
+스캔이 그 계정을 끝까지 잰 뒤부터 찾을 수 있다. 목록을 읽고 찾는 일은 전부 작업 스레드에서
+한다 (NFS 위 파일이라 화면을 붙잡지 않게).
 """
 
 from __future__ import annotations
@@ -25,60 +23,33 @@ from PyQt5.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
-    QLineEdit as _QLineEdit,
     QMessageBox,
     QPushButton,
-    QTableWidgetItem,
     QVBoxLayout,
 )
 
 from .. import admin_auth, config as config_module
-from .. import formatting
-from .. import i18n, search_index, tiers
+from .. import formatting, i18n, search_index
 from ..scheduler import ThreadWorker
-from . import theme, widgets
+from . import path_actions, shell, widgets
+from .overview_widgets import Chip
 from .pin_dialog import PinChangeDialog
 
-
-class _IndexWorker(ThreadWorker):
-    """계정 하나의 이름 색인을 만든다. 결과는 색인한 항목 수."""
-
-    THREAD_NAME = "smvwp-search-index"
-
-    def __init__(self, data_dir: Path, parent=None):
-        super().__init__(parent)
-        self._data_dir = data_dir
-        self._stop = False
-
-    def request_stop(self) -> None:
-        self._stop = True
-
-    def run_async(self, account_id: str, account_path: Path) -> bool:
-        if not self.is_running():
-            self._stop = False
-        return self.start(account_id, account_path)
-
-    def _work(self, account_id: str, account_path: Path):
-        with search_index.session(self._data_dir) as conn:
-            return search_index.index_account(
-                conn, account_id, account_path, should_stop=lambda: self._stop
-            )
+COLUMN_KEYS = ["search.col.name", "search.col.folder", "search.col.account",
+               "search.col.owner", "search.col.age"]
+(COL_NAME, COL_FOLDER, COL_ACCOUNT, COL_OWNER, COL_AGE) = range(5)
+SCOPE_NAME = "name"
+SCOPE_PATH = "path"
+ALL_ACCOUNTS = ""
 
 
-class _DbTask(ThreadWorker):
-    """검색 DB 일 하나 (`(종류, conn -> 값)`). 결과는 `(종류, 값)`."""
+class _Task(ThreadWorker):
+    """이름 목록 일 하나 (`(종류, fn)`) - 결과는 `(종류, 값)`. 머리 읽기·찾기·지우기."""
 
-    THREAD_NAME = "smvwp-search-db"
-
-    def __init__(self, data_dir: Path, parent=None):
-        super().__init__(parent)
-        self._data_dir = data_dir
+    THREAD_NAME = "smvwp-search"
 
     def _work(self, kind: str, fn):
-        if not search_index.db_path(self._data_dir).exists():
-            return kind, fn(None)
-        with search_index.session(self._data_dir) as conn:
-            return kind, fn(conn)
+        return kind, fn()
 
 
 class SearchDialog(QDialog):
@@ -86,25 +57,21 @@ class SearchDialog(QDialog):
         super().__init__(parent)
         self._data_dir = data_dir
         self._config = config
+        self._stopping = False
         self.setWindowTitle(i18n.t("search.title"))
-        self.resize(860, 560)
+        self.resize(1040, 640)
 
-        self._worker = _IndexWorker(data_dir, self)
-        self._worker.finished.connect(self._on_index_finished)
-        self._worker.failed.connect(self._on_index_failed)
-        # 검색 DB 일은 한 줄로 세워 차례로 돈다 - 상태를 읽는 중에 검색을 눌러도
-        # 버려지지 않는다.
-        self._db = _DbTask(data_dir, self)
-        self._db.finished.connect(self._on_db_done)
-        self._db.failed.connect(self._on_db_failed)
-        self._db_queue = deque()
-        self._state_prefix = ""
-
+        # 일은 한 줄로 세워 차례로 돈다 - 상태를 읽는 중에 '찾기' 를 눌러도 버려지지 않는다.
+        self._task = _Task(self)
+        self._task.finished.connect(self._on_done)
+        self._task.failed.connect(self._on_failed)
+        self._queue = deque()
         self._build_ui()
 
     def exec_(self):  # noqa: N802 (Qt 이름 규칙)
         if not self._prompt_for_pin():
             return QDialog.Rejected
+        self._stopping = False
         self._refresh_state()
         return super().exec_()
 
@@ -114,7 +81,7 @@ class SearchDialog(QDialog):
             self.parent(),
             i18n.t("search.pin_title"),
             f"{i18n.t('search.pin_prompt')}\n\n{i18n.t('search.pin_caveat')}",
-            _QLineEdit.Password,
+            QLineEdit.Password,
         )
         if not ok:
             return False
@@ -131,74 +98,85 @@ class SearchDialog(QDialog):
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(10)
 
-        caveat_row = QHBoxLayout()
-        caveat = QLabel(i18n.t("search.pin_caveat"))
-        caveat.setObjectName("caption")
-        caveat.setWordWrap(True)
-        caveat_row.addWidget(caveat, 1)
-        change_pin_btn = QPushButton(i18n.t("search.change_pin"))
-        change_pin_btn.setProperty("role", "open")
-        change_pin_btn.clicked.connect(self._change_pin)
-        caveat_row.addWidget(change_pin_btn)
-        root.addLayout(caveat_row)
-
-        # 기본 PIN을 그대로 쓰고 있으면 눈에 띄게 알린다.
-        self.pin_warning = QLabel(i18n.t("search.pin_default_warning"))
-        self.pin_warning.setStyleSheet(
-            f"color: {theme.tier_text(tiers.ALERT)}; font-weight: bold;"
-        )
-        self.pin_warning.setWordWrap(True)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        title = QLabel(i18n.t("search.heading"))
+        title.setObjectName("sectionTitle")
+        head.addWidget(title)
+        self.info = shell.InfoTip(i18n.t("search.info"))
+        head.addWidget(self.info)
+        head.addStretch(1)
+        # 기본 PIN 을 그대로 쓰고 있으면 눈에 띄게 알린다.
+        self.pin_warning = Chip(i18n.t("search.pin_default"), "alarm")
+        self.pin_warning.setToolTip(i18n.t("search.pin_default_warning"))
         self.pin_warning.setVisible(
-            admin_auth.is_using_default(self._config.settings.admin_pin_hash)
-        )
-        root.addWidget(self.pin_warning)
+            admin_auth.is_using_default(self._config.settings.admin_pin_hash))
+        head.addWidget(self.pin_warning)
+        change_pin_btn = QPushButton(i18n.t("search.change_pin"))
+        change_pin_btn.setProperty("role", "quiet")
+        change_pin_btn.clicked.connect(self._change_pin)
+        head.addWidget(change_pin_btn)
+        root.addLayout(head)
 
         account_row = QHBoxLayout()
+        account_row.setSpacing(8)
         self.account_combo = QComboBox()
+        self.account_combo.addItem(i18n.t("search.all_accounts"), ALL_ACCOUNTS)
         for account in self._config.accounts:
             self.account_combo.addItem(account.name, account.account_id)
         self.account_combo.currentIndexChanged.connect(self._refresh_state)
         account_row.addWidget(self.account_combo)
-
         self.indexing_check = QCheckBox(i18n.t("search.enable_indexing"))
+        self.indexing_check.setToolTip(i18n.t("search.enable_tip"))
         self.indexing_check.stateChanged.connect(self._toggle_indexing)
         account_row.addWidget(self.indexing_check)
+        # 목록 상태 - 알약 (언제 것 · 몇 개 · 크기, 일부, 모으는 중).
+        self.list_chip = Chip("", "soft")
+        self.partial_chip = Chip(i18n.t("search.chip.partial"), "stale")
+        self.partial_chip.setToolTip(i18n.t("search.chip.partial_tip"))
+        self.busy_chip = Chip(i18n.t("search.chip.collecting"), "doing")
+        self.busy_chip.setToolTip(i18n.t("search.chip.collecting_tip"))
+        for chip in (self.list_chip, self.partial_chip, self.busy_chip):
+            chip.setVisible(False)
+            account_row.addWidget(chip)
         account_row.addStretch(1)
         root.addLayout(account_row)
 
         query_row = QHBoxLayout()
+        query_row.setSpacing(8)
         self.query_edit = QLineEdit()
         self.query_edit.setPlaceholderText(i18n.t("search.query_placeholder"))
+        self.query_edit.setToolTip(i18n.t("search.query_tip"))
         self.query_edit.returnPressed.connect(self._run_search)
-        self.mode_combo = QComboBox()
-        for mode, key in (
-            (search_index.MODE_EXACT, "search.mode.exact"),
-            (search_index.MODE_PREFIX, "search.mode.prefix"),
-            (search_index.MODE_CONTAINS, "search.mode.contains"),
-        ):
-            self.mode_combo.addItem(i18n.t(key), mode)
-        search_btn = QPushButton(i18n.t("search.btn.run"))
-        search_btn.setObjectName("primary")
-        search_btn.clicked.connect(self._run_search)
-        query_row.addWidget(self.query_edit, 3)
-        query_row.addWidget(self.mode_combo, 1)
-        query_row.addWidget(search_btn)
+        self.scope = shell.Segmented([(SCOPE_NAME, i18n.t("search.scope.name")),
+                                      (SCOPE_PATH, i18n.t("search.scope.path"))])
+        self.scope.setToolTip(i18n.t("search.scope_tip"))
+        self.search_btn = QPushButton(i18n.t("search.btn.run"))
+        self.search_btn.setObjectName("primary")
+        self.search_btn.clicked.connect(self._run_search)
+        query_row.addWidget(self.query_edit, 1)
+        query_row.addWidget(self.scope)
+        query_row.addWidget(self.search_btn)
         root.addLayout(query_row)
 
+        # 이 화면의 피드백 통로 - 무엇을 눌렀든 여기에 무슨 일이 있었는지 남는다.
         self.status_label = QLabel("")
         self.status_label.setObjectName("muted")
-        self.status_label.setWordWrap(True)
-        # 상태 줄은 이 화면에서 유일한 피드백 통로다. 글자 수에 따라 높이가
-        # 오르내리며 아래 표가 흔들리지 않게 최소 높이를 준다.
-        self.status_label.setMinimumHeight(36)
-        root.addWidget(self.status_label)
+        self.more_chip = Chip(i18n.t("search.chip.more"), "stale")
+        self.more_chip.setToolTip(i18n.t("search.chip.more_tip"))
+        self.more_chip.setVisible(False)
 
         # 경로 표다 - 뒤를 자르면 정작 다른 부분이 사라진다 (`read_only_table`).
+        # 남는 폭은 위치(폴더 경로)가 갖는다 - 이름은 내용대로.
         self.results = widgets.read_only_table(
-            headers=[i18n.t("search.col.path"), i18n.t("search.col.kind")],
-            row_height=34,
-        )
-        root.addWidget(self.results)
+            headers=[i18n.t(key) for key in COLUMN_KEYS], row_height=32, stretch_column=COL_FOLDER)
+        self.paths = path_actions.PathTable(
+            self.results, COL_NAME, COL_OWNER, title=lambda: i18n.t("search.list_title"),
+            file_stem=lambda: "smvwp_search", age_column=COL_AGE)
+        bar = self.paths.bar(self.status_label)
+        bar.insertWidget(1, self.more_chip)
+        root.addLayout(bar)
+        root.addWidget(self.results, 1)
 
         close_btn = QPushButton(i18n.t("common.close"))
         close_btn.setProperty("role", "quiet")
@@ -208,42 +186,34 @@ class SearchDialog(QDialog):
         bottom.addWidget(close_btn)
         root.addLayout(bottom)
 
-    # -- 동작 ---------------------------------------------------------
+    # -- 고른 계정 -----------------------------------------------------
     def _selected_account(self):
         account_id = self.account_combo.currentData()
         return config_module.find_account(self._config, account_id) if account_id else None
 
-    def _refresh_state(self) -> None:
+    def _scope_accounts(self) -> list:
+        """찾을 계정 - 하나를 골랐으면 그것, '모든 계정' 이면 이름 목록을 켠 계정들."""
+
         account = self._selected_account()
-        if account is None:
-            self.status_label.setText(i18n.t("accounts.none_selected_body"))
-            return
+        if account is not None:
+            return [account]
+        return [item for item in self._config.accounts if item.search_indexing]
 
-        self.indexing_check.blockSignals(True)
-        self.indexing_check.setChecked(account.search_indexing)
-        self.indexing_check.blockSignals(False)
+    def _account_name(self, account_id: str) -> str:
+        account = config_module.find_account(self._config, account_id)
+        return account.name if account is not None else account_id
 
-        self.status_label.setText(i18n.t("search.reading"))
-        account_id = account.account_id
-        data_dir = self._data_dir
-
-        def read(conn):
-            count = search_index.known_count(conn, account_id) if conn is not None else None
-            return account_id, count, search_index.db_size_bytes(data_dir)
-
-        self._submit("state", read)
-
-    # -- 검색 DB 일 (작업 스레드) ----------------------------------------
+    # -- 일 (작업 스레드) -----------------------------------------------
     def _submit(self, kind: str, fn) -> None:
-        self._db_queue.append((kind, fn))
-        self._next_db_task()
+        self._queue.append((kind, fn))
+        self._next_task()
 
-    def _next_db_task(self) -> None:
-        if self._db_queue and not self._db.is_running():
-            kind, fn = self._db_queue.popleft()
-            self._db.start(kind, fn)
+    def _next_task(self) -> None:
+        if self._queue and not self._task.is_running():
+            kind, fn = self._queue.popleft()
+            self._task.start(kind, fn)
 
-    def _on_db_done(self, outcome) -> None:
+    def _on_done(self, outcome) -> None:
         kind, value = outcome
         try:
             if kind == "state":
@@ -253,24 +223,61 @@ class SearchDialog(QDialog):
             elif kind == "clear":
                 self._refresh_state()
         finally:
-            self._next_db_task()
+            self._next_task()
 
-    def _on_db_failed(self, message: str) -> None:
-        self.status_label.setText(i18n.t("search.db_failed", message=message))
-        self._next_db_task()
+    def _on_failed(self, message: str) -> None:
+        self.status_label.setText(i18n.t("search.read_failed", message=message))
+        self._next_task()
 
-    def _show_state(self, account_id: str, count, size: int) -> None:
+    # -- 상태 ---------------------------------------------------------
+    def _refresh_state(self) -> None:
         account = self._selected_account()
-        if account is None or account.account_id != account_id:
+        self.indexing_check.blockSignals(True)
+        self.indexing_check.setVisible(account is not None)
+        self.indexing_check.setChecked(bool(account and account.search_indexing))
+        self.indexing_check.blockSignals(False)
+        data_dir = self._data_dir
+        if account is None:
+            on = [item.account_id for item in self._scope_accounts()]
+            self._submit("state", lambda: (ALL_ACCOUNTS, [
+                search_index.manifest(data_dir, account_id) for account_id in on], False))
+            return
+        account_id = account.account_id
+        self._submit("state", lambda: (
+            account_id, [search_index.manifest(data_dir, account_id)],
+            search_index.collecting(data_dir, account_id)))
+
+    def _show_state(self, account_id: str, heads: list, busy: bool) -> None:
+        if (self.account_combo.currentData() or ALL_ACCOUNTS) != account_id:
             return   # 그사이 다른 계정을 골랐다 - 그쪽 결과가 곧 온다
-        size_text = i18n.t("search.db_size", size=formatting.format_bytes(size))
-        if account.search_indexing:
-            counted = f"{count:,}" if count is not None else i18n.t("search.count_unknown")
-            text = f"{size_text}  |  {counted}"
+        account = self._selected_account()
+        ready = [head for head in heads if head]
+        self.partial_chip.setVisible(any(head.get("partial") for head in ready))
+        self.busy_chip.setVisible(bool(busy and account is not None and account.search_indexing))
+        if account is not None and not account.search_indexing:
+            self.list_chip.setText(i18n.t("search.chip.off"))
+            self.list_chip.set_kind("unseen")
+            self.list_chip.setToolTip(i18n.t("search.enable_tip"))
+        elif not ready:
+            self.list_chip.setText(i18n.t("search.chip.none"))
+            self.list_chip.set_kind("unseen")
+            self.list_chip.setToolTip(i18n.t("search.chip.none_tip"))
         else:
-            text = f"{i18n.t('search.not_indexed')}  |  {size_text}"
-        prefix, self._state_prefix = self._state_prefix, ""
-        self.status_label.setText(f"{prefix}  |  {text}" if prefix else text)
+            lines = sum(int(head.get("lines") or 0) for head in ready)
+            size = sum(int(head.get("bytes") or 0) for head in ready)
+            if account is not None:
+                text = i18n.t("search.chip.list", count=f"{lines:,}",
+                              when=search_index.local_time(ready[0].get("finished_at")),
+                              size=formatting.format_bytes(size))
+            else:
+                text = i18n.t("search.chip.lists", accounts=len(ready), total=len(heads),
+                              count=f"{lines:,}", size=formatting.format_bytes(size))
+            self.list_chip.setText(text)
+            self.list_chip.set_kind("done")
+            self.list_chip.setToolTip(i18n.t("search.chip.list_tip"))
+        self.list_chip.setVisible(True)
+        if not self.status_label.text():
+            self.status_label.setText(i18n.t("search.empty_query"))
 
     def _toggle_indexing(self) -> None:
         account = self._selected_account()
@@ -282,97 +289,110 @@ class SearchDialog(QDialog):
         except config_module.ConfigError as exc:
             QMessageBox.critical(self, i18n.t("accounts.save_failed"), str(exc))
             return
-
         if account.search_indexing:
-            # 켜면 바로 한 번 인덱싱한다 (백그라운드).
-            started = self._worker.run_async(account.account_id, Path(account.path))
-            self.status_label.setText(
-                i18n.t("search.indexing_started", account=account.name)
-                if started
-                else i18n.t("search.indexing_in_progress")
-            )
-        else:
-            account_id = account.account_id
-            self.status_label.setText(i18n.t("search.reading"))
-            self._submit("clear", lambda conn: conn is not None and search_index.clear_account(
-                conn, account_id))
+            # 따로 훑지 않는다 - 다음 밤 크기 순회가 이 계정을 끝까지 재면 목록이 생긴다.
+            self.status_label.setText(i18n.t("search.enabled", account=account.name))
+            self._refresh_state()
+            return
+        # 끄면 그 계정의 목록을 지운다 (이 도구가 만든 `names/` 안의 것만).
+        self.status_label.setText(i18n.t("search.disabled", account=account.name))
+        data_dir = self._data_dir
+        keep = [item.account_id for item in self._config.accounts if item.search_indexing]
+        self._submit("clear", lambda: search_index.prune(data_dir, keep))
 
+    # -- 찾기 ---------------------------------------------------------
     def _run_search(self) -> None:
-        """검색을 실행한다.
+        """찾는다. 어떤 길로 끝나든 **상태 줄에 무슨 일이 있었는지 남긴다** - 아무 반응이
+        없으면 멈춘 것인지, 없는 것인지, 누르기는 한 것인지 가릴 수 없다."""
 
-        어떤 경로로 끝나든 **반드시 상태 줄에 무슨 일이 있었는지 남긴다.**
-        아무 반응이 없으면 사용자는 앱이 멈춘 것인지, 결과가 없는 것인지,
-        누르기는 한 것인지 구분할 수 없다."""
-
-        account = self._selected_account()
-        if account is None:
-            self.results.setRowCount(0)
+        accounts = self._scope_accounts()
+        self.more_chip.setVisible(False)
+        if not self._config.accounts:
+            self._clear_results()
             self.status_label.setText(i18n.t("search.no_account"))
             return
-        if not account.search_indexing:
-            self.results.setRowCount(0)
+        if not accounts or not any(account.search_indexing for account in accounts):
+            self._clear_results()
             self.status_label.setText(i18n.t("search.not_indexed_hint"))
             return
-        if self._worker.is_running():
-            # 인덱싱 중에는 결과가 계속 변한다 - 지금 나온 결과가 전부인 것처럼
-            # 보이면 "없다"고 잘못 판단하게 된다.
-            self.status_label.setText(i18n.t("search.indexing_in_progress"))
-            return
-
         query = self.query_edit.text().strip()
         if not query:
-            self.results.setRowCount(0)
+            self._clear_results()
             self.status_label.setText(i18n.t("search.empty_query"))
             return
 
-        # 검색은 작업 스레드에서 돈다 - '포함' 은 인덱스를 못 써 색인 전체를 훑는다.
         self.status_label.setText(i18n.t("search.searching"))
         limit = self._config.settings.search_result_limit
-        account_id = account.account_id
-        mode = self.mode_combo.currentData()
+        whole_path = self.scope.current() == SCOPE_PATH
+        data_dir = self._data_dir
+        ids = [account.account_id for account in accounts]
 
-        def find(conn):
-            if conn is None:
-                return query, limit, [], 0
-            hits = search_index.search(conn, account_id, query, mode=mode, limit=limit)
-            return query, limit, hits, search_index.known_count(conn, account_id)
+        def find():
+            return query, search_index.search(
+                data_dir, ids, query, limit=limit, whole_path=whole_path,
+                should_stop=lambda: self._stopping)
 
         self._submit("search", find)
 
-    def _show_hits(self, query: str, limit: int, hits, indexed) -> None:
-        self.results.setRowCount(len(hits))
-        for row, hit in enumerate(hits):
-            self.results.setItem(row, 0, QTableWidgetItem(hit.relative_path))
-            self.results.setItem(row, 1, QTableWidgetItem(hit.kind))
+    def _clear_results(self) -> None:
+        self.results.setRowCount(0)
 
-        if hits:
-            self.status_label.setText(
-                i18n.t("search.result_count", count=len(hits), limit=limit)
-            )
-        elif not indexed:
-            # "결과 없음"과 "아직 인덱스가 비어 있음"은 사용자가 할 일이 다르다.
-            self.status_label.setText(i18n.t("search.index_empty"))
+    def _show_hits(self, query: str, found: search_index.Found) -> None:
+        table = self.results
+        table.setSortingEnabled(False)
+        table.setRowCount(len(found.hits))
+        for row, hit in enumerate(found.hits):
+            name = hit.name + ("/" if hit.is_dir else "")
+            table.setItem(row, COL_NAME, path_actions.path_item(name, hit.path, not hit.is_dir))
+            folder = path_actions.path_item(self._short(hit), hit.folder)
+            folder.setToolTip(hit.folder)
+            table.setItem(row, COL_FOLDER, folder)
+            table.setItem(row, COL_ACCOUNT, path_actions.path_item(
+                self._account_name(hit.account_id), hit.path))
+        table.setSortingEnabled(True)
+        # 주인 · 마지막 수정은 지금 lstat 으로 본다 - 목록은 며칠 묵었을 수 있어 없어진 것은
+        # 주인 칸이 '없음' 이다.
+        self.paths.start_owners()
+        self.more_chip.setVisible(found.truncated)
+        self.status_label.setText(self._result_text(query, found))
+
+    def _short(self, hit: search_index.Hit) -> str:
+        """위치 칸 - 계정 경로를 뺀 나머지 (계정 칸이 따로 있다)."""
+
+        account = config_module.find_account(self._config, hit.account_id)
+        folder = hit.folder
+        root = search_index.slashed(account.path).rstrip("/") if account is not None else ""
+        if root and (folder == root or folder.startswith(root + "/")):
+            rest = folder[len(root):].lstrip("/")
+            return rest or "."
+        return folder
+
+    def _result_text(self, query: str, found: search_index.Found) -> str:
+        missing = [self._account_name(account_id) for account_id in found.missing]
+        if not found.searched:
+            return i18n.t("search.no_lists")
+        if found.hits:
+            text = i18n.t("search.result_count", count=len(found.hits),
+                          seconds=f"{found.seconds:.1f}", lines=f"{found.lines:,}")
         else:
-            self.status_label.setText(
-                i18n.t("search.no_results", query=query, indexed=indexed)
-            )
+            text = i18n.t("search.no_results", query=query, lines=f"{found.lines:,}")
+        if found.stopped:
+            text += "  ·  " + i18n.t("search.stopped")
+        if missing:
+            text += "  ·  " + i18n.t("search.missing", names=", ".join(missing))
+        return text
 
     def _change_pin(self) -> None:
         dialog = PinChangeDialog(self._data_dir, self._config, parent=self)
         if dialog.exec_():
             self.pin_warning.setVisible(
-                admin_auth.is_using_default(self._config.settings.admin_pin_hash)
-            )
-
-    def _on_index_finished(self, count: int) -> None:
-        # 상태(크기·건수)는 작업 스레드가 읽어 온다. 방금 인덱싱이 끝났다는 사실은
-        # 그 앞에 붙여야 사용자가 검색해도 되는 시점을 안다.
-        self._state_prefix = i18n.t("search.index_done", count=count)
-        self._refresh_state()
-
-    def _on_index_failed(self, message: str) -> None:
-        self.status_label.setText(i18n.t("search.index_failed", message=message))
+                admin_auth.is_using_default(self._config.settings.admin_pin_hash))
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        self._worker.request_stop()
+        self._stopping = True
         super().closeEvent(event)
+
+    def done(self, result) -> None:  # noqa: D401 - Qt 이름
+        self._stopping = True
+        super().done(result)
+

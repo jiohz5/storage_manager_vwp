@@ -107,7 +107,8 @@ class AccountOutcome:
     account_name: str
     baseline_status: str  # 'done' | 'interrupted'
     baseline_generation: int
-    # 검색 인덱싱을 켠 계정만 해당. 'skipped' | 'done' | 'interrupted' | 'error'
+    # 이름 목록을 켠 계정이 이 실행에서 바퀴를 끝냈을 때만. 'skipped' | 'done' | 'error'
+    # (`search_index.merge` - 이름은 크기 순회가 체크포인트마다 이미 남겼다).
     search_status: str = "skipped"
     search_entries: int = 0
 
@@ -501,6 +502,8 @@ def _process_baseline(
         logger.exception("%s: 백업 대조용 이름을 읽지 못했습니다 (깊이 제한대로 잽니다)", account.name)
         watch = None
 
+    names = _name_collector(conn, data_dir, account, generation, engine)
+
     def handle(worker_conn, checkpoint):
         detail_scan.process_one_checkpoint(
             worker_conn,
@@ -514,6 +517,7 @@ def _process_baseline(
             deep_min_kb=settings.detail_scan_deep_min_kb or None,
             run_min_kb=settings.detail_scan_run_min_kb or None,
             watch_names=watch,
+            names=names,
         )
 
     drained = _drain_checkpoints(
@@ -538,6 +542,45 @@ def _process_baseline(
     # 끝낸 시각은 이 스캔의 시계로 남긴다 - "이 밤에 이미 끝냈나" 를 그것으로 본다.
     finish_generation(conn, data_dir, account, generation, settings, clock())
     return "done", generation
+
+
+def _name_collector(conn, data_dir: Path, account, generation: int, engine: str):
+    """이름 목록을 켠 계정이면 이 바퀴의 조각 모음 (`search_index.Collector`), 아니면 None.
+
+    순회 엔진만 이름을 본다 (`du` 는 합계만 준다). 바퀴 도중에 켰으면 그 바퀴의 목록은
+    일부라고 표시한다."""
+
+    if not account.search_indexing or engine != detail_scan.ENGINE_PYTHON:
+        return None
+    try:
+        late = scan_store.has_progress(conn, account.account_id, scan_store.BASELINE, generation)
+        return search_index.Collector(data_dir, account.account_id, generation, late=late)
+    except OSError:
+        logger.warning("%s: 이름 목록 자리를 만들지 못했습니다 (크기만 잽니다)", account.name,
+                       exc_info=True)
+        return None
+
+
+def _merge_names(data_dir: Path, account, generation: int, finished_at: datetime) -> "tuple[str, int]":
+    """바퀴를 끝낸 계정의 이름 조각을 하나로 (`search_index.merge`). `(상태, 줄 수)`.
+
+    실패해도 이미 저장한 크기 결과는 그대로다 - 이름은 덤이다. 지난 목록도 그대로 남는다."""
+
+    if not account.search_indexing:
+        return "skipped", 0
+    try:
+        head = search_index.merge(
+            data_dir, account.account_id, generation, account.path, _utc_iso(finished_at),
+            exclude_names=detail_scan.SNAPSHOT_DIR_NAMES)
+    except Exception:
+        logger.exception("이름 목록을 잇지 못했습니다: %s", account.name)
+        return "error", 0
+    if head is None:
+        return "skipped", 0
+    # `smvwp_cli.py diagnose` 가 이 줄을 모은다.
+    logger.info("이름 목록 %s: %d개, %.1fMB, %.1f초%s", account.name, head["lines"],
+                head["bytes"] / 1024 / 1024, head["seconds"], " (일부)" if head["partial"] else "")
+    return "done", head["lines"]
 
 
 def finish_generation(conn, data_dir: Path, account, generation: int, settings,
@@ -613,8 +656,8 @@ def _process_account(
     )
     logger.info("계정 끝 %s: %s, 세대 %s, %.1f분", account.name, baseline_status, generation,
                 (time.monotonic() - started) / 60)
-    # 검색 인덱싱은 기준선을 끝낸 계정만. 경로를 못 보는 밤에 인덱싱이 돌면
-    # '아무것도 없다' 로 완주해 그 계정의 인덱스를 통째로 지운다.
+    # 이름 목록은 바퀴를 끝낸 계정만 잇는다. 경로를 못 보는 밤에 이으면 '아무것도 없다' 로
+    # 그 계정의 목록을 통째로 바꾼다.
     if baseline_status != DRAIN_DONE:
         return AccountOutcome(
             account_id=account.account_id,
@@ -623,9 +666,7 @@ def _process_account(
             baseline_generation=generation,
         )
 
-    search_status, search_entries = _process_search_index(
-        data_dir, account, should_stop, deadline_reached
-    )
+    search_status, search_entries = _merge_names(data_dir, account, generation, clock())
     return AccountOutcome(
         account_id=account.account_id,
         account_name=account.name,
@@ -634,47 +675,6 @@ def _process_account(
         search_status=search_status,
         search_entries=search_entries,
     )
-
-
-def _process_search_index(
-    data_dir: Path,
-    account: config_module.Account,
-    should_stop: Callable[[], bool],
-    deadline_reached: Callable[[], bool],
-) -> "tuple[str, int]":
-    """검색 인덱싱을 켠 계정만 이름 인덱스를 갱신한다.
-
-    시간창/안전 중지 규칙은 크기 측정과 똑같이 적용한다 - 인덱싱도 파일
-    시스템을 훑는 무거운 작업이기 때문. 중간에 멈추면 그때까지 커밋한 항목은
-    남고, 완주하지 못했으므로 사라진 항목 정리는 다음 실행으로 미룬다
-    (`search_index.index_account` 참고).
-
-    인덱싱 실패가 스캔 전체를 실패로 만들지는 않는다. 용량 기준선이라는 핵심
-    데이터는 이미 저장된 뒤이므로, 부가 기능 하나 때문에 그것을 무효로 만들
-    이유가 없다."""
-
-    if search_index.SHELVED or not account.search_indexing:
-        return "skipped", 0
-
-    stop_or_deadline = lambda: should_stop() or deadline_reached()
-    if stop_or_deadline():
-        return "interrupted", 0
-
-    started = time.monotonic()
-    try:
-        with search_index.session(data_dir) as conn:
-            count = search_index.index_account(
-                conn, account.account_id, Path(account.path), should_stop=stop_or_deadline
-            )
-        status = "interrupted" if stop_or_deadline() else "done"
-        # 검색 색인은 크기 순회와 **따로** 계정을 한 번 더 훑는다 - 밤이 얼마나 길어지는지
-        # 보이게 남긴다 (`smvwp_cli.py diagnose` 가 이 줄을 모은다).
-        logger.info("검색 색인 %s: %s, %d개, %.1f분", account.name, status, count,
-                    (time.monotonic() - started) / 60)
-        return status, count
-    except Exception:  # pragma: no cover - 방어적 처리
-        logger.exception("검색 인덱싱 실패: %s", account.name)
-        return "error", 0
 
 
 def resolve_parallel_accounts(
@@ -1758,20 +1758,18 @@ def _notify_growth(
 
 
 def _prune_orphan_search_indexes(data_dir: Path, config: config_module.AppConfig) -> None:
-    """설정에서 사라진 계정의 검색 인덱스를 정리한다.
+    """설정에서 사라졌거나 이름 목록을 끈 계정의 목록을 지운다 (`names/` 안, 이 도구가 만든 것).
 
-    GUI에서 계정을 지울 때도 정리하지만, 그때 GUI가 먼저 닫히는 등으로 정리가
-    끝나지 않을 수 있다. 야간 실행마다 한 번 더 대조해 orphan이 영구히 남지
-    않게 한다."""
+    검색 창에서 끌 때도 지우지만, 그때 창이 먼저 닫히는 등으로 남을 수 있다. 야간 실행마다
+    한 번 더 대조해 남은 것이 쌓이지 않게 한다."""
 
-    if search_index.SHELVED or not search_index.db_path(data_dir).exists():
-        return
     try:
-        with search_index.session(data_dir) as conn:
-            active = [account.account_id for account in config.accounts if account.search_indexing]
-            search_index.prune_orphans(conn, active)
+        active = [account.account_id for account in config.accounts if account.search_indexing]
+        removed = search_index.prune(data_dir, active)
+        if removed:
+            logger.info("이름 목록 %d개를 지웠습니다 (뺀 계정 · 끈 계정)", removed)
     except Exception:  # pragma: no cover - 방어적 처리
-        logger.exception("검색 인덱스 정리 실패")
+        logger.exception("이름 목록 정리 실패")
 
 
 def _save_summaries(data_dir: Path, config: config_module.AppConfig) -> None:

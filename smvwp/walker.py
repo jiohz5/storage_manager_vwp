@@ -51,8 +51,9 @@ pickle 직렬화와 프로세스 생성 비용만 더하고, 얻는 것이 없�
 
 from __future__ import annotations
 
-import os
 import heapq
+import logging
+import os
 import threading
 import time
 from collections import deque
@@ -60,6 +61,9 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Set
 
 from . import workflow
+from .search_index import line as name_line
+
+logger = logging.getLogger(__name__)
 
 # `st_blocks`(512바이트 단위 실제 점유)는 POSIX 전용이다. 반입 대상은 리눅스라
 # 실전에서는 항상 있지만, 개발 PC(Windows)에서 구조를 확인할 수 있어야 하므로
@@ -198,8 +202,12 @@ class ParallelWalker:
         deep_min_kb: Optional[int] = None,
         run_min_kb: Optional[int] = None,
         watch_names: Optional[Set[str]] = None,
+        names=None,
     ):
         self.root = root.rstrip("/") or root
+        # 이름 목록 (`search_index.Chunk`) - 있으면 디렉터리를 끝까지 읽을 때마다 거기서 본
+        # 이름을 넘긴다. 따로 훑지 않고 이 순회가 본 것을 그대로 (2026-12-06).
+        self._names = names
         self.max_depth = max_depth
         # 이보다 오래 안 바뀐 파일을 '오래된 것' 으로 센다. 기준 시각은 순회를 시작할
         # 때 한 번 정한다 (도는 동안 기준이 움직이면 같은 나이의 파일이 갈린다).
@@ -363,6 +371,9 @@ class ParallelWalker:
         owners: dict = {}
         hardlinks: List[tuple] = []
         unreadable = 0
+        # 이 디렉터리에서 본 이름 - 끝까지 읽은 뒤에만 넘긴다 (반쯤 읽은 목록은 없다).
+        names: Optional[List[str]] = [] if self._names is not None else None
+        listed = False
         logical = 0
         # 큰 파일 후보는 스레드 지역으로 모았다가 아래에서 한 번에 넘긴다 -
         # 파일마다 잠금을 잡을 이유가 없다.
@@ -394,6 +405,8 @@ class ParallelWalker:
                         if entry.is_dir(follow_symlinks=False):
                             if entry.name in self.exclude_names:
                                 continue
+                            if names is not None:
+                                names.append(name_line(entry.path, True))
                             children.append(_Node(
                                 path=entry.path, depth=node.depth + 1, parent=node,
                                 in_run=node.in_run or workflow.is_run_dir(entry.name),
@@ -410,6 +423,8 @@ class ParallelWalker:
                     except OSError:
                         unreadable += 1
                         continue
+                    if names is not None:
+                        names.append(name_line(entry.path, False))
                     # 대부분의 파일은 nlink==1 이라 중복 검사 자체를 건너뛴다.
                     if info.st_nlink > 1:
                         hardlinks.append(
@@ -433,6 +448,7 @@ class ParallelWalker:
                         tally[1] += 1
                     if file_blocks >= _MIN_BLOCKS:
                         big.append((file_blocks * 512 // 1024, entry.path))
+            listed = True
         except (FileNotFoundError, NotADirectoryError):
             # 큐에 넣은 뒤 디렉터리가 사라졌다 - 위와 같은 이유로 세지 않는다.
             # 다만 **시작한 경로 자체**가 없는 것은 잘못 준 경로일 수 있으므로 센다.
@@ -440,6 +456,13 @@ class ParallelWalker:
                 unreadable += 1
         except OSError:
             unreadable += 1
+
+        if listed and names:
+            # 목록 파일 쓰기가 실패해도(NFS) 크기는 잰다 - 이름은 덤이다.
+            try:
+                self._names.write(names)
+            except OSError:
+                logger.warning("이름 목록에 쓰지 못했습니다: %s", node.path, exc_info=True)
 
         # 트리 갱신만 잠금 안에서 한다. 카운터는 스레드 지역으로 세고 끝에
         # 한 번만 합친다 - 디렉터리마다 잠금을 잡을 이유가 없다.
@@ -671,8 +694,9 @@ def walk_tree(
     deep_min_kb: Optional[int] = None,
     run_min_kb: Optional[int] = None,
     watch_names: Optional[Set[str]] = None,
+    names=None,
 ) -> WalkOutcome:
-    """`du -k --max-depth=N` 자리에 그대로 쓸 수 있는 순회."""
+    """`du -k --max-depth=N` 자리에 그대로 쓸 수 있는 순회. `names` 가 있으면 본 이름도 넘긴다."""
 
     return ParallelWalker(
         path,
@@ -684,4 +708,5 @@ def walk_tree(
         deep_min_kb=deep_min_kb,
         run_min_kb=run_min_kb,
         watch_names=watch_names,
+        names=names,
     ).run()

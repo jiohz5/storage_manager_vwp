@@ -443,45 +443,46 @@ def _night_order(report: Report, data_dir: Path, config, lines: List[str]) -> No
                 f" / 못 봄 {overview.count(scan_overview.UNSEEN)}")
 
 
-def _search_shelved() -> bool:
-    from . import search_index
-
-    return search_index.SHELVED   # 보류 중에는 이 절도 없다 - 그 DB 를 열지 않는다
-
-
 def _search(report: Report, data_dir: Path, config, lines: List[str]) -> None:
-    """검색 색인 - 켠 계정은 밤마다 크기 순회와 따로 한 번 더 훑는다. 그 몫이 얼마인가."""
+    """이름 목록 - 크기 순회가 남긴다 (2026-12-06). 계정마다 언제 것이고 얼마나 큰가.
+
+    경로는 적지 않는다 (보고서는 밖으로 나간다). 로그의 '이름 목록' 줄은 바퀴 끝에 잇는 데
+    든 시간 - 밤을 얼마나 늘렸나."""
 
     from . import search_index
 
     on = [account for account in config.accounts if account.search_indexing]
-    path = search_index.db_path(data_dir)
-    size = sum(Path(str(path) + suffix).stat().st_size
-               for suffix in ("", "-wal", "-journal") if Path(str(path) + suffix).exists())
-    lines.append(f"색인을 켠 계정: {len(on)}개 / {len(config.accounts)}개 · search_index.db {_mb(size)}")
-    if path.exists() and on:
-        with read_only(path) as conn:
-            state = {row[0]: (row[1], row[2]) for row in conn.execute(
-                "SELECT account_id, entry_count, last_full_index_at FROM search_state")}
-        for account in on:
-            count, at = state.get(account.account_id, (None, None))
-            lines.append(f"  {account.name}: "
-                         + (f"{count:,}개, 마지막 완주 {_local(at)}" if count is not None
-                            else "한 번도 완주 못 함"))
+    total = search_index.total_bytes(data_dir)
+    legacy = search_index.legacy_db_path(data_dir)
+    lines.append(f"이름 목록을 켠 계정: {len(on)}개 / {len(config.accounts)}개 · names/ {_mb(total)}"
+                 + (f" · 예전 search_index.db {_mb(legacy.stat().st_size)} (안 씀)"
+                    if legacy.exists() else ""))
+    ready = 0
+    for account in on:
+        head = search_index.manifest(data_dir, account.account_id)
+        busy = search_index.collecting(data_dir, account.account_id)
+        if head is None:
+            lines.append(f"  {account.name}: 아직 없음" + (" (모으는 중)" if busy else ""))
+            continue
+        ready += 1
+        lines.append(f"  {account.name}: {int(head.get('lines') or 0):,}개, "
+                     f"{_mb(head.get('bytes'))}, 바퀴 {head.get('generation')} 끝 "
+                     f"{_local(head.get('finished_at'))}"
+                     + (" · 일부 (바퀴 도중에 켬)" if head.get("partial") else "")
+                     + (" · 다음 바퀴 모으는 중" if busy else ""))
     spent = []
     for log in sorted((data_dir / "logs").glob("*.log*")):
-        spent += [line for line in _tail_lines(log) if "검색 색인 " in line and "분" in line]
-    minutes = []
+        spent += [line for line in _tail_lines(log) if "이름 목록 " in line and "초" in line]
+    seconds = []
     for line in spent:
         try:
-            minutes.append(float(line.rsplit(",", 1)[1].strip().rstrip("분")))
+            seconds.append(float(line.rsplit(",", 1)[1].strip().split("초")[0]))
         except (IndexError, ValueError):
             pass
-    lines.append(f"로그의 '검색 색인' 줄: {len(spent)}개, 합계 {sum(minutes):.0f}분")
+    lines.append(f"로그의 '이름 목록' 줄 (바퀴 끝에 잇기): {len(spent)}개, 합계 {sum(seconds):.0f}초")
     for line in spent[-8:]:
         lines.append(f"  {line[:200]}")
-    report.note(f"검색 색인: 켠 계정 {len(on)}개 · DB {_mb(size)}"
-                + (f" · 로그상 {sum(minutes):.0f}분 ({len(minutes)}번)" if minutes else ""))
+    report.note(f"이름 목록: 켠 계정 {len(on)}개 · 목록 있음 {ready}개 · {_mb(total)}")
 
 
 def _server_load(report: Report, data_dir: Path, lines: List[str]) -> None:
@@ -730,10 +731,8 @@ def build(data_dir: Path, config, progress: Optional[Callable[[str], None]] = No
         ("홈 결과 파일", lambda lines: _home(report, data_dir, config, lines)),
         ("야간 스캔 - 최근 실행과 다음 순서",
          lambda lines: _night(report, data_dir, config, lines)),
-    ] + ([] if _search_shelved() else [
-        ("검색 색인 (밤에 따로 한 번 더 훑는 몫)",
+        ("이름 목록 (이름 검색 - 크기 순회가 남김)",
          lambda lines: _search(report, data_dir, config, lines)),
-    ]) + [
         ("서버 부하 표본", lambda lines: _server_load(report, data_dir, lines)),
         (f"사용 기록 (최근 {USAGE_DAYS}일, 무엇이 실제로 쓰이나)",
          lambda lines: _usage(report, data_dir, lines)),

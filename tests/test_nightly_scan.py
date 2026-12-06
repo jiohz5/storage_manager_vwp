@@ -390,9 +390,9 @@ class NightlyScanOrchestratorTests(unittest.TestCase):
         self.assertEqual(summary.accounts[0].baseline_status, "unavailable")
         self.assertIsNone(self.completed_generation())
 
-    def test_an_unseen_account_keeps_its_search_index(self):
-        """경로를 못 보는 밤에 검색 인덱싱까지 돌면 '아무것도 없다' 로 완주해 그
-        계정의 인덱스를 통째로 지운다."""
+    def test_an_unseen_account_keeps_its_name_list(self):
+        """경로를 못 보는 밤에 이름 목록을 이으면 '아무것도 없다' 로 그 계정의 목록을 통째로
+        바꾼다 - 바퀴를 끝낸 계정만 잇는다."""
 
         self.account.search_indexing = True
         self.run_at(datetime(2026, 7, 31, 23, 0))

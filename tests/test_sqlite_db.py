@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import List
 from unittest.mock import patch
 
-from smvwp import scan_store, search_index, sqlite_db, store
+from smvwp import scan_store, sqlite_db, store
 
 
 class _Case(unittest.TestCase):
@@ -63,7 +63,7 @@ class InitializeOnceTests(_Case):
         """검색 색인만 따로 짠 연결 함수를 쓰고 있었다."""
 
         # 스캔 DB 는 패키지라 연결부가 `scan_store.db` 에 있다.
-        for module in (store, scan_store.db, search_index):
+        for module in (store, scan_store.db):
             calls = []
             original = module._initialize
 
@@ -134,7 +134,7 @@ class SessionTests(_Case):
     연결이 남아 윈도우에서는 파일을 못 지우고 NFS 위에서는 잠금이 오래 남는다."""
 
     def test_the_connection_is_closed_after_the_block(self):
-        for module in (store, scan_store, search_index):
+        for module in (store, scan_store):
             with module.session(self.data_dir) as conn:
                 conn.execute("SELECT 1").fetchone()
             with self.assertRaises(sqlite3.ProgrammingError, msg=module.__name__):
@@ -221,7 +221,7 @@ class JournalModeReportTests(_Case):
     def test_every_store_reports_its_mode(self):
         """진단이 셋 다 보여 줘야 NFS 위에서 WAL 로 남은 DB 를 찾는다."""
 
-        for module in (store, scan_store, search_index):
+        for module in (store, scan_store):
             module.connect(self.data_dir).close()
             self.assertIsNotNone(module.journal_mode(self.data_dir), module.__name__)
 

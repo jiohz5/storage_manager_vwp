@@ -175,12 +175,13 @@ def check_data_dir(data_dir: Optional[Path]) -> dict:
     # 조용히 그 상태로 남지 않도록 진단이 드러낸다.
     modes = {}
     try:
-        from . import scan_store, search_index, store
+        from . import scan_store, store
 
+        # 이름 검색은 DB 가 아니다 (`search_index` - gzip 글 파일).
         for label, module in (
             ("samples.db", store),
             ("detail_scan.db", scan_store),
-        ) + ((("search_index.db", search_index),) if not search_index.SHELVED else ()):
+        ):
             mode = module.journal_mode(data_dir)
             if mode:
                 modes[label] = mode

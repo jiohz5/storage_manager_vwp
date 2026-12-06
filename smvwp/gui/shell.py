@@ -506,7 +506,8 @@ class SubItem(_Item):
     """하위 메뉴 한 줄 - 왼쪽 점이 지금 있는 곳이면 빛난다."""
 
     # 1080 화면(창 900px)에서 진단·오류 보고까지 굴리지 않고 보이게 줄인 높이 (2026-12-05).
-    HEIGHT = 28
+    # 2026-12-06 '검색' 이 다시 보여 한 번 더 (28 -> 24, 도구 29 -> 27).
+    HEIGHT = 24
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
@@ -539,7 +540,7 @@ class SubItem(_Item):
 class ToolItem(_Item):
     """도구 - 창을 여는 것. 고른 상태가 없다."""
 
-    HEIGHT = 29
+    HEIGHT = 27
 
     def __init__(self, icon: str, parent=None):
         super().__init__("home", parent)

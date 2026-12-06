@@ -186,14 +186,23 @@ def _scan_item(data_dir: Path, settings) -> Item:
 
 
 def _search_item(data_dir: Path) -> Item:
+    """이름 목록 (`names/`) - 계정마다 마지막으로 끝까지 잰 바퀴의 것 하나.
+
+    예전 검색 DB(`search_index.db`, 2026-11-20 까지)가 남아 있으면 안쪽 줄로 크기만 - 이제
+    쓰지 않는다 (지우는 것은 사람이)."""
+
     from . import search_index
 
-    path = search_index.db_path(data_dir)
-    item = Item(key="data.item.search", size_bytes=_db_size(path), keep=KEEP_CURRENT)
-    if search_index.SHELVED or not path.exists():
-        return item   # 보류 중에는 열지 않는다 - 남은 파일의 크기만
-    with search_index.session(data_dir) as conn:
-        item.count, item.count_more, _ = _count_and_oldest(conn, "search_entries", None)
+    folder = search_index.names_dir(data_dir)
+    _files, size, oldest = _walk(folder)
+    lists = len(list(folder.glob("*.json"))) if folder.is_dir() else 0
+    item = Item(key="data.item.search", size_bytes=size, count=lists, count_unit="accounts",
+                oldest=oldest, keep=KEEP_CURRENT)
+    legacy = search_index.legacy_db_path(data_dir)
+    if legacy.exists():
+        old = _db_size(legacy)
+        item.children.append(Item(key="data.item.search_legacy", size_bytes=old, keep=KEEP_CURRENT))
+        item.size_bytes = size + old
     return item
 
 
