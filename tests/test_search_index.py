@@ -360,7 +360,8 @@ class NightlyScanNamesTests(unittest.TestCase):
         deep = search_index.slashed(str(self.account_path / "big" / "c1" / "deep0"))
 
         def counting(path=".", *args, **kwargs):
-            if search_index.slashed(os.fspath(path)) == deep:
+            # 리눅스의 shutil.rmtree 는 os.scandir(파일 기술자 int) 로 연다 - 그것은 건너뛴다.
+            if not isinstance(path, int) and search_index.slashed(os.fspath(path)) == deep:
                 seen.append(path)
             return real(path, *args, **kwargs)
 
