@@ -1116,6 +1116,16 @@ STRINGS = {
     "accounts.suffix.accounts": "",
     "accounts.weekend_through": "Scan through the weekend (Fri 22:00 to Mon 06:00)",
     "accounts.weekend_through_hint": "When on, the detail scan started on Friday night keeps going through Saturday and Sunday until Monday morning. A weekend counts as one night, so no account is scanned twice in it.",
+    "accounts.holidays": "Scan through holidays",
+    "accounts.holidays_hint": "A chosen day runs like a weekend: from 22:00 the evening before until 06:00 the next morning without stopping. Next to a weekend it joins it (a Monday holiday runs Fri 22:00 to Tue 06:00), and one such stretch counts as one night, so no account is scanned twice in it. Chosen days run through even with the weekend switch off.",
+    "accounts.holidays.summary": "{count} days · next {next}",
+    "accounts.holidays.past_only": "{count} past days",
+    "accounts.holidays.none": "None chosen",
+    "accounts.holidays.tip_pick": "Click a day in the calendar to add it, click again to remove it.",
+    "accounts.holidays.tip_past": "{count} past days (not used for scanning)",
+    "accounts.holidays.remove_one": "✕  Remove {day}",
+    "accounts.holidays.more": "{count} more - see the calendar",
+    "accounts.holidays.remove_past": "Remove {count} past days",
     "accounts.auto_scan": "Nightly auto scan (while this window is open)",
     "accounts.auto_scan_hint": (
         "While this window is open, the detail scan starts by itself once "

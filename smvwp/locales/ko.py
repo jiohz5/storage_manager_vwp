@@ -1127,6 +1127,16 @@ STRINGS = {
     ),
     "accounts.weekend_through": "주말에는 쭉 스캔 (금 22시~월 06시)",
     "accounts.weekend_through_hint": "켜 두면 금요일 밤에 시작한 상세 스캔이 토·일 낮에도 멈추지 않고 월요일 아침까지 이어 돕니다. 한 주말은 한 밤으로 쳐서 같은 계정을 두 번 재지 않습니다.",
+    "accounts.holidays": "공휴일에도 쭉 스캔",
+    "accounts.holidays_hint": "고른 날은 주말처럼 전날 22시부터 다음 날 06시까지 멈추지 않고 돕니다. 주말과 붙으면 한 덩어리이고(월요일이 공휴일이면 금 22시~화 06시), 한 덩어리는 한 밤으로 쳐서 같은 계정을 두 번 재지 않습니다. 주말 이어 돌기를 꺼도 고른 날은 이어 돕니다.",
+    "accounts.holidays.summary": "{count}일 · 다음 {next}",
+    "accounts.holidays.past_only": "지난 날 {count}일",
+    "accounts.holidays.none": "고른 날 없음",
+    "accounts.holidays.tip_pick": "달력에서 날을 누르면 넣고, 다시 누르면 뺍니다.",
+    "accounts.holidays.tip_past": "지난 날 {count}일 (스캔에는 안 쓰임)",
+    "accounts.holidays.remove_one": "✕  {day} 빼기",
+    "accounts.holidays.more": "외 {count}일 - 달력에서 보기",
+    "accounts.holidays.remove_past": "지난 날 {count}일 빼기",
     "accounts.auto_scan": "야간 자동 스캔 (이 창이 켜져 있을 때)",
     "accounts.auto_scan_hint": (
         "이 창이 켜져 있으면 야간 시간창(기본 22시)에 상세 스캔을 스스로 "

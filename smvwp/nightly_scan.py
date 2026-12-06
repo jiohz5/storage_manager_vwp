@@ -698,7 +698,8 @@ def resolve_parallel_accounts(
         settings.detail_scan_window_end_hour,
     )
     if within_window and scan_window.ends_on_weekend(
-        local_now, settings.detail_scan_window_end_hour
+        local_now, settings.detail_scan_window_end_hour,
+        holidays=scan_window.weekend_through(settings).holidays,
     ):
         return settings.weekend_parallel_accounts, True
     return settings.nightly_parallel_accounts, False

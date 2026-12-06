@@ -30,6 +30,7 @@ ICONS: Dict[str, str] = {
            '<path d="M5 12v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-6"/>'),
     "refresh": '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
     "chev": '<path d="m9 6 6 6-6 6"/>',
+    "back": '<path d="m15 6-6 6 6 6"/>',
     "down": '<path d="m6 9 6 6 6-6"/>',
     "warn": '<path d="M12 4 21 20H3z"/><path d="M12 10v4"/><path d="M12 17h.01"/>',
     "check": '<path d="m5 12 5 5 9-10"/>',

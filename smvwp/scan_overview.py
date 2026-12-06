@@ -393,16 +393,18 @@ def windows(now: datetime, start_hour: int, end_hour: int, weekend: bool = False
     """`now` 부터 차례로 올 시간창 `(열림, 닫힘)`. 창 안이면 첫 창은 `now` 부터.
 
     `weekend` 면 금요일 밤 창이 월요일 아침까지 이어지고 토·일 밤 창은 따로 없다
-    (`scan_window.weekend_block`)."""
+    (`scan_window.weekend_block`) - 고른 공휴일도 같다 (`scan_window.DaysOff`)."""
 
     length = timedelta(hours=(end_hour - start_hour) % 24 or 24)
-    day = (now - timedelta(days=3 if weekend else 1)).date()
+    # 쉬는 날 덩어리 안이면 그 덩어리가 열린 날부터 (공휴일이 이어지면 사흘보다 길다).
+    current = scan_window.weekend_block(now, start_hour, end_hour, weekend)
+    day = (current[0] if current is not None else now - timedelta(days=1)).date()
     while True:
         opens = datetime.combine(day, datetime.min.time()).replace(hour=start_hour)
         closes = opens + length
         day += timedelta(days=1)
         if weekend:
-            block = scan_window.weekend_block(opens, start_hour, end_hour)
+            block = scan_window.weekend_block(opens, start_hour, end_hour, weekend)
             if block is not None:
                 if opens != block[0]:
                     continue   # 토·일 밤 - 금요일 밤 창에 들었다
@@ -424,7 +426,7 @@ def _schedule(remaining, now, start_hour, end_hour, lanes, skip_current=False, w
         later = (window for window in upcoming if window[0] > now)
         # 주말 덩어리 안에서는 도는 것이 없어도 그 주말이 끝난 것이 아니다 - 다음 start_hour
         # 에 cron 이 다시 떠 남은 계정을 잇는다 (닫히기 전이면).
-        block = scan_window.weekend_block(now, start_hour, end_hour) if weekend else None
+        block = scan_window.weekend_block(now, start_hour, end_hour, weekend)
         if block is not None:
             restart = now.replace(hour=start_hour, minute=0, second=0, microsecond=0)
             if restart <= now:

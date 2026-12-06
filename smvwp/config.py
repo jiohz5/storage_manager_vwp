@@ -17,7 +17,7 @@ import logging
 import os
 import uuid
 from dataclasses import MISSING, asdict, dataclass, field, fields
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
@@ -244,6 +244,10 @@ class Settings:
     # 주말에는 금요일 start_hour 부터 월요일 end_hour 까지 쭉 돈다 (`scan_window.weekend_block`).
     # 주말 낮에는 사람이 거의 없어, 한 밤에 못 끝나는 큰 계정이 이틀 낮을 놀지 않게.
     detail_scan_weekend_through: bool = True
+    # 공휴일 - 고른 날은 주말처럼 전날 start_hour 부터 다음 날 end_hour 까지 쭉 돈다 (주말과
+    # 붙으면 한 덩어리). `"YYYY-MM-DD"` 글의 배열, 계정관리 설정 '스캔 일정' 에서 고른다
+    # (2026-12-06 사용자 결정). 주말 이어 돌기를 꺼도 고른 날은 이어 돈다.
+    detail_scan_holidays: List[str] = field(default_factory=list)
     detail_task_timeout_seconds: int = DEFAULT_DETAIL_TASK_TIMEOUT_SECONDS
     detail_scan_keep_generations: int = DEFAULT_DETAIL_SCAN_KEEP_GENERATIONS
     detail_scan_top_n: int = DEFAULT_DETAIL_SCAN_TOP_N
@@ -545,6 +549,22 @@ def _check_number_ranges(settings: Settings) -> None:
             raise ConfigError(f"{name} 값은 {floor}{suffix}")
 
 
+def holiday_list(value) -> List[str]:
+    """공휴일 목록을 고른다 - `"YYYY-MM-DD"` 글의 배열, 겹친 것은 하나로, 날짜 차례로."""
+
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConfigError('detail_scan_holidays는 "YYYY-MM-DD" 글의 배열이어야 합니다')
+    days = set()
+    for item in value:
+        try:
+            days.add(date.fromisoformat(item.strip()).isoformat())
+        except ValueError:
+            raise ConfigError(
+                f'detail_scan_holidays에 날짜가 아닌 것이 있습니다: "{item}" (YYYY-MM-DD 로 적습니다)'
+            ) from None
+    return sorted(days)
+
+
 def _settings_from_dict(raw: dict) -> Settings:
     known = Settings.__dataclass_fields__
     values = {key: value for key, value in raw.items() if key in known}
@@ -582,6 +602,7 @@ def _settings_from_dict(raw: dict) -> Settings:
         isinstance(part, str) for part in settings.quota_command
     ):
         raise ConfigError("quota_command는 문자열 배열이어야 합니다")
+    settings.detail_scan_holidays = holiday_list(settings.detail_scan_holidays)
     # 두 값의 관계. 범위 하나로는 말할 수 없어 따로 본다.
     if settings.full_critical_hours >= settings.full_warn_hours:
         raise ConfigError("full_critical_hours는 full_warn_hours보다 작아야 합니다")
