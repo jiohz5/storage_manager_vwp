@@ -97,6 +97,8 @@ class AccountDetailDialog(QDialog):
         self._get_config = get_config
         self._account_id = account_id
         self._detail = None
+        # 큰 창 안의 쪽으로 열렸나 (`use_as_page`) - 그러면 다른 것을 열어도 닫히지 않는다.
+        self.as_page = False
         # 1080 세로에서도 들어가야 한다.
         self.resize(1000, 660)
 
@@ -133,10 +135,10 @@ class AccountDetailDialog(QDialog):
         self.scan_btn = QPushButton(i18n.t("detail.btn.scan"))
         self.scan_btn.setProperty("role", "run")
         self.scan_btn.clicked.connect(self._go_to_scan)
-        close_btn = QPushButton(i18n.t("common.close"))
-        close_btn.setProperty("role", "quiet")
-        close_btn.clicked.connect(self.accept)
-        for button in (self.tree_btn, self.trend_btn, self.scan_btn, close_btn):
+        self.close_btn = QPushButton(i18n.t("common.close"))
+        self.close_btn.setProperty("role", "quiet")
+        self.close_btn.clicked.connect(self.accept)
+        for button in (self.tree_btn, self.trend_btn, self.scan_btn, self.close_btn):
             head.addWidget(button)
         root.addLayout(head)
 
@@ -600,14 +602,24 @@ class AccountDetailDialog(QDialog):
                 ),
             )
 
+    def use_as_page(self) -> None:
+        """큰 창 안의 쪽으로 (`MainWindow._push_page`) - 이름은 화면 머리가 말하고, 닫기 대신
+        화면 머리의 '뒤로'. 폴더 펼쳐 보기 · 추세를 열어도 이 쪽은 남는다 (뒤로 오면 그대로)."""
+
+        self.as_page = True
+        self.close_btn.setVisible(False)
+        self.name_label.setVisible(False)
+
     # -- 동작 ------------------------------------------------------------
     def _open_tree(self) -> None:
         self.open_requested.emit(OPEN_TREE, self._account_id)
-        self.accept()
+        if not self.as_page:
+            self.accept()
 
     def _open_trend(self) -> None:
         self.open_requested.emit(OPEN_TREND, self._account_id)
-        self.accept()
+        if not self.as_page:
+            self.accept()
 
     def _go_to_scan(self) -> None:
         self.open_scan_requested.emit(self._account_id)

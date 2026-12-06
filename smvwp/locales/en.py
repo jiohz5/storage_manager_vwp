@@ -17,6 +17,8 @@ STRINGS = {
     "common.save": "Save",
     "common.cancel": "Cancel",
     "common.close": "Close",
+    "common.back": "Back",
+    "shell.back_to": "Back to {page} (Esc)",
     # -- Account detail dialog ------------------------------------
     "detail.title": "{account} - account detail",
     "detail.loading": "Reading...",

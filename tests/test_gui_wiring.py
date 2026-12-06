@@ -29,6 +29,8 @@ QT_INHERITED = {
     "setSizePolicy", "sizeHint", "setContentsMargins", "setProperty", "property",
     "setFocus", "raise_", "activateWindow", "setWindowState", "windowState",
     "findChildren", "findChild", "window",
+    # QObject 쪽 - 신호에 듣는 이가 붙었는지 (ScanTab 폴더 펼쳐 보기: 쪽으로 / 창으로)
+    "receivers",
     # QDialog 쪽
     "accept", "reject", "done", "exec_", "setModal", "result",
     # QFrame 쪽

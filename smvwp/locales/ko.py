@@ -17,6 +17,8 @@ STRINGS = {
     "common.save": "저장",
     "common.cancel": "취소",
     "common.close": "닫기",
+    "common.back": "뒤로",
+    "shell.back_to": "{page}(으)로 돌아갑니다 (Esc)",
     # -- 계정 상세 창 (홈 표에서 두 번 누르면) -------------------
     "detail.title": "{account} - 계정 상세",
     "detail.loading": "읽는 중...",

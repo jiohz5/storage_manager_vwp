@@ -373,6 +373,7 @@ class MainWindow(QMainWindow):
         self._scan_tab.overview_changed.connect(self._on_overview_changed)
         self._scan_tab.new_runs_changed.connect(self._show_new_runs)
         self._scan_tab.page_changed.connect(lambda _index: self._show_page_header())
+        self._scan_tab.tree_requested.connect(self._open_tree_page)
 
         self.retranslate()
 
@@ -630,8 +631,16 @@ class MainWindow(QMainWindow):
         self.sidebar.status_card.stop_requested.connect(self._scan_tab.request_stop)
 
         self.page_header = shell.PageHeader()
-        self.page_header.crumb_clicked.connect(lambda: self._on_sidebar_chosen(shell.SCAN, 0))
+        self.page_header.crumb_clicked.connect(self._on_crumb)
         self._counts_text = ""
+
+        # 큰 창 안에 쌓인 쪽 (계정 상세 -> 폴더 펼쳐 보기 ...) - `(쪽, 온 곳)` 차례대로.
+        # 예전에는 창 위에 창이 떴다 (2026-12-06 사용자 결정 '한 창 안에서 오가기').
+        self._trail: List[tuple] = []
+        self.back_btn = QPushButton()
+        self.back_btn.setProperty("role", "quiet")
+        self.back_btn.setIcon(icons.icon("back", theme.TEXT))
+        self.back_btn.clicked.connect(self._go_back)
 
         # df 칩 - 표마다 '최근 수집' 을 읽지 않아도 지금 값이 언제 것인지 보인다. 수집이
         # 멈췄으면 '늦음' 알약이 따로 선다 (시각은 그대로, `_update_collected_label`).
@@ -654,7 +663,7 @@ class MainWindow(QMainWindow):
 
         # 계정 고르기는 스캔 탭의 것을 빌려 화면 머리에 단다.
         self._account_bar = self._scan_tab.lend_account_bar()
-        for widget in (self.df_chip, self.filter_edit, self.collect_btn, self._account_bar):
+        for widget in (self.df_chip, self.filter_edit, self.collect_btn, self._account_bar, self.back_btn):
             widget.setVisible(False)
 
     # 고른 계정 하나를 보는 상세 스캔 쪽 - 화면 머리에 계정 고르기가 선다.
@@ -664,7 +673,11 @@ class MainWindow(QMainWindow):
         """화면 머리와 옆 메뉴를 지금 쪽에 맞춘다 - 어떤 길로 옮겨 왔든 (옆 메뉴, 홈
         타일, 살펴볼 것, 계정 두 번 누르기)."""
 
-        if self.tabs.currentWidget() is self._scan_page:
+        page = self.tabs.currentWidget()
+        if page in self._trail_pages():
+            self._show_trail_header(page)
+            return
+        if page is self._scan_page:
             index = self._scan_tab.current_page()
             key = SCAN_PAGE_KEYS[index] if 0 <= index < len(SCAN_PAGE_KEYS) else SCAN_PAGE_KEYS[0]
             self.page_header.set_page(
@@ -681,6 +694,91 @@ class MainWindow(QMainWindow):
             )
             self.page_header.set_actions([self.df_chip, self.filter_edit, self.collect_btn])
             self.sidebar.set_current(shell.HOME)
+
+    # -- 창 안의 쪽 (계정 상세 · 폴더 펼쳐 보기 · 추세) -----------------------
+    _PAGE_ICONS = (("AccountDetailDialog", "users"), ("TreeDialog", "folder"), ("TrendDialog", "trend"))
+
+    def _trail_pages(self) -> list:
+        return [page for page, _origin in self._trail]
+
+    def _push_page(self, page) -> None:
+        """대화상자를 큰 창 안의 쪽으로 연다 - 창 위에 창을 쌓지 않는다.
+
+        화면 머리에 온 곳 이름(누르면 돌아감)과 '뒤로'. 쪽의 '닫기' 는 숨기고, 쪽이 스스로
+        닫히면(Esc · `finished`) 뒤로 간 것과 같다. 옆 메뉴로 다른 곳에 가면 쌓인 쪽은 모두
+        치운다 (`_on_page_changed`)."""
+
+        page.setWindowFlags(Qt.Widget)
+        page.use_as_page()
+        self._trail.append((page, self.tabs.currentWidget()))
+        page.finished.connect(lambda _result, page=page: self._close_page(page))
+        page.windowTitleChanged.connect(lambda _title, page=page: self._on_page_title(page))
+        self.tabs.addTab(page, "")
+        self.tabs.setCurrentWidget(page)
+        self._show_page_header()
+
+    def _go_back(self) -> None:
+        """맨 위 쪽을 치우고 온 곳으로."""
+
+        if not self._trail:
+            return
+        page, origin = self._trail.pop()
+        self.tabs.setCurrentWidget(origin)
+        self._drop_page(page)
+        self._show_page_header()
+
+    def _close_page(self, page) -> None:
+        """쪽이 스스로 닫혔다 (Esc, 상세 스캔으로 가기) - 맨 위면 뒤로, 이미 치웠으면 그만."""
+
+        if page not in self._trail_pages():
+            return
+        while self._trail and page in self._trail_pages():
+            self._go_back()
+
+    def _clear_trail(self) -> None:
+        while self._trail:
+            page, _origin = self._trail.pop()
+            self._drop_page(page)
+
+    def _drop_page(self, page) -> None:
+        index = self.tabs.indexOf(page)
+        if index >= 0:
+            self.tabs.removeTab(index)
+        page.hide()
+        page.deleteLater()
+
+    def _on_crumb(self) -> None:
+        """화면 머리 위 작은 글 - 쌓인 쪽이면 온 곳으로, 상세 스캔 쪽이면 현황으로."""
+
+        if self.tabs.currentWidget() in self._trail_pages():
+            self._go_back()
+        else:
+            self._on_sidebar_chosen(shell.SCAN, 0)
+
+    def _on_page_title(self, page) -> None:
+        if self.tabs.currentWidget() is page:
+            self._show_trail_header(page)
+
+    def _page_name(self, page) -> str:
+        """온 곳의 이름 - 화면 머리의 작은 글과 '뒤로' 의 툴팁."""
+
+        if page is self._scan_page:
+            index = self._scan_tab.current_page()
+            key = SCAN_PAGE_KEYS[index] if 0 <= index < len(SCAN_PAGE_KEYS) else SCAN_PAGE_KEYS[0]
+            return i18n.t(key)
+        if page in self._trail_pages():
+            return page.windowTitle()
+        return i18n.t("tab.home")
+
+    def _show_trail_header(self, page) -> None:
+        origin = next((source for item, source in self._trail if item is page), None)
+        root = self._trail[0][1] if self._trail else None
+        color = shell.SCAN if root is self._scan_page else shell.HOME
+        icon = dict(self._PAGE_ICONS).get(type(page).__name__, "doc")
+        back_to = self._page_name(origin)
+        self.page_header.set_page(color, icon, page.windowTitle(), "", crumb=back_to)
+        self.back_btn.setToolTip(i18n.t("shell.back_to", page=back_to))
+        self.page_header.set_actions([self.back_btn])
 
     def _on_sidebar_chosen(self, page: str, index: int) -> None:
         if page == shell.HOME:
@@ -1100,6 +1198,7 @@ class MainWindow(QMainWindow):
         self.list_hint.setText(i18n.t("dashboard.list_hint"))
         self.filter_edit.setPlaceholderText(i18n.t("dashboard.filter"))
         self.collect_btn.setText(i18n.t("dashboard.btn.collect_now"))
+        self.back_btn.setText(i18n.t("common.back"))
         self.collect_btn.setToolTip(i18n.t("dashboard.btn.collect_now_tooltip"))
         for key, caption_key in (("fullest", "home.tile.fullest"), ("attention", "home.tile.attention"),
                                  ("scan", "home.tile.scan"), ("change", "home.tile.change")):
@@ -1147,6 +1246,7 @@ class MainWindow(QMainWindow):
         theme.restyle(QApplication.instance())
         self.sidebar.restyle()
         self.collect_btn.setIcon(icons.icon("refresh", theme.ON_ACCENT))
+        self.back_btn.setIcon(icons.icon("back", theme.TEXT))
         self.priority_ok.set_kind(self.priority_ok.kind)
         self._render_table(self._latest_samples)
         self._update_collected_label()
@@ -1169,6 +1269,9 @@ class MainWindow(QMainWindow):
             pass
         for code, action in self._language_actions.items():
             action.setChecked(code == language)
+        # 쌓인 쪽은 글을 다시 입힐 수 없다 - 온 곳(홈 · 상세 스캔)으로 돌아간다.
+        while self._trail:
+            self._go_back()
         self.retranslate()
         self._render_table(self._latest_samples)
         self._scan_tab.refresh()
@@ -2403,25 +2506,39 @@ class MainWindow(QMainWindow):
             self._open_account_detail_for(account_id)
 
     def _open_account_detail_for(self, account_id: str) -> None:
-        """계정 하나의 상세 창 (홈 표에서 걸러 숨긴 계정이어도 연다)."""
+        """계정 하나의 상세 - 큰 창 안의 쪽으로 (홈 표에서 걸러 숨긴 계정이어도 연다)."""
 
         from .account_detail_dialog import AccountDetailDialog
 
         usage_log.record_soon(self._data_dir, usage_log.ACCOUNT_VIEWED)
-        dialog = AccountDetailDialog(
+        page = AccountDetailDialog(
             self._data_dir, lambda: self._config, account_id, parent=self
         )
-        # 창의 탭을 옮기는 것은 창의 일이다 - 대화상자가 직접 만지면 둘을
-        # 따로 옮길 수 없게 된다.
-        dialog.open_scan_requested.connect(self._show_account_in_scan_tab)
-        dialog.open_requested.connect(self._open_requested)
-        dialog.exec_()
+        # 창의 탭을 옮기는 것은 창의 일이다 - 쪽이 직접 만지면 둘을 따로 옮길 수 없게 된다.
+        page.open_scan_requested.connect(self._show_account_in_scan_tab)
+        page.open_requested.connect(self._open_requested)
+        self._push_page(page)
+
+    def _open_tree_page(self, account_id: str) -> None:
+        """폴더 펼쳐 보기 - 큰 창 안의 쪽으로 (계정 상세 · 상세 스캔에서)."""
+
+        from .tree_dialog import TreeDialog
+
+        self._push_page(TreeDialog(self._data_dir, self._config, account_id=account_id, parent=self))
+
+    def _open_trend_page(self, account_id: str) -> None:
+        from .trend_dialog import TrendDialog
+
+        self._push_page(TrendDialog(self._data_dir, self._config, account_id=account_id, parent=self))
 
     def _open_requested(self, kind: str, account_id: str) -> None:
-        """대화상자가 '이것을 열어 달라' 하고 닫혔다 - 그 창이 다 닫힌 뒤 여기서 연다.
+        """안내 창 · 계정 상세가 '이것을 열어 달라' 했다 - 큰 창 안의 쪽으로 연다.
 
         예전에는 대화상자 안에서 다음 대화상자를 열어 안내 -> 계정 -> 폴더 펼쳐 보기처럼
-        창이 겹겹이 쌓였다 (닫을 때도 하나씩). 이제 큰 창 위에는 늘 창 하나뿐이다."""
+        창이 겹겹이 쌓였다 (닫을 때도 하나씩). 그다음에는 앞 창을 닫고 다음 창을 열었는데,
+        그러면 폴더를 보다가 계정 상세로 돌아갈 길이 없었다. 이제 계정 상세 · 폴더 펼쳐 보기 ·
+        추세는 큰 창 안의 쪽이고 화면 머리의 '뒤로' 로 온 곳에 돌아간다. 안내 창은 닫힌 뒤에
+        연다 (그래서 한 박자 뒤)."""
 
         QTimer.singleShot(0, lambda: self._open_now(kind, account_id))
 
@@ -2431,13 +2548,9 @@ class MainWindow(QMainWindow):
         if kind == OPEN_ACCOUNT:
             self._open_account_detail_for(account_id)
         elif kind == OPEN_TREE:
-            from .tree_dialog import TreeDialog
-
-            TreeDialog(self._data_dir, self._config, account_id=account_id, parent=self).exec_()
+            self._open_tree_page(account_id)
         elif kind == OPEN_TREND:
-            from .trend_dialog import TrendDialog
-
-            TrendDialog(self._data_dir, self._config, account_id=account_id, parent=self).exec_()
+            self._open_trend_page(account_id)
 
     def _show_account_in_scan_tab(self, account_id: str) -> None:
         self._scan_tab.select_account(account_id)
@@ -2485,8 +2598,13 @@ class MainWindow(QMainWindow):
         self._show_sidebar_status()
 
     def _on_page_changed(self, _index: int) -> None:
-        """옆 메뉴와 화면 머리를 지금 쪽에 맞춘다. 찾기 칸은 홈 표에만 듣는다."""
+        """옆 메뉴와 화면 머리를 지금 쪽에 맞춘다. 찾기 칸은 홈 표에만 듣는다.
 
+        쌓인 쪽 밖(홈 · 상세 스캔)으로 옮겨 왔으면 쌓인 쪽은 모두 치운다 - 옆 메뉴, 타일,
+        '상세 스캔에서 보기' 어느 길로 왔든."""
+
+        if self._trail and self.tabs.currentWidget() not in self._trail_pages():
+            self._clear_trail()
         self._show_page_header()
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt 콜백 이름 규칙)

@@ -1628,20 +1628,18 @@ class HomeToDetailTests(_GuiCase):
         super().tearDown()
 
     def test_double_clicking_a_row_opens_that_account(self):
-        opened = []
-
-        def fake_exec(dialog):
-            opened.append(dialog._account_id)
-            return 0
+        """큰 창 안의 쪽으로 (`test_in_window_pages`)."""
 
         with patch(
-            "smvwp.gui.account_detail_dialog.AccountDetailDialog.exec_", fake_exec
+            "smvwp.gui.account_detail_dialog.AccountDetailDialog.exec_",
+            side_effect=AssertionError("창 위에 창"),
         ), patch(
             "smvwp.gui.account_detail_dialog.DetailReader.run_async",
             lambda self, account_id: True,
         ):
             self.window.table.cellDoubleClicked.emit(0, 0)
-        self.assertEqual(opened, [self.config.accounts[0].account_id])
+        page = self.window.tabs.currentWidget()
+        self.assertEqual(getattr(page, "_account_id", None), self.config.accounts[0].account_id)
 
     def test_the_window_moves_to_the_scan_tab_when_asked(self):
         account = self.config.accounts[1]
@@ -4350,14 +4348,15 @@ class OneWindowAtATimeTests(_GuiCase):
 
         window = MainWindow(self.data_dir, self.config)
         self.addCleanup(window.close)
-        opened = []
-        with patch("smvwp.gui.tree_dialog.TreeDialog.exec_", side_effect=lambda: opened.append("tree")), \
+        from smvwp.gui.tree_dialog import TreeDialog
+
+        with patch("smvwp.gui.tree_dialog.TreeDialog.exec_", side_effect=AssertionError("창 위에 창")), \
                 patch("smvwp.gui.tree_dialog._TreeLoader.run_async", return_value=True):
             window._open_requested(module.OPEN_TREE, self.config.accounts[0].account_id)
             deadline = time.monotonic() + 2
-            while not opened and time.monotonic() < deadline:
+            while not isinstance(window.tabs.currentWidget(), TreeDialog) and time.monotonic() < deadline:
                 _app().processEvents()
-        self.assertEqual(opened, ["tree"])
+        self.assertIsInstance(window.tabs.currentWidget(), TreeDialog)
 
     def test_an_account_hidden_by_the_filter_still_opens(self):
         from smvwp.gui import account_detail_dialog as module
@@ -4366,11 +4365,9 @@ class OneWindowAtATimeTests(_GuiCase):
         window = MainWindow(self.data_dir, self.config)
         self.addCleanup(window.close)
         window.filter_edit.setText("없는계정")
-        opened = []
-        with patch("smvwp.gui.account_detail_dialog.AccountDetailDialog.exec_",
-                   side_effect=lambda: opened.append(1)),                 patch("smvwp.gui.account_detail_dialog.DetailReader.run_async", return_value=True):
+        with patch("smvwp.gui.account_detail_dialog.DetailReader.run_async", return_value=True):
             window._open_now(module.OPEN_ACCOUNT, self.config.accounts[0].account_id)
-        self.assertEqual(opened, [1])
+        self.assertIsInstance(window.tabs.currentWidget(), module.AccountDetailDialog)
 
 
 class StackPartsTests(unittest.TestCase):

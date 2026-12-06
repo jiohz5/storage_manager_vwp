@@ -296,11 +296,16 @@ class TreeDialog(QDialog):
 
         bottom = QHBoxLayout()
         bottom.addStretch(1)
-        close_btn = QPushButton(i18n.t("common.close"))
-        close_btn.setProperty("role", "quiet")
-        close_btn.clicked.connect(self.accept)
-        bottom.addWidget(close_btn)
+        self.close_btn = QPushButton(i18n.t("common.close"))
+        self.close_btn.setProperty("role", "quiet")
+        self.close_btn.clicked.connect(self.accept)
+        bottom.addWidget(self.close_btn)
         root.addLayout(bottom)
+
+    def use_as_page(self) -> None:
+        """큰 창 안의 쪽으로 (`MainWindow._push_page`) - 닫기 대신 화면 머리의 '뒤로'."""
+
+        self.close_btn.setVisible(False)
 
     # -- 불러오기 -----------------------------------------------------
     def _reload(self) -> None:

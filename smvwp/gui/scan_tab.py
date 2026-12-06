@@ -162,6 +162,9 @@ class ScanTab(QFrame):
     # 보이는 쪽이 바뀌었다 (옆 메뉴로 골랐든, 살펴볼 것을 눌러 옮겨 갔든) - 창이 옆 메뉴와
     # 화면 머리를 맞춘다.
     page_changed = pyqtSignal(int)
+    # 폴더 펼쳐 보기를 열어 달라 (계정 id) - 큰 창이 창 안의 쪽으로 연다. 듣는 이가 없으면
+    # (이 탭만 띄운 시험) 예전처럼 창으로.
+    tree_requested = pyqtSignal(str)
     # 지난 스캔 뒤 새로 생긴 run 폴더 수 (모든 계정) - 옆 메뉴 'run 폴더' 의 '새 N'.
     new_runs_changed = pyqtSignal(int)
 
@@ -538,14 +541,13 @@ class ScanTab(QFrame):
 
         다시 스캔하지 않는다 - 야간 스캔이 남긴 기록만 읽는다."""
 
+        account_id = self.scan_account_combo.currentData() or ""
+        if self.receivers(self.tree_requested) > 0:
+            self.tree_requested.emit(account_id)
+            return
         from .tree_dialog import TreeDialog
 
-        TreeDialog(
-            self._data_dir,
-            self._get_config(),
-            account_id=self.scan_account_combo.currentData() or "",
-            parent=self,
-        ).exec_()
+        TreeDialog(self._data_dir, self._get_config(), account_id=account_id, parent=self).exec_()
 
     def _open_scan_progress(self) -> None:
         account = self._selected_account()
