@@ -1078,6 +1078,63 @@ STRINGS = {
         "돌지 않습니다."
     ),
     "cron.unknown": "cron 등록 여부를 확인하지 못했습니다.",
+    "cron.every_minutes": "{minutes}분마다",
+    "cron.daily_at": "매일 {time}",
+    "cron.hourly_between": "{start}~{end}시 매시 {minute}분",
+    "plan.title": "스캔 일정",
+    "plan.hint": (
+        "앞으로 이레 동안 상세 스캔이 도는 때입니다. 설정의 시간창(밤 {start}~{end}시, 주말·공휴일 "
+        "이어 돌기)과 이 장비의 crontab 을 겹쳐 그렸습니다. 진한 칸은 밤 - 세게 돕니다. 옅은 칸은 "
+        "낮 - 약하게 돌고, 부하가 오르면 쉬고, 밤이 못 끝낸 계정만 잽니다. 노란 칸은 설정으로는 "
+        "밤인데 띄울 cron 줄이 없는 때입니다. 위 알약은 crontab 의 우리 줄 셋입니다."
+    ),
+    "plan.crontab": "이 장비의 crontab (우리 줄)",
+    "plan.crontab_unknown": "crontab 을 읽지 못했습니다: {error}",
+    "plan.state.on": "걸림",
+    "plan.state.off": "꺼 둠 - 주석",
+    "plan.state.missing": "없음",
+    "plan.night": "밤 세게 · {parallel}",
+    "plan.day": "낮 약하게 · {parallel}",
+    "plan.night_missing": "밤인데 cron 없음",
+    "plan.parallel": "볼륨 {volumes} × {threads}스레드",
+    "plan.parallel_weekend": "(주말 볼륨 {volumes})",
+    "plan.guard": "과부하면 낮춤",
+    "plan.next": "다음 밤 스캔",
+    "plan.open": "밤 스캔 시간",
+    "plan.next_value": "{when} · {left} 뒤",
+    "plan.open_value": "{when} 까지 · {left} 남음",
+    "plan.today_at": "오늘 {time}",
+    "plan.tomorrow_at": "내일 {time}",
+    "plan.minutes": "{minutes}분",
+    "plan.hours": "{hours}시간",
+    "plan.hours_minutes": "{hours}시간 {minutes}분",
+    "plan.days": "{days}일",
+    "plan.span": "{day} {start}~{end} · {kind}",
+    "plan.kind.night": "밤 (세게)",
+    "plan.kind.day": "낮 (약하게, 부하 보며 쉼)",
+    "plan.kind.night_missing": "밤인데 띄울 cron 줄이 없음",
+    "plan.cron.collector": "수집",
+    "plan.cron.nightly": "밤",
+    "plan.cron.daytime": "낮",
+    "plan.cron.unknown": "cron 모름",
+    "plan.cron.unknown_tip": "crontab 을 읽지 못해 등록 여부를 모릅니다 ({error}). 일정은 설정대로 그렸습니다.",
+    "plan.cron.on_tip": "crontab: {line}",
+    "plan.cron.window": "창 {hour}시",
+    "plan.cron.late_tip": (
+        "crontab: {line}\n설정의 시간창은 {hour}시에 열리는데 cron 은 그 뒤에 띄웁니다 - 그만큼 "
+        "늦게 시작합니다."
+    ),
+    "plan.cron.outside_tip": (
+        "crontab: {line}\n설정의 시간창({hour}시~) 밖에 띄워서 밤 실행이 시작하자마자 끝납니다. "
+        "crontab 의 시각이나 시간창을 맞추세요."
+    ),
+    "plan.cron.setting_off": "설정에서 끔",
+    "plan.cron.day_off_tip": "계정관리 설정의 '낮에도 스캔' 이 꺼져 있어 cron 이 띄워도 곧바로 끝납니다.",
+    "plan.cron.by_window": "창이 띄움",
+    "plan.cron.off": "꺼 둠",
+    "plan.cron.off_tip": "crontab 에 줄은 있는데 주석(#)으로 꺼 두었습니다: {line}",
+    "plan.cron.missing": "없음",
+    "plan.cron.missing_tip": "crontab 에 이 줄이 없습니다. ./setup_cron.csh 를 한 번 돌리면 생깁니다.",
     "scan.stop_requested": "중지를 요청했습니다. 다음 체크포인트에서 안전하게 멈춥니다.",
     "scan.nothing_running": "실행 중인 상세 스캔이 없습니다.",
     "scan.not_started": "상세 스캔 미실행: {reason}",

@@ -101,11 +101,34 @@ class OverviewCardTests(unittest.TestCase):
 
     def test_each_part_is_a_card(self):
         cards = self.page.cards
-        self.assertEqual(set(cards), {"pass", "schedule", "accounts", "runs"})
+        self.assertEqual(list(cards), ["pass", "plan", "schedule", "accounts", "runs"])
         for name, card in cards.items():
             with self.subTest(card=name):
                 self.assertEqual(card.objectName(), "card")
         self.assertEqual(cards["pass"].property("hue"), "scan")
+
+    def test_the_plan_card_draws_seven_days_and_the_crontab(self):
+        """스캔 일정 (2026-12-07) - 이레 막대, crontab 줄마다 알약, 줄 그대로는 ⓘ 에."""
+
+        from smvwp import cron_status
+        from tests.test_cron_status import COLLECTOR, NIGHTLY, _runner
+
+        self.page.set_cron_status(cron_status.read_status(_runner(COLLECTOR + "\n" + NIGHTLY + "\n")))
+        rows = self.page.week.rows()
+        self.assertEqual(len(rows), 7)
+        self.assertTrue(rows[0][2], "첫 줄이 오늘")
+        self.assertEqual(rows[0][1][0][2], "night", "오늘 01:12 - 밤 시간 안")
+        chips = self.page.cron_chips
+        self.assertEqual(chips["collector"].text(), "수집 15분마다")
+        self.assertEqual(chips["nightly"].text(), "밤 매일 22:00")
+        self.assertEqual(chips["daytime"].kind, "soft", "낮 스캔을 안 하는 설정이면 없어도 된다")
+        self.assertIn("smvwp_cli.py collect", self.page.plan_tip.toolTip())
+        self.assertEqual(self.page.next_caption.text(), "밤 스캔 시간")
+        self.assertIn("06:00 까지", self.page.next_value.text())
+        self.assertIn("밤 세게", self.page.plan_legend["night"].text())
+        self.assertTrue(self.page.plan_legend["day"].isHidden())
+        tip = self.page.week.tip_of(0, 23.0)
+        self.assertIn("22:00~24:00", tip)
 
     def test_each_night_says_how_it_ended_in_a_chip(self):
         from smvwp.gui.overview_widgets import Chip

@@ -1,11 +1,14 @@
-"""상세 스캔 탭의 '현황' - 모든 계정 한 바퀴, 완료 일정, 계정별, 지난 밤들.
+"""상세 스캔 탭의 '현황' - 모든 계정 한 바퀴, 스캔 일정, 완료 일정, 계정별, 지난 밤들.
 
 실기에서 나온 말: "날마다 스캔을 하는데 뭘 했는지 어디까지 했는지를 모르겠다,
 어디까지 스캔되고 스토리지가 어떤 상황인지 판단이 힘들다." 그래서 이 탭을 열면
 가장 먼저 이 쪽이 보인다. 위에서부터 묻는 순서대로 놓는다 - 전체가 어디까지 왔나,
 언제 끝나나, 계정마다는 어떤가, 밤마다 무엇을 했나.
 
-넷은 카드로 나눈다 (시안 v2 4단계). 긴 설명 문장(도는 순서, 시각 어림, 측정 기간, 칸의 폭)은
+'스캔 일정' (2026-12-07) 은 앞으로 이레 동안 언제 세게 · 약하게 도는지와 crontab 줄 셋의 상태를
+알약으로 - "크론탭 현황도 GUI 에서, 계획된 스캔 일정도 상세 스캔에서 잘 보이게".
+
+카드로 나눈다 (시안 v2 4단계). 긴 설명 문장(도는 순서, 시각 어림, 측정 기간, 칸의 폭)은
 화면에 회색 줄로 두지 않고 제목 옆 ⓘ(`shell.InfoTip`)에 - 점검 3 "설명 문장이 회색 한 줄로
 길게 3곳". 범례는 상태마다 수를 단 알약이다.
 
@@ -29,9 +32,9 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from .. import i18n, scan_overview, scan_window
+from .. import formatting, i18n, scan_overview, scan_plan, scan_window, tiers
 from . import theme, widgets
-from .overview_widgets import Chip, MiniBar, SegmentBar, Swatch, TimelineBar
+from .overview_widgets import Chip, MiniBar, SegmentBar, Swatch, TimelineBar, WeekPlan
 from .shell import IconTile, InfoTip
 
 def state_colors(state: str):
@@ -130,6 +133,39 @@ class LegendChip(QFrame):
         return self.label.text()
 
 
+def plan_color(kind: str) -> str:
+    """이레 일정의 칸 색 - 밤은 진한 스캔 색, 낮은 옅은 스캔 색, cron 없는 밤은 주의 노랑.
+    그릴 때마다 묻는다 (어두운 화면으로 바꿔도 따라가게)."""
+
+    if kind == scan_plan.NIGHT:
+        return theme.SCAN_DONE
+    if kind == scan_plan.DAY:
+        return theme.SCAN_DOING
+    return theme.TIER_FILL[tiers.WARN]
+
+
+class PlanChip(QFrame):
+    """일정 범례 알약 - 칸 색 견본과 `밤 세게 · 볼륨 8 × 8스레드`. 면은 `LegendChip` 과 같다."""
+
+    def __init__(self, kind: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("legendChip")
+        self.kind = kind
+        box = QHBoxLayout(self)
+        box.setContentsMargins(9, 3, 11, 3)
+        box.setSpacing(6)
+        box.addWidget(Swatch(lambda: plan_color(kind)), 0, Qt.AlignVCenter)
+        self.label = QLabel()
+        self.label.setObjectName("caption")
+        box.addWidget(self.label, 0, Qt.AlignVCenter)
+
+    def set_text(self, text: str) -> None:
+        self.label.setText(text)
+
+    def text(self) -> str:
+        return self.label.text()
+
+
 class _NightBox(QFrame):
     """한 밤의 칸 - 제목, 시간 막대, 계정마다 언제."""
 
@@ -194,6 +230,7 @@ class OverviewPage(QWidget):
         self.setObjectName("subPage")
         self._overview: Optional[scan_overview.Overview] = None
         self._settings = None
+        self._cron = None   # `cron_status.CronStatus` - 상세 스캔 탭이 30초마다 읽어 넘긴다
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -211,7 +248,8 @@ class OverviewPage(QWidget):
 
         box.setSpacing(16)
         self.cards = {}
-        for name, build in (("pass", self._build_pass), ("schedule", self._build_schedule),
+        for name, build in (("pass", self._build_pass), ("plan", self._build_plan),
+                            ("schedule", self._build_schedule),
                             ("accounts", self._build_accounts), ("runs", self._build_runs)):
             card = build()
             self.cards[name] = card
@@ -267,6 +305,44 @@ class OverviewPage(QWidget):
         section.addLayout(legend)
         return card
 
+    def _build_plan(self):
+        """스캔 일정 - 머리 오른쪽에 crontab 알약 셋, 이레 막대, 아래에 범례와 '다음 밤 스캔'."""
+
+        card, section = _card()
+        self.plan_title = _label("sectionTitle")
+        self.plan_tip = InfoTip()
+        head = _head("clock", self.plan_title, self.plan_tip)
+        self.cron_box = QHBoxLayout()
+        self.cron_box.setSpacing(6)
+        head.addLayout(self.cron_box)
+        section.addLayout(head)
+        self.cron_chips: dict = {}
+
+        self.week = WeekPlan(plan_color)
+        section.addWidget(self.week)
+
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        self.plan_legend = {}
+        for kind in scan_plan.KINDS:
+            chip = PlanChip(kind)
+            foot.addWidget(chip, 0, Qt.AlignVCenter)
+            self.plan_legend[kind] = chip
+        self.guard_chip = Chip("", "soft")
+        foot.addWidget(self.guard_chip, 0, Qt.AlignVCenter)
+        foot.addStretch(1)
+        column = QVBoxLayout()
+        column.setSpacing(2)
+        self.next_caption = _label("statLabel")
+        self.next_value = _label("")
+        self.next_value.setStyleSheet(
+            f"font-weight: {theme.WEIGHT_BOLD}; font-size: {theme.FONT_SUBTITLE}px;")
+        column.addWidget(self.next_caption, 0, Qt.AlignRight)
+        column.addWidget(self.next_value, 0, Qt.AlignRight)
+        foot.addLayout(column)
+        section.addLayout(foot)
+        return card
+
     def _build_schedule(self):
         card, section = _card()
         self.schedule_title = _label("sectionTitle")
@@ -315,6 +391,9 @@ class OverviewPage(QWidget):
 
     def retranslate(self) -> None:
         self.pass_title.setText(i18n.t("overview.pass.title"))
+        self.plan_title.setText(i18n.t("plan.title"))
+        self.guard_chip.setText(i18n.t("plan.guard"))
+        self.guard_chip.setToolTip(i18n.t("accounts.night_guard_hint"))
         for key, caption_key in (("started", "overview.pass.started"),
                                  ("finish", "overview.pass.finish"),
                                  ("stalest", "overview.pass.stalest")):
@@ -338,6 +417,7 @@ class OverviewPage(QWidget):
     def show_overview(self, overview: scan_overview.Overview, settings) -> None:
         self._overview, self._settings = overview, settings
         self._show_pass(overview)
+        self._show_plan(overview.now, settings)
         self._show_schedule(overview, settings)
         self._show_accounts(overview)
         self._show_runs(overview, settings)
@@ -370,6 +450,52 @@ class OverviewPage(QWidget):
                              color, track, tip))
         self.segments.set_segments(segments)
         self._show_legend(overview)
+
+    def set_cron_status(self, status) -> None:
+        """crontab 을 다시 읽었다 (`ScanTab._render_cron_status`) - 일정 카드만 다시."""
+
+        self._cron = status
+        if self._overview is not None and self._settings is not None:
+            self._show_plan(self._overview.now, self._settings)
+
+    def _show_plan(self, now, settings) -> None:
+        plan = scan_plan.plan_week(now, settings, self._cron)
+        rows = []
+        for day in plan:
+            rows.append((formatting.day_text(day.day), day.spans, day.today, day.off))
+        now_hours = now.hour + now.minute / 60
+        self.week.set_plan(rows, now_hours, scan_plan.span_text)
+
+        start_hour, end_hour = scan_plan.window_hours(settings)
+        tip = i18n.t("plan.hint", start=f"{start_hour:02d}", end=f"{end_hour:02d}")
+        crontab = scan_plan.crontab_text(self._cron)
+        self.plan_tip.set_text(tip + ("\n\n" + crontab if crontab else ""))
+
+        _clear(self.cron_box)
+        self.cron_chips = {}
+        for key, text, kind, chip_tip in scan_plan.cron_chips(self._cron, settings):
+            chip = Chip(text, kind)
+            chip.setToolTip(chip_tip)
+            self.cron_box.addWidget(chip, 0, Qt.AlignVCenter)
+            self.cron_chips[key] = chip
+
+        seen = {kind for day in plan for kind in day.kinds()}
+        texts = {
+            scan_plan.NIGHT: i18n.t("plan.night", parallel=scan_plan.parallel_text(settings, True)),
+            scan_plan.DAY: i18n.t("plan.day", parallel=scan_plan.parallel_text(settings, False)),
+            scan_plan.NIGHT_MISSING: i18n.t("plan.night_missing"),
+        }
+        for kind, chip in self.plan_legend.items():
+            chip.set_text(texts[kind])
+            chip.setVisible(kind in seen or kind == scan_plan.NIGHT)
+        # 한 번 만든 알약이라 그릴 때마다 색을 다시 입힌다 - 어두운 화면으로 바꿔도 밝은
+        # 색이 남지 않게 (`_set_dark` 가 이 카드를 다시 그린다).
+        self.guard_chip.set_kind(self.guard_chip.kind)
+        self.guard_chip.setVisible(bool(getattr(settings, "night_load_guard", False))
+                                   and scan_plan.NIGHT in seen)
+        caption, value = scan_plan.change_text(now, settings)
+        self.next_caption.setText(caption)
+        self.next_value.setText(value)
 
     def _show_legend(self, overview) -> None:
         """상태마다 `끝남 4` - 경로를 못 본 계정이 없으면 그 알약은 숨긴다."""

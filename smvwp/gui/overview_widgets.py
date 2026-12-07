@@ -1,4 +1,4 @@
-"""상세 스캔 현황을 그리는 작은 위젯들 - 알약, 칸 막대, 밤 시간 막대.
+"""상세 스캔 현황을 그리는 작은 위젯들 - 알약, 칸 막대, 밤 시간 막대, 이레 일정.
 
 숫자는 `smvwp.scan_overview` 가 내고, 여기는 그리기만 한다. 색은 `theme` 의
 SCAN_* / NIGHT_SLOTS / CHIPS 를 쓴다 - 등급 색과 섞이지 않는 파랑·회색 계열이다.
@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import List, Optional, Sequence, Tuple
 
-from PyQt5.QtCore import QRectF, QSize, Qt
+from PyQt5.QtCore import QPointF, QRectF, QSize, Qt
 from PyQt5.QtGui import QColor, QPainter, QPen
 from PyQt5.QtWidgets import QLabel, QSizePolicy, QToolTip, QWidget
 
@@ -188,6 +188,116 @@ class TimelineBar(QWidget):
         for x, label in self.ticks():
             left = min(max(0.0, x - width / 2), self.width() - width)
             painter.drawText(QRectF(left, top, width, 14), Qt.AlignCenter, label)
+
+
+class WeekPlan(QWidget):
+    """이레의 스캔 일정 - 날마다 한 줄, 0~24시 막대 위에 구간 (`scan_plan.plan_week`).
+
+    바탕은 `TimelineBar` 와 같은 `theme.BORDER`. 왼쪽에 날 글 (오늘은 굵게, 쉬는 날은 강조색),
+    오늘 줄에는 지금 자리에 세로 선, 아래에 0·6·12·18·24시 눈금. 구간 위에 마우스를 두면 그
+    구간의 날 · 시각 · 뜻 (`tip_of`)."""
+
+    ROW = 14
+    GAP = 7
+    LABEL = 84
+    AXIS = 16
+
+    def __init__(self, color_of=None, parent=None):
+        super().__init__(parent)
+        self.setObjectName("weekPlan")
+        self.setStyleSheet("QWidget#weekPlan { background: transparent; }")
+        self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        # 종류 -> 색. 그릴 때마다 묻는다 - 어두운 화면으로 바꿔도 따라가게.
+        self._color_of = color_of or (lambda kind: theme.ACCENT)
+        self._rows: List[Tuple[str, list, bool, bool]] = []
+        self._now: Optional[float] = None
+        self._tip = None
+        self.setFixedHeight(self._height())
+
+    def _height(self) -> int:
+        rows = max(1, len(self._rows))
+        return rows * (self.ROW + self.GAP) - self.GAP + self.AXIS + 4
+
+    def sizeHint(self) -> QSize:
+        return QSize(480, self._height())
+
+    def set_plan(self, rows, now_hours: Optional[float] = None, tip=None) -> None:
+        """`rows` = `[(날 글, [(시작 시, 끝 시, 종류)], 오늘인가, 쉬는 날인가)]`. `tip(날 글, 시작,
+        끝, 종류)` 이 구간 툴팁 글을 낸다."""
+
+        self._rows = list(rows)
+        self._now = now_hours
+        self._tip = tip
+        self.setFixedHeight(self._height())
+        self.update()
+
+    def rows(self):
+        return list(self._rows)
+
+    def _bar_width(self) -> float:
+        return max(1.0, self.width() - self.LABEL)
+
+    def _x(self, hours: float) -> float:
+        return self.LABEL + self._bar_width() * max(0.0, min(24.0, hours)) / 24.0
+
+    def tip_of(self, row: int, hours: float) -> str:
+        if not 0 <= row < len(self._rows) or self._tip is None:
+            return ""
+        label, spans, _today, _off = self._rows[row]
+        for start, end, kind in spans:
+            if start <= hours < end:
+                return self._tip(label, start, end, kind)
+        return ""
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        font = painter.font()
+        font.setPixelSize(theme.FONT_CAPTION)
+        width = self._bar_width()
+        now_row = None
+        for index, (label, spans, today, off) in enumerate(self._rows):
+            top = index * (self.ROW + self.GAP)
+            font.setBold(today)
+            painter.setFont(font)
+            painter.setPen(QColor(theme.TEXT if today else (theme.ACCENT if off else theme.TEXT_MUTED)))
+            painter.drawText(QRectF(0, top - 4, self.LABEL - 10, self.ROW + 8),
+                             int(Qt.AlignVCenter | Qt.AlignLeft), label)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(theme.BORDER))
+            painter.drawRoundedRect(QRectF(self.LABEL, top, width, self.ROW), 4, 4)
+            for start, end, kind in spans:
+                left, right = self._x(start), self._x(end)
+                if right - left < 1:
+                    continue
+                painter.setBrush(QColor(self._color_of(kind)))
+                painter.drawRoundedRect(QRectF(left, top, right - left, self.ROW), 4, 4)
+            if today:
+                now_row = top
+        if self._now is not None and now_row is not None:
+            x = self._x(self._now)
+            painter.setPen(QPen(QColor(theme.TEXT), 2))
+            painter.drawLine(QPointF(x, now_row - 3), QPointF(x, now_row + self.ROW + 3))
+        painter.setPen(QPen(QColor(theme.TEXT_MUTED)))
+        font.setBold(False)
+        font.setPixelSize(11)
+        painter.setFont(font)
+        axis_top = len(self._rows) * (self.ROW + self.GAP) - self.GAP + 3
+        for hour in (0, 6, 12, 18, 24):
+            x = self._x(hour)
+            left = min(max(self.LABEL, x - 10), self.width() - 20)
+            painter.drawText(QRectF(left, axis_top, 20, 14), int(Qt.AlignCenter), f"{hour:02d}")
+        painter.end()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt 규약
+        row = int(event.pos().y() // (self.ROW + self.GAP))
+        hours = (event.pos().x() - self.LABEL) / self._bar_width() * 24.0
+        text = self.tip_of(row, hours) if event.pos().x() >= self.LABEL else ""
+        if text:
+            QToolTip.showText(event.globalPos(), text, self)
+        else:
+            QToolTip.hideText()
 
 
 class ProgressLine(QWidget):

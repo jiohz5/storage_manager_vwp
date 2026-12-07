@@ -1064,6 +1064,64 @@ STRINGS = {
         "that night is skipped."
     ),
     "cron.unknown": "Could not check what is registered in cron.",
+    "cron.every_minutes": "every {minutes} min",
+    "cron.daily_at": "daily {time}",
+    "cron.hourly_between": "{start}-{end}h at :{minute}",
+    "plan.title": "Scan plan",
+    "plan.hint": (
+        "When the detail scan runs over the next seven days - the window in Settings (night "
+        "{start}-{end}h, weekends and holidays straight through) laid over this machine's "
+        "crontab. Dark cells are the night - full power. Light cells are the day - gentle, "
+        "resting under load, only accounts the night left. Yellow cells are night by the "
+        "settings but no cron line starts it. The chips above are our three crontab lines."
+    ),
+    "plan.crontab": "This machine's crontab (our lines)",
+    "plan.crontab_unknown": "Could not read crontab: {error}",
+    "plan.state.on": "on",
+    "plan.state.off": "off - commented out",
+    "plan.state.missing": "missing",
+    "plan.night": "Night, full · {parallel}",
+    "plan.day": "Day, gentle · {parallel}",
+    "plan.night_missing": "Night without cron",
+    "plan.parallel": "{volumes} volumes × {threads} threads",
+    "plan.parallel_weekend": "(weekend {volumes})",
+    "plan.guard": "Eases off under load",
+    "plan.next": "Next night scan",
+    "plan.open": "Night scan window",
+    "plan.next_value": "{when} · in {left}",
+    "plan.open_value": "until {when} · {left} left",
+    "plan.today_at": "today {time}",
+    "plan.tomorrow_at": "tomorrow {time}",
+    "plan.minutes": "{minutes} min",
+    "plan.hours": "{hours} h",
+    "plan.hours_minutes": "{hours} h {minutes} min",
+    "plan.days": "{days} days",
+    "plan.span": "{day} {start}-{end} · {kind}",
+    "plan.kind.night": "night (full power)",
+    "plan.kind.day": "day (gentle, rests under load)",
+    "plan.kind.night_missing": "night, but no cron line starts it",
+    "plan.cron.collector": "Collect",
+    "plan.cron.nightly": "Night",
+    "plan.cron.daytime": "Day",
+    "plan.cron.unknown": "cron unknown",
+    "plan.cron.unknown_tip": "Could not read crontab ({error}). The plan follows the settings.",
+    "plan.cron.on_tip": "crontab: {line}",
+    "plan.cron.window": "window {hour}h",
+    "plan.cron.late_tip": (
+        "crontab: {line}\nThe window opens at {hour}h but cron starts the scan later - it "
+        "starts that much late."
+    ),
+    "plan.cron.outside_tip": (
+        "crontab: {line}\nThis fires outside the window ({hour}h-), so the night run ends as "
+        "soon as it starts. Match the crontab time or the window."
+    ),
+    "plan.cron.setting_off": "off in settings",
+    "plan.cron.day_off_tip": "'Scan in the daytime too' is off in Settings - cron starts it and it ends at once.",
+    "plan.cron.by_window": "started by the window",
+    "plan.cron.off": "off",
+    "plan.cron.off_tip": "The line is in crontab but commented out (#): {line}",
+    "plan.cron.missing": "missing",
+    "plan.cron.missing_tip": "This line is not in crontab. Run ./setup_cron.csh once to add it.",
     "scan.stop_requested": "Stop requested. The scan will stop safely at its next checkpoint.",
     "scan.nothing_running": "No detail scan is running.",
     "scan.not_started": "Detail scan not started: {reason}",

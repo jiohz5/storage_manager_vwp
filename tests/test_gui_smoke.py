@@ -443,6 +443,16 @@ class MainWindowSmokeTests(_GuiCase):
         tab._render_cron_status()
         self.assertEqual(tab.cron_status_label.objectName(), "caption")
 
+    def test_the_crontab_reaches_the_plan_card(self):
+        """crontab 을 읽으면 현황 쪽 '스캔 일정' 알약도 같은 것으로 (2026-12-07)."""
+
+        from smvwp import cron_status
+
+        tab = self.window._scan_tab
+        tab._cron_status = cron_status.CronStatus(available=True, collector=True, nightly=True)
+        tab._render_cron_status()
+        self.assertIs(tab.overview_page._cron, tab._cron_status)
+
     def test_scan_tab_has_the_card_look(self):
         """QWidget 으로 두었더니 카드 테두리가 조용히 사라졌던 사건. 2026-12 시안부터는
         카드 둘(지금 상태 - 상세 스캔 보라, 고른 쪽)이고 탭 자신은 비친다."""

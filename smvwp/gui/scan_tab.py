@@ -1048,6 +1048,10 @@ class ScanTab(QFrame):
 
     def _render_cron_status(self) -> None:
         status = self._cron_status
+        # 현황 쪽 '스캔 일정' 카드의 crontab 알약도 같은 것으로 (2026-12-07).
+        overview_page = getattr(self, "overview_page", None)
+        if overview_page is not None:
+            overview_page.set_cron_status(status)
         if status is None:
             self.cron_status_label.setVisible(False)
             return
