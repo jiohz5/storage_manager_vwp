@@ -26,6 +26,7 @@ from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -1976,7 +1977,10 @@ class RunsPage(QWidget):
     지난 스캔 대비 어느 run 에서 늘었는지는 볼 길이 없었다. 값은 야간 스캔이 요약에 남긴
     것이다 (`scan_store.run_folders`) - 창이 다시 재지 않는다.
 
-    상세 스캔 탭에서는 '모든 계정' 으로 계정을 가로질러 볼 수 있다 (계정 칸이 선다).
+    상세 스캔 탭에서는 '모든 계정' 으로 계정을 가로질러 볼 수 있다 (계정 칸이 선다). 처음에는
+    한 계정씩이고, 계정을 고르기 전에는 표 대신 '어느 계정의 run 을 볼까요?' 와 계정 목록이 선다
+    (`ask_account` -> `account_picked`). 예전에는 '모든 계정' 이 기본이라 쪽을 열 때마다 계정
+    전부의 run 을 한 표에 그려 느렸다 (2026-12-08 실기).
     목록 보기·저장·주인별 정리 부탁은 다른 경로 표와 같다 (`path_actions.PathTable`).
 
     백업 칸은 백업 대조 결과(`set_health`). 상세 스캔 탭에서는 run 을 고르고 'run 안 보기'
@@ -1985,6 +1989,8 @@ class RunsPage(QWidget):
 
     # 고른 run `(경로, 이름표, 합계 KB)` - 상세 스캔 탭이 그 안을 읽는다.
     run_selected = pyqtSignal(str, str, int)
+    # '어느 계정의 run 을 볼까요?' 에서 고른 계정 id - 상세 스캔 탭이 위 콤보를 맞추고 그린다.
+    account_picked = pyqtSignal(str)
 
     def __init__(self, parent=None, compact: bool = False):
         super().__init__(parent)
@@ -2043,6 +2049,23 @@ class RunsPage(QWidget):
         self.inside = RunInsidePanel()   # 팝업 안에 든다 (`RunInsideDialog`)
         self.paths.menu_actions.append(
             (lambda: i18n.t("runs.inside.open"), self._open_inside_at, lambda _row: self._inside_on))
+        # 계정을 고르기 전 - 표 대신 이것 (`ask_account`). 고르면 그 계정부터 그린다.
+        self.pick_box = QFrame()
+        self.pick_box.setObjectName("runsPick")
+        pick = QHBoxLayout(self.pick_box)
+        pick.setContentsMargins(0, 6, 0, 6)
+        pick.setSpacing(10)
+        self.pick_label = QLabel(i18n.t("runs.pick"))
+        self.pick_label.setObjectName("sectionTitle")
+        self.pick_combo = QComboBox()
+        self.pick_combo.setMinimumWidth(320)
+        self.pick_combo.setMaxVisibleItems(16)
+        self.pick_combo.activated.connect(self._on_pick)
+        pick.addWidget(self.pick_label, 0, Qt.AlignVCenter)
+        pick.addWidget(self.pick_combo, 0, Qt.AlignVCenter)
+        pick.addStretch(1)
+        self.pick_box.setVisible(False)
+        layout.addWidget(self.pick_box)
         layout.addWidget(table, 1)
         layout.addStretch(0)
         table.itemSelectionChanged.connect(self._on_selection)
@@ -2092,6 +2115,8 @@ class RunsPage(QWidget):
     def retranslate(self) -> None:
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in RUN_COLUMN_KEYS])
         self.all_check.setText(i18n.t("runs.all_accounts"))
+        self.all_check.setToolTip(i18n.t("runs.all_accounts_tip"))
+        self.pick_label.setText(i18n.t("runs.pick"))
         self.inside_btn.setText(i18n.t("runs.inside.open"))
         self.inside_btn.setToolTip(i18n.t("runs.inside.open_tip"))
         self.inside.retranslate()
@@ -2102,9 +2127,50 @@ class RunsPage(QWidget):
         return self.all_check.isChecked()
 
     # -- 입력 --
+    def ask_account(self, snapshot, accounts=()) -> None:
+        """계정을 아직 안 골랐다 - 표 대신 '어느 계정의 run 을 볼까요?' 와 계정 목록.
+
+        목록은 run 합계가 큰 계정부터, 줄마다 run 수와 합계 (요약에 있는 것만 - 아무것도 읽지
+        않는다). 고르면 `account_picked`."""
+
+        self._inputs = None
+        self._shown = None
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(0)
+        self.table.setVisible(False)
+        self.band.setVisible(False)
+        self.caption.setText(i18n.t("runs.pick_hint"))
+        listed = []
+        for account in accounts or ():
+            entry = _entry_for(snapshot, account.account_id)
+            runs = (getattr(entry, "runs", None) or {}) if entry is not None else {}
+            kb, count = runs.get("kb") or 0, runs.get("count") or 0
+            listed.append((-kb, account.name, account.account_id, count, kb))
+        combo = self.pick_combo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem(i18n.t("runs.pick_placeholder"), "")
+        for _order, name, account_id, count, kb in sorted(listed):
+            text = (i18n.t("runs.pick_item", account=name, count=count, size=formatting.format_kb(kb))
+                    if count else i18n.t("runs.pick_item_none", account=name))
+            combo.addItem(text, account_id)
+        combo.setCurrentIndex(0)
+        combo.blockSignals(False)
+        self.pick_box.setVisible(True)
+
+    def picking(self) -> bool:
+        return self.pick_box.isVisibleTo(self)
+
+    def _on_pick(self, index: int) -> None:
+        account_id = self.pick_combo.itemData(index)
+        if account_id:
+            self.account_picked.emit(account_id)
+
     def show_account(self, snapshot, account, accounts=()) -> None:
         """상세 스캔 탭이 부른다 - 고른 계정 하나, 또는 '모든 계정' 이면 전부."""
 
+        self.pick_box.setVisible(False)
+        self.table.setVisible(True)
         self._inputs = (snapshot, account, list(accounts or ()))
         self._redraw()
 

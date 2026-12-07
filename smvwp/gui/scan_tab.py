@@ -495,12 +495,16 @@ class ScanTab(QFrame):
         self.growth_page = GrowthPage()
         self.large_page = LargeFilesPage()
         self.dirs_page = LargeDirsPage()
-        # 과제 run 폴더마다 합계와 지난 스캔 대비 - 처음에는 '모든 계정' (모든 run 을 한 표에).
-        # run 을 고르면 그 안의 큰 폴더가 표 아래에 선다.
+        # 과제 run 폴더마다 합계와 지난 스캔 대비 - 한 계정씩 (2026-12-08). 처음 열면 '어느 계정의
+        # run 을 볼까요?' 부터 - 고르면(여기서든 위 콤보로든) 그 계정부터 그린다. 예전에는 '모든
+        # 계정' 이 기본이라 열 때마다 계정 전부의 run 을 한 표에 그려 느렸다. run 을 고르면 그 안의
+        # 큰 폴더가 팝업에 선다.
         self.runs_page = RunsPage()
-        self.runs_page.all_check.setChecked(True)
+        self._runs_picked = False
         self.runs_page.enable_inside(True)
         self.runs_page.run_selected.connect(self._on_run_selected)
+        self.runs_page.account_picked.connect(self._on_runs_account_picked)
+        self.runs_page.all_check.toggled.connect(self._on_runs_all_toggled)
         # 상세 스캔 탭의 사람별은 모든 계정을 사람으로 모은다 (계정 하나는 계정 상세 창).
         self.owners_page = PeoplePage()
         self._pages = (
@@ -851,11 +855,18 @@ class ScanTab(QFrame):
         snapshot = self._scan_snapshot
         if index == TAB_RUNS:
             # '모든 계정' 이면 계정을 바꿔도 같은 그림이지만, 고른 계정도 넣어 둔다 - 끄면 그
-            # 계정이 바로 보여야 한다. run 목록은 요약에만 매여 있어 견주기가 싸다.
+            # 계정이 바로 보여야 한다. 요약의 run 목록은 **객체 그대로** 넣는다 - 같은 것이면
+            # 견주기가 곧 끝난다. 예전에는 그릴지 볼 때마다 계정 전부의 `repr(entry.runs)` 를
+            # 만들었다 (계정 수 x run 수 글자, 한 계정만 볼 때도).
             account = self._selected_account()
-            return (account, self.runs_page.all_accounts(), path_check.version(),
+            everyone = self.runs_page.all_accounts()
+            picked = self._runs_picked or everyone
+            chosen = account.account_id if account is not None else None
+            shown = [entry for entry in (snapshot.accounts if snapshot else ())
+                     if picked and (everyone or entry.account_id == chosen)]
+            return (account, everyone, picked, path_check.version(),
                     tuple((entry.account_id, entry.account_name, entry.current_measured_kb,
-                           repr(entry.runs)) for entry in (snapshot.accounts if snapshot else ())),
+                           entry.runs) for entry in shown),
                     tuple((item.account_id, item.name, item.path)
                           for item in self._get_config().accounts))
         if index in self.ACCOUNT_PAGES:
@@ -898,8 +909,11 @@ class ScanTab(QFrame):
             self.dirs_page.show_account(self._scan_snapshot, self._selected_account())
         elif index == TAB_RUNS:
             self.runs_page.cold_days = self._get_config().settings.detail_scan_cold_days
-            self.runs_page.show_account(self._scan_snapshot, self._selected_account(),
-                                        self._get_config().accounts)
+            if not (self._runs_picked or self.runs_page.all_accounts()):
+                self.runs_page.ask_account(self._scan_snapshot, self._get_config().accounts)
+            else:
+                self.runs_page.show_account(self._scan_snapshot, self._selected_account(),
+                                            self._get_config().accounts)
         elif index == TAB_OWNERS:
             self.owners_page.show_account(self._scan_snapshot, self._selected_account())
 
@@ -981,9 +995,27 @@ class ScanTab(QFrame):
         보였다. 표를 눌러서 바꿀 수 있다는 것도 그래서 눈에 안 들어왔다.
         """
 
+        # run 폴더별을 보는 중에 위 콤보로 고른 것도 '골랐다' 다.
+        if self.detail_stack.currentIndex() == TAB_RUNS:
+            self._runs_picked = True
         # 계정을 바꾸면 지금 보이는 쪽만 다시 그린다 - 나머지는 보일 때 (`_draw_page`).
         self._draw_pages()
         self.accounts_page.mark_account(self.scan_account_combo.currentData())
+
+    def _on_runs_account_picked(self, account_id: str) -> None:
+        """run 폴더별의 '어느 계정의 run 을 볼까요?' 에서 골랐다 - 위 콤보도 그 계정으로."""
+
+        self._runs_picked = True
+        index = self.scan_account_combo.findData(account_id)
+        if index >= 0 and index != self.scan_account_combo.currentIndex():
+            self.scan_account_combo.setCurrentIndex(index)   # -> `_on_scan_account_chosen` 이 그린다
+        else:
+            self._draw_page(TAB_RUNS)
+
+    def _on_runs_all_toggled(self, on: bool) -> None:
+        if on:
+            self._runs_picked = True
+        self._draw_page(TAB_RUNS)
 
     def _trigger_scan_now(self) -> None:
         if self._view_only:

@@ -696,9 +696,11 @@ QToolTip {{
 QMenuBar {{ background: {SURFACE}; border-bottom: 1px solid {BORDER}; padding: 3px 6px; }}
 QMenuBar::item {{ padding: 6px 12px; border-radius: 8px; background: transparent; }}
 QMenuBar::item:selected {{ background: {ACCENT_SOFT}; color: {ACCENT}; }}
+/* 팝업 창은 네모다 - 테두리를 둥글리면 모서리 바깥이 창 바탕으로 남아 선 밖으로 삐져나와 보인다
+   (2026-12-08 실기). 테두리는 네모, 줄만 둥글게. */
 QMenu {{
-    background: {SURFACE_RAISED}; border: 1px solid {BORDER_STRONG}; border-top-color: {EDGE_LIGHT};
-    border-radius: {RADIUS}; padding: 6px;
+    background: {SURFACE_RAISED}; border: 1px solid {BORDER_STRONG};
+    border-radius: 0px; padding: 5px;
 }}
 QMenu::item {{ padding: 7px 24px 7px 12px; border-radius: 6px; background: transparent; }}
 QMenu::item:selected {{ background: {ACCENT_SOFT}; color: {ACCENT}; }}
@@ -867,10 +869,13 @@ QLineEdit[readOnly="true"], QPlainTextEdit[readOnly="true"], QTextEdit[readOnly=
 }}
 QLineEdit[readOnly="true"]:hover, QPlainTextEdit[readOnly="true"]:hover,
 QTextEdit[readOnly="true"]:hover {{ border-color: {BORDER}; }}
-/* 고르는 칸(콤보)은 올라온 단추 모양 - 써 넣는 칸이 아니라 정해진 것 중 하나다 */
+/* 고르는 칸(콤보)은 올라온 단추 모양 - 써 넣는 칸이 아니라 정해진 것 중 하나다.
+   `combobox-popup: 0` - 목록을 칸 바로 아래에 줄 목록으로 연다. Fusion 의 기본(메뉴처럼 칸 위에 겹쳐
+   여는 것)은 줄을 메뉴 항목으로 그려 테두리 없는 흰 단추 더미처럼 보였고, 줄 수 제한도 안 들었다. */
 QComboBox {{
     font-weight: {WEIGHT_BOLD}; background: {raised_face};
     border-top-color: {EDGE_LIGHT}; border-bottom-color: {EDGE_DARK};
+    combobox-popup: 0;
 }}
 /* 펼침 칸 - 화살표(`_arrow_rules`)와 옅은 칸막이로 '누르면 목록이 열린다' 를 보인다 */
 QComboBox {{ padding-right: 34px; }}
@@ -879,14 +884,25 @@ QComboBox::drop-down {{
     subcontrol-origin: padding; subcontrol-position: center right;
     width: 28px; border: none; border-left: 1px solid {BORDER};
 }}
+/* 펼친 목록 - 네모난 테두리 하나, 줄은 칸막이 없이 고른 줄 · 올린 줄만 칠한다 (줄 칠하기는
+   `_install_combo_rows` 가 붙이는 QStyledItemDelegate 가 있어야 듣는다). */
 QComboBox QAbstractItemView {{
     background: {SURFACE_RAISED};
     border: 1px solid {BORDER_STRONG};
-    border-radius: {RADIUS};
+    border-radius: 0px;
     padding: 4px;
+    font-weight: normal;
     selection-background-color: {ACCENT_SOFT};
     selection-color: {ACCENT};
     outline: none;
+}}
+QComboBox QAbstractItemView::item {{
+    min-height: 26px; padding: 3px 10px; border: none; border-radius: 5px;
+    color: {TEXT}; background: transparent; font-weight: normal;
+}}
+QComboBox QAbstractItemView::item:hover {{ background: {SURFACE_SUNKEN}; color: {TEXT}; }}
+QComboBox QAbstractItemView::item:selected {{
+    background: {ACCENT_SOFT}; color: {ACCENT}; font-weight: {WEIGHT_BOLD};
 }}
 QSpinBox {{ padding-right: 28px; }}
 QSpinBox::up-button, QSpinBox::down-button {{
@@ -1258,6 +1274,22 @@ def save_mode(name: str, home: Optional[Path] = None) -> None:
         pass
 
 
+def combo_rows(combo) -> None:
+    """콤보의 목록 줄을 QSS(`QComboBox QAbstractItemView::item`)로 칠하게 한다.
+
+    콤보의 기본 줄 그리개(QItemDelegate 계열)는 QSS 의 `::item` 을 안 본다 - 고른 줄 · 올린 줄
+    색과 줄 높이가 안 들어 목록이 맨 글자 더미로 보였다. QStyledItemDelegate 로 바꾼다 (한 번만,
+    콤보가 처음 다듬어질 때 - `_install_hand_cursor` 의 거르개가 부른다)."""
+
+    from PyQt5.QtWidgets import QStyledItemDelegate
+
+    if getattr(combo, "_smvwp_rows", False):
+        return
+    combo._smvwp_rows = True
+    if not isinstance(combo.itemDelegate(), QStyledItemDelegate):
+        combo.setItemDelegate(QStyledItemDelegate(combo))
+
+
 def _install_hand_cursor(app) -> None:
     """누를 수 있는 것(단추·콤보·탭·체크) 위에서는 손 모양 커서 - 누를 수 있다는 신호.
 
@@ -1272,10 +1304,12 @@ def _install_hand_cursor(app) -> None:
 
     class _HandCursor(QObject):
         def eventFilter(self, watched, event):  # noqa: N802 - Qt 규약
-            if (event.type() == QEvent.Polish
-                    and isinstance(watched, (QAbstractButton, QComboBox, QTabBar))
-                    and not watched.testAttribute(Qt.WA_SetCursor)):
-                watched.setCursor(Qt.PointingHandCursor)
+            if event.type() == QEvent.Polish:
+                if (isinstance(watched, (QAbstractButton, QComboBox, QTabBar))
+                        and not watched.testAttribute(Qt.WA_SetCursor)):
+                    watched.setCursor(Qt.PointingHandCursor)
+                if isinstance(watched, QComboBox):
+                    combo_rows(watched)
             return False
 
     import atexit

@@ -606,11 +606,13 @@ class ScanTabGuideTests(_Gui):
         card = self.tab.guide_page.cards[cleanup_guide.STEP_BACKED_UP]
         self.assertEqual((card.count, card.size_kb), (1, 600 * GB))
 
-    def test_run_folders_start_with_every_account_and_open_inside(self):
+    def test_run_folders_start_with_one_account_and_open_inside(self):
+        """'모든 계정' 이 기본이면 열 때마다 계정 전부의 run 을 한 표에 그려 느렸다 (2026-12-08)."""
+
         from unittest.mock import patch
 
         page = self.tab.runs_page
-        self.assertTrue(page.all_check.isChecked())
+        self.assertFalse(page.all_check.isChecked())
         self.assertTrue(page.inside_btn.isVisibleTo(page))
 
         def run_now(worker, *args):

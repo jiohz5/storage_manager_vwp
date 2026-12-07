@@ -6,9 +6,11 @@
 
 from __future__ import annotations
 
+import functools
 import re
 from typing import Optional
 
+from PyQt5 import sip
 from PyQt5.QtCore import QEasingCurve, QEvent, QRectF, QSize, Qt, QVariantAnimation
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PyQt5.QtWidgets import (
@@ -219,6 +221,68 @@ def read_only_table(columns=0, headers=None, row_height: int = 30,
         header.setSectionResizeMode(QHeaderView.ResizeToContents)
         header.setSectionResizeMode(stretch_column, QHeaderView.Stretch)
     return table
+
+
+class TableHold:
+    """표를 한꺼번에 채우거나 고치는 동안 정렬과 '값에 맞추는 칸' 폭 재기를 멈춘다.
+
+    값에 맞추는 칸(`ResizeToContents`)이 있는 표는, 한 번 그려진 뒤에는 칸 **하나**만
+    바뀌어도(글자 · 색 · 숨은 값 무엇이든) Qt 가 그 자리에서 모든 줄 x 모든 맞춤 칸의 크기를
+    다시 잰다. 줄 N 개를 고치면 N x N 번이다 - run 80줄의 주인 칸을 채우는 데 크기 묻기 4만
+    6천 번 1.2초, 모든 계정 4800줄이면 몇 분 (2026-12-08 "run 폴더별 로딩이 심했어").
+    줄 수가 같은 채로 다시 채우는 것(1분마다 새로 고치는 표)도 같다 - 400줄에 14~23초.
+    고치는 동안 그 칸들을 손으로 맞추는 칸(`Interactive`, 지금 폭 그대로)으로 두었다가
+    되돌리면 끝에 한 번만 잰다.
+
+    ``with widgets.TableHold(table): ...`` 로 쓰거나, 만든 뒤 `release()` 를 부른다.
+    겹쳐 써도 된다 - 안쪽은 이미 멈춘 것을 보고 아무것도 바꾸지 않는다."""
+
+    def __init__(self, table: QTableWidget):
+        self.table = table
+        header = table.horizontalHeader()
+        self.sorting = table.isSortingEnabled()
+        self.fitted = [column for column in range(header.count())
+                       if header.sectionResizeMode(column) == QHeaderView.ResizeToContents]
+        table.setSortingEnabled(False)
+        for column in self.fitted:
+            header.setSectionResizeMode(column, QHeaderView.Interactive)
+        self._held = True
+
+    def release(self) -> None:
+        if not self._held:
+            return
+        self._held = False
+        if sip.isdeleted(self.table):
+            return
+        header = self.table.horizontalHeader()
+        # 되돌리면 그 자리에서 한 번 잰다 - 바로 뒤에 칸 폭을 읽는 쪽(홈 표의 남는 폭 나누기)도
+        # 새 폭을 본다.
+        for column in self.fitted:
+            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+        # 정렬은 켜져 있던 것만 되살린다 - 채우는 쪽이 안에서 켰으면 그대로 둔다.
+        if self.sorting and not self.table.isSortingEnabled():
+            self.table.setSortingEnabled(True)
+
+    def __enter__(self) -> "TableHold":
+        return self
+
+    def __exit__(self, *_exc) -> bool:
+        self.release()
+        return False
+
+
+def holding(table_of):
+    """채우는 메서드를 `TableHold` 안에서 부른다 - ``@widgets.holding(lambda self: self.table)``.
+
+    메서드 끝에서 칸 폭을 읽는 일이 있으면 쓰지 말고 `TableHold` 를 직접 풀 것."""
+
+    def wrap(fill):
+        @functools.wraps(fill)
+        def run(self, *args, **kwargs):
+            with TableHold(table_of(self)):
+                return fill(self, *args, **kwargs)
+        return run
+    return wrap
 
 
 class NumericItem(QTableWidgetItem):

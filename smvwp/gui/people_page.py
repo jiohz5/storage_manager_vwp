@@ -197,7 +197,7 @@ class PeoplePage(QWidget):
     def _draw_people(self, keep: Optional[str]) -> None:
         table = self.table
         table.blockSignals(True)
-        table.setSortingEnabled(False)
+        hold = widgets.TableHold(table)
         table.setRowCount(len(self.people))
         biggest = max((who.total_kb or 0 for who in self.people), default=0) or 1
         changes = [abs(who.delta_kb) for who in self.people if who.delta_kb is not None]
@@ -237,6 +237,7 @@ class PeoplePage(QWidget):
                 table.item(row, column).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
         table.setSortingEnabled(True)
         table.sortItems(PEOPLE_TOTAL, Qt.DescendingOrder)
+        hold.release()
         chosen = 0
         for row in range(table.rowCount()):
             if table.item(row, PEOPLE_NAME).data(NAME_ROLE) == keep:

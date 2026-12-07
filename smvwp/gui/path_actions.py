@@ -52,6 +52,7 @@ from PyQt5.QtWidgets import (
 
 from .. import i18n
 from ..scheduler import ThreadWorker, emit_safely
+from . import widgets
 
 logger = logging.getLogger(__name__)
 
@@ -316,23 +317,22 @@ class PathTable:
         table = self.table
         if self.owner_column is None:
             return
-        sorting = table.isSortingEnabled()
-        table.setSortingEnabled(False)
         missing = []
-        for row in range(table.rowCount()):
-            path = self.path_at(row)
-            if not path:
-                continue
-            known = self.owners.known(path)
-            item = QTableWidgetItem(known if known is not None else "…")
-            item.setData(FULL_PATH_ROLE, path)
-            table.setItem(row, self.owner_column, item)
-            if self.age_column is not None:
-                table.setItem(row, self.age_column, age_item(
-                    path, self.owners.mtime(path), known is not None))
-            if known is None:
-                missing.append(path)
-        table.setSortingEnabled(sorting)
+        # 칸을 하나씩 바꿀 때마다 표 전체 칸 폭을 다시 재지 않게 (`widgets.TableHold`).
+        with widgets.TableHold(table):
+            for row in range(table.rowCount()):
+                path = self.path_at(row)
+                if not path:
+                    continue
+                known = self.owners.known(path)
+                item = QTableWidgetItem(known if known is not None else "…")
+                item.setData(FULL_PATH_ROLE, path)
+                table.setItem(row, self.owner_column, item)
+                if self.age_column is not None:
+                    table.setItem(row, self.age_column, age_item(
+                        path, self.owners.mtime(path), known is not None))
+                if known is None:
+                    missing.append(path)
         self.owners.request(missing)
 
     def _fill_owner(self, path: str, name: str) -> None:
@@ -366,10 +366,10 @@ class PathTable:
         table = self.table
         if not pending or sip.isdeleted(table) or self.owner_column is None:
             return
-        # 칸을 바꾸는 동안 줄이 다시 정렬되면 남은 줄을 건너뛴다.
-        sorting = table.isSortingEnabled()
-        table.setSortingEnabled(False)
-        try:
+        # 칸을 바꾸는 동안 줄이 다시 정렬되면 남은 줄을 건너뛴다. 또 값에 맞추는 칸이 있으면
+        # 칸 하나 바꿀 때마다 표 전체 폭을 다시 쟀다 - 모아 채워도 줄 수의 제곱 (run 80줄 1.2초,
+        # 2026-12-08). 둘 다 `TableHold` 가 멈추고 끝에 한 번만 한다.
+        with widgets.TableHold(table):
             for row in range(table.rowCount()):
                 item = table.item(row, self.owner_column)
                 path = item.data(FULL_PATH_ROLE) if item is not None else None
@@ -378,8 +378,6 @@ class PathTable:
                     if self.age_column is not None:
                         table.setItem(row, self.age_column,
                                       age_item(path, self.owners.mtime(path), True))
-        finally:
-            table.setSortingEnabled(sorting)
 
     # -- 동작 --
     def _on_double_click(self, row: int, _column: int) -> None:
