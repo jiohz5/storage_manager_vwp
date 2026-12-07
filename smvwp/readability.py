@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List
 
+from . import snapshots
+
 # GUI에서 돌아야 하므로 예산을 짧게 잡는다. 넘으면 truncated로 표시하고 멈춘다.
 DEFAULT_MAX_DIRS = 200
 DEFAULT_MAX_SECONDS = 3.0
@@ -84,10 +86,12 @@ def probe(
         result.checked += 1
         try:
             with os.scandir(current) as entries:
+                # 스냅샷은 재지 않으므로 읽히는지도 보지 않는다 (`snapshots`).
                 children = [
                     Path(entry.path)
                     for entry in entries
                     if entry.is_dir(follow_symlinks=False)
+                    and not snapshots.is_snapshot_dir(entry.name)
                 ]
         except OSError:
             # 목록 자체를 못 읽음 = 이 하위는 통째로 측정에서 빠진다.

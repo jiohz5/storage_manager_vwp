@@ -320,6 +320,7 @@ STORAGE_MANAGER_THEME=dark
 ```bash
 csh run.csh --diagnose             # 잘 붙었는지 확인 (실행 권한도 여기서 돌아온다)
 smvwp_cli.py prepare               # DB 를 새 판에 맞추고, 창이 읽을 요약을 미리 남긴다
+                                   # (.08.4 부터: 옛 판이 잰 스냅샷 폴더 기록도 걷어낸다)
 ./setup_cron.csh                   # 다시 등록
 crontab -l | grep storage_manager_vwp
 ```

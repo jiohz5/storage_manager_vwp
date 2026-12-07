@@ -29,6 +29,7 @@ phase 1의 `store.py`(15분 표본)와는 별도 파일(`detail_scan.db`)을 쓴
 - `checkpoints` - 체크포인트 큐, 계정 상태, 진행률·남은 시간·진단
 - `results` - 기준선 결과와 큰 파일, 새로 생긴 과제 판정
 - `task_runs` - 과제 run 폴더마다 합계와 지난 스캔 대비
+- `snapshot_rows` - 계정 바로 아래 스냅샷 폴더의 옛 기록 걷어내기
 - `server` - 서버 부하 표본과 사용 기록
 """
 
@@ -139,6 +140,7 @@ from .task_runs import (
     run_change,
     run_folders,
 )
+from .snapshot_rows import drop_snapshot_rows
 from .server import (
     BUSIEST_BY_CPU,
     BUSIEST_BY_MEMORY,
@@ -256,6 +258,7 @@ __all__ = [
     "RUN_NOTE_UNKNOWN",
     "run_change",
     "run_folders",
+    "drop_snapshot_rows",
     "BUSIEST_BY_CPU",
     "BUSIEST_BY_MEMORY",
     "SOURCE_COLLECTOR",

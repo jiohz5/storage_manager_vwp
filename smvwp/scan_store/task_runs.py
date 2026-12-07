@@ -35,7 +35,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Dict, Iterable, List, Optional
 
-from .. import workflow
+from .. import snapshots, workflow
 
 # 줄의 '견줌' 칸.
 RUN_NOTE_COMPARED = ""        # 두 세대 모두에 있다 - prev 가 지난 크기
@@ -54,7 +54,10 @@ _COLUMNS = "path, size_kb, file_count, newest_mtime, cold_kb"
 def is_task_run(path: str, account_path: str = "") -> bool:
     """`path` 가 과제 run 폴더인가 - 이름에 `_run_`, 계정 루트에서 거기까지 run 이 없다.
 
-    `account_path` 를 모르면 경로 전체의 성분으로 본다 (계정 경로에 `_run_` 이 들면 틀린다)."""
+    `account_path` 를 모르면 경로 전체의 성분으로 본다 (계정 경로에 `_run_` 이 들면 틀린다).
+    스냅샷 폴더(`.snapshot*`) 안의 것은 run 이 아니다 - 과거 시점의 사본이라 세면 같은 run 을
+    두 번 센다. 이제는 재지도 않지만, 예전 규칙으로 깊은 자리에서 잰 줄이 남아 있다
+    (`smvwp.snapshots`)."""
 
     normalized = (path or "").rstrip("/")
     if account_path:
@@ -62,6 +65,8 @@ def is_task_run(path: str, account_path: str = "") -> bool:
     else:
         parts = [part for part in normalized.split("/") if part]
     if not parts or not workflow.is_run_dir(parts[-1]):
+        return False
+    if any(snapshots.is_snapshot_dir(part) for part in parts):
         return False
     return not any(workflow.is_run_dir(part) for part in parts[:-1])
 

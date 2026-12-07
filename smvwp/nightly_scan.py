@@ -46,7 +46,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from . import (
     config as config_module,
@@ -1594,6 +1594,8 @@ def _scan_under_lock(
         backfill_scan_usage(data_dir, config)
     except Exception:  # pragma: no cover - 방어적 처리
         logger.exception("스캔 때의 사용량을 채우지 못했습니다 (순서는 오래된 순으로 돕니다)")
+    # 예전 규칙으로 잰 스냅샷 폴더 - 깔린 체크포인트까지 걷어내야 이 밤에 다시 안 잰다.
+    _drop_snapshot_records(data_dir, config)
     accounts = _fair_order(
         data_dir, config_module.enabled_accounts(config), settings, local_now,
     )
@@ -1885,6 +1887,47 @@ def _prune_orphan_search_indexes(data_dir: Path, config: config_module.AppConfig
             logger.info("이름 목록 %d개를 지웠습니다 (뺀 계정 · 끈 계정)", removed)
     except Exception:  # pragma: no cover - 방어적 처리
         logger.exception("이름 목록 정리 실패")
+
+
+def drop_snapshot_records(data_dir: Path, config: config_module.AppConfig) -> Dict[str, dict]:
+    """계정 바로 아래 스냅샷 폴더(`.snapshot*` 등)의 옛 기록을 걷어낸다 - `{계정 이름: 결과}`.
+
+    예전 규칙은 이름이 꼭 `.snapshot` 인 것만 뺐다 (`smvwp.snapshots`). 걷어낸 계정은 남겨 둔
+    요약도, 남겨 둔 헬스체크 대조도 지운다 (대조는 백업 쪽 계정의 줄도 읽고, 그 열쇠는 세대라
+    줄을 지워도 그대로다) - 부르는 쪽이 곧 다시 남긴다 (`save_summaries`, `health.save_results`).
+    걷어낼 것이 없으면 아무것도 쓰지 않는다."""
+
+    done: Dict[str, dict] = {}
+    with scan_store.session(data_dir) as conn:
+        for account in config.accounts:
+            result = scan_store.drop_snapshot_rows(conn, account.account_id, account.path)
+            if not result["rows"]:
+                continue
+            conn.execute("DELETE FROM scan_summaries WHERE account_id = ?", (account.account_id,))
+            done[account.name] = result
+            logger.warning(
+                "%s: 계정 바로 아래 스냅샷 폴더(%s)의 기록 %d줄을 걷어냈습니다 - 사본이라 재면 같은 "
+                "데이터를 여러 번 셉니다. 이제 재지 않습니다",
+                account.name, ", ".join(result["dirs"]), result["rows"],
+            )
+        if done:
+            conn.execute("DELETE FROM health_results")
+            conn.commit()
+    return done
+
+
+def _drop_snapshot_records(data_dir: Path, config: config_module.AppConfig) -> None:
+    """스캔을 시작할 때 - 걷어냈으면 요약과 헬스체크 대조를 바로 다시 남긴다 (창이 스스로
+    세지 않게). 한 번뿐인 일이다 - 다음부터는 걷어낼 것이 없다."""
+
+    try:
+        if not drop_snapshot_records(data_dir, config):
+            return
+        save_summaries(data_dir, config)
+    except Exception:  # pragma: no cover - 방어적 처리
+        logger.exception("스냅샷 폴더의 옛 기록을 걷어내지 못했습니다 (다음 바퀴가 고칩니다)")
+        return
+    _save_health(data_dir, config)
 
 
 def _save_summaries(data_dir: Path, config: config_module.AppConfig) -> None:

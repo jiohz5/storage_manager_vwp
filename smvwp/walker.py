@@ -58,7 +58,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import List, Optional, Set
+from typing import Callable, List, Optional, Set
 
 from . import partial_read, workflow
 from .search_index import line as name_line
@@ -203,6 +203,7 @@ class ParallelWalker:
         run_min_kb: Optional[int] = None,
         watch_names: Optional[Set[str]] = None,
         names=None,
+        exclude: Optional[Callable[[str], bool]] = None,
     ):
         self.root = root.rstrip("/") or root
         # 이름 목록 (`search_index.Chunk`) - 있으면 디렉터리를 끝까지 읽을 때마다 거기서 본
@@ -226,6 +227,8 @@ class ParallelWalker:
         self.workers = max(1, workers)
         self.timeout_seconds = timeout_seconds
         self.exclude_names = exclude_names or set()
+        # 이름으로 뺄지 묻는 함수 - 이름 목록으로는 못 주는 규칙(`.snapshot` 으로 시작) 용.
+        self.exclude = exclude
 
         # 잠금을 둘로 나눈다. 하나로 두면 큐를 집는 스레드와 트리를 갱신하는
         # 스레드가 서로를 막는다.
@@ -407,7 +410,8 @@ class ParallelWalker:
                 for entry in entries:
                     try:
                         if entry.is_dir(follow_symlinks=False):
-                            if entry.name in self.exclude_names:
+                            if entry.name in self.exclude_names or (
+                                    self.exclude is not None and self.exclude(entry.name)):
                                 continue
                             if names is not None:
                                 names.append(name_line(entry.path, True))
@@ -713,8 +717,12 @@ def walk_tree(
     run_min_kb: Optional[int] = None,
     watch_names: Optional[Set[str]] = None,
     names=None,
+    exclude: Optional[Callable[[str], bool]] = None,
 ) -> WalkOutcome:
-    """`du -k --max-depth=N` 자리에 그대로 쓸 수 있는 순회. `names` 가 있으면 본 이름도 넘긴다."""
+    """`du -k --max-depth=N` 자리에 그대로 쓸 수 있는 순회. `names` 가 있으면 본 이름도 넘긴다.
+
+    `exclude_names` 는 이름이 꼭 그것인 폴더를, `exclude` 는 이름을 받아 참이면 그 폴더를
+    훑지 않는다 (스냅샷 - `snapshots.is_snapshot_dir`)."""
 
     return ParallelWalker(
         path,
@@ -727,4 +735,5 @@ def walk_tree(
         run_min_kb=run_min_kb,
         watch_names=watch_names,
         names=names,
+        exclude=exclude,
     ).run()

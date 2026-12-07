@@ -444,13 +444,9 @@ def du_command(path: str) -> List[str]:
     (`detail_scan.du_tree_command`). 어긋나 있던 쪽은 진단이었다.
     """
 
-    from .detail_scan import SNAPSHOT_DIR_NAMES
+    from . import snapshots
 
-    command = ["du", "-sk"]
-    for name in sorted(SNAPSHOT_DIR_NAMES):
-        command.append(f"--exclude={name}")
-    command += ["--", path]
-    return command
+    return ["du", "-sk"] + snapshots.du_excludes() + ["--", path]
 
 
 def run_du_sk(path: str, timeout_seconds: float) -> "tuple[Optional[float], Optional[int]]":
@@ -695,7 +691,7 @@ def pick_subtrees(root: str, count: int = 2, max_depth: int = 3, sizes=None) -> 
                 return sorted(
                     entry.path for entry in entries
                     if entry.is_dir(follow_symlinks=False)
-                    and entry.name not in _snapshot_names()
+                    and not _is_snapshot(entry.name)
                 )
         except OSError:
             return []
@@ -722,10 +718,10 @@ def pick_subtrees(root: str, count: int = 2, max_depth: int = 3, sizes=None) -> 
     return _by_size(best, sizes)[:count]
 
 
-def _snapshot_names():
-    from .detail_scan import SNAPSHOT_DIR_NAMES
+def _is_snapshot(name: str) -> bool:
+    from . import snapshots
 
-    return SNAPSHOT_DIR_NAMES
+    return snapshots.is_snapshot_dir(name)
 
 
 def _by_size(paths: List[str], sizes) -> List[str]:

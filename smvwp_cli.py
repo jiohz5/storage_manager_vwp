@@ -419,6 +419,15 @@ def _write_scan_view(data_dir, config) -> str:
     return str(scan_view.write(data_dir, config))
 
 
+def _snapshot_note(done) -> str:
+    """`prepare` 한 줄 - 스냅샷 폴더의 옛 기록을 걷어낸 계정과 폴더."""
+
+    if not done:
+        return "없음"
+    parts = [f"{name}({', '.join(result['dirs'])}) {result['rows']}줄" for name, result in done.items()]
+    return f"{len(done)}개 계정 - " + " · ".join(parts)
+
+
 def command_prepare(args) -> int:
     """업데이트 뒤 한 번 - DB 를 새 판에 맞추고, 창이 읽을 것을 미리 남긴다.
 
@@ -452,6 +461,9 @@ def command_prepare(args) -> int:
         ("스캔 DB 맞추기", lambda: opened(scan_store)),
     ]
     steps += [
+        # 예전 규칙(이름이 꼭 `.snapshot`)으로 잰 계정 바로 아래 스냅샷 폴더 - 대조 · 요약을
+        # 남기기 전에 (둘 다 결과 표를 읽는다).
+        ("스냅샷 기록 걷어내기", lambda: _snapshot_note(nightly_scan.drop_snapshot_records(data_dir, config))),
         ("헬스체크 대조 남기기", lambda: f"{health.save_results(data_dir, config)}개 프로젝트 계정"),
         ("스캔 탭 요약 남기기", lambda: f"{nightly_scan.save_summaries(data_dir, config)}개 계정 새로"),
         ("한 바퀴 시작 남기기", lambda: nightly_scan.advance_pass(data_dir, config) and "남김"),

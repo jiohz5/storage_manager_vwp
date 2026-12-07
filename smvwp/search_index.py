@@ -54,6 +54,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Callable, Iterable, List, Optional, Set
 
+from . import snapshots
+
 logger = logging.getLogger(__name__)
 
 NAMES_DIR = "names"
@@ -254,7 +256,8 @@ def root_lines(account_path: str, exclude_names: Iterable[str] = ()) -> List[str
                 is_dir = entry.is_dir(follow_symlinks=False)
             except OSError:
                 is_dir = False
-            if is_dir and entry.name in excluded:
+            # 스냅샷은 순회가 안 들어간다 - 이름도 남기지 않는다 (`snapshots`).
+            if is_dir and (entry.name in excluded or snapshots.is_snapshot_dir(entry.name)):
                 continue
             found.append(line(entry.path, is_dir))
     return found

@@ -33,7 +33,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import List, Optional
 
-from . import procio, scan_store, walker
+from . import procio, scan_store, snapshots, walker
 
 logger = logging.getLogger(__name__)
 
@@ -45,13 +45,9 @@ _priority_prefix_cache: Optional[List[str]] = None
 DISABLE_PRIORITY_ENV = "STORAGE_MANAGER_NO_NICE"
 
 
-# 스냅샷/백업 산출물 디렉터리. 스캔에서 제외한다.
-#
-# 이것들은 파일시스템이 만들어 둔 과거 시점의 사본이라, 세면 같은 데이터를 두
-# 번(스냅샷 세대만큼 여러 번) 세게 되어 계정 크기가 실제보다 몇 배로 부풀고
-# "증가 경로"도 엉뚱하게 잡힌다. 게다가 대개 읽기 전용이라 사용자가 정리할 수
-# 있는 대상도 아니다 - 즉 세어 봐야 부하만 늘고 판단에는 해롭다.
-SNAPSHOT_DIR_NAMES = {".snapshot", ".zfs", ".ckpt"}
+# 스냅샷/백업 산출물 디렉터리. 스캔에서 제외한다 - 규칙은 `snapshots` 한 곳에 있다
+# (이름이 꼭 이것이거나 `.snapshot` 으로 시작하면). 이 이름은 예전 호출 쪽을 위해 남긴다.
+SNAPSHOT_DIR_NAMES = snapshots.NAMES
 
 
 def _prefix_works(prefix: List[str]) -> bool:
@@ -122,7 +118,7 @@ def _is_permission_error(stderr: str) -> bool:
 
 
 def is_snapshot_dir(name: str) -> bool:
-    return name in SNAPSHOT_DIR_NAMES
+    return snapshots.is_snapshot_dir(name)
 
 
 @dataclass
@@ -182,9 +178,7 @@ def du_tree_command(path: str, max_depth: int) -> List[str]:
     "자체 비대화 방지").
     """
 
-    command = ["du", "-k", f"--max-depth={max_depth}"]
-    for name in sorted(SNAPSHOT_DIR_NAMES):
-        command.append(f"--exclude={name}")
+    command = ["du", "-k", f"--max-depth={max_depth}"] + snapshots.du_excludes()
     command += ["--", path]
     return command
 
@@ -320,7 +314,7 @@ def measure_tree(
             timeout_seconds=timeout_seconds,
             max_depth=max_depth,
             workers=workers,
-            exclude_names=SNAPSHOT_DIR_NAMES,
+            exclude=snapshots.is_snapshot_dir,
             cold_days=cold_days,
             deep_min_kb=deep_min_kb,
             run_min_kb=run_min_kb,
@@ -428,6 +422,12 @@ def process_one_checkpoint(
 
     generation = generation if generation is not None else checkpoint["generation"]
     path = checkpoint["path"]
+
+    # 예전 규칙(이름이 꼭 `.snapshot`)으로 깔린 스냅샷 체크포인트 - 재지 않고 끝낸다. 스캔을
+    # 시작할 때 걷어내지만(`scan_store.drop_snapshot_rows`) 그 사이 깔린 것이 있을 수 있다.
+    if snapshots.is_snapshot_dir(os.path.basename(path.rstrip("/"))):
+        scan_store.mark_done(conn, checkpoint["id"], size_kb=0)
+        return scan_store.STATUS_DONE
 
     chunk = names.chunk(checkpoint["id"]) if names is not None and engine == ENGINE_PYTHON else None
     try:
