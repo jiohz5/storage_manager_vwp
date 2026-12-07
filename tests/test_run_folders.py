@@ -7,6 +7,7 @@
 대비 어느 run 에서 늘었는지는 볼 길이 없었다. run 이 나오는 깊이는 계정마다 다르다.
 """
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -224,6 +225,46 @@ class SummaryTests(_Case):
 
         self.assertGreaterEqual(scan_status.SUMMARY_FORMAT, 8)   # 9: 덜 센 경로의 사유
         self.assertEqual(scan_status.outdated_summaries(self.data_dir, self.config), 0)
+
+    def _as_format(self, summary_format):
+        with scan_store.session(self.data_dir) as conn:
+            key = conn.execute("SELECT input_key FROM scan_summaries").fetchone()[0]
+            old = [summary_format] + json.loads(key)[1:]
+            conn.execute("UPDATE scan_summaries SET input_key = ?",
+                         (json.dumps(old),))
+            conn.commit()
+
+    def test_a_summary_one_format_back_still_shows_the_runs(self):
+        """2026-12-07 실기: 형식을 9 로 올린 판에서 'run 폴더별' 이 비고 홈이 늦게 떴다 - 창이
+        옛 요약을 버리고 run 없이 스스로 다시 셌다. 칸만 보탠 옛 형식은 그대로 읽는다."""
+
+        self._as_format(8)
+        entry = nightly_scan.get_status_snapshot(self.data_dir, self.config).accounts[0]
+        self.assertEqual(entry.runs["count"], 5)
+        self.assertEqual(entry.partial_details, [], "옛 형식에 없는 칸은 빈 셈")
+        self.assertEqual(scan_status.outdated_summaries(self.data_dir, self.config), 1,
+                         "다음 밤 스캔 · prepare 는 새 형식으로 다시 남긴다")
+
+    def test_a_summary_far_back_is_not_trusted(self):
+        self._as_format(7)
+        entry = nightly_scan.get_status_snapshot(self.data_dir, self.config).accounts[0]
+        self.assertFalse(entry.runs and entry.runs.get("count"))
+
+    def test_counting_without_a_summary_lets_others_write_meanwhile(self):
+        """요약이 없어 결과 표를 직접 셀 때는 읽기 묶음을 풀어 둔다 - 그동안 수집기 · 사용 기록이
+        쓸 수 있게 (2026-12-07 실기: 19.6초 묶은 읽기에 사용 기록 · 부하 표본이 밀렸다)."""
+
+        seen = []
+        original = scan_status._settled_parts
+
+        def counting(conn, *args, **kwargs):
+            seen.append(conn.in_transaction)
+            return original(conn, *args, **kwargs)
+
+        with patch.object(scan_status, "_stored_summary", return_value=None), \
+                patch.object(scan_status, "_settled_parts", side_effect=counting):
+            nightly_scan.get_status_snapshot(self.data_dir, self.config)
+        self.assertEqual(seen, [False])
 
 
 class PageTests(_Case):

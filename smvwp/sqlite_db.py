@@ -70,6 +70,9 @@ CACHE_KIB = 64 * 1024
 # 시간은 들지 않는다 (잡은 뒤부터 잰다). `diagnose` 가 이 줄을 자리별로 모은다.
 LONG_WRITE_SECONDS = 10.0
 LONG_WRITE_PREFIX = "쓰기 잠금을 오래 쥠: "
+# 묶은 읽기(`read_snapshot`)를 그만큼 넘게 쥔 것. DELETE 저널(NFS)에서는 그동안 남의 commit 이
+# 기다리므로, 쓰기를 막는 것은 같다 - `diagnose` 가 쓰기와 같은 줄에 '읽기' 로 모은다.
+LONG_READ_PREFIX = "읽기 잠금을 오래 쥠: "
 
 
 def _caller() -> str:
@@ -94,9 +97,13 @@ class TimedConnection(sqlite3.Connection):
     _write_started = None
     _write_where = ""
     db_label = ""
+    # 묶은 읽기 안인가 (`read_snapshot`) - 그 BEGIN 은 쓰기가 아니다. 쥔 시간은 따로 잰다.
+    _snapshot = False
+    _read_started = None
+    _read_where = ""
 
     def _write_begun(self) -> None:
-        if self._write_started is None and self.in_transaction:
+        if self._write_started is None and self.in_transaction and not self._snapshot:
             self._write_started = time.monotonic()
             self._write_where = _caller()
 
@@ -236,13 +243,55 @@ def read_snapshot(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     **안에서 쓰지 않는다.** 읽던 트랜잭션이 쓰기로 올라가려 할 때 다른 쓰기가
     기다리고 있으면 SQLite 는 기다리지 않고 곧바로 "database is locked" 를 준다
     (서로를 기다리는 꼴이라). 끝은 되돌리기다 - 읽기만 했으니 잠금을 놓을 뿐이다.
+
+    쥔 시간이 `LONG_WRITE_SECONDS` 를 넘으면 `읽기 잠금을 오래 쥠:` 으로 남긴다. 예전에는
+    연결(`TimedConnection`)이 이 트랜잭션도 쓰기로 세어 '쓰기 잠금을 오래 쥠' 으로 났다
+    (2026-12-07 실기 `get_status_snapshot` 19.6초 - 실은 읽기였다). 안에서 긴 읽기를 해야
+    하면 `paused` 로 잠깐 놓는다.
     """
 
-    conn.execute("BEGIN")
+    _snapshot_begin(conn)
     try:
         yield conn
     finally:
+        _snapshot_end(conn)
+
+
+@contextmanager
+def paused(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """`read_snapshot` 안에서 긴 읽기를 할 때 - 쥔 읽기 잠금을 놓고, 끝나면 다시 잡는다.
+
+    DELETE 저널(NFS)에서는 읽기 잠금을 쥔 동안 남의 commit 이 기다리고, 기다리는 쓰기가
+    잡은 PENDING 때문에 **새 읽기도** 못 들어온다. 블록 안의 읽기는 문마다 따로 잠근다 -
+    그 사이 같은 시점은 포기한다 (그 계정 하나의 값만)."""
+
+    _snapshot_end(conn)
+    try:
+        yield conn
+    finally:
+        _snapshot_begin(conn)
+
+
+def _snapshot_begin(conn: sqlite3.Connection) -> None:
+    if isinstance(conn, TimedConnection):
+        conn._snapshot = True     # 쓰기로 세지 않는다 (`TimedConnection._write_begun`)
+        conn._read_started = time.monotonic()
+        conn._read_where = _caller()
+    conn.execute("BEGIN")
+
+
+def _snapshot_end(conn: sqlite3.Connection) -> None:
+    try:
         conn.rollback()
+    finally:
+        if isinstance(conn, TimedConnection):
+            started, conn._read_started = conn._read_started, None
+            conn._snapshot = False
+            held = time.monotonic() - started if started is not None else 0.0
+            if held >= LONG_WRITE_SECONDS:
+                logger.warning("%s%.1f초 - %s - %s (%s)", LONG_READ_PREFIX, held,
+                               conn.db_label or "?", conn._read_where,
+                               threading.current_thread().name)
 
 
 def apply_journal_mode(conn: sqlite3.Connection, data_dir: Path) -> str:

@@ -752,28 +752,37 @@ def _night_guard(report: Report, files, lines: List[str]) -> None:
                     f"{' - 모두 쉼' if lowest == 0 else ''})")
 
 
+# `diagnose` 에서 묶은 읽기가 쥔 자리 앞에 붙는 말 (`sqlite_db.LONG_READ_PREFIX`).
+READ_TAG = "읽기 · "
+
+
 def _long_writes(report: Report, files, lines: List[str]) -> None:
     """쓰기 잠금을 오래 쥔 자리 (`sqlite_db.LONG_WRITE_PREFIX` 줄) - 수집기가 '스캔 DB 가 잠겨'
     서버 부하 표본을 건너뛰는 까닭을 찾는다. 남의 쓰기가 포기하는 시간을 넘긴 자리는 맨 위 요약에도."""
 
-    from .sqlite_db import CONNECT_TIMEOUT_SECONDS, LONG_WRITE_PREFIX, LONG_WRITE_SECONDS
+    from .sqlite_db import (CONNECT_TIMEOUT_SECONDS, LONG_READ_PREFIX, LONG_WRITE_PREFIX,
+                            LONG_WRITE_SECONDS)
 
     places: dict = {}
     for log in files:
         for line in _tail_lines(log):
-            if LONG_WRITE_PREFIX not in line:
+            # 묶은 읽기(`read_snapshot`)도 DELETE 저널에서는 남의 쓰기를 막는다 - 같이 세되 '읽기'.
+            prefix = next((p for p in (LONG_WRITE_PREFIX, LONG_READ_PREFIX) if p in line), None)
+            if prefix is None:
                 continue
-            parts = line.split(LONG_WRITE_PREFIX, 1)[1].strip().split(" - ")
+            parts = line.split(prefix, 1)[1].strip().split(" - ")
             try:
                 seconds = float(parts[0].split("초", 1)[0])
             except ValueError:
                 continue
             at = " - ".join(parts[1:]).split(" (", 1)[0] if len(parts) > 1 else "?"
+            if prefix == LONG_READ_PREFIX:
+                at = READ_TAG + at
             total, count, longest = places.get(at, (0.0, 0, 0.0))
             places[at] = (total + seconds, count + 1, max(longest, seconds))
     held = sum(count for _total, count, _longest in places.values())
     lines.append("")
-    lines.append(f"쓰기 잠금을 {LONG_WRITE_SECONDS:.0f}초 넘게 쥔 것: {held}번")
+    lines.append(f"쓰기 잠금을 {LONG_WRITE_SECONDS:.0f}초 넘게 쥔 것 (읽기 묶음 포함): {held}번")
     for at, (total, count, longest) in sorted(places.items(), key=lambda kv: -kv[1][0])[:8]:
         lines.append(f"  {count}번 합 {total:.0f}초 (가장 긴 것 {longest:.1f}초) - {at[:200]}")
     ranked = sorted(places.items(), key=lambda kv: -kv[1][0])
@@ -783,7 +792,8 @@ def _long_writes(report: Report, files, lines: List[str]) -> None:
                 if longest >= CONNECT_TIMEOUT_SECONDS]
     if blocking:
         longest, at = max(blocking)
-        report.note(f"! 쓰기 잠금 {longest:.0f}초 - {at[:160]} (남의 쓰기는 "
+        kind = "읽기 잠금" if at.startswith(READ_TAG) else "쓰기 잠금"
+        report.note(f"! {kind} {longest:.0f}초 - {at[:160]} (남의 쓰기는 "
                     f"{CONNECT_TIMEOUT_SECONDS}초 기다리다 포기)")
 
 

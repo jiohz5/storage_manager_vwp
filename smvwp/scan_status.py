@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -39,11 +40,30 @@ SUMMARY_FORMAT = 9   # 2: 측정 기간·디렉터리 수·잰 합계·디렉터
                      # 8: 과제 run 폴더마다 합계와 지난 스캔 대비 (`runs`)
                      # 9: 덜 센 경로의 못 읽은 사유와 보기 (`partial_details`)
 
+# 지금 형식에 더해 창이 그대로 읽어도 되는 옛 형식 - **칸만 보탠 판**은 바로 앞 번호를
+# 여기에 남긴다 (없는 칸은 빈 셈). 칸의 뜻이 바뀐 판이면 비운다.
+#
+# 9 로 올린 판(2026.12.07.4)에서 창이 모든 계정의 요약을 스스로 다시 만들었다 - 그 읽기가
+# 스캔 DB 를 19.6초 쥐어 수집기 표본 · 사용 기록이 밀리고 홈이 늦게 떴고, 창이 만든 요약에는
+# run 폴더가 없어(`focus` 없이) 'run 폴더별' 이 비었다 (2026-12-07 실기). 새 형식은 다음 밤
+# 스캔이나 `prepare` 가 남긴다 (`save_summaries` 는 지금 형식만 '남겼다' 로 본다).
+SUMMARY_ALSO_READABLE = (8,)
 
-def _summary_key(account_id: str, generation: int, top_n: int, max_depth: int) -> str:
+
+def _summary_key(account_id: str, generation: int, top_n: int, max_depth: int,
+                 summary_format: Optional[int] = None) -> str:
     """스캔 탭 요약을 정하는 것 전부 - 완료 세대와, 몇 개·얼마나 깊이 보여 주나."""
 
-    return json.dumps([SUMMARY_FORMAT, account_id, generation, top_n, max_depth])
+    fmt = SUMMARY_FORMAT if summary_format is None else summary_format
+    return json.dumps([fmt, account_id, generation, top_n, max_depth])
+
+
+def _readable_keys(account_id: str, generation: int, top_n: int, max_depth: int) -> tuple:
+    """창이 받아 쓰는 열쇠들 - 지금 형식과, 칸만 보탠 옛 형식 (`SUMMARY_ALSO_READABLE`)."""
+
+    formats = (SUMMARY_FORMAT,) + tuple(f for f in SUMMARY_ALSO_READABLE if f != SUMMARY_FORMAT)
+    return tuple(_summary_key(account_id, generation, top_n, max_depth, summary_format)
+                 for summary_format in formats)
 
 
 def outdated_summaries(data_dir: Path, config: config_module.AppConfig) -> int:
@@ -109,16 +129,18 @@ def save_summaries(data_dir: Path, config: config_module.AppConfig) -> int:
     return len(rows)
 
 
-def _stored_summary(conn, account_id: str, key: str) -> Optional[dict]:
-    """남겨 둔 요약이 이 열쇠의 것이면 `_settled_parts` 와 같은 모양으로, 아니면 None.
+def _stored_summary(conn, account_id: str, key) -> Optional[dict]:
+    """남겨 둔 요약이 이 열쇠(들 가운데 하나)의 것이면 `_settled_parts` 와 같은 모양으로,
+    아니면 None.
 
     줄들(상위·증가 경로)은 sqlite3.Row 대신 dict 로 온다 - 화면과 보고서는 이름으로만
     꺼내 쓴다 (`row["path"]`, `row.keys()`)."""
 
+    keys = (key,) if isinstance(key, str) else tuple(key)
     row = conn.execute(
         "SELECT input_key, payload FROM scan_summaries WHERE account_id = ?", (account_id,)
     ).fetchone()
-    if row is None or row["input_key"] != key:
+    if row is None or row["input_key"] not in keys:
         return None
     try:
         parts = json.loads(row["payload"])
@@ -425,14 +447,18 @@ def get_status_snapshot(
                 # 요약부터 본다 - 결과 표를 줄마다 찾는 것보다 한 줄 읽기가 훨씬 싸다.
                 settled = _stored_summary(
                     conn, account.account_id,
-                    _summary_key(account.account_id, current_gen, top_n,
-                                 config.settings.growth_list_max_depth),
+                    _readable_keys(account.account_id, current_gen, top_n,
+                                   config.settings.growth_list_max_depth),
                 ) if current_gen else None
                 if settled is None:
-                    settled = _settled_parts(
-                        conn, state, current_gen, previous_gen, top_n,
-                        config.settings.growth_list_max_depth,
-                    )
+                    # 끝낸 세대가 있는데 요약이 없으면 결과 표를 직접 센다 - 계정 하나에 몇 초
+                    # 걸릴 수 있어, 그동안은 읽기 묶음을 풀어 수집기 · 사용 기록이 쓸 틈을 준다
+                    # (그 계정만 같은 시점을 포기한다). 세대가 없으면 셀 것도 없다.
+                    with sqlite_db.paused(conn) if current_gen else nullcontext():
+                        settled = _settled_parts(
+                            conn, state, current_gen, previous_gen, top_n,
+                            config.settings.growth_list_max_depth,
+                        )
                 remembered = (key, settled)
                 if cache is not None:
                     cache[account.account_id] = remembered

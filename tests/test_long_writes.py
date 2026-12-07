@@ -81,6 +81,83 @@ class LongWriteTests(_DbCase):
             self.assertIsInstance(conn, sqlite_db.TimedConnection)
 
 
+class ReadSnapshotTests(_DbCase):
+    """2026-12-07 실기: `[SM W-1YZG8-19.6] 쓰기 잠금을 오래 쥠: 19.6초 - detail_scan.db -
+    scan_status.get_status_snapshot` - 묶은 읽기의 BEGIN 을 쓰기로 셌다. 막는 것은 맞지만
+    (DELETE 저널) 쓰기가 아니라 읽기라고 해야 어디를 볼지 안다."""
+
+    def read_for_a_while(self):
+        with sqlite_db.read_snapshot(self.conn):
+            self.conn.execute("SELECT COUNT(*) FROM t").fetchone()
+
+    def test_a_read_snapshot_is_not_called_a_write(self):
+        with patch.object(sqlite_db, "LONG_WRITE_SECONDS", 0.0), \
+                self.assertLogs(sqlite_db.logger, logging.WARNING) as logs:
+            self.read_for_a_while()
+        line = "\n".join(logs.output)
+        self.assertNotIn(sqlite_db.LONG_WRITE_PREFIX, line)
+        self.assertIn(sqlite_db.LONG_READ_PREFIX, line)
+        self.assertIn("read_for_a_while", line)
+
+    def test_a_short_snapshot_stays_quiet(self):
+        with patch.object(sqlite_db, "LONG_WRITE_SECONDS", 3600.0), \
+                patch.object(sqlite_db.logger, "warning") as warned:
+            self.read_for_a_while()
+        warned.assert_not_called()
+
+    def test_a_write_after_a_snapshot_is_still_timed(self):
+        self.read_for_a_while()
+        with patch.object(sqlite_db, "LONG_WRITE_SECONDS", 0.0), \
+                self.assertLogs(sqlite_db.logger, logging.WARNING) as logs:
+            hold_a_write(self.conn)
+        self.assertIn(sqlite_db.LONG_WRITE_PREFIX, "\n".join(logs.output))
+
+
+class PausedTests(unittest.TestCase):
+    """묶은 읽기 안의 긴 셈은 잠금을 놓고 한다 - DELETE 저널(NFS)에서 남의 commit 이 기다리지 않게."""
+
+    def setUp(self):
+        from smvwp import paths
+
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        data_dir = Path(tmp.name)
+        mode = patch.object(paths, "journal_mode_for", return_value="DELETE")
+        mode.start()
+        self.addCleanup(mode.stop)
+        self.reader = sqlite_db.connect(data_dir / "t.db", data_dir, _initialize)
+        self.addCleanup(self.reader.close)
+        self.writer = sqlite_db.connect(data_dir / "t.db", data_dir, _initialize)
+        self.addCleanup(self.writer.close)
+        self.writer.execute("PRAGMA busy_timeout = 100")
+        self.assertEqual(self.reader.execute("PRAGMA journal_mode").fetchone()[0].lower(), "delete")
+
+    def write_one(self):
+        self.writer.execute("INSERT INTO t VALUES (9)")
+        self.writer.commit()
+
+    def test_a_held_snapshot_blocks_a_commit(self):
+        """시험이 보는 것이 맞나 - 쥔 읽기 잠금은 남의 commit 을 막는다."""
+
+        import sqlite3
+
+        with sqlite_db.read_snapshot(self.reader):
+            self.reader.execute("SELECT COUNT(*) FROM t").fetchone()
+            with self.assertRaises(sqlite3.OperationalError):
+                self.write_one()
+        self.writer.rollback()
+
+    def test_paused_lets_another_connection_commit(self):
+        with sqlite_db.read_snapshot(self.reader):
+            self.reader.execute("SELECT COUNT(*) FROM t").fetchone()
+            with sqlite_db.paused(self.reader):
+                self.write_one()
+                self.assertFalse(self.reader.in_transaction)
+            self.assertTrue(self.reader.in_transaction, "끝나면 다시 묶는다")
+            count = self.reader.execute("SELECT COUNT(*) FROM t").fetchone()[0]
+        self.assertEqual(count, 1)
+
+
 class DiagnoseTests(unittest.TestCase):
     def test_diagnose_adds_up_long_writes_by_place(self):
         from smvwp import field_check
@@ -105,6 +182,26 @@ class DiagnoseTests(unittest.TestCase):
         self.assertIn("2번 합 54초 (가장 긴 것 41.5초) - scan.db - scan_store.runs.save_runs:88", text)
         summary = "\n".join(report.summary)
         self.assertIn("scan_store.runs.save_runs", summary, "30초 넘게 쥔 자리는 맨 위 요약에도")
+
+    def test_diagnose_counts_long_read_snapshots_as_reads(self):
+        from smvwp import field_check
+
+        prefix = sqlite_db.LONG_READ_PREFIX
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "gui-host1.log"
+            log.write_text(
+                f"2026-12-07 11:32:40 WARNING smvwp.sqlite_db: {prefix}39.6초 - detail_scan.db - "
+                "scan_status.get_status_snapshot:406 (smvwp-scan-status)\n", encoding="utf-8")
+            report = field_check.Report()
+            lines = []
+            field_check._long_writes(report, [log], lines)
+        text = "\n".join(lines)
+        self.assertIn("읽기 · detail_scan.db - scan_status.get_status_snapshot:406", text)
+        summary = "\n".join(report.summary)
+        self.assertIn("! 읽기 잠금 40초", summary)
+        held, longest, site = report.codes["K"]
+        self.assertEqual((held, longest), (1, 39.6))
+        self.assertNotEqual(site, "x", "자리 코드가 풀린다 (`fb` 로 scan_status.py:406)")
 
     def test_nothing_to_say_is_one_line(self):
         from smvwp import field_check
