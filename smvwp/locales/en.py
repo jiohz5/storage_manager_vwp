@@ -594,6 +594,8 @@ STRINGS = {
     # -- Dashboard ---------------------------------------------
     "app.title": "Storage Manager VWP",
     "app.title_versioned": "Storage Manager VWP · {version}",
+    "app.title_view_only": "{title} · view only",
+    "app.title_scoped": "{title} · view only · {label}, {count} accounts",
     "dashboard.df_caveat": (
         "* Usage reflects the whole filesystem containing the account path "
         "(df does not report per-account usage)."
@@ -615,6 +617,7 @@ STRINGS = {
     "dashboard.list_hint": "Double-click a row for everything about that account",
     "dashboard.time_live_tip": "On screen: df read just now by Refresh · last stored sample {stored}",
     "dashboard.view_only": "View only - not collecting or scanning, just reading the results others wrote",
+    "dashboard.view_only_scoped": "View only · {label} - showing {count} of {total} accounts",
     "scan.view_only_tip": "View-only window (cannot write the data folder) - scans run from cron or a window that can write",
     "dashboard.btn.collect_now": "Refresh",
     "dashboard.btn.collect_now_tooltip": (
@@ -1284,6 +1287,7 @@ STRINGS = {
     "accounts.changes.count": "{count} settings changed",
     "accounts.changes.revert": "Revert",
     "accounts.save_failed": "Save failed",
+    "accounts.view_only_blocked": "A view-only window does not change accounts or settings - use a window opened with all accounts by someone who can write to the data folder",
     "accounts.interval": "Collection interval",
     "accounts.cooldown": "Notification cooldown",
     "accounts.retention": "Sample retention",

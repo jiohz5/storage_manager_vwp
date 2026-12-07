@@ -35,7 +35,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from . import analytics, atomic, dashboard, priority, store, trend
+from . import analytics, atomic, dashboard, priority, scope, store, trend
 
 logger = logging.getLogger(__name__)
 
@@ -74,11 +74,15 @@ def _now() -> datetime:
 
 
 def fingerprint(config) -> str:
-    """이 홈을 만든 계정 설정의 지문 - 계정이 늘거나 설정이 바뀌면 달라진다."""
+    """이 홈을 만든 계정 설정의 지문 - 계정이 늘거나 설정이 바뀌면 달라진다.
 
+    계정 일부만 띄운 창(`scope.narrow`)도 전체 계정의 지문이다 - 남이 쓴 파일을 그대로 믿고
+    고른 계정 것만 꺼낸다 (`read`). 고른 계정의 지문이면 그 창은 늘 DB 로 간다."""
+
+    every = getattr(config, "all_accounts", None)
     accounts = [
         [account.account_id, account.name, account.path, account.kind, account.enabled]
-        for account in config.accounts
+        for account in (config.accounts if every is None else every)
     ]
     settings = dataclasses.asdict(config.settings)
     text = json.dumps([accounts, settings], sort_keys=True, ensure_ascii=False, default=str)
@@ -120,8 +124,13 @@ def _decode(value):
 # -- 쓰기 / 읽기 ---------------------------------------------------------------
 
 def write(data_dir: Path, config, data: Optional["dashboard.DashboardData"] = None) -> Path:
-    """홈 한 장을 파일로 (수집이 끝날 때). `data` 가 없으면 DB 에서 읽어 만든다."""
+    """홈 한 장을 파일로 (수집이 끝날 때). `data` 가 없으면 DB 에서 읽어 만든다.
 
+    계정 일부만 든 설정으로는 쓰지 않는다 - 전체 계정의 지문에 고른 계정 것만 담기면 남의
+    창이 그 파일을 믿고 나머지 계정을 못 본다."""
+
+    if scope.is_narrowed(config):
+        raise ValueError("계정 일부만 든 설정으로는 홈 결과 파일을 쓰지 않습니다")
     if data is None:
         data = dashboard.read_dashboard(data_dir, config)
     payload = {
@@ -190,14 +199,14 @@ def read(data_dir: Path, config) -> Optional["dashboard.DashboardData"]:
         if plan is not None:
             for action in plan.actions:
                 action.shared = [tuple(member) for member in action.shared]
-        return dashboard.DashboardData(
+        return scope.narrow_home(dashboard.DashboardData(
             samples=_decode(body.get("samples") or {}),
             forecasts=_decode(body.get("forecasts") or {}),
             forecast_failed=bool(body.get("forecast_failed")),
             plan=plan,
             trends=_decode(body.get("trends") or {}),
             newest=body.get("newest"),
-        )
+        ), config)
     except _Refused as exc:
         logger.warning("홈 결과 파일에 모르는 모양(%s)이 있어 버리고 DB 에서 읽습니다", exc)
         return None

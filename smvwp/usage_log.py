@@ -103,6 +103,15 @@ LABELS = {
 # 짧게 두면 "작년보다 늘었나" 같은 것을 영영 못 본다.
 DEFAULT_RETENTION_DAYS = 365
 
+# 보기 전용 창은 사용 기록을 남기지 않는다 (`smvwp_cli.gui_start` 가 끈다). 기록은 스캔 DB
+# 에 쓰는 일이라, 쓸 수 없는 폴더에서는 실패만 쌓이고 쓸 수 있어도 그동안 남의 읽기를 막는다.
+_enabled = True
+
+
+def set_enabled(on: bool) -> None:
+    global _enabled
+    _enabled = bool(on)
+
 
 def current_user() -> str:
     """지금 이 프로그램을 돌리는 사용자.
@@ -137,6 +146,8 @@ def record(
     **어떤 예외도 밖으로 내지 않는다.** 기록은 부가 정보라, 이것 때문에 사람이
     하려던 일이 막히면 본말이 뒤집힌다."""
 
+    if not _enabled:
+        return False
     try:
         from . import scan_store
 
@@ -183,6 +194,8 @@ def record_soon(
 
     시각과 사람은 맡기는 순간의 것이다. 창을 닫을 때 `flush` 로 남은 것을 쓴다."""
 
+    if not _enabled:
+        return
     _pending.put((
         Path(data_dir),
         datetime.now(timezone.utc).isoformat(),

@@ -57,6 +57,7 @@ from .. import config as config_module
 from .. import formatting
 from .. import action_guide
 from .. import priority
+from .. import scope
 from .. import usage_log
 from .. import (
     dashboard,
@@ -367,7 +368,7 @@ class MainWindow(QMainWindow):
         self._scan_tab.paths_rechecked.connect(self.status_bar_label.setText)
         if self._view_only:
             self._scan_tab.set_view_only(True)
-            self.status_bar_label.setText(i18n.t("dashboard.view_only"))
+            self.status_bar_label.setText(self._view_only_text())
         self._scan_tab.banner_changed.connect(self._update_home_scan_banner)
         self._scan_tab.overview_changed.connect(self._on_overview_changed)
         self._scan_tab.new_runs_changed.connect(self._show_new_runs)
@@ -420,6 +421,23 @@ class MainWindow(QMainWindow):
         self._freshness_reader.start()
 
 
+    def _title(self) -> str:
+        """창 제목 - 판, 그리고 보기 전용이면 그것, 계정을 골랐으면 누구 것 몇 개."""
+
+        title = i18n.t("app.title_versioned", version=__version__)
+        if scope.is_narrowed(self._config):
+            return i18n.t("app.title_scoped", title=title, label=self._config.scope_label,
+                          count=len(self._config.accounts))
+        if self._view_only:
+            return i18n.t("app.title_view_only", title=title)
+        return title
+
+    def _view_only_text(self) -> str:
+        if scope.is_narrowed(self._config):
+            return i18n.t("dashboard.view_only_scoped", label=self._config.scope_label,
+                          count=len(self._config.accounts), total=len(self._config.all_accounts))
+        return i18n.t("dashboard.view_only")
+
     def show_first_run_if_needed(self) -> None:
         """계정이 하나도 없으면 시작 안내를 띄운다.
 
@@ -427,6 +445,10 @@ class MainWindow(QMainWindow):
         다이얼로그를 띄우면 부모 없는 창처럼 보이고, 테스트에서도 창을 만들 때
         마다 모달이 뜨면 곤란하기 때문. 호출은 `smvwp_cli.py gui`가 `show()` 뒤에 한다."""
 
+        if self._view_only:
+            # 보기 전용은 사용 기록을 남기지 않고(`usage_log.set_enabled`), 계정 등록 안내도
+            # 띄우지 않는다 - 등록해도 저장하지 못한다.
+            return
         # 창을 실제로 띄운 경로에서만 부르는 메서드라(생성자는 시험도 부른다)
         # "사람이 이 도구를 열었다"를 여기서 남긴다. 시험이 창을 만들 때마다
         # 기록이 쌓이면 집계가 사람 것이 아니게 된다.
@@ -1183,7 +1205,7 @@ class MainWindow(QMainWindow):
         상태 줄)은 이어지는 갱신 호출이 알아서 다시 그린다."""
 
         # 판을 제목에 - 실기에서 "그 고친 것이 들어갔나" 를 git 없이 본다.
-        self.setWindowTitle(i18n.t("app.title_versioned", version=__version__))
+        self.setWindowTitle(self._title())
         self.language_menu.setTitle(i18n.t("menu.language"))
         self.tabs.setTabText(0, i18n.t("tab.home"))
         self.tabs.setTabText(1, i18n.t("tab.scan"))
@@ -2381,6 +2403,11 @@ class MainWindow(QMainWindow):
             self.toast.show_text(i18n.t("toast.refresh_error", message=message), "error")
 
     def _open_account_dialog(self) -> None:
+        if self._view_only:
+            # 보기 전용(또는 계정을 고른) 창은 설정을 저장하지 않는다 - 고쳐 놓고 저장에서
+            # 막히게 하지 않고 처음부터 말한다.
+            self.toast.show_text(i18n.t("accounts.view_only_blocked"))
+            return
         usage_log.record_soon(self._data_dir, usage_log.ACCOUNTS_OPENED)
         dialog = AccountDialog(self._data_dir, self._config, parent=self)
         before = len(self._config.accounts)

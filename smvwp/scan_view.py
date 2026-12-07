@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import atomic, home_view, scan_lock, scan_status
+from . import atomic, home_view, scan_lock, scan_status, scope
 
 logger = logging.getLogger(__name__)
 
@@ -85,8 +85,12 @@ def _account(body: dict) -> "scan_status.AccountScanSnapshot":
 
 
 def write(data_dir: Path, config, snapshot=None) -> Path:
-    """상세 스캔 상태 한 장을 파일로. `snapshot` 이 없으면 DB 에서 읽어 만든다."""
+    """상세 스캔 상태 한 장을 파일로. `snapshot` 이 없으면 DB 에서 읽어 만든다.
 
+    계정 일부만 든 설정으로는 쓰지 않는다 (`home_view.write` 와 같은 까닭)."""
+
+    if scope.is_narrowed(config):
+        raise ValueError("계정 일부만 든 설정으로는 상세 스캔 결과 파일을 쓰지 않습니다")
     if snapshot is None:
         snapshot = scan_status.get_status_snapshot(data_dir, config)
     payload = {
@@ -152,7 +156,7 @@ def _read(data_dir: Path, config):
     if trouble:
         return None, trouble
     try:
-        return _decode(payload), None
+        return scope.narrow_status(_decode(payload), config), None
     except (KeyError, TypeError, ValueError, AttributeError):
         logger.warning("상세 스캔 결과 파일의 모양이 맞지 않아 DB 에서 읽습니다: %s",
                        view_path(data_dir))

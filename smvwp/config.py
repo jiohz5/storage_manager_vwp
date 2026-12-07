@@ -30,6 +30,21 @@ class ConfigError(ValueError):
     pass
 
 
+# 보기 전용으로 띄운 프로세스 (`gui --readonly`, 계정을 고른 창, 데이터 폴더에 쓸 수 없는 사람)
+# - 설정을 읽기만 한다. 창이 여는 다른 창(스캔 세기 …)도 `load_config` 를 부르므로 하나하나
+# 넘기지 않고 프로세스에 한 번 정한다 (`smvwp_cli.gui_start`).
+_read_only = False
+
+
+def set_read_only(on: bool) -> None:
+    global _read_only
+    _read_only = bool(on)
+
+
+def is_read_only() -> bool:
+    return _read_only
+
+
 DEFAULT_COLLECTOR_INTERVAL_SECONDS = 15 * 60  # 15분 (DESIGN.md 2부 7절)
 DEFAULT_NOTIFICATION_COOLDOWN_MINUTES = 60
 DEFAULT_NOTIFICATION_MIN_TIER = "warn"
@@ -431,6 +446,11 @@ class Account:
 class AppConfig:
     settings: Settings
     accounts: List[Account]
+    # 계정 일부만 띄운 창 (`scope.narrow`) 이면 전체 계정 - 결과 파일의 지문을 맞출 때 쓴다.
+    # 이것이 있는 설정은 저장하지 않는다 (고른 계정만 남고 나머지가 지워진다). 보통은 None.
+    all_accounts: Optional[List[Account]] = None
+    # 고른 계정의 이름 (세트 이름, 아니면 '계정 지정') - 창 제목에 보인다.
+    scope_label: str = ""
 
 
 def config_file(data_dir: Path) -> Path:
@@ -615,12 +635,23 @@ def _settings_from_dict(raw: dict) -> Settings:
     return settings
 
 
-def load_config(data_dir: Path) -> AppConfig:
-    """설정을 읽는다. 파일이 없으면 기본값으로 새로 만들어 저장한다."""
+def load_config(data_dir: Path, read_only: Optional[bool] = None) -> AppConfig:
+    """설정을 읽는다. 파일이 없으면 기본값으로 새로 만들어 저장한다.
 
-    paths.ensure_writable(data_dir)
+    `read_only` (기본: `set_read_only` 로 정한 것) 면 읽기만 한다 - 데이터 폴더에 쓸 수
+    있는지 보지 않고, 없는 파일을 만들지 않고, 고칠 것(빠진 id …)이 있어도 쓰지 않는다.
+    예전에는 늘 쓰기 권한부터 봐서, 데이터 폴더에 쓸 수 없는 사람은 창이 아예 뜨지 않았다
+    (창은 그런 사람을 보기 전용으로 띄우게 되어 있었는데 그 앞에서 막혔다)."""
+
+    read_only = _read_only if read_only is None else bool(read_only)
+    if not read_only:
+        paths.ensure_writable(data_dir)
     file_path = config_file(data_dir)
     if not file_path.exists():
+        if read_only:
+            raise ConfigError(
+                f"{file_path} 가 없습니다 - 보기 전용은 설정을 새로 만들지 않습니다. "
+                "데이터 폴더에 쓸 수 있는 사람이 먼저 한 번 띄우세요")
         config = AppConfig(settings=Settings(), accounts=[])
         save_config(data_dir, config)
         return config
@@ -670,7 +701,7 @@ def load_config(data_dir: Path) -> AppConfig:
 
     config = AppConfig(settings=settings, accounts=accounts)
     _guard_read_only_invariant(data_dir, config)
-    if changed:
+    if changed and not read_only:
         save_config(data_dir, config)
     return config
 
@@ -692,7 +723,20 @@ def _guard_read_only_invariant(data_dir: Path, config: AppConfig) -> None:
 
 
 def save_config(data_dir: Path, config: AppConfig) -> None:
-    paths.ensure_writable(data_dir)
+    """설정을 쓴다. 쓰지 못하면 언제나 `ConfigError` - 화면의 저장들은 그것만 받는다
+    (예전에는 쓸 수 없는 폴더면 `DataDirError` 가 나가 언어 바꾸기 같은 것이 처리 안 된
+    오류로 끝났다)."""
+
+    if getattr(config, "all_accounts", None) is not None:
+        raise ConfigError(
+            "계정 일부만 띄운 창은 설정을 저장하지 않습니다 - 고른 계정만 남고 나머지가 "
+            "지워집니다. 모든 계정으로 띄운 창에서 바꾸세요")
+    if _read_only:
+        raise ConfigError("보기 전용으로 띄운 창은 설정을 저장하지 않습니다")
+    try:
+        paths.ensure_writable(data_dir)
+    except paths.DataDirError as exc:
+        raise ConfigError(str(exc)) from exc
     file_path = config_file(data_dir)
     payload = {
         "settings": dict(asdict(config.settings), settings_revision=SETTINGS_REVISION),

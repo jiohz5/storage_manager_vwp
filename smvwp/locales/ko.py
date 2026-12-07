@@ -615,6 +615,8 @@ STRINGS = {
     # -- 대시보드 ----------------------------------------------
     "app.title": "Storage Manager VWP",
     "app.title_versioned": "Storage Manager VWP · {version}",
+    "app.title_view_only": "{title} · 보기 전용",
+    "app.title_scoped": "{title} · 보기 전용 · {label} 계정 {count}개",
     "dashboard.df_caveat": (
         "※ 사용률은 계정 경로가 속한 파일시스템 전체 사용량 기준입니다 "
         "(df 특성상 계정 단독 사용량이 아닙니다)."
@@ -636,6 +638,7 @@ STRINGS = {
     "dashboard.list_hint": "행을 두 번 누르면 그 계정의 모든 것을 한 창에서 봅니다",
     "dashboard.time_live_tip": "화면 값은 새로고침에서 방금 df 로 읽은 것 · 남긴 마지막 표본은 {stored}",
     "dashboard.view_only": "보기 전용 - 수집·상세 스캔은 하지 않고 남이 써 둔 결과만 읽습니다",
+    "dashboard.view_only_scoped": "보기 전용 · {label} - 계정 {count}개만 봅니다 (전체 {total}개)",
     "scan.view_only_tip": "보기 전용 창입니다 (데이터 폴더에 쓸 수 없음) - 스캔은 cron 이나 쓸 수 있는 사람의 창이 돌립니다",
     "dashboard.btn.collect_now": "새로고침",
     "dashboard.btn.collect_now_tooltip": (
@@ -1289,6 +1292,7 @@ STRINGS = {
     "accounts.changes.count": "바뀐 설정 {count}개",
     "accounts.changes.revert": "되돌리기",
     "accounts.save_failed": "저장 실패",
+    "accounts.view_only_blocked": "보기 전용 창에서는 계정·설정을 바꾸지 않습니다 - 데이터 폴더에 쓸 수 있는 사람이 모든 계정으로 띄운 창에서 바꾸세요",
     "accounts.interval": "수집 주기",
     "accounts.cooldown": "알림 재발송 대기(cooldown)",
     "accounts.retention": "표본 보존 기간",

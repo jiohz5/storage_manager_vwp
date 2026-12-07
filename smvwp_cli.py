@@ -26,7 +26,9 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 # 어느 작업 디렉터리에서 호출되더라도 `smvwp` 패키지를 찾을 수 있게 한다.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -136,9 +138,58 @@ def _resolve_data_dir_interactive(explicit) -> Path:
     if resolved is not None:
         return resolved
     resolved = _prompt_for_data_dir_gui()
-    paths.ensure_writable(resolved)
+    try:
+        paths.ensure_writable(resolved)
+    except paths.DataDirError:
+        # 쓸 수 없어도 설정이 있는 (남이 꾸린) 폴더면 보기 전용으로 본다 (`gui_start`).
+        if not config_module.config_file(resolved).exists():
+            raise
     paths.remember_data_dir(resolved)
     return resolved
+
+
+@dataclass
+class GuiStart:
+    """`gui` 가 무엇으로 창을 띄울지."""
+
+    config: object
+    view_only: bool
+    writable: bool
+    # 창 기록(`applog`)·오류 보고(`feedback`)를 남길 곳 - 쓸 수 없으면 내 홈.
+    log_dir: Path
+
+
+def gui_start(args, data_dir: Path, home: Optional[Path] = None) -> GuiStart:
+    """데이터 폴더를 정한 다음 - 설정, 보기 전용인가, 기록을 남길 곳 (Qt 없이 시험한다).
+
+    데이터 폴더에 쓸 수 없으면 저절로 보기 전용이다. 예전에는 설정 읽기가 쓰기 권한부터 봐서
+    창이 아예 뜨지 않았다 (2026-12-07 실기 - 권한을 777 로 풀어야 떴다). `--readonly` 와
+    계정을 고른 창(`--accounts`·`--userset`, `smvwp.scope`)도 보기 전용이다. 보기 전용이면
+    프로세스 전체가 설정과 사용 기록을 쓰지 않는다. 고른 것이 잘못되면 `scope.ScopeError`."""
+
+    from smvwp import scope, usage_log
+
+    try:
+        paths.ensure_writable(data_dir)
+        writable = True
+    except paths.DataDirError:
+        writable = False
+    names = getattr(args, "accounts", None)
+    userset = getattr(args, "userset", None)
+    view_only = bool(getattr(args, "view_only", False)) or not writable or bool(names or userset)
+    config_module.set_read_only(view_only)
+    usage_log.set_enabled(not view_only)
+    if not writable:
+        print(f"데이터 폴더에 쓸 수 없어 보기 전용으로 띄웁니다: {data_dir}")
+    config = config_module.load_config(data_dir)
+    chosen = scope.choose(config, data_dir, names=names, userset=userset, home=home)
+    if chosen is not None:
+        if chosen.unknown:
+            print("맞는 계정이 없어 뺀 말: " + ", ".join(chosen.unknown))
+        print(f"{chosen.label} - 계정 {len(chosen.accounts)}개만 보기 전용으로 띄웁니다")
+        config = scope.narrow(config, chosen)
+    return GuiStart(config=config, view_only=view_only, writable=writable,
+                    log_dir=Path(data_dir) if writable else paths.pointer_dir(home))
 
 
 def command_gui(args) -> int:
@@ -170,27 +221,30 @@ def command_gui(args) -> int:
     # 어두운 화면을 골랐던 사람이면 처음부터 어둡게 - 밝게 그렸다가 바꾸면 깜빡인다.
     theme.apply(app, theme.saved_mode())
 
+    from smvwp import scope
+
     try:
         data_dir = _resolve_data_dir_interactive(args.data_dir)
-        config = config_module.load_config(data_dir)
-    except (paths.DataDirError, config_module.ConfigError) as exc:
+        start = gui_start(args, data_dir)
+    except (paths.DataDirError, config_module.ConfigError, scope.ScopeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         QMessageBox.critical(None, "시작 실패", str(exc))
         return 1
 
-    # 창의 오류는 데이터 디렉터리의 logs/ 에 남긴다 (`smvwp.applog` 참고).
+    # 창의 오류는 데이터 디렉터리의 logs/ 에 남긴다 (`smvwp.applog` 참고) - 쓸 수 없으면 내 홈.
     from smvwp import applog
 
-    applog.log_to_file(applog.gui_log_path(data_dir))
+    applog.log_to_file(applog.gui_log_path(start.log_dir))
     applog.keep_running_on_errors()
     # 오류 보고 - 경고·오류를 [SM 코드] 줄로 logs/feedback-<호스트>.log 에 쌓고 옆 메뉴
     # '진단' 아래에 센다. 터미널 피드백 코드를 꺼 둔 사람(setenv SMVWP_FEEDBACK 0)도.
     from smvwp import feedback
 
-    feedback.attach_log(feedback.log_path(data_dir))
+    feedback.attach_log(feedback.log_path(start.log_dir))
 
     from smvwp.gui.main_window import MainWindow
 
-    window = MainWindow(data_dir, config, view_only=True if getattr(args, "view_only", False) else None)
+    window = MainWindow(data_dir, start.config, view_only=start.view_only)
     window.show()
     stall_watch.mark("창이 뜰 때")
     watch = stall_watch.StallWatch().start(window)
@@ -200,6 +254,22 @@ def command_gui(args) -> int:
         return app.exec_()
     finally:
         watch.stop()
+
+
+def command_usersets(args) -> int:
+    """계정 세트 (`usersets.conf`) - 찾는 곳, 세트마다 맞는 계정. 읽기만 한다."""
+
+    from smvwp import scope
+
+    data_dir = _resolve_or_fail(args.data_dir)
+    try:
+        config = config_module.load_config(data_dir, read_only=True)
+    except config_module.ConfigError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    for line in scope.listing(config, data_dir):
+        print(line)
+    return 0
 
 
 def command_collect(args) -> int:
@@ -876,11 +946,25 @@ def build_parser() -> argparse.ArgumentParser:
     gui = sub.add_parser("gui", help="관리 GUI 실행")
     _add_data_dir(gui)
     gui.add_argument(
-        "--view-only", action="store_true",
-        help="보기만 한다 - 수집·상세 스캔을 시작하지 않고 결과 파일만 읽는다 "
-             "(데이터 폴더에 쓸 수 없으면 저절로 이렇게 뜬다)",
+        "--view-only", "--readonly", "--read-only", dest="view_only", action="store_true",
+        help="보기만 한다 - 수집·상세 스캔을 시작하지 않고 결과 파일만 읽는다, 설정도 쓰지 "
+             "않는다 (데이터 폴더에 쓸 수 없으면 저절로 이렇게 뜬다)",
+    )
+    gui.add_argument(
+        "--accounts", action="append", metavar="계정,계정",
+        help="이 계정만 보기 전용으로 - 이름 · 계정 id · 경로, 쉼표로 여럿, * ? 로 여럿",
+    )
+    gui.add_argument(
+        "--userset", metavar="세트",
+        help="usersets.conf 에 정해 둔 계정 세트만 보기 전용으로 (smvwp_cli.py usersets 로 확인)",
     )
     gui.set_defaults(func=command_gui)
+
+    usersets = sub.add_parser(
+        "usersets", help="계정 세트(usersets.conf) - 세트마다 어느 계정이 맞는지 (gui --userset)"
+    )
+    _add_data_dir(usersets)
+    usersets.set_defaults(func=command_usersets)
 
 
     collect = sub.add_parser("collect", help="15분 경량 수집 1회 (cron용)")

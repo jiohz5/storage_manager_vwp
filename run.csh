@@ -9,6 +9,8 @@
 #   setenv STORAGE_MANAGER_PYTHON_BIN /installed/python/3.12.x/bin/python3
 #   ./run.csh                 # 진단 후 바로 GUI 실행
 #   ./run.csh --diagnose      # 진단만 하고 종료 (GUI 실행 안 함)
+#   ./run.csh --readonly      # 보기만 (데이터 폴더에 쓸 수 없으면 저절로 이렇게 뜬다)
+#   ./run.csh --accounts a,b  # 이 계정만 보기 전용으로 (--userset 세트, smvwp_cli.py usersets)
 
 set app_dir = "$0:h"
 if ("$app_dir" == "$0") set app_dir = "."
