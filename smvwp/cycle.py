@@ -133,7 +133,10 @@ def _save_server_samples(data_dir: Path, settings, server_sample, watch: "_Stopw
     except Exception as exc:  # pragma: no cover - 방어적 처리
         if committed:
             # 표본은 들어갔다 - 옛것 정리만 못 했다 (다음 수집이 한다). 다시 미루면 두 번 들어간다.
-            logger.warning("서버 부하 표본은 넣었지만 옛 표본 정리를 못 했습니다 (%s)", exc)
+            # 남이 DB 를 쥐고 있었던 것이면 고장이 아니다 - 경고로 세지 않는다 (2026-12-07 실기
+            # `[SM W-WCJTJ]`; 쥔 쪽은 `쓰기 잠금을 오래 쥠` 이 따로 말한다).
+            (logger.info if sqlite_db.is_busy(exc) else logger.warning)(
+                "서버 부하 표본은 넣었지만 옛 표본 정리를 못 했습니다 (%s)", exc)
         elif sqlite_db.is_busy(exc):
             # 다른 작업이 스캔 DB 를 잡고 있었다 - 고장이 아니다. 넣다 만 것은 연결을 닫으며
             # 되돌려졌고, 모두 다음 수집으로 미룬다.

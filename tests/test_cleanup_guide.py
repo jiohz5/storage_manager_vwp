@@ -499,6 +499,55 @@ class RunInsideTests(_Gui):
         self.assertEqual(page.inside_dialog.windowTitle(), i18n.t("runs.inside.window"))
 
 
+class OwnerArrivalTests(_Gui):
+    """2026-12-07 실기 `[SM W-GTKZQ-MMF5P]` (widgets.py sizeHint 에서 화면 멈춤) - 주인이 하나 올
+    때마다 정렬을 껐다 켜서, 표 전체를 다시 줄 세우고 값에 맞추는 칸 폭을 다시 쟀다. run 500줄에
+    칸 크기 묻기 349만 번, 43초. 잠깐 모았다가 한 번에 채운다."""
+
+    def page(self, count):
+        from unittest.mock import patch
+
+        from smvwp.gui.scan_pages import RunsPage
+
+        page = RunsPage()
+        self.addCleanup(page.close)
+        rows = [run_row(f"/p/t/{index:03d}_run_x", (500 - index) * GB, 3) for index in range(count)]
+        with patch("smvwp.gui.path_actions.OwnerLookup.request"):
+            page.show_runs([("proj", "/p", {"rows": rows, "count": count, "kb": GB}, GB)], "proj")
+        return page, rows
+
+    def owners(self, page):
+        from smvwp.gui.scan_pages import RUN_OWNER
+
+        return {page.table.item(row, RUN_OWNER).text() for row in range(page.table.rowCount())}
+
+    def test_owners_arriving_one_by_one_are_written_in_one_go(self):
+        page, rows = self.page(200)
+        toggles = []
+        original = page.table.setSortingEnabled
+        page.table.setSortingEnabled = lambda on: (toggles.append(on), original(on))[1]
+        for row in rows:
+            page.paths._fill_owner(row["path"], "kim")
+        self.assertEqual(toggles, [], "오는 대로 표를 만지지 않는다")
+        page.paths.flush_owners()
+        self.assertLessEqual(len(toggles), 2)
+        self.assertEqual(self.owners(page), {"kim"})
+
+    def test_they_show_up_shortly_on_their_own(self):
+        import time
+
+        from PyQt5.QtWidgets import QApplication
+
+        page, rows = self.page(3)
+        for row in rows:
+            page.paths._fill_owner(row["path"], "lee")
+        deadline = time.monotonic() + 3
+        while self.owners(page) != {"lee"} and time.monotonic() < deadline:
+            QApplication.instance().processEvents()
+            time.sleep(0.02)
+        self.assertEqual(self.owners(page), {"lee"})
+
+
 class ScanTabGuideTests(_Gui):
     """상세 스캔 탭 - 정리 지침은 현황 다음, run 폴더는 처음부터 모든 계정에 run 안까지."""
 

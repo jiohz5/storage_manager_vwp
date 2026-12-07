@@ -75,17 +75,31 @@ LONG_WRITE_PREFIX = "쓰기 잠금을 오래 쥠: "
 LONG_READ_PREFIX = "읽기 잠금을 오래 쥠: "
 
 
+# 오류 보고 코드에 자리를 붙이는 열쇠 (`feedback.SITES_KEY` - 이 파일은 feedback 을 부르지 않는다).
+SITES_KEY = "smvwp_sites"
+
+
 def _caller() -> str:
     """트랜잭션을 연 코드 자리 `모듈.함수:줄` - 이 파일과 contextlib 밖의 첫 자리."""
+
+    return _caller_at()[0]
+
+
+def _caller_at():
+    """`(모듈.함수:줄, (파일 경로, 줄))` - 뒤의 것은 오류 코드의 다섯 글자가 된다.
+
+    2026-12-07 실기 `[SM W-VPMPR]` 처럼 잠금을 오래 쥔 경고가 코드만 왔을 때 어디서
+    쥐었는지 몰랐다 - 글에만 있었다. 이제 코드에도 그 자리가 붙는다."""
 
     frame = sys._getframe(1)
     while frame is not None:
         module = frame.f_globals.get("__name__", "")
         if module != __name__ and not module.startswith("contextlib"):
             name = module[len("smvwp."):] if module.startswith("smvwp.") else module
-            return f"{name}.{frame.f_code.co_name}:{frame.f_lineno}"
+            return (f"{name}.{frame.f_code.co_name}:{frame.f_lineno}",
+                    (frame.f_code.co_filename, frame.f_lineno))
         frame = frame.f_back
-    return "?"
+    return "?", None
 
 
 class TimedConnection(sqlite3.Connection):
@@ -96,16 +110,18 @@ class TimedConnection(sqlite3.Connection):
 
     _write_started = None
     _write_where = ""
+    _write_site = None
     db_label = ""
     # 묶은 읽기 안인가 (`read_snapshot`) - 그 BEGIN 은 쓰기가 아니다. 쥔 시간은 따로 잰다.
     _snapshot = False
     _read_started = None
     _read_where = ""
+    _read_site = None
 
     def _write_begun(self) -> None:
         if self._write_started is None and self.in_transaction and not self._snapshot:
             self._write_started = time.monotonic()
-            self._write_where = _caller()
+            self._write_where, self._write_site = _caller_at()
 
     def _write_ended(self) -> None:
         started, self._write_started = self._write_started, None
@@ -114,7 +130,8 @@ class TimedConnection(sqlite3.Connection):
         held = time.monotonic() - started
         if held >= LONG_WRITE_SECONDS:
             logger.warning("%s%.1f초 - %s - %s (%s)", LONG_WRITE_PREFIX, held, self.db_label or "?",
-                           self._write_where, threading.current_thread().name)
+                           self._write_where, threading.current_thread().name,
+                           extra={SITES_KEY: [self._write_site] if self._write_site else []})
 
     def execute(self, *args, **kwargs):
         cursor = super().execute(*args, **kwargs)
@@ -276,7 +293,7 @@ def _snapshot_begin(conn: sqlite3.Connection) -> None:
     if isinstance(conn, TimedConnection):
         conn._snapshot = True     # 쓰기로 세지 않는다 (`TimedConnection._write_begun`)
         conn._read_started = time.monotonic()
-        conn._read_where = _caller()
+        conn._read_where, conn._read_site = _caller_at()
     conn.execute("BEGIN")
 
 
@@ -291,7 +308,8 @@ def _snapshot_end(conn: sqlite3.Connection) -> None:
             if held >= LONG_WRITE_SECONDS:
                 logger.warning("%s%.1f초 - %s - %s (%s)", LONG_READ_PREFIX, held,
                                conn.db_label or "?", conn._read_where,
-                               threading.current_thread().name)
+                               threading.current_thread().name,
+                               extra={SITES_KEY: [conn._read_site] if conn._read_site else []})
 
 
 def apply_journal_mode(conn: sqlite3.Connection, data_dir: Path) -> str:

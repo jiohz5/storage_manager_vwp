@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 
 from PyQt5 import sip
-from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtCore import Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QFontDatabase
 from PyQt5.QtWidgets import (
     QApplication,
@@ -60,6 +60,8 @@ logger = logging.getLogger(__name__)
 FULL_PATH_ROLE = Qt.UserRole + 40
 # 큰 파일 표는 파일이다 - 터미널은 그 파일이 든 폴더에서 연다.
 IS_FILE_ROLE = Qt.UserRole + 41
+# 주인이 몰려 오는 동안 기다렸다가 한 번에 채운다 (ms) - `PathTable._fill_owner`.
+OWNER_FLUSH_MS = 250
 
 # 이 순서로 찾는다. 실기(RHEL, MATE)는 mate-terminal 이다.
 TERMINALS = (
@@ -286,6 +288,9 @@ class PathTable:
         self.owners = OwnerLookup(table)
         self.owners.found.connect(self._fill_owner)
         self.viewer: Optional["ListViewer"] = None
+        # 온 주인을 모아 한 번에 채운다 (`_fill_owner`).
+        self._owner_pending: Dict[str, str] = {}
+        self._owner_timer = None
         # 오른쪽 버튼 메뉴 맨 위에 더할 것 `(이름 글, 부를 것(줄), 보일까(줄))` - 표마다.
         self.menu_actions: list = []
         table.cellDoubleClicked.connect(self._on_double_click)
@@ -341,17 +346,40 @@ class PathTable:
         table = self.table
         if sip.isdeleted(table) or self.owner_column is None:
             return
+        # 주인은 하나씩 온다 - 올 때마다 채우면 정렬을 켤 때마다 표 전체를 다시 줄 세우고 칸
+        # 폭을 다시 재서(값에 맞추는 칸) 줄 수의 제곱만큼 일했다: run 500줄에 칸 크기 묻기
+        # 349만 번, 43초 (2026-12-07 실기 `[SM W-GTKZQ-MMF5P]` - widgets.py sizeHint).
+        # 잠깐 모았다가 한 번에 채운다.
+        self._owner_pending[path] = name
+        if self._owner_timer is None:
+            self._owner_timer = QTimer(table)
+            self._owner_timer.setSingleShot(True)
+            self._owner_timer.setInterval(OWNER_FLUSH_MS)
+            self._owner_timer.timeout.connect(self.flush_owners)
+        if not self._owner_timer.isActive():
+            self._owner_timer.start()
+
+    def flush_owners(self) -> None:
+        """모아 둔 주인을 칸에 쓴다 - 정렬은 한 번만 껐다 켠다."""
+
+        pending, self._owner_pending = self._owner_pending, {}
+        table = self.table
+        if not pending or sip.isdeleted(table) or self.owner_column is None:
+            return
         # 칸을 바꾸는 동안 줄이 다시 정렬되면 남은 줄을 건너뛴다.
         sorting = table.isSortingEnabled()
         table.setSortingEnabled(False)
-        for row in range(table.rowCount()):
-            item = table.item(row, self.owner_column)
-            if item is not None and item.data(FULL_PATH_ROLE) == path:
-                item.setText(name)
-                if self.age_column is not None:
-                    table.setItem(row, self.age_column,
-                                  age_item(path, self.owners.mtime(path), True))
-        table.setSortingEnabled(sorting)
+        try:
+            for row in range(table.rowCount()):
+                item = table.item(row, self.owner_column)
+                path = item.data(FULL_PATH_ROLE) if item is not None else None
+                if path in pending:
+                    item.setText(pending[path])
+                    if self.age_column is not None:
+                        table.setItem(row, self.age_column,
+                                      age_item(path, self.owners.mtime(path), True))
+        finally:
+            table.setSortingEnabled(sorting)
 
     # -- 동작 --
     def _on_double_click(self, row: int, _column: int) -> None:

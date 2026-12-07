@@ -48,6 +48,21 @@ class LongWriteTests(_DbCase):
         self.assertIn("hold_a_write", line)
         self.assertIn("t.db", line)
 
+    def test_the_code_carries_where_the_lock_was_taken(self):
+        """2026-12-07 실기 `[SM W-VPMPR]` - 코드만 와서는 누가 쥐었는지 몰랐다 (글에만 있었다)."""
+
+        from smvwp import feedback
+
+        self.assertEqual(sqlite_db.SITES_KEY, feedback.SITES_KEY)
+        with patch.object(sqlite_db, "LONG_WRITE_SECONDS", 0.0), \
+                self.assertLogs(sqlite_db.logger, logging.WARNING) as logs:
+            hold_a_write(self.conn)
+        line = next(number for number, text in enumerate(
+            open(__file__, encoding="utf-8").read().splitlines(), 1)
+            if text.strip() == 'conn.execute("INSERT INTO t VALUES (1)")')
+        code = feedback.code_for(logs.records[0])
+        self.assertIn("-" + feedback.site_code("tests/test_long_writes.py", line), code)
+
     def test_short_writes_stay_quiet(self):
         with patch.object(sqlite_db, "LONG_WRITE_SECONDS", 3600.0), \
                 patch.object(sqlite_db.logger, "warning") as warned:
@@ -98,6 +113,18 @@ class ReadSnapshotTests(_DbCase):
         self.assertNotIn(sqlite_db.LONG_WRITE_PREFIX, line)
         self.assertIn(sqlite_db.LONG_READ_PREFIX, line)
         self.assertIn("read_for_a_while", line)
+
+    def test_a_long_read_code_carries_its_place_too(self):
+        from smvwp import feedback
+
+        with patch.object(sqlite_db, "LONG_WRITE_SECONDS", 0.0), \
+                self.assertLogs(sqlite_db.logger, logging.WARNING) as logs:
+            self.read_for_a_while()
+        line = next(number for number, text in enumerate(
+            open(__file__, encoding="utf-8").read().splitlines(), 1)
+            if text.strip() == "with sqlite_db.read_snapshot(self.conn):")
+        code = feedback.code_for(logs.records[0])
+        self.assertIn("-" + feedback.site_code("tests/test_long_writes.py", line), code)
 
     def test_a_short_snapshot_stays_quiet(self):
         with patch.object(sqlite_db, "LONG_WRITE_SECONDS", 3600.0), \

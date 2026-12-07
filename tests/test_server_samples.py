@@ -479,8 +479,12 @@ class CollectorWiringTests(unittest.TestCase):
         with self.locked(), self.assertLogs("smvwp.cycle", "WARNING"):
             self.run_cycle(self.stamped(2))
         with patch.object(cycle.scan_store, "prune_server_samples",
-                          side_effect=sqlite3.OperationalError("database is locked")),                 self.assertLogs("smvwp.cycle", "WARNING"):
+                          side_effect=sqlite3.OperationalError("database is locked")), \
+                self.assertLogs("smvwp.cycle", "INFO") as logs:
             self.run_cycle(self.stamped(1))
+        # 남이 쥐고 있었던 것은 고장이 아니다 - 경고로 세지 않는다 (2026-12-07 실기 `[SM W-WCJTJ]`).
+        pruned = [record for record in logs.records if "옛 표본 정리" in record.getMessage()]
+        self.assertEqual([record.levelname for record in pruned], ["INFO"])
         self.assertEqual(len(self.rows()), 2)
         self.assertEqual(self.pending(), [])
         self.assertTrue(self.outcome().startswith("저장 (id "), self.outcome())
