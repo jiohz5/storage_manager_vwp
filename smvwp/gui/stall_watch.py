@@ -29,9 +29,12 @@
 - 지켜보는 스레드 자신도 늦게 깼으면 화면만이 아니라 **프로세스가 통째로** 멈춘 것이다
   (누가 GIL 을 놓지 않았거나, 스왑·NFS 에서 코드를 다시 읽거나). 그때는 말머리 뒤에
   `(프로세스 전체 40.9초)` 를 붙인다 - 우리 화면 코드를 고칠 일이 아니라는 뜻이다.
+  그때는 짧게 멈췄어도 다른 스레드를 뜬다 (`FROZEN_OTHERS_SECONDS`) - GIL 을 쥔 쪽이 거기
+  있을 수 있다 (2026-12-07 실기: `(프로세스 전체 1.2초)` 가 여러 번, 다른 일은 비어 있었다).
 
 가장 오래 머문 자리는 오류 코드에도 다섯 글자로 붙는다 (`feedback.SITES_KEY`) - 터미널의
-`[SM W-…]` 만 넘겨받아도 `fb` 가 그 자리를 푼다.
+`[SM W-…]` 만 넘겨받아도 `fb` 가 그 자리를 푼다. 다른 스레드를 떴으면 그 첫 자리가 다음
+다섯 글자다.
 
 지켜보는 스레드는 0.25초마다 시각 하나를 볼 뿐이라 부담이 없다. 멈춘 동안에만 스택을 뜬다.
 """
@@ -56,6 +59,8 @@ FRAMES_KEPT = 5
 # 이만큼 넘게 멈추면 다른 스레드가 하던 일도 한 번 떠 둔다.
 OTHERS_AFTER_SECONDS = 3.0
 OTHERS_KEPT = 3
+# 지켜보는 스레드가 이만큼 늦게 깼으면(프로세스가 통째로 멈춤) 짧은 멈춤이어도 떠 둔다.
+FROZEN_OTHERS_SECONDS = 0.5
 # 지켜보는 스레드가 멈춘 시간의 이만큼 넘게 못 깼으면 프로세스가 통째로 멈춘 것.
 FROZEN_SHARE = 0.5
 # 기다리기만 하는 스레드 (큐·잠금·이벤트 대기) - '다른 일' 에서 뺀다.
@@ -118,8 +123,10 @@ def innermost(frame) -> Optional[Tuple[str, int]]:
     return None
 
 
-def others(skip: Sequence[int], frames: Optional[Dict[int, object]] = None) -> List[str]:
-    """다른 스레드가 지금 하는 일 `이름 파일:줄 함수` - 기다리기만 하는 스레드는 뺀다."""
+def others(skip: Sequence[int], frames: Optional[Dict[int, object]] = None,
+           sites: Optional[list] = None) -> List[str]:
+    """다른 스레드가 지금 하는 일 `이름 파일:줄 함수` - 기다리기만 하는 스레드는 뺀다.
+    `sites` 를 주면 그 가장 안쪽 자리 `(파일 경로, 줄)` 를 차례로 담는다 (오류 코드용)."""
 
     frames = sys._current_frames() if frames is None else frames
     names = {thread.ident: thread.name for thread in threading.enumerate()}
@@ -133,6 +140,8 @@ def others(skip: Sequence[int], frames: Optional[Dict[int, object]] = None) -> L
         if at.startswith("("):
             continue
         found.append(f"{names.get(ident, ident)} {at.split(' < ', 1)[0]}")
+        if sites is not None:
+            sites.append(innermost(frame))
         if len(found) >= OTHERS_KEPT:
             break
     return found
@@ -148,6 +157,7 @@ class _Stuck:
         self.samples = 0
         self.sites: Dict[str, Optional[Tuple[str, int]]] = {}
         self.others: Optional[List[str]] = None
+        self.other_sites: List[Optional[Tuple[str, int]]] = []
         self.frozen = 0.0   # 지켜보는 스레드가 가장 늦게 깬 틈 (초)
 
     def sample(self, frame) -> None:
@@ -209,8 +219,10 @@ class StallWatch:
                     stuck = _Stuck(self._beat)
                 stuck.frozen = max(stuck.frozen, late)
                 stuck.sample(sys._current_frames().get(self._gui_thread))
-                if stuck.others is None and quiet >= OTHERS_AFTER_SECONDS:
-                    stuck.others = others((self._gui_thread, threading.get_ident()))
+                if stuck.others is None and (quiet >= OTHERS_AFTER_SECONDS
+                                             or late >= FROZEN_OTHERS_SECONDS):
+                    stuck.others = others((self._gui_thread, threading.get_ident()),
+                                          sites=stuck.other_sites)
             elif stuck is not None:
                 self.report_stuck(self._beat - stuck.since, stuck)
                 stuck = None
@@ -225,15 +237,19 @@ class StallWatch:
         if stuck.others:
             notes.append("다른 일: " + " / ".join(stuck.others))
         frozen = stuck.frozen if stuck.frozen >= FROZEN_SHARE * seconds else 0.0
-        self.report(seconds, at, notes=notes, frozen=frozen, site=stuck.sites.get(at))
+        other = next((site for site in stuck.other_sites if site), None)
+        self.report(seconds, at, notes=notes, frozen=frozen, site=stuck.sites.get(at),
+                    other_site=other)
 
     def report(self, seconds: float, at: str, notes: Sequence[str] = (), frozen: float = 0.0,
-               site: Optional[Tuple[str, int]] = None) -> None:
+               site: Optional[Tuple[str, int]] = None,
+               other_site: Optional[Tuple[str, int]] = None) -> None:
         self.stalls.append((seconds, at))
         tail = "".join(f" | {note}" for note in notes)
-        # 오류 보고가 '느림' 으로 따로 센다 (`feedback.SLOW_KEY`). 가장 오래 머문 자리는
-        # 오류 코드에 다섯 글자로 붙는다 (`feedback.SITES_KEY`).
-        extra = {"smvwp_slow": True, "smvwp_sites": [site] if site else []}
+        # 오류 보고가 '느림' 으로 따로 센다 (`feedback.SLOW_KEY`). 가장 오래 머문 자리와
+        # 다른 스레드의 첫 자리는 오류 코드에 다섯 글자로 붙는다 (`feedback.SITES_KEY`).
+        extra = {"smvwp_slow": True,
+                 "smvwp_sites": [place for place in (site, other_site) if place]}
         if frozen:
             logger.warning("%s%.1f초 (%s %.1f초) - %s%s", STALL_PREFIX, seconds, FROZEN_MARK,
                            frozen, at, tail, extra=extra)

@@ -124,6 +124,57 @@ class StallWatchTests(unittest.TestCase):
             self.wait_for_stall(watch)
         self.assertIn(f"({stall_watch.FROZEN_MARK} ", logs.output[0])
 
+    def test_a_short_freeze_still_says_what_the_other_threads_were_doing(self):
+        """2026-12-07 실기: `화면 멈춤 1.6초 (프로세스 전체 1.2초)` 가 여러 번 - 다른 스레드는
+        3초 넘게 멈춰야 떴기 때문에, GIL 을 쥔 쪽이 누구인지 몰랐다. 그 자리는 코드에도 붙는다."""
+
+        from smvwp import feedback
+
+        here = os.path.dirname(os.path.abspath(__file__))
+        stop = threading.Event()
+        worker = threading.Thread(target=self.other_work, args=(stop,), name="smvwp-test-hog",
+                                  daemon=True)
+        worker.start()
+        self.addCleanup(stop.set)
+        watch = stall_watch.StallWatch(stall_seconds=0.15, check_seconds=0.02)
+
+        class SlowWake:
+            def __init__(self):
+                self.calls = 0
+                self.event = threading.Event()
+
+            def wait(self, timeout):
+                self.calls += 1
+                if self.calls == 3:
+                    time.sleep(0.7)
+                return self.event.wait(timeout)
+
+            def set(self):
+                self.event.set()
+
+        watch._stop = SlowWake()
+        self.addCleanup(watch.stop)
+        records = []
+        handler = logging.Handler()
+        handler.emit = records.append
+        log = logging.getLogger("smvwp.gui.stall_watch")
+        log.addHandler(handler)
+        self.addCleanup(log.removeHandler, handler)
+        with patch.object(stall_watch, "_PACKAGE_DIR", here), \
+                patch.object(stall_watch, "OTHERS_KEPT", 50):
+            threading.Thread(target=watch._watch, daemon=True).start()
+            self.busy_screen_work(0.9)
+            watch.beat()
+            self.wait_for_stall(watch)
+        message = records[-1].getMessage()
+        self.assertIn(f"({stall_watch.FROZEN_MARK} ", message)
+        self.assertIn("smvwp-test-hog test_stall_watch.py:", message)
+        line = next(number for number, text in enumerate(
+            open(__file__, encoding="utf-8").read().splitlines(), 1)
+            if "다른 스레드가 이 도구 안에서 일하는 중" in text)
+        code = feedback.code_for(records[-1])
+        self.assertIn("-" + feedback.site_code("tests/test_stall_watch.py", line) + "-", code)
+
     def test_a_screen_only_stall_is_not_called_a_freeze(self):
         watch = stall_watch.StallWatch()
         stuck = stall_watch._Stuck(0.0)

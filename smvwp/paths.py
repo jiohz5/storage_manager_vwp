@@ -21,6 +21,8 @@ from __future__ import annotations
 import os
 import posixpath
 import shutil
+import threading
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -274,14 +276,38 @@ NETWORK_FILESYSTEMS = frozenset({
 
 PROC_MOUNTS = Path("/proc/mounts")
 
+# `/proc/mounts` 를 다시 읽기까지 (초) - `source` 를 주지 않은 것만 (시험은 파일을 준다).
+#
+# 창이 상세 스캔 현황을 그릴 때 볼륨을 세느라 계정마다 읽어, 화면이 1.6 · 2.4초 멈췄다
+# (2026-12-07 실기 `[SM W-QBPW3-RVHBK]` - `paths._mount_entries` 의 read_text). 마운트가 많은
+# 장비에서는 한 번 읽기도 짧지 않다. 마운트는 거의 바뀌지 않고, 바뀌어도 1분 안에 다시 본다.
+# DB 를 열 때마다 묻는 저널 모드(`journal_mode_for`)도 같은 표를 읽는다.
+MOUNTS_TTL_SECONDS = 60.0
+_mounts_cache: Optional[tuple] = None   # (읽은 때 monotonic, 목록)
+_mounts_lock = threading.Lock()
+
 
 def _mount_entries(source: Optional[Path] = None) -> List["tuple"]:
     """`/proc/mounts`에서 (원본, 마운트 지점, 종류) 목록. 못 읽으면 빈 목록.
 
     원본은 NFS 라면 `ecfiler:/vol/cae` 같은 export 다. 이것이 **어느 볼륨인가**
-    를 가르는 값이라, 스캔을 볼륨 단위로 나눌 때 쓴다."""
+    를 가르는 값이라, 스캔을 볼륨 단위로 나눌 때 쓴다. `source` 가 없으면 1분 동안
+    읽은 것을 다시 쓴다 (`MOUNTS_TTL_SECONDS`)."""
 
-    source = source or PROC_MOUNTS
+    global _mounts_cache
+    if source is not None:
+        return _read_mounts(source)
+    with _mounts_lock:
+        cached = _mounts_cache
+        now = time.monotonic()
+        if cached is not None and 0 <= now - cached[0] < MOUNTS_TTL_SECONDS:
+            return list(cached[1])
+        entries = _read_mounts(PROC_MOUNTS)
+        _mounts_cache = (now, tuple(entries))
+        return entries
+
+
+def _read_mounts(source: Path) -> List["tuple"]:
     try:
         raw = source.read_text(encoding="utf-8", errors="replace")
     except OSError:

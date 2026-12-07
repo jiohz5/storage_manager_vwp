@@ -14,6 +14,7 @@ NetApp 은 볼륨 단위로 처리 능력이 갈리므로 같은 볼륨 안에�
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from smvwp import paths
 
@@ -114,6 +115,63 @@ class GroupingTests(unittest.TestCase):
 
     def test_empty_input(self):
         self.assertEqual(paths.group_by_volume([], source=self.mounts), {})
+
+
+class MountsReadOnceTests(unittest.TestCase):
+    """2026-12-07 실기 `[SM W-QBPW3-RVHBK-1.6]` · `-2.4` - 화면 멈춤의 자리가 `paths._mount_entries`
+    의 read_text 였다. 창이 상세 스캔 현황을 그릴 때 볼륨을 세느라 계정마다 `/proc/mounts` 를
+    읽었다. 이제 1분에 한 번만 읽는다 (`MOUNTS_TTL_SECONDS`)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.mounts = Path(tmp.name) / "mounts"
+        self.mounts.write_text(MOUNTS, encoding="utf-8")
+        self.reads = []
+        original = Path.read_text
+        mounts = self.mounts
+
+        def counted(path, *args, **kwargs):
+            if path == mounts:
+                self.reads.append(path)
+            return original(path, *args, **kwargs)
+
+        for patcher in (patch.object(paths, "PROC_MOUNTS", self.mounts),
+                        patch.object(paths, "_mounts_cache", None, create=True),
+                        patch.object(Path, "read_text", counted)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def accounts(self, count):
+        return [(f"acct_{index}", f"/user/{('cae', 'proj', 'backup')[index % 3]}/a{index}")
+                for index in range(count)]
+
+    def test_many_accounts_read_the_mounts_once(self):
+        grouped = paths.group_by_volume(self.accounts(30))
+        self.assertEqual(len(grouped), 3)
+        self.assertEqual(len(self.reads), 1)
+
+    def test_the_next_drawing_within_a_minute_reads_nothing(self):
+        paths.group_by_volume(self.accounts(5))
+        paths.group_by_volume(self.accounts(5))
+        paths.filesystem_type(Path("/user/cae/x"))
+        self.assertEqual(len(self.reads), 1)
+
+    def test_after_a_minute_it_reads_again(self):
+        self.assertEqual(paths.volume_key(Path("/user/cae/x")), "ecfiler:/vol/cae")
+        self.mounts.write_text(MOUNTS.replace("ecfiler:/vol/cae /user/cae ", "newfiler:/vol/cae /user/cae "),
+                               encoding="utf-8")
+        later = paths.time.monotonic() + paths.MOUNTS_TTL_SECONDS + 1
+        with patch.object(paths.time, "monotonic", return_value=later):
+            self.assertEqual(paths.volume_key(Path("/user/cae/x")), "newfiler:/vol/cae")
+        self.assertEqual(len(self.reads), 2)
+
+    def test_a_given_file_is_always_read(self):
+        """시험·진단이 파일을 주면 그것을 그대로 읽는다 (1분 캐시는 `/proc/mounts` 만)."""
+
+        paths.volume_key(Path("/user/cae/x"), source=self.mounts)
+        paths.volume_key(Path("/user/cae/x"), source=self.mounts)
+        self.assertEqual(len(self.reads), 2)
 
 
 if __name__ == "__main__":  # pragma: no cover
