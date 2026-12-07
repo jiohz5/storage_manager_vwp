@@ -30,13 +30,14 @@ logger = logging.getLogger(__name__)
 # 옛 것은 쓰지 않고 창이 스스로 읽는다. 깜빡해도 세대가 바뀌는 다음 밤에 새로 남는다.
 # 3: 증가 경로를 증감의 크기 순으로(줄어든 곳도), 지난번 나눠 쟀거나 못 잰 경로를 가림
 #    (`previous_note`), 변화가 몰린 곳(`focus`), 큰 파일의 '견줬나'.
-SUMMARY_FORMAT = 8   # 2: 측정 기간·디렉터리 수·잰 합계·디렉터리당 시간을 보탰다
+SUMMARY_FORMAT = 9   # 2: 측정 기간·디렉터리 수·잰 합계·디렉터리당 시간을 보탰다
                      # 3: 용량 변화 줄의 '가장 많이 변한 곳'
                      # 4: 계정 증감을 두 바퀴 모두 잰 곳끼리 (`comparable_change`)
                      # 5: 크고 오래 안 바뀐 폴더 (`cold_folders`)
                      # 6: 계정 바로 아래 폴더의 장기 이력 (`folder_trends`)
                      # 7: 사람(파일 주인)별 사용량 (`owners`)
                      # 8: 과제 run 폴더마다 합계와 지난 스캔 대비 (`runs`)
+                     # 9: 덜 센 경로의 못 읽은 사유와 보기 (`partial_details`)
 
 
 def _summary_key(account_id: str, generation: int, top_n: int, max_depth: int) -> str:
@@ -122,6 +123,7 @@ def _stored_summary(conn, account_id: str, key: str) -> Optional[dict]:
     try:
         parts = json.loads(row["payload"])
         parts["large_files"] = [tuple(item) for item in parts["large_files"]]
+        parts["partial_details"] = [tuple(item) for item in parts.get("partial_details") or []]
         return parts
     except (ValueError, TypeError, KeyError):
         return None
@@ -136,6 +138,7 @@ def _plain(parts: dict) -> dict:
         "growth": [dict(row) for row in parts["growth"]],
         "large_files": [list(item) for item in parts["large_files"]],
         "partial_paths": list(parts["partial_paths"]),
+        "partial_details": [list(item) for item in parts.get("partial_details") or []],
     }
 
 
@@ -159,6 +162,9 @@ class AccountScanSnapshot:
     # 권한 등으로 일부만 읽어 실제보다 작게 측정된 경로들. 비어 있지 않으면
     # 화면에 알려야 한다 - 모르고 보면 증가량을 잘못 해석하게 된다.
     partial_paths: List[str] = field(default_factory=list)
+    # 위 경로들과 그 사유 글 `[(path, message), ...]` - 몇 개를 왜 못 읽었나, 어디서
+    # (`partial_read.describe`). 없으면(예전 요약) 화면은 수만 말한다.
+    partial_details: List[tuple] = field(default_factory=list)
     # 아예 재지 못한 경로와 사유 `[(path, message), ...]`. 이것을 안 보여 주면
     # 사용자에게는 "스캔이 그냥 실패했다"로만 보인다.
     failed_paths: List[tuple] = field(default_factory=list)
@@ -317,6 +323,9 @@ def _settled_parts(conn, state, current_gen, previous_gen, top_n, max_depth,
         "partial_paths": (
             scan_store.partial_paths(conn, account_id, current_gen) if current_gen else []
         ),
+        "partial_details": (
+            scan_store.partial_details(conn, account_id, current_gen) if current_gen else []
+        ),
         # 과제 run 폴더마다 합계와 지난 스캔 대비. `_run_` 이 든 줄을 세대에서 훑으므로 요약을
         # 남길 때만 (`cold_folders` 와 같은 까닭).
         "runs": (
@@ -469,6 +478,8 @@ def get_status_snapshot(
                     baseline_done=baseline_counts["done"] + baseline_counts["error"],
                     baseline_total=baseline_counts["total"],
                     partial_paths=settled["partial_paths"],
+                    partial_details=[tuple(item) for item in
+                                     settled.get("partial_details") or []],
                     # 실패는 **작업 중인 세대** 기준으로 본다. 전부 실패하면
                     # 완료 세대가 아예 생기지 않아, 완료 세대로 조회하면 정작
                     # 사용자가 겪는 실패가 하나도 안 보인다.

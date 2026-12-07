@@ -1505,6 +1505,27 @@ class AccountDetailDialogTests(_GuiCase):
         self.assertIn("910.0", self.dialog._fact_rows["capacity"][1].text())
         self.assertIn("12", self.dialog._fact_rows["inode"][1].text())
 
+    def test_a_partial_read_says_why_and_where(self):
+        """'일부만 읽음 1곳' 만으로는 할 일을 정할 수 없다 - 가장 많은 사유를 글에,
+        어디를 왜 못 읽었나는 툴팁에 (2026-12-07 실기)."""
+
+        from smvwp import i18n, partial_read, scan_status
+
+        where = self.account.path + "/proj"
+        message = partial_read.walker_message(
+            3, {partial_read.DENIED: 3}, [(where + "/locked", partial_read.DENIED)])
+        scan = scan_status.AccountScanSnapshot(
+            account_id=self.account.account_id, account_name=self.account.name,
+            last_completed_generation=3, top_paths=[], growth=[], pending_baseline_count=0,
+            current_scan_at="2026-12-04T15:10:00+00:00",
+            partial_paths=[where], partial_details=[(where, message)])
+        self.load(scan=scan)
+        trouble = self.dialog.scan_trouble
+        self.assertTrue(trouble.isVisibleTo(self.dialog))
+        self.assertIn(i18n.t("partial.reason.denied"), trouble.text())
+        self.assertIn("locked", trouble.toolTip())
+        self.assertIn(i18n.t("partial.do.denied"), trouble.toolTip())
+
     def test_a_quota_without_a_limit_still_shows_the_usage(self):
         """한도 없이 사용량만 오는 구성. 홈 표의 quota 열을 뺄 때 이 경우를
         '-' 로 떨어뜨렸다 - 값을 받고도 버리는 셈이었다."""

@@ -222,7 +222,7 @@ class SummaryTests(_Case):
     def test_an_older_summary_is_made_again(self):
         """판을 올렸다 - 예전 요약(run 없음)은 쓰지 않고 다시 남긴다."""
 
-        self.assertEqual(scan_status.SUMMARY_FORMAT, 8)
+        self.assertGreaterEqual(scan_status.SUMMARY_FORMAT, 8)   # 9: 덜 센 경로의 사유
         self.assertEqual(scan_status.outdated_summaries(self.data_dir, self.config), 0)
 
 

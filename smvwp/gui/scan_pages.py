@@ -42,7 +42,7 @@ from PyQt5.QtWidgets import (
 )
 
 from .. import formatting, i18n, large_files, path_check, people, scan_digest, scan_store, tiers
-from .. import workflow
+from .. import partial_read, workflow
 from . import path_actions, theme, visuals, widgets
 
 # 세부 탭. 순서가 곧 화면 순서다 - 현황(`overview_page`)이 먼저 열린다.
@@ -461,16 +461,32 @@ def fit_table(table, most: int = 0) -> None:
     table.setMaximumHeight(height)
 
 
+def partial_parts(entry) -> list:
+    """덜 센 경로마다 몇 개를 왜 못 읽었나 (`partial_read.Partial`). 사유 글이 없는 예전
+    요약이면 경로만."""
+
+    details = getattr(entry, "partial_details", None) or [
+        (path, None) for path in entry.partial_paths or []]
+    return partial_read.describe_all(details)
+
+
+def partial_text(key: str, parts) -> str:
+    """`일부만 읽음 2곳 · 권한 없음 5` - 수 옆에 가장 많은 사유를 붙인다."""
+
+    text = i18n.t(key, count=len(parts))
+    why = partial_read.reasons_text(partial_read.totals(parts), limit=1)
+    return f"{text} · {why}" if why else text
+
+
 def scan_warning_chips(entry, account) -> list:
     """덜 센 경로·못 잰 경로를 알약으로 `[(글, 종류, 툴팁)]` - 경로와 사유는 툴팁에."""
 
     chips = []
     if entry.partial_paths:
+        parts = partial_parts(entry)
         chips.append((
-            i18n.t("scan.band.partial", count=len(entry.partial_paths)), "stale",
-            i18n.t("scan.partial_warning", count=len(entry.partial_paths)) + "\n" + "\n".join(
-                formatting.relative_path(path, account.path) for path in entry.partial_paths[:10]
-            ),
+            partial_text("scan.band.partial", parts), "stale",
+            partial_read.tooltip(parts, account.path),
         ))
     if entry.failed_count:
         chips.append((
@@ -518,7 +534,7 @@ def scan_failure_text(entry, account_name: str) -> str:
     있다."""
 
     lines = [i18n.t("scan.failed_warning", count=entry.failed_count)]
-    for path, message in entry.failed_paths[:3]:
+    for path, message in (getattr(entry, "failed_paths", None) or [])[:3]:
         first_line = (message or "").strip().splitlines()[0] if message else ""
         lines.append(f"  · {path} — {first_line}" if first_line else f"  · {path}")
     if entry.failed_count > 3:
@@ -1058,13 +1074,17 @@ class AccountsPage(QWidget):
             table.setItem(row, SCAN_ACCT_LAST, last_item)
 
             notes = []
+            tips = []
             if entry.failed_count:
                 notes.append(i18n.t("scan.acct.note_failed", count=entry.failed_count))
+                tips.append(scan_failure_text(entry, account.name))
             if entry.partial_paths:
-                notes.append(
-                    i18n.t("scan.acct.note_partial", count=len(entry.partial_paths))
-                )
+                # 몇 곳인지에 더해 가장 많은 사유를 칸에, 어디를 왜 못 읽었나는 툴팁에.
+                parts = partial_parts(entry)
+                notes.append(partial_text("scan.acct.note_partial", parts))
+                tips.append(partial_read.tooltip(parts, account.path))
             note_item = QTableWidgetItem("  ·  ".join(notes) if notes else "")
+            note_item.setToolTip("\n\n".join(tips))
             if entry.failed_count or entry.partial_paths:
                 note_item.setForeground(QColor(theme.tier_text(tiers.WARN)))
                 # 칸의 말 전부를 알약으로 - 실패는 경고, 덜 센 것만이면 자료 품질 (돌빛).
@@ -1105,13 +1125,26 @@ class AccountsPage(QWidget):
         chips = []
         failed = sum(entry.failed_count or 0 for _account, entry in seen)
         partial = sum(len(entry.partial_paths or []) for _account, entry in seen)
+        # 계정마다 덜 센 곳과 사유 - 띠 알약의 툴팁 (어느 계정을 열어 볼지).
+        partial_lines = []
+        partial_all = []
+        for account, entry in seen:
+            if entry.partial_paths:
+                parts = partial_parts(entry)
+                partial_all += parts
+                why = partial_read.reasons_text(partial_read.totals(parts))
+                partial_lines.append(i18n.t(
+                    "partial.band.account", name=account.name, count=len(parts))
+                    + (f" ({why})" if why else ""))
         pending = sum(entry.pending_baseline_count or 0 for _account, entry in seen)
         if failed:
             chips.append((i18n.t("scan.acct.note_failed", count=failed), "tier_warn",
                           i18n.t("scan.acct.band.failed_tip")))
         if partial:
-            chips.append((i18n.t("scan.acct.note_partial", count=partial), "stale",
-                          i18n.t("scan.acct.band.partial_tip")))
+            why = partial_read.reasons_text(partial_read.totals(partial_all), limit=1)
+            text = i18n.t("scan.acct.note_partial", count=partial)
+            chips.append((f"{text} · {why}" if why else text, "stale",
+                          "\n".join([i18n.t("scan.acct.band.partial_tip")] + partial_lines)))
         if pending:
             chips.append((i18n.t("scan.acct.band.pending", count=f"{pending:,}"), "soft",
                           i18n.t("scan.acct.band.pending_tip")))

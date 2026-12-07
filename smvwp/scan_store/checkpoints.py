@@ -313,6 +313,22 @@ def partial_paths(conn: sqlite3.Connection, account_id: str, generation: int) ->
     return [row["path"] for row in rows]
 
 
+def partial_details(
+    conn: sqlite3.Connection, account_id: str, generation: int
+) -> List[tuple]:
+    """`partial_paths` 와 같은 줄들을 사유 글과 함께 `[(path, message), ...]`.
+
+    글에는 몇 개를 왜 못 읽었는지와 보기 경로가 있다 (`partial_read.describe` 가 푼다)."""
+
+    rows = conn.execute(
+        "SELECT path, error_message FROM scan_checkpoints WHERE account_id = ? "
+        "AND kind = 'baseline' AND generation = ? AND status = 'done' "
+        "AND error_message IS NOT NULL ORDER BY path",
+        (account_id, generation),
+    ).fetchall()
+    return [(row["path"], row["error_message"]) for row in rows]
+
+
 def last_processed(
     conn: sqlite3.Connection, account_id: str, kind: str, generation: int
 ):

@@ -60,7 +60,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import List, Optional, Set
 
-from . import workflow
+from . import partial_read, workflow
 from .search_index import line as name_line
 
 logger = logging.getLogger(__name__)
@@ -260,6 +260,10 @@ class ParallelWalker:
         self.file_count = 0
         self.dir_count = 0
         self.unreadable = 0
+        # 못 읽은 것의 사유별 수와 보기 몇 개 (`partial_read`) - 드물어서 잠금으로 모은다.
+        self._fail_lock = threading.Lock()
+        self._fail_reasons: dict = {}
+        self._fail_samples: List[tuple] = []
         self.hardlink_files = 0
         self.logical_bytes = 0
         # 가장 큰 파일 후보. **최소 힙**이라 [0]이 가장 작은 것이고, 상한을
@@ -420,8 +424,9 @@ class ParallelWalker:
                         # 못한 항목' 으로 세어, 그 경로가 "권한이 없는 폴더가 섞여
                         # 있다" 는 안내와 함께 '일부만 읽힘' 이 되었다.
                         continue
-                    except OSError:
+                    except OSError as exc:
                         unreadable += 1
+                        self._note_unreadable(entry.path, partial_read.reason_of(exc))
                         continue
                     if names is not None:
                         names.append(name_line(entry.path, False))
@@ -454,8 +459,10 @@ class ParallelWalker:
             # 다만 **시작한 경로 자체**가 없는 것은 잘못 준 경로일 수 있으므로 센다.
             if node.parent is None:
                 unreadable += 1
-        except OSError:
+                self._note_unreadable(node.path, partial_read.GONE)
+        except OSError as exc:
             unreadable += 1
+            self._note_unreadable(node.path, partial_read.reason_of(exc))
 
         if listed and names:
             # 목록 파일 쓰기가 실패해도(NFS) 크기는 잰다 - 이름은 덤이다.
@@ -568,6 +575,17 @@ class ParallelWalker:
         elif candidate[0] > self._largest[0][0]:
             heapq.heapreplace(self._largest, candidate)
 
+    def _note_unreadable(self, path: str, reason: str) -> None:
+        """못 읽은 것 하나 - 사유를 세고, 보기는 몇 개만 남긴다.
+
+        예전에는 수만 셌다. 그러면 화면이 '일부만 읽음 1곳' 밖에 말하지 못해, 어느
+        하위 폴더를 왜 못 읽었는지(권한 없음, NFS 핸들 끊김 …) 알 길이 없었다."""
+
+        with self._fail_lock:
+            self._fail_reasons[reason] = self._fail_reasons.get(reason, 0) + 1
+            if len(self._fail_samples) < partial_read.SAMPLES:
+                self._fail_samples.append((path, reason))
+
     def _offer_dir(self, candidate: tuple) -> None:
         """바로 든 파일이 많은 폴더 후보 하나 (`_tree_lock` 안에서). `_offer_large` 와 같다."""
 
@@ -669,9 +687,9 @@ class ParallelWalker:
             completed=root.complete,
             timed_out=self._stop.is_set() and not root.complete,
             partial=self.unreadable > 0,
-            error_message=(
-                f"읽지 못한 항목 {self.unreadable}개" if self.unreadable else None
-            ),
+            # 첫 줄은 예전과 같고, 사유별 수와 보기 경로가 뒤따른다 (`partial_read`).
+            error_message=partial_read.walker_message(
+                self.unreadable, self._fail_reasons, self._fail_samples),
             file_count=self.file_count,
             dir_count=self.dir_count,
             unreadable=self.unreadable,

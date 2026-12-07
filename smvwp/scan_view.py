@@ -45,7 +45,7 @@ PROBLEM_ACCOUNTS = home_view.PROBLEM_ACCOUNTS
 PROBLEM_STALE = home_view.PROBLEM_STALE
 
 # 되살릴 때 튜플이어야 하는 칸 (화면이 풀어 쓰거나 견준다).
-_TUPLE_LISTS = ("large_files", "failed_paths")
+_TUPLE_LISTS = ("large_files", "failed_paths", "partial_details")
 
 
 def view_path(data_dir: Path) -> Path:
