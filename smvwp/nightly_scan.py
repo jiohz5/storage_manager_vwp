@@ -132,6 +132,10 @@ class RunSummary:
     daytime: bool = False
     day_pauses: int = 0
     day_paused_seconds: float = 0.0
+    # 밤 안전장치가 몇 번 낮췄나, 가장 낮게 몇 묶음까지 (0 = 모두 쉼) - `loadwatch.NightGovernor`.
+    # 끈 실행 · 낮 실행이면 None.
+    night_steps_down: int = 0
+    night_lowest: Optional[int] = None
 
 
 # 스캔 시작 전 기준값을 잡을 때 두 번 재는 사이의 간격. CPU 사용률은 두 시점의
@@ -799,6 +803,7 @@ def _run_accounts_parallel(
     outcomes: List[AccountOutcome],
     active: _ActiveCounter,
     groups: List[List[config_module.Account]],
+    throttle: Optional["_Throttle"] = None,
 ) -> str:
     """**볼륨 묶음끼리** 동시에 돈다 (묶음 안에서는 하나씩).
 
@@ -838,12 +843,15 @@ def _run_accounts_parallel(
         볼륨끼리의 동시성은 바깥 풀이 낸다."""
 
         produced: List[AccountOutcome] = []
+        # 밤 안전장치 - 허용 수가 줄면 폴더 사이에서 기다린다 (`loadwatch.VolumeGate`).
+        gate = throttle.gate(_group_name(group), should_stop, deadline_reached) if throttle else None
+        ask = _gated(gate, should_stop)
         with scan_store.session(data_dir) as worker_conn:
             active.enter()
             try:
                 for account in group:
                     # 순서를 기다리는 동안 시간창이 끝났을 수 있다.
-                    if should_stop() or deadline_reached():
+                    if ask() or deadline_reached():
                         break
                     produced.append(_process_account(
                         worker_conn,
@@ -851,7 +859,7 @@ def _run_accounts_parallel(
                         account,
                         settings,
                         clock,
-                        should_stop,
+                        ask,
                         deadline_reached,
                         top_level_lister,
                         load,
@@ -860,6 +868,8 @@ def _run_accounts_parallel(
                 return produced
             finally:
                 active.leave()
+                if gate is not None:
+                    gate.release()
 
     with concurrent.futures.ThreadPoolExecutor(
         max_workers=len(groups), thread_name_prefix="smvwp-vol"
@@ -901,6 +911,75 @@ def _run_accounts_parallel(
 
 # 자식이 잠금 파일을 다시 보는 간격 - 잃었으면 (다른 장비가 가져갔으면) 멈춘다.
 CHILD_LOCK_CHECK_SECONDS = 60.0
+
+
+def _group_name(accounts) -> str:
+    """로그에 쓰는 묶음 이름 - 첫 계정 (+ 몇 개 더)."""
+
+    names = [getattr(account, "name", "?") for account in accounts]
+    if not names:
+        return "묶음"
+    return f"묶음 {names[0]}" + (f" 외 {len(names) - 1}" if len(names) > 1 else "")
+
+
+def _gated(gate, should_stop):
+    """폴더로 가기 전 '멈출까?' 를 묻기 전에 차례부터 (`loadwatch.VolumeGate`). 없으면 그대로."""
+
+    if gate is None:
+        return should_stop
+
+    def ask() -> bool:
+        gate.wait()
+        return should_stop()
+
+    return ask
+
+
+class _Count:
+    """스레드끼리 나누는 수 - `multiprocessing.Value` 와 같은 꼴 (`.value`)."""
+
+    def __init__(self, value: int):
+        self.value = value
+
+
+class _Throttle:
+    """밤 세기를 묶음들에게 - 허용 수 · 일하는 수 · 잠금 (`loadwatch.VolumeGate`).
+
+    묶음이 프로세스로 돌면 `multiprocessing` 공유 값이고, 자식에게는 풀을 만들 때
+    (`initializer`) 넘긴다 - spawn 은 공유 값을 그때만 넘길 수 있다."""
+
+    def __init__(self, top: int, processes: bool = False):
+        if processes:
+            import multiprocessing
+
+            context = multiprocessing.get_context("spawn")
+            self.allowed = context.Value("i", top, lock=False)
+            self.working = context.Value("i", 0, lock=False)
+            self.lock = context.Lock()
+        else:
+            self.allowed = _Count(top)
+            self.working = _Count(0)
+            self.lock = threading.Lock()
+
+    def set_allowed(self, level: int) -> None:
+        with self.lock:
+            self.allowed.value = int(level)
+
+    def gate(self, name: str, should_stop, deadline_reached) -> "loadwatch.VolumeGate":
+        return loadwatch.VolumeGate(name, self.allowed, self.working, self.lock,
+                                    should_stop, deadline_reached)
+
+    def shared(self) -> tuple:
+        return (self.allowed, self.working, self.lock)
+
+
+# 자식 프로세스가 받은 밤 세기 (`_child_init`) - 없으면 차례 없이 돈다.
+_CHILD_THROTTLE: Optional[tuple] = None
+
+
+def _child_init(allowed, working, lock) -> None:
+    global _CHILD_THROTTLE
+    _CHILD_THROTTLE = (allowed, working, lock)
 
 
 @dataclass
@@ -968,16 +1047,26 @@ def _run_group_job(job: _GroupJob) -> List[AccountOutcome]:
     else:
         deadline_reached = lambda: datetime.now() >= job.deadline_at  # noqa: E731
 
+    gate = None
+    if _CHILD_THROTTLE is not None:
+        allowed, working, lock = _CHILD_THROTTLE
+        gate = loadwatch.VolumeGate(_group_name(job.accounts), allowed, working, lock,
+                                    should_stop, deadline_reached)
+    ask = _gated(gate, should_stop)
     produced: List[AccountOutcome] = []
     load = loadstat.Accumulator()
-    with scan_store.session(data_dir) as conn:
-        for account in job.accounts:
-            if should_stop() or deadline_reached():
-                break
-            produced.append(_process_account(
-                conn, data_dir, account, job.settings, datetime.now, should_stop,
-                deadline_reached, _default_top_level_lister, load, job.run_id,
-            ))
+    try:
+        with scan_store.session(data_dir) as conn:
+            for account in job.accounts:
+                if ask() or deadline_reached():
+                    break
+                produced.append(_process_account(
+                    conn, data_dir, account, job.settings, datetime.now, ask,
+                    deadline_reached, _default_top_level_lister, load, job.run_id,
+                ))
+    finally:
+        if gate is not None:
+            gate.release()
     return produced
 
 
@@ -1014,6 +1103,7 @@ def _run_groups_in_processes(
     outcomes: List[AccountOutcome],
     active: _ActiveCounter,
     groups: List[List[config_module.Account]],
+    throttle: Optional[_Throttle] = None,
 ) -> str:
     """볼륨 묶음마다 자식 프로세스 하나 (묶음 안에서는 하나씩) - 결과는 같은 DB 로."""
 
@@ -1022,7 +1112,9 @@ def _run_groups_in_processes(
     context = multiprocessing.get_context("spawn")
     level = logging.getLogger().getEffectiveLevel()
     interrupted = False
-    with concurrent.futures.ProcessPoolExecutor(max_workers=len(groups), mp_context=context) as pool:
+    extra = {} if throttle is None else {"initializer": _child_init, "initargs": throttle.shared()}
+    with concurrent.futures.ProcessPoolExecutor(max_workers=len(groups), mp_context=context,
+                                                **extra) as pool:
         futures = {}
         for group in groups:
             job = _GroupJob(
@@ -1243,6 +1335,8 @@ def run_nightly_scan(
         daytime=daytime,
         day_pauses=day_stats.get("pauses", 0),
         day_paused_seconds=day_stats.get("seconds", 0.0),
+        night_steps_down=day_stats.get("night_steps_down", 0),
+        night_lowest=day_stats.get("night_lowest"),
     )
 
 
@@ -1508,6 +1602,13 @@ def _scan_under_lock(
         accounts, skipped = _skip_done_tonight(data_dir, accounts, local_now, settings)
     groups, run_parallel, effective_parallel = _plan_groups(accounts, parallel_accounts)
 
+    # 밤 안전장치 - 과부하가 이어지면 동시 볼륨을 한 단계씩 낮추고 되돌린다 (2026-12-07).
+    throttle: Optional[_Throttle] = None
+    governor: Optional[loadwatch.NightGovernor] = None
+    if not daytime and getattr(settings, "night_load_guard", True):
+        throttle = _Throttle(effective_parallel, processes=run_parallel and in_processes)
+        governor = loadwatch.NightGovernor(effective_parallel, on_change=throttle.set_allowed)
+
     outcomes: List[AccountOutcome] = list(skipped)
     status = STATUS_COMPLETED
     # 체크포인트 하나가 끝날 때마다 CPU 점유를 표본으로 모은다 (작은 파일
@@ -1519,12 +1620,15 @@ def _scan_under_lock(
     total = len(accounts) + len(skipped)
     watch = loadwatch.Watch(
         settings, progress=lambda: (active(), len(outcomes), total),
-        mode="낮" if daytime else "밤",
+        mode="낮" if daytime else "밤", night=not daytime,
+        note=governor.note if governor is not None else None,
     )
     saver = _LoadSaver(data_dir, run_id)
 
     def on_server_sample(sample) -> None:
         watch(sample)
+        if governor is not None:
+            governor.observe(watch.verdict())
         saver.maybe()
 
     recorder = _new_recorder(settings, load, active, on_server_sample)
@@ -1559,7 +1663,7 @@ def _scan_under_lock(
                 status = _run_groups_in_processes(
                     data_dir, accounts, settings, run_id,
                     _deadline_at(settings, local_now, bypass_window), should_stop,
-                    outcomes, active, groups,
+                    outcomes, active, groups, throttle=throttle,
                 )
             elif run_parallel:
                 status = _run_accounts_parallel(
@@ -1575,28 +1679,39 @@ def _scan_under_lock(
                     outcomes,
                     active,
                     groups=groups,
+                    throttle=throttle,
                 )
             else:
-                status = _run_accounts_serial(
-                    conn,
-                    data_dir,
-                    accounts,
-                    settings,
-                    clock,
-                    should_stop,
-                    deadline_reached,
-                    top_level_lister,
-                    load,
-                    run_id,
-                    outcomes,
-                    active,
-                )
+                # 하나씩 돌 때도 밤 안전장치는 듣는다 - 1 -> 0 (쉼) 뿐이다.
+                # (낮의 `gate` 와 다른 이름 - 낮 쉼 횟수를 아래 finally 가 그것에서 읽는다)
+                volume_gate = throttle.gate(_group_name(accounts), should_stop, deadline_reached) \
+                    if throttle is not None else None
+                try:
+                    status = _run_accounts_serial(
+                        conn,
+                        data_dir,
+                        accounts,
+                        settings,
+                        clock,
+                        _gated(volume_gate, should_stop),
+                        deadline_reached,
+                        top_level_lister,
+                        load,
+                        run_id,
+                        outcomes,
+                        active,
+                    )
+                finally:
+                    if volume_gate is not None:
+                        volume_gate.release()
         except Exception:  # pragma: no cover - 방어적 처리, 다음 실행에서 체크포인트로 재개
             logger.exception("야간 상세 스캔 중 예외 발생")
             status = STATUS_ERROR
         finally:
             if day_stats is not None and daytime and gate is not None:
                 day_stats.update(pauses=gate.pauses, seconds=gate.paused_seconds)
+            if day_stats is not None and governor is not None:
+                day_stats.update(night_steps_down=governor.steps_down, night_lowest=governor.lowest)
             # 기록기를 먼저 세운다. 스캔이 끝난 뒤의 표본은 "스캔 중"이 아니므로
             # 시계열에 섞이면 평균과 최고치를 함께 흐린다.
             recorder.stop()

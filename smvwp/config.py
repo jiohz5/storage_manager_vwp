@@ -297,6 +297,10 @@ class Settings:
     daytime_max_others_cpu_pct: int = 60
     daytime_max_blocked_others: int = 4
     daytime_max_nfs_rtt_ms: int = 20
+    # 밤 안전장치 (2026-12-07): 밤에 과부하(NFS 왕복 · 남 대기 · 메모리 - 위 문턱, 남 CPU 는 뺌)가
+    # 3분 이어지면 동시 볼륨을 한 단계씩 낮추고 (8 -> 4 -> 2 -> 1 -> 0 쉼), 여유가 15분 이어지면
+    # 한 단계씩 되돌린다 (`loadwatch.NightGovernor`). 끄면 예전처럼 판정을 줄에 찍기만 한다.
+    night_load_guard: bool = True
     # 상세 스캔을 무엇으로 재는가 ("python" | "du"). 위 상수의 주석 참고.
     scan_engine: str = DEFAULT_SCAN_ENGINE
     # GUI 가 야간 시간창에 스스로 상세 스캔을 시작하는가.

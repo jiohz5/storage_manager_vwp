@@ -3776,6 +3776,21 @@ class CheckpointWorkersSettingTests(_GuiCase):
         self.assertEqual((saved.daytime_scan, saved.daytime_max_others_cpu_pct,
                           saved.daytime_max_nfs_rtt_ms), (False, 45, 12))
 
+    def test_the_night_guard_is_a_switch_that_is_on_by_default(self):
+        """밤에 과부하가 이어지면 낮추기 (2026-12-07) - 끄면 줄에 찍기만."""
+
+        from smvwp import config as config_module
+        from smvwp.gui.account_dialog import AccountDialog
+
+        dialog = AccountDialog(self.data_dir, self.config)
+        self.addCleanup(dialog.close)
+        self.assertTrue(dialog.night_guard_check.isChecked(), "기본은 켬")
+        self.assertIn("accounts.night_guard", [key for key, *_rest in dialog._setting_fields()])
+        dialog.night_guard_check.setChecked(False)
+        with patch("smvwp.gui.account_dialog.QMessageBox"):
+            dialog._save_and_close()
+        self.assertFalse(config_module.load_config(self.data_dir).settings.night_load_guard)
+
 
 class ShutdownStopsOnlyItsOwnScanTests(_GuiCase):
     """창을 닫으면 **이 창이 시작한 스캔만** 멈춘다.

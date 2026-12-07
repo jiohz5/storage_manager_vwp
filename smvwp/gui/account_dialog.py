@@ -405,6 +405,11 @@ class AccountDialog(QDialog):
         self.checkpoint_workers_spin = _spin(1, 32, settings.checkpoint_workers, suffix_accounts)
         _setting_row(box, i18n.t("accounts.checkpoint_workers"), self.checkpoint_workers_spin,
                      i18n.t("accounts.checkpoint_workers_hint"))
+        # 밤 안전장치 - 과부하가 이어지면 동시 볼륨을 한 단계씩 낮추고 되돌린다 (2026-12-07).
+        self.night_guard_check = Switch("scan")
+        self.night_guard_check.setChecked(settings.night_load_guard)
+        _setting_row(box, i18n.t("accounts.night_guard"), self.night_guard_check,
+                     i18n.t("accounts.night_guard_hint"))
         self.setting_cards["parallel"] = card
 
         # 수집·보관·표시.
@@ -543,6 +548,7 @@ class AccountDialog(QDialog):
             ("accounts.parallel_weekday", *spin(self.parallel_weekday_spin)),
             ("accounts.parallel_weekend", *spin(self.parallel_weekend_spin)),
             ("accounts.checkpoint_workers", *spin(self.checkpoint_workers_spin)),
+            ("accounts.night_guard", *switch(self.night_guard_check)),
             ("accounts.interval", *spin(self.interval_spin)),
             ("accounts.retention", *spin(self.retention_spin)),
             ("accounts.language", *combo(self.language_combo)),
@@ -947,6 +953,7 @@ class AccountDialog(QDialog):
         settings.nightly_parallel_accounts = self.parallel_weekday_spin.value()
         settings.weekend_parallel_accounts = self.parallel_weekend_spin.value()
         settings.checkpoint_workers = self.checkpoint_workers_spin.value()
+        settings.night_load_guard = self.night_guard_check.isChecked()
         settings.scan_engine = self.engine_combo.currentData()
         settings.gui_auto_nightly_scan = self.auto_scan_check.isChecked()
         settings.detail_scan_weekend_through = self.weekend_through_check.isChecked()

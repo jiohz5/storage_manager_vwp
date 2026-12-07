@@ -1090,14 +1090,23 @@ STRINGS = {
         "while it is above the limits below. Accounts already measured in this day are not "
         "measured again. Started by the daytime cron line (./setup_cron.csh)."
     ),
-    "accounts.day_limits": "Daytime load limits",
+    "accounts.day_limits": "Load limits",
     "accounts.day_cpu": "Others' CPU",
     "accounts.day_rtt": "NFS round trip",
     "accounts.day_limits_hint": (
         "The daytime scan rests while any is exceeded. Others' CPU is what this machine uses "
         "apart from our scan; NFS round trip is how long the filer takes to answer - when it "
-        "rises, people's ls and builds slow down too. The verdict in the per-minute terminal "
-        "line uses the same limits."
+        "rises, people's ls and builds slow down too. At night only the NFS round trip, "
+        "others waiting and memory count (others' CPU at night is their batch work, not us). "
+        "The verdict in the per-minute terminal line uses the same limits."
+    ),
+    "accounts.night_guard": "Ease off at night under load",
+    "accounts.night_guard_hint": (
+        "When the night run overloads (NFS round trip, others waiting or memory over the "
+        "limit) for 3 minutes, concurrent volumes step down one level (8 -> 4 -> 2 -> 1 -> "
+        "all rest); memory over the limit drops straight to 1. After 15 calm minutes it steps "
+        "back up one level at a time. Steps apply between folders - a folder being measured "
+        "is finished. Off: the verdict is only printed."
     ),
     "accounts.checkpoint_workers": "Concurrent folders per account",
     "accounts.checkpoint_workers_hint": (

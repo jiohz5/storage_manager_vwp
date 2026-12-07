@@ -648,6 +648,10 @@ def command_scan(args) -> int:
         night = f"낮 방식 · 부하로 {summary.day_pauses}번 쉼 ({summary.day_paused_seconds / 60:.0f}분)"
     else:
         night = "주말 밤" if summary.weekend_night else "평일 밤"
+        if summary.night_steps_down:
+            night += (f" · 부하로 {summary.night_steps_down}번 낮춤 "
+                      f"(가장 낮게 동시 {summary.night_lowest}"
+                      f"{' - 모두 쉼' if summary.night_lowest == 0 else ''})")
     print(
         f"상세 스캔 종료 (run_id={summary.run_id}, 상태={summary.status}, "
         f"{night} · 동시 볼륨={summary.parallel_accounts} · "

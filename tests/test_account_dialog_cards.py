@@ -156,7 +156,8 @@ class SettingCardTests(_DialogCase):
     def test_on_off_settings_are_switches(self):
         from smvwp.gui.shell import Switch
 
-        for name in ("auto_scan_check", "weekend_through_check", "daytime_check"):
+        for name in ("auto_scan_check", "weekend_through_check", "daytime_check",
+                     "night_guard_check"):
             with self.subTest(name=name):
                 self.assertIsInstance(getattr(self.dialog, name), Switch)
 

@@ -357,6 +357,24 @@ class DiagnosisCodeTests(_Case):
         self.assertEqual(fields["M"], "2-3.2-" + feedback.site_code("smvwp/gui/scan_pages.py", 1100))
         self.assertEqual(fields["A"], "9.8-9.8")
 
+    def test_night_steps_down_are_counted_from_the_log(self):
+        """밤 안전장치가 낮춘 줄 (`loadwatch.NIGHT_DOWN_PREFIX`) - 몇 번, 가장 낮게 몇까지 (Q)."""
+
+        from smvwp import loadwatch
+
+        self.fill()
+        self.assertEqual(self.fields()["Q"], "0")
+        stamp = "2026-12-07 02:1{} WARNING smvwp.loadwatch [m] "
+        (self.data_dir / "logs" / "scan_cron.log").write_text(
+            stamp.format(0) + loadwatch.NIGHT_DOWN_PREFIX + "동시 볼륨 8 -> 4 (NFS 왕복 31.0ms)\n"
+            + stamp.format(3) + loadwatch.NIGHT_DOWN_PREFIX + "동시 볼륨 4 -> 2 (NFS 왕복 33.0ms)\n"
+            + stamp.format(9).replace("WARNING", "INFO") + loadwatch.NIGHT_UP_PREFIX
+            + "동시 볼륨 2 -> 4\n", encoding="utf-8")
+        text = self.build()
+        self.assertEqual(self.fields(text)["Q"], "2-2")
+        self.assertIn("밤 부하로 2번 낮춤 (가장 낮게 동시 2)", text)
+        self.assertIn("되돌림: 1번", text)
+
     def test_fb_reads_it_back_even_typed_in_lowercase(self):
         self.fill()
         self.add_logs()

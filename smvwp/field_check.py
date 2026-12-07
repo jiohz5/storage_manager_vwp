@@ -699,6 +699,7 @@ def _logs(report: Report, data_dir: Path, lines: List[str]) -> None:
     if not files:
         lines.append("logs/ 에 기록 없음")
         report.code("E", 0)
+        report.code("Q", 0)
         return
     errors = []
     for log in files:
@@ -717,6 +718,38 @@ def _logs(report: Report, data_dir: Path, lines: List[str]) -> None:
     report.code("E", len(errors))
     _gui_speed(report, files, lines)
     _long_writes(report, files, lines)
+    _night_guard(report, files, lines)
+
+
+def _night_guard(report: Report, files, lines: List[str]) -> None:
+    """밤 안전장치가 동시 볼륨을 낮춘 줄 (`loadwatch.NIGHT_DOWN_PREFIX`) - 몇 번, 가장 낮게 몇까지.
+
+    밤에 8 볼륨을 동시에 돌린 것이 파일러에 무거웠는지를 본다 - 자주 낮췄으면 밤 동시 수를
+    처음부터 낮춰 두는 편이 낫다."""
+
+    from .loadwatch import NIGHT_DOWN_PREFIX, NIGHT_UP_PREFIX
+
+    downs: List[Tuple[int, int, str]] = []
+    ups = 0
+    for log in files:
+        for line in _tail_lines(log):
+            if NIGHT_UP_PREFIX in line:
+                ups += 1
+                continue
+            if NIGHT_DOWN_PREFIX not in line:
+                continue
+            found = re.search(r"동시 볼륨 (\d+) -> (\d+)", line)
+            if found:
+                downs.append((int(found.group(1)), int(found.group(2)), line))
+    lines.append("")
+    lines.append(f"밤 부하로 동시 볼륨을 낮춤: {len(downs)}번, 되돌림: {ups}번")
+    for _before, _after, line in downs[-6:]:
+        lines.append(f"  {line[:240]}")
+    lowest = min(after for _before, after, _line in downs) if downs else None
+    report.code("Q", len(downs), *([lowest] if downs else []))
+    if downs:
+        report.note(f"밤 부하로 {len(downs)}번 낮춤 (가장 낮게 동시 {lowest}"
+                    f"{' - 모두 쉼' if lowest == 0 else ''})")
 
 
 def _long_writes(report: Report, files, lines: List[str]) -> None:
@@ -814,6 +847,7 @@ CODE_FIELDS: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
                               ("마지막 표본 몇 시간 전", "n")]),
     "N": ("야간 마지막 실행", [("결과", "state"), ("걸린 시간 h", "n"), ("시간당 디렉터리", "n"),
                            ("CPU 평균 %", "n"), ("CPU 최고 %", "n")]),
+    "Q": ("밤 부하로 낮춤 (로그)", [("번", "n"), ("가장 낮은 동시 볼륨 (0 = 모두 쉼)", "n")]),
     "B": ("스캔 바퀴", [("끝", "n"), ("남음", "n"), ("못 봄", "n")]),
     "E": ("로그 ERROR 줄", [("개수", "n")]),
     "K": ("쓰기 잠금을 오래 쥠", [("번", "n"), ("가장 긴 초", "n"), ("자리 (합이 큰 차례)", "site"),
@@ -830,7 +864,7 @@ CODE_FIELDS: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
     "R": ("읽지 못한 절", [("절 번호 (0 = 없음)", "parts")]),
 }
 # 앞 줄이 먼저 볼 것 - 둘 다 옮기기 어려우면 앞 줄만 받아도 된다.
-CODE_LINES = ("SCLNBEKM", "GHAFUPTR")
+CODE_LINES = ("SCLNQBEKM", "GHAFUPTR")
 FLAGS = [("df", "df 한 번 묻기"), ("home", "홈 결과 파일 정상"), ("home_read", "홈 파일 남이 읽기"),
          ("scan_view", "상세 스캔 결과 파일 정상"), ("cron_collect", "cron 수집"),
          ("cron_night", "cron 야간"), ("cron_day", "cron 낮"), ("xcb", "libxcb-cursor"),
