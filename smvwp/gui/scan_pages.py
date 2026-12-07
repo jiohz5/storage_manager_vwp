@@ -24,15 +24,17 @@ from typing import Optional
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
+    QApplication,
     QCheckBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QPushButton,
     QScrollArea,
-    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QTreeWidget,
@@ -1748,7 +1750,7 @@ class LargeDirsPage(QWidget):
 MANY_FILES = 10000
 
 
-# run 안의 큰 폴더 패널 - run 을 고르면 표 아래에 선다.
+# run 안의 큰 폴더 - 'run 안 보기' 로 여는 팝업 (`RunInsideDialog`).
 INSIDE_COLUMN_KEYS = ["runs.inside.col.folder", "runs.col.size", "runs.inside.col.share",
                       "dirs.col.files", "runs.col.cold", "runs.col.touched"]
 (IN_FOLDER, IN_SIZE, IN_SHARE, IN_FILES, IN_COLD, IN_TOUCHED) = range(6)
@@ -1757,8 +1759,8 @@ INSIDE_COLUMN_KEYS = ["runs.inside.col.folder", "runs.col.size", "runs.inside.co
 # 값에 맞추는 칸 - 이름 칸 말고 전부.
 FIT_RUN_COLUMNS = (RUN_ACCOUNT, RUN_SIZE, RUN_CHANGE, RUN_BACKUP, RUN_FILES, RUN_TOUCHED, RUN_COLD,
                    RUN_OWNER)
-# run 폴더 표 : 그 안 큰 폴더 - 위아래 나눔의 처음 몫.
-TABLE_SHARE = 4
+# run 안 팝업의 처음 크기 - 1080 화면 안에 들게 높이는 화면의 3/4 까지.
+INSIDE_DIALOG_SIZE = (980, 620)
 
 
 def backup_detail(found) -> str:
@@ -1799,9 +1801,9 @@ class RunInsidePanel(QFrame):
     """run 하나 안의 큰 폴더 - 스캔이 남긴 기록(`scan_store.subtree`)을 나무로.
 
     run 폴더 표는 run 의 합만 말한다. 정리를 부탁하려면 '그 안에서 무엇이 큰가' 가
-    필요했고, 그것은 폴더 펼쳐 보기 창에서 계정 맨 위부터 내려가야 보였다. run 을 고르면
-    그 안의 큰 폴더(설정 `detail_scan_run_min_kb`, 1GB)를 바로 아래에 펼친다. 두 번
-    누르면 그 폴더에서 터미널 (다른 경로 표와 같다)."""
+    필요했고, 그것은 폴더 펼쳐 보기 창에서 계정 맨 위부터 내려가야 보였다. run 을 고르고
+    'run 안 보기' 를 누르면 그 안의 큰 폴더(설정 `detail_scan_run_min_kb`, 1GB)를 팝업
+    (`RunInsideDialog`)에 펼친다. 두 번 누르면 그 폴더에서 터미널 (다른 경로 표와 같다)."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1935,6 +1937,37 @@ class RunInsidePanel(QFrame):
             path_actions.open_terminal(path, False, self)
 
 
+class RunInsideDialog(QDialog):
+    """run 안 큰 폴더를 띄우는 창 - 모달이 아니다 (열어 둔 채 표에서 다른 run 을 고르면 따라 바뀐다).
+
+    예전에는 표 아래를 나눠 붙였다 - 1080 화면에서 표가 몇 줄 안 보였고, 작은 나무는 깊은 run
+    안을 보기에 좁았다 (2026-12-07 "리스트는 크게, 세부 트리는 팝업으로"). 한 번 만들어 다시 쓴다."""
+
+    def __init__(self, panel: RunInsidePanel, parent=None):
+        super().__init__(parent)
+        self.setModal(False)
+        self.panel = panel
+        box = QVBoxLayout(self)
+        box.setContentsMargins(12, 12, 12, 12)
+        box.setSpacing(8)
+        box.addWidget(panel, 1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.close_btn = QPushButton(i18n.t("common.close"))
+        self.close_btn.setProperty("role", "quiet")
+        self.close_btn.clicked.connect(self.close)
+        row.addWidget(self.close_btn)
+        box.addLayout(row)
+        screen = QApplication.primaryScreen()
+        height = int(screen.availableGeometry().height() * 0.75) if screen else INSIDE_DIALOG_SIZE[1]
+        self.resize(INSIDE_DIALOG_SIZE[0], min(INSIDE_DIALOG_SIZE[1], height))
+        self.retranslate()
+
+    def retranslate(self) -> None:
+        self.setWindowTitle(i18n.t("runs.inside.window"))
+        self.close_btn.setText(i18n.t("common.close"))
+
+
 # -- run 폴더 ------------------------------------------------------------------
 class RunsPage(QWidget):
     """과제 run 폴더(`*_run_*`)마다 그 아래 합계와 지난 스캔 대비 - "어느 run 이 크고 어디서 늘었나".
@@ -1946,8 +1979,9 @@ class RunsPage(QWidget):
     상세 스캔 탭에서는 '모든 계정' 으로 계정을 가로질러 볼 수 있다 (계정 칸이 선다).
     목록 보기·저장·주인별 정리 부탁은 다른 경로 표와 같다 (`path_actions.PathTable`).
 
-    백업 칸은 백업 대조 결과(`set_health`). 상세 스캔 탭에서는 run 을 고르면 표 아래에
-    그 안의 큰 폴더가 선다 (`enable_inside`, `run_selected` 를 받은 쪽이 읽어 `inside` 에)."""
+    백업 칸은 백업 대조 결과(`set_health`). 상세 스캔 탭에서는 run 을 고르고 'run 안 보기'
+    를 누르면 그 안의 큰 폴더가 팝업에 선다 (`enable_inside`, `run_selected` 를 받은 쪽이 읽어
+    `inside` 에). 팝업을 열어 둔 채 다른 run 을 고르면 따라 바뀐다. 표는 쪽을 다 쓴다."""
 
     # 고른 run `(경로, 이름표, 합계 KB)` - 상세 스캔 탭이 그 안을 읽는다.
     run_selected = pyqtSignal(str, str, int)
@@ -1959,6 +1993,7 @@ class RunsPage(QWidget):
         self._health: dict = {}   # run 경로 -> health.RunHealth
         self._shown = None        # 마지막 `show_runs` 의 입력 - 백업 칸이 바뀌면 다시 그린다
         self._inside_on = False
+        self.inside_dialog: Optional[RunInsideDialog] = None   # 처음 열 때 만든다
         self._stem = ""
         # '오래된 몫' 의 날 수 (설정 detail_scan_cold_days) - 부르는 쪽이 설정에서 넣는다.
         self.cold_days = people.OLD_DAYS
@@ -1996,26 +2031,53 @@ class RunsPage(QWidget):
         self.all_check.setVisible(not compact)
         self.all_check.toggled.connect(self._redraw)
         bar.insertWidget(0, self.all_check)   # 맨 왼쪽 - 오른쪽 안내 글과 붙어 읽히지 않게
+        # run 안 큰 폴더 - 상세 스캔 탭만 켠다. 고른 run 을 팝업으로 (표는 쪽을 다 쓴다).
+        self.inside_btn = QPushButton(i18n.t("runs.inside.open"))
+        self.inside_btn.setProperty("role", "open")
+        self.inside_btn.setToolTip(i18n.t("runs.inside.open_tip"))
+        self.inside_btn.setEnabled(False)
+        self.inside_btn.setVisible(False)
+        self.inside_btn.clicked.connect(self.open_inside)
+        bar.addWidget(self.inside_btn)
         layout.insertLayout(at, bar)
-        # run 안 큰 폴더 - 상세 스캔 탭만 켠다. 표와 위아래로 나눠 경계를 끌어 조절한다.
-        # 표가 4 : 안쪽 1 (2026-12-07 "표를 좀 더 길게" - 예전 3 : 2 는 표가 몇 줄 안 보였다).
-        self.inside = RunInsidePanel()
-        self.inside.setVisible(False)
-        self.split = QSplitter(Qt.Vertical)
-        self.split.setChildrenCollapsible(False)
-        self.split.addWidget(table)
-        self.split.addWidget(self.inside)
-        self.split.setStretchFactor(0, TABLE_SHARE)
-        self.split.setStretchFactor(1, 1)
-        layout.addWidget(self.split, 1)
+        self.inside = RunInsidePanel()   # 팝업 안에 든다 (`RunInsideDialog`)
+        self.paths.menu_actions.append(
+            (lambda: i18n.t("runs.inside.open"), self._open_inside_at, lambda _row: self._inside_on))
+        layout.addWidget(table, 1)
         layout.addStretch(0)
         table.itemSelectionChanged.connect(self._on_selection)
 
     def enable_inside(self, on: bool = True) -> None:
-        """run 을 고르면 그 안의 큰 폴더를 표 아래에 (상세 스캔 탭)."""
+        """'run 안 보기' 단추 - 고른 run 안의 큰 폴더를 팝업으로 (상세 스캔 탭)."""
 
         self._inside_on = on
-        self.inside.setVisible(on)
+        self.inside_btn.setVisible(on)
+        if not on and self.inside_dialog is not None:
+            self.inside_dialog.close()
+
+    def inside_open(self) -> bool:
+        return self.inside_dialog is not None and self.inside_dialog.isVisible()
+
+    def open_inside(self) -> None:
+        """고른 run 하나의 안을 팝업에 - 처음이면 창을 만들고, 열려 있으면 앞으로."""
+
+        row = self._chosen_row()
+        if row is not None:
+            self._open_inside_at(row)
+
+    def _open_inside_at(self, row: int) -> None:
+        if not self._inside_on:
+            return
+        if self.inside_dialog is None:
+            self.inside_dialog = RunInsideDialog(self.inside, self.window())
+        dialog = self.inside_dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        if self._chosen_row() != row:
+            self.table.selectRow(row)   # 고른 줄과 팝업이 같은 run 이게 - 따라 바뀜(`_on_selection`)이 묻는다
+        else:
+            self._ask_inside(row)
 
     def set_health(self, items) -> None:
         """백업 대조 결과 `[health.RunHealth]` - 백업 칸을 채운다 (바뀌었으면 다시 그린다)."""
@@ -2030,7 +2092,11 @@ class RunsPage(QWidget):
     def retranslate(self) -> None:
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in RUN_COLUMN_KEYS])
         self.all_check.setText(i18n.t("runs.all_accounts"))
+        self.inside_btn.setText(i18n.t("runs.inside.open"))
+        self.inside_btn.setToolTip(i18n.t("runs.inside.open_tip"))
         self.inside.retranslate()
+        if self.inside_dialog is not None:
+            self.inside_dialog.retranslate()
 
     def all_accounts(self) -> bool:
         return self.all_check.isChecked()
@@ -2243,15 +2309,28 @@ class RunsPage(QWidget):
         accounts = self._inputs[2] if self._inputs else []
         return next((item.name for item in accounts if item.account_id == account_id), account_id)
 
+    def _chosen_row(self) -> Optional[int]:
+        """고른 run 이 하나면 그 줄 (여럿이거나 없으면 None)."""
+
+        rows = {index.row() for index in self.table.selectedIndexes()}
+        if len(rows) != 1:
+            return None
+        row = rows.pop()
+        return row if self.paths.path_at(row) else None
+
     def _on_selection(self) -> None:
-        """run 하나를 골랐다 - 상세 스캔 탭이 그 안을 읽게 알린다."""
+        """run 을 골랐다 - 단추를 켜고, 팝업이 열려 있으면 그 run 으로 바꾼다."""
 
         if not self._inside_on:
             return
-        rows = {index.row() for index in self.table.selectedIndexes()}
-        if len(rows) != 1:
-            return
-        row = rows.pop()
+        row = self._chosen_row()
+        self.inside_btn.setEnabled(row is not None)
+        if row is not None and self.inside_open():
+            self._ask_inside(row)
+
+    def _ask_inside(self, row: int) -> None:
+        """상세 스캔 탭이 그 run 안을 읽게 알린다."""
+
         name = self.table.item(row, RUN_NAME)
         size = self.table.item(row, RUN_SIZE)
         path = self.paths.path_at(row)

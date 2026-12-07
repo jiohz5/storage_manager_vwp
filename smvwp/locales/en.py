@@ -1779,6 +1779,11 @@ STRINGS = {
     "runs.inside.shallow": "The next scan records deeper inside runs",
     "runs.inside.loading": "Reading inside {run}…",
     "runs.inside.hint": "Choose a run to see its big folders here",
+    "runs.inside.open": "Inside run",
+    "runs.inside.open_tip": (
+        "Shows the big folders inside the chosen run (setting detail_scan_run_min_kb, over 1 GB)\n"
+        "as a tree. Leave it open and choose another run - it follows. Also on the right-click menu."),
+    "runs.inside.window": "Big folders inside a run",
     "runs.inside.col.folder": "Folder",
     "runs.inside.col.share": "Share of run",
 }

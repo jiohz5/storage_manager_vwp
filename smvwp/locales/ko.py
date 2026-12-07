@@ -1784,6 +1784,11 @@ STRINGS = {
     "runs.inside.shallow": "다음 스캔부터 run 안을 더 깊이 기록합니다",
     "runs.inside.loading": "{run} 안을 읽는 중…",
     "runs.inside.hint": "run 을 고르면 그 안의 큰 폴더가 여기 나옵니다",
+    "runs.inside.open": "run 안 보기",
+    "runs.inside.open_tip": (
+        "고른 run 안의 큰 폴더(설정 detail_scan_run_min_kb, 1GB 넘는 것)를 나무로 띄웁니다.\n"
+        "열어 둔 채 표에서 다른 run 을 고르면 따라 바뀝니다. 오른쪽 버튼 메뉴에도 있습니다."),
+    "runs.inside.window": "run 안 큰 폴더",
     "runs.inside.col.folder": "폴더",
     "runs.inside.col.share": "run 안 몫",
 }

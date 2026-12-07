@@ -354,7 +354,8 @@ class RunsBackupColumnTests(_Gui):
         self.assertEqual(cells["t / 03_run_c"].text(), "백업 계정 연결 없음")
 
     def test_columns_fit_their_values_and_the_table_gets_most_of_the_height(self):
-        """칸 폭은 값에 맞추고 (이름 칸만 늘어난다), 표 : 그 안 = 4 : 1 (2026-12-07)."""
+        """칸 폭은 값에 맞추고 (이름 칸만 늘어난다), 표는 쪽을 다 쓴다 - run 안은 팝업
+        (2026-12-07 "리스트는 크게, 세부 트리는 팝업으로")."""
 
         from PyQt5.QtWidgets import QApplication, QHeaderView
 
@@ -377,8 +378,8 @@ class RunsBackupColumnTests(_Gui):
         page.show()
         for _ in range(3):
             QApplication.instance().processEvents()
-        table_height, inside_height = page.split.sizes()
-        self.assertGreaterEqual(table_height, 3 * inside_height)
+        self.assertFalse(page.isAncestorOf(page.inside), "run 안은 표 아래를 나누지 않는다")
+        self.assertGreaterEqual(page.table.height(), int(page.height() * 0.7))
 
     def test_without_the_check_the_column_is_empty(self):
         from smvwp.gui import scan_pages
@@ -388,7 +389,8 @@ class RunsBackupColumnTests(_Gui):
 
 
 class RunInsideTests(_Gui):
-    """run 을 고르면 그 안의 큰 폴더가 표 아래에 - 가장 가까운 조상 밑에, 큰 것부터."""
+    """run 을 고르고 'run 안 보기' 를 누르면 그 안의 큰 폴더가 팝업에 - 가장 가까운 조상 밑에,
+    큰 것부터. 열어 둔 채 다른 run 을 고르면 따라 바뀐다."""
 
     ROWS = [
         {"path": "/p/t/01_run_a/work", "size_kb": 200 * GB, "depth": 4, "file_count": 10,
@@ -404,13 +406,28 @@ class RunInsideTests(_Gui):
 
         page = RunsPage()
         self.addCleanup(page.close)
+        self.addCleanup(lambda: page.inside_dialog is not None and page.inside_dialog.close())
         return page
 
-    def test_the_panel_is_only_in_the_detail_scan_tab(self):
+    def two_runs(self):
         page = self.page()
-        self.assertFalse(page.inside.isVisibleTo(page))
         page.enable_inside(True)
-        self.assertTrue(page.inside.isVisibleTo(page))
+        runs = {"rows": [run_row("/p/t/01_run_a", 300 * GB, 3), run_row("/p/t/02_run_b", 200 * GB, 2)],
+                "count": 2, "kb": 500 * GB}
+        page.show_runs([("proj", "/p", runs, 900 * GB)], "proj")
+        asked = []
+        page.run_selected.connect(lambda *args: asked.append(args))
+        return page, asked
+
+    def row_of(self, page, path):
+        return next(row for row in range(page.table.rowCount()) if page.paths.path_at(row) == path)
+
+    def test_the_button_is_only_in_the_detail_scan_tab(self):
+        page = self.page()
+        self.assertFalse(page.inside_btn.isVisibleTo(page))
+        page.enable_inside(True)
+        self.assertTrue(page.inside_btn.isVisibleTo(page))
+        self.assertFalse(page.inside_btn.isEnabled(), "run 을 고르기 전에는 꺼 둔다")
 
     def test_rows_hang_under_their_nearest_listed_parent(self):
         panel = self.page().inside
@@ -433,15 +450,53 @@ class RunInsideTests(_Gui):
         self.assertEqual(panel.paths(), [])
         self.assertIn("01_run_a", panel.title.text())
 
-    def test_choosing_a_run_asks_for_its_inside(self):
-        page = self.page()
-        page.enable_inside(True)
-        runs = {"rows": [run_row("/p/t/01_run_a", 300 * GB, 3)], "count": 1, "kb": 300 * GB}
-        page.show_runs([("proj", "/p", runs, 900 * GB)], "proj")
-        asked = []
-        page.run_selected.connect(lambda *args: asked.append(args))
-        page.table.selectRow(0)
+    def test_choosing_a_run_only_readies_the_button(self):
+        page, asked = self.two_runs()
+        page.table.selectRow(self.row_of(page, "/p/t/01_run_a"))
+        self.assertTrue(page.inside_btn.isEnabled())
+        self.assertEqual(asked, [], "고르기만 해서는 팝업을 띄우지 않는다")
+        self.assertFalse(page.inside_open())
+        self.assertFalse(page.isAncestorOf(page.inside))
+
+    def test_the_button_opens_the_popup_and_asks_for_the_inside(self):
+        page, asked = self.two_runs()
+        page.table.selectRow(self.row_of(page, "/p/t/01_run_a"))
+        page.inside_btn.click()
+        self.assertTrue(page.inside_open())
+        self.assertIs(page.inside_dialog.panel, page.inside)
+        self.assertTrue(page.inside_dialog.isAncestorOf(page.inside))
         self.assertEqual(asked, [("/p/t/01_run_a", "t / 01_run_a", 300 * GB)])
+
+    def test_an_open_popup_follows_the_chosen_run(self):
+        page, asked = self.two_runs()
+        page.table.selectRow(self.row_of(page, "/p/t/01_run_a"))
+        page.open_inside()
+        page.table.selectRow(self.row_of(page, "/p/t/02_run_b"))
+        self.assertEqual([args[0] for args in asked], ["/p/t/01_run_a", "/p/t/02_run_b"])
+        dialog = page.inside_dialog
+        dialog.close()
+        page.table.selectRow(self.row_of(page, "/p/t/01_run_a"))
+        self.assertEqual(len(asked), 2, "닫은 뒤에는 따라 바꾸지 않는다")
+        page.open_inside()
+        self.assertIs(page.inside_dialog, dialog, "한 번 만든 창을 다시 쓴다")
+        self.assertEqual(len(asked), 3)
+
+    def test_the_right_click_menu_opens_it_too(self):
+        page, asked = self.two_runs()
+        row = self.row_of(page, "/p/t/02_run_b")
+        [(label, call, shown)] = page.paths.menu_actions
+        self.assertEqual(label(), i18n.t("runs.inside.open"))
+        self.assertTrue(shown(row))
+        call(row)
+        self.assertTrue(page.inside_open())
+        self.assertEqual([args[0] for args in asked], ["/p/t/02_run_b"])
+
+    def test_the_popup_fits_a_1080_screen(self):
+        page, _asked = self.two_runs()
+        page.table.selectRow(0)
+        page.open_inside()
+        self.assertLessEqual(page.inside_dialog.height(), 1080 * 3 // 4)
+        self.assertEqual(page.inside_dialog.windowTitle(), i18n.t("runs.inside.window"))
 
 
 class ScanTabGuideTests(_Gui):
@@ -507,7 +562,7 @@ class ScanTabGuideTests(_Gui):
 
         page = self.tab.runs_page
         self.assertTrue(page.all_check.isChecked())
-        self.assertTrue(page.inside.isVisibleTo(page))
+        self.assertTrue(page.inside_btn.isVisibleTo(page))
 
         def run_now(worker, *args):
             worker._run(*args)

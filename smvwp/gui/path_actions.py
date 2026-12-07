@@ -286,6 +286,8 @@ class PathTable:
         self.owners = OwnerLookup(table)
         self.owners.found.connect(self._fill_owner)
         self.viewer: Optional["ListViewer"] = None
+        # 오른쪽 버튼 메뉴 맨 위에 더할 것 `(이름 글, 부를 것(줄), 보일까(줄))` - 표마다.
+        self.menu_actions: list = []
         table.cellDoubleClicked.connect(self._on_double_click)
         table.setContextMenuPolicy(Qt.CustomContextMenu)
         table.customContextMenuRequested.connect(self._on_menu)
@@ -363,10 +365,18 @@ class PathTable:
         if not path:
             return
         menu = QMenu(self.table)
+        extra = {}
+        for label, call, shown in self.menu_actions:
+            if shown(row):
+                extra[menu.addAction(label())] = call
+        if extra:
+            menu.addSeparator()
         terminal = menu.addAction(i18n.t("paths.menu.terminal"))
         copy = menu.addAction(i18n.t("paths.menu.copy"))
         chosen = menu.exec_(self.table.viewport().mapToGlobal(point))
-        if chosen is terminal:
+        if chosen in extra:
+            extra[chosen](row)
+        elif chosen is terminal:
             open_terminal(path, self.is_file_at(row), self.table)
         elif chosen is copy:
             QApplication.clipboard().setText(path)
