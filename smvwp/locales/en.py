@@ -618,7 +618,7 @@ STRINGS = {
     "dashboard.time_live_tip": "On screen: df read just now by Refresh · last stored sample {stored}",
     "dashboard.view_only": "View only - not collecting or scanning, just reading the results others wrote",
     "dashboard.view_only_scoped": "View only · {label} - showing {count} of {total} accounts",
-    "scan.view_only_tip": "View-only window (cannot write the data folder) - scans run from cron or a window that can write",
+    "scan.view_only_tip": "View-only window - scans run from the administrator's cron or window",
     "dashboard.btn.collect_now": "Refresh",
     "dashboard.btn.collect_now_tooltip": (
         "Re-reads usage with df and updates the table. Finishes immediately and puts "
@@ -1087,6 +1087,7 @@ STRINGS = {
         "that night is skipped."
     ),
     "cron.unknown": "Could not check what is registered in cron.",
+    "cron.admin": "cron belongs to the administrator ({user}) - a view-only window does not read that crontab.",
     "cron.every_minutes": "every {minutes} min",
     "cron.daily_at": "daily {time}",
     "cron.hourly_between": "{start}-{end}h at :{minute}",
@@ -1128,6 +1129,12 @@ STRINGS = {
     "plan.cron.daytime": "Day",
     "plan.cron.unknown": "cron unknown",
     "plan.cron.unknown_tip": "Could not read crontab ({error}). The plan follows the settings.",
+    "plan.cron.admin": "cron · admin {user}",
+    "plan.cron.admin_tip": (
+        "The administrator ({user}) installs and removes cron (./setup_cron.csh). A view-only window "
+        "cannot read that crontab, so the plan follows the settings - check the status (last collection, "
+        "latest scan) to see that it runs."
+    ),
     "plan.cron.on_tip": "crontab: {line}",
     "plan.cron.window": "window {hour}h",
     "plan.cron.late_tip": (
@@ -1287,7 +1294,7 @@ STRINGS = {
     "accounts.changes.count": "{count} settings changed",
     "accounts.changes.revert": "Revert",
     "accounts.save_failed": "Save failed",
-    "accounts.view_only_blocked": "A view-only window does not change accounts or settings - use a window opened with all accounts by someone who can write to the data folder",
+    "accounts.view_only_blocked": "A view-only window does not change accounts or settings - ask the administrator ({admins}) to change them from a window opened with all accounts",
     "accounts.interval": "Collection interval",
     "accounts.cooldown": "Notification cooldown",
     "accounts.retention": "Sample retention",

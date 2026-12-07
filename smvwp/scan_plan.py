@@ -211,6 +211,9 @@ def cron_chips(cron, settings) -> List[Tuple[str, str, str, str]]:
 
     if cron is None:
         return []
+    if cron.owner:
+        return [("admin", i18n.t("plan.cron.admin", user=cron.owner), "soft",
+                 i18n.t("plan.cron.admin_tip", user=cron.owner))]
     if not cron.available:
         return [("unknown", i18n.t("plan.cron.unknown"), "soft",
                  i18n.t("plan.cron.unknown_tip", error=cron.error or "-"))]
@@ -252,6 +255,8 @@ def crontab_text(cron) -> str:
 
     if cron is None:
         return ""
+    if cron.owner:
+        return i18n.t("plan.cron.admin_tip", user=cron.owner)
     if not cron.available:
         return i18n.t("plan.crontab_unknown", error=cron.error or "-")
     lines = [i18n.t("plan.crontab")]

@@ -639,7 +639,7 @@ STRINGS = {
     "dashboard.time_live_tip": "화면 값은 새로고침에서 방금 df 로 읽은 것 · 남긴 마지막 표본은 {stored}",
     "dashboard.view_only": "보기 전용 - 수집·상세 스캔은 하지 않고 남이 써 둔 결과만 읽습니다",
     "dashboard.view_only_scoped": "보기 전용 · {label} - 계정 {count}개만 봅니다 (전체 {total}개)",
-    "scan.view_only_tip": "보기 전용 창입니다 (데이터 폴더에 쓸 수 없음) - 스캔은 cron 이나 쓸 수 있는 사람의 창이 돌립니다",
+    "scan.view_only_tip": "보기 전용 창입니다 - 스캔은 관리자의 cron 이나 관리자의 창이 돌립니다",
     "dashboard.btn.collect_now": "새로고침",
     "dashboard.btn.collect_now_tooltip": (
         "df로 사용률을 다시 읽어 표를 갱신합니다. 즉시 끝나며 대상 파일시스템에 "
@@ -1101,6 +1101,7 @@ STRINGS = {
         "돌지 않습니다."
     ),
     "cron.unknown": "cron 등록 여부를 확인하지 못했습니다.",
+    "cron.admin": "cron 은 관리자({user}) 계정이 맡습니다 - 보기 전용 창은 그 crontab 을 읽지 않습니다.",
     "cron.every_minutes": "{minutes}분마다",
     "cron.daily_at": "매일 {time}",
     "cron.hourly_between": "{start}~{end}시 매시 {minute}분",
@@ -1141,6 +1142,12 @@ STRINGS = {
     "plan.cron.daytime": "낮",
     "plan.cron.unknown": "cron 모름",
     "plan.cron.unknown_tip": "crontab 을 읽지 못해 등록 여부를 모릅니다 ({error}). 일정은 설정대로 그렸습니다.",
+    "plan.cron.admin": "cron · 관리자 {user}",
+    "plan.cron.admin_tip": (
+        "cron 은 관리자({user}) 계정이 걸고 내립니다 (./setup_cron.csh). 보기 전용 창은 그 계정의 "
+        "crontab 을 읽을 수 없어 일정은 설정대로 그렸습니다 - 실제로 도는지는 상태(수집 시각 · 최근 "
+        "스캔)로 보세요."
+    ),
     "plan.cron.on_tip": "crontab: {line}",
     "plan.cron.window": "창 {hour}시",
     "plan.cron.late_tip": (
@@ -1292,7 +1299,7 @@ STRINGS = {
     "accounts.changes.count": "바뀐 설정 {count}개",
     "accounts.changes.revert": "되돌리기",
     "accounts.save_failed": "저장 실패",
-    "accounts.view_only_blocked": "보기 전용 창에서는 계정·설정을 바꾸지 않습니다 - 데이터 폴더에 쓸 수 있는 사람이 모든 계정으로 띄운 창에서 바꾸세요",
+    "accounts.view_only_blocked": "보기 전용 창에서는 계정·설정을 바꾸지 않습니다 - 관리자({admins})가 모든 계정으로 띄운 창에서 바꾸세요",
     "accounts.interval": "수집 주기",
     "accounts.cooldown": "알림 재발송 대기(cooldown)",
     "accounts.retention": "표본 보존 기간",

@@ -62,16 +62,16 @@ class CronEntryTests(unittest.TestCase):
         self.assertIsNone(cron_status.first_fire("*/15 * * * *"))
 
     def test_the_setup_script_lines_read_back(self):
-        """`setup_cron.csh` 가 쓰는 꼴 그대로 - 일정이 바뀌면 화면 말도 맞는지."""
+        """`setup_cron.csh` 가 거는 꼴 그대로 (`cron_setup`, 2026-12-08 부터 파이썬이 만든다) -
+        일정이 바뀌면 화면 말도 맞는지."""
 
-        import pathlib
-        import re
+        from smvwp import cron_setup
 
-        script = (pathlib.Path(__file__).resolve().parent.parent / "setup_cron.csh").read_text(
-            encoding="utf-8")
-        schedules = dict(re.findall(r'set (\w+)_line = "([^"]*?) \$', script))
-        self.assertEqual(schedules["collector"][:12], "*/15 * * * *")
-        self.assertEqual(cron_status.first_fire(schedules["daytime"].split(" ${")[0]), (6, 15))
+        lines = cron_setup.desired_lines("/py", "/app", "/data", prefix="nice -n 10 ")
+        status = read(*lines.values())
+        self.assertEqual(status.entry("collector").schedule, "*/15 * * * *")
+        self.assertEqual(cron_status.first_fire(status.entry("daytime").schedule), (6, 15))
+        self.assertEqual(cron_status.first_fire(status.entry("nightly").schedule), (22, 0))
 
 
 class WeekTests(unittest.TestCase):

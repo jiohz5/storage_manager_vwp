@@ -73,6 +73,12 @@ def this_host() -> str:
     return socket.gethostname()
 
 
+def _version() -> str:
+    from . import __version__
+
+    return __version__
+
+
 @dataclass
 class LockInfo:
     run_id: str
@@ -81,6 +87,10 @@ class LockInfo:
     started_at: str
     # 예전 잠금 파일에는 없다 - 없으면 이 장비의 것으로 본다.
     host: str = ""
+    # 쥔 프로세스의 판과 앱 폴더 (2026-12-08) - `setup_cron` 이 "옛 판으로 돌고 있다" 를
+    # 알아보려고. 예전 잠금 파일에는 없다 (그것 자체가 옛 판이라는 뜻이다).
+    version: str = ""
+    app_dir: str = ""
 
     @property
     def on_this_host(self) -> bool:
@@ -188,6 +198,8 @@ def acquire_lock(data_dir: Path, triggered_by: str) -> str:
             triggered_by=triggered_by,
             started_at=datetime.now(timezone.utc).isoformat(),
             host=this_host(),
+            version=_version(),
+            app_dir=str(Path(__file__).resolve().parent.parent),
         )
         try:
             handle = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)

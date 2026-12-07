@@ -110,7 +110,7 @@ class SummaryKeyTests(unittest.TestCase):
 
         keys = {
             "cron.ok", "cron.none", "cron.nightly_missing",
-            "cron.collector_missing", "cron.unknown", "cron.nightly_by_gui",
+            "cron.collector_missing", "cron.unknown", "cron.nightly_by_gui", "cron.admin",
         }
         for language in ("ko", "en"):
             i18n.set_language(language)

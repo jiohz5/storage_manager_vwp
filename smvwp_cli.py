@@ -155,8 +155,11 @@ class GuiStart:
     config: object
     view_only: bool
     writable: bool
-    # 창 기록(`applog`)·오류 보고(`feedback`)를 남길 곳 - 쓸 수 없으면 내 홈.
+    # 창 기록(`applog`)·오류 보고(`feedback`)를 남길 곳 - 쓸 수 없거나 관리자가 아니면 내 홈.
     log_dir: Path
+    # 관리자(`admin_user`)인가 - 아니면 쓸 수 있는 폴더라도 보기 전용 (2026-12-08).
+    admin: bool = True
+    user: str = ""
 
 
 def gui_start(args, data_dir: Path, home: Optional[Path] = None) -> GuiStart:
@@ -164,23 +167,31 @@ def gui_start(args, data_dir: Path, home: Optional[Path] = None) -> GuiStart:
 
     데이터 폴더에 쓸 수 없으면 저절로 보기 전용이다. 예전에는 설정 읽기가 쓰기 권한부터 봐서
     창이 아예 뜨지 않았다 (2026-12-07 실기 - 권한을 777 로 풀어야 떴다). `--readonly` 와
-    계정을 고른 창(`--accounts`·`--userset`, `smvwp.scope`)도 보기 전용이다. 보기 전용이면
+    계정을 고른 창(`--accounts`·`--userset`, `smvwp.scope`)도 보기 전용이다. 관리자(`admin_users`,
+    처음 값 jioh - `smvwp.admin_user`)가 아니면 쓸 수 있는 폴더라도 보기 전용이다. 보기 전용이면
     프로세스 전체가 설정과 사용 기록을 쓰지 않는다. 고른 것이 잘못되면 `scope.ScopeError`."""
 
-    from smvwp import scope, usage_log
+    from smvwp import admin_user, scope, usage_log
 
     try:
         paths.ensure_writable(data_dir)
         writable = True
     except paths.DataDirError:
         writable = False
+    user = admin_user.current_user()
+    admins = admin_user.admins_in(data_dir)
+    admin = admin_user.is_admin(admins, user)
     names = getattr(args, "accounts", None)
     userset = getattr(args, "userset", None)
-    view_only = bool(getattr(args, "view_only", False)) or not writable or bool(names or userset)
+    view_only = (bool(getattr(args, "view_only", False)) or not writable or not admin
+                 or bool(names or userset))
     config_module.set_read_only(view_only)
     usage_log.set_enabled(not view_only)
     if not writable:
         print(f"데이터 폴더에 쓸 수 없어 보기 전용으로 띄웁니다: {data_dir}")
+    elif not admin:
+        print(f"관리자({admin_user.label(admins)})가 아닌 계정({user or '알 수 없음'})이라 "
+              "보기 전용으로 띄웁니다")
     config = config_module.load_config(data_dir)
     chosen = scope.choose(config, data_dir, names=names, userset=userset, home=home)
     if chosen is not None:
@@ -189,7 +200,8 @@ def gui_start(args, data_dir: Path, home: Optional[Path] = None) -> GuiStart:
         print(f"{chosen.label} - 계정 {len(chosen.accounts)}개만 보기 전용으로 띄웁니다")
         config = scope.narrow(config, chosen)
     return GuiStart(config=config, view_only=view_only, writable=writable,
-                    log_dir=Path(data_dir) if writable else paths.pointer_dir(home))
+                    log_dir=Path(data_dir) if writable and admin else paths.pointer_dir(home),
+                    admin=admin, user=user)
 
 
 def command_gui(args) -> int:
@@ -287,6 +299,114 @@ def command_collect(args) -> int:
     print(f"수집 완료: {len(records)}개 계정, 실패 {len(failed)}건")
     for record in failed:
         print(f"  - {record.account_id}: {record.error_message}")
+    return 0
+
+
+# -- cron ------------------------------------------------------------------
+
+
+def command_cron(args) -> int:
+    """cron 걸기 · 내리기 · 보기 (`setup_cron.csh` 가 부른다, `smvwp.cron_setup`).
+
+    바꾸기 전에 지금 crontab 의 우리 줄, 지금 돌고 있는 수집 · 상세 스캔, 줄마다 무엇이 무엇으로
+    바뀌는지, 돌고 있는 것을 어떻게 하는지를 보이고 묻는다. 걸기는 관리자만 (`admin_gate`)."""
+
+    import os
+    import socket
+    from datetime import datetime, timezone
+
+    import smvwp
+    from smvwp import admin_user, cron_setup, formatting, scan_lock
+
+    action = "remove" if args.remove else "show" if args.show else "install"
+    data_dir = paths.resolve_data_dir(args.data_dir)
+    if action == "install" and data_dir is None:
+        print(DATA_DIR_MISSING_MESSAGE, file=sys.stderr)
+        return 2
+    app_dir = str(Path(__file__).resolve().parent)
+    python_bin = os.environ.get("STORAGE_MANAGER_PYTHON_BIN") or sys.executable
+    user = admin_user.current_user()
+    admins = admin_user.admins_in(data_dir) if data_dir else admin_user.parse(admin_user.DEFAULT_ADMINS)
+    admin = admin_user.is_admin(admins, user)
+
+    crontab = cron_setup.read_crontab()
+    desired = (cron_setup.desired_lines(python_bin, app_dir, str(data_dir), args.collector_only)
+               if action == "install" else {})
+    lock = None
+    if data_dir is not None and scan_lock.is_locked(data_dir):
+        lock = scan_lock.read_lock(data_dir)
+    plan = cron_setup.make_plan(
+        action, crontab, desired, cron_setup.running_processes(), lock_info=lock,
+        version=smvwp.__version__, app_dir=app_dir, code_mtime=cron_setup.code_time(Path(app_dir)),
+        keep_running=args.keep_running, can_stop=admin and data_dir is not None)
+
+    title = {"install": "cron 걸기", "remove": "cron 내리기", "show": "cron 보기"}[action]
+    if action == "install" and args.collector_only:
+        title += " (15분 수집만 - 밤은 창이 지킴)"
+    head = [
+        f"== {title} ==",
+        f"  계정 {user or '?'} ({'관리자' if admin else '관리자 아님 - 관리자: ' + admin_user.label(admins)})"
+        f" · 장비 {socket.gethostname().split('.')[0]} · 판 {smvwp.__version__}",
+        f"  앱 폴더     {app_dir}",
+        f"  데이터 폴더 {data_dir or '모름'}",
+    ]
+    if action == "install":
+        head.append(f"  파이썬      {python_bin}")
+    scan_age = scan_started = None
+    if lock is not None:
+        try:
+            began = datetime.fromisoformat(lock.started_at)
+            scan_age = (datetime.now(timezone.utc) - began).total_seconds()
+            scan_started = formatting.local_minute_text(lock.started_at)
+        except (TypeError, ValueError):
+            pass
+    for line in cron_setup.render(plan, head, scan_age=scan_age, scan_started=scan_started or ""):
+        print(line)
+    print("")
+
+    if action == "show":
+        return 0
+    if not crontab.ok:
+        print(f"ERROR: 지금 crontab 을 읽지 못해 바꾸지 않습니다 (남의 줄을 지우게 됩니다): {crontab.error}",
+              file=sys.stderr)
+        return 1
+    if not plan.has_work:
+        print("바꿀 것이 없습니다 - 이미 이대로 걸려 있습니다.")
+        return 0
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("확인 없이 바꾸지 않습니다 - 위 내용대로 바꾸려면 --yes 를 붙이세요.")
+            return 1
+        try:
+            answer = input("위 내용대로 진행할까요? [y/N] ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer not in ("y", "yes", "ㅛ", "네", "예"):
+            print("아무것도 바꾸지 않았습니다.")
+            return 1
+
+    if plan.changes_crontab:
+        if action == "install":
+            (Path(data_dir) / "logs").mkdir(parents=True, exist_ok=True)
+        try:
+            cron_setup.write_crontab(cron_setup.new_crontab(crontab, desired))
+        except cron_setup.CronSetupError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+    if plan.stop_scan:
+        scan_lock.request_stop(data_dir, lock.run_id)
+
+    print("")
+    print("== 끝 ==")
+    after = cron_setup.read_crontab()
+    for key in cron_setup.KEYS:
+        lines = after.ours(key)
+        print(f"  {cron_setup.pad(cron_setup.NAMES[key])}{cron_setup.state_text(lines)}")
+    if plan.stop_scan:
+        print(f"  상세 스캔에 안전 중지를 요청했습니다 (run {lock.run_id[:8]}) - 멈췄는지는: "
+              f"{python_bin} {app_dir}/smvwp_cli.py scan --status")
+    if action == "remove":
+        print("  업데이트가 끝나면 다시 거세요: ./setup_cron.csh")
     return 0
 
 
@@ -971,6 +1091,20 @@ def build_parser() -> argparse.ArgumentParser:
     _add_data_dir(collect)
     collect.set_defaults(func=command_collect)
 
+    cron = sub.add_parser(
+        "cron", help="cron 걸기 · 내리기 · 보기 - 지금 상태와 바꿀 것을 보이고 묻는다 (setup_cron.csh)"
+    )
+    _add_data_dir(cron)
+    cron.add_argument("--collector-only", action="store_true",
+                      help="15분 수집만 건다 - 밤 · 낮 줄은 지운다 (밤은 창이 지킬 때)")
+    cron.add_argument("--remove", action="store_true",
+                      help="이 도구의 줄 셋을 내린다 (업데이트 전에) - 다른 줄은 그대로")
+    cron.add_argument("--show", action="store_true", help="보기만 한다")
+    cron.add_argument("--yes", action="store_true", help="묻지 않고 바꾼다")
+    cron.add_argument("--keep-running", action="store_true",
+                      help="돌고 있는 상세 스캔은 멈추지 않는다 (옛 판이어도)")
+    cron.set_defaults(func=command_cron)
+
     prepare = sub.add_parser(
         "prepare", help="업데이트 뒤 한 번 - DB 를 새 판에 맞추고 창이 읽을 요약을 미리 남긴다"
     )
@@ -1124,8 +1258,58 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# 관리자만 하는 명령 - `admin_user.refusal` 의 '관리자(jioh)만 ... 수 있습니다' 에 들어갈 말.
+ADMIN_ONLY = {
+    "collect": "수집을 돌릴",
+    "prepare": "업데이트 준비(prepare)를 할",
+    "scan": "상세 스캔을 돌리거나 멈출",
+    "cron": "cron 을 등록할",
+}
+# 관리자가 아니라 멈췄을 때의 끝 코드 - cron 로그에서 다른 실패와 갈라 보이게.
+NOT_ADMIN_EXIT = 3
+
+
+def _admin_only_what(args) -> Optional[str]:
+    """이 명령이 관리자만 하는 것이면 그 말, 아니면 None (보기만 하는 갈래는 누구나)."""
+
+    if args.command == "scan" and getattr(args, "status", False):
+        return None
+    if args.command == "cron" and (getattr(args, "show", False) or getattr(args, "remove", False)):
+        # 보기, 그리고 **자기** crontab 의 우리 줄 지우기 - 남의 cron 은 어차피 못 건드린다.
+        return None
+    return ADMIN_ONLY.get(args.command)
+
+
+def admin_gate(args) -> Optional[int]:
+    """관리자가 아니면 설정 · 사용 기록을 쓰지 않게 하고, 바꾸는 명령은 까닭을 말하고 멈춘다.
+
+    2026-12-08 사용자 결정 - cron 과 파일 수정은 관리자(`admin_users`, 처음 값 jioh)만.
+    창(`gui`)은 `gui_start` 가 보기 전용으로 띄운다. 멈췄으면 끝 코드, 아니면 None."""
+
+    if args.command in ("fb", "gui"):
+        return None
+    data_dir = paths.resolve_data_dir(getattr(args, "data_dir", None))
+    if data_dir is None:
+        return None   # 명령마다 '데이터 디렉터리를 찾을 수 없습니다' 로 멈춘다
+    from smvwp import admin_user, usage_log
+
+    admins = admin_user.admins_in(data_dir)
+    if admin_user.is_admin(admins):
+        return None
+    config_module.set_read_only(True)
+    usage_log.set_enabled(False)
+    what = _admin_only_what(args)
+    if what is None:
+        return None
+    print(f"ERROR: {admin_user.refusal(what, admins)}", file=sys.stderr)
+    return NOT_ADMIN_EXIT
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    refused = admin_gate(args)
+    if refused is not None:
+        return refused
     return args.func(args)
 
 

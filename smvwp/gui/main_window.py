@@ -2406,7 +2406,10 @@ class MainWindow(QMainWindow):
         if self._view_only:
             # 보기 전용(또는 계정을 고른) 창은 설정을 저장하지 않는다 - 고쳐 놓고 저장에서
             # 막히게 하지 않고 처음부터 말한다.
-            self.toast.show_text(i18n.t("accounts.view_only_blocked"))
+            from .. import admin_user
+
+            self.toast.show_text(i18n.t("accounts.view_only_blocked", admins=admin_user.label(
+                admin_user.admins_of(self._config.settings))))
             return
         usage_log.record_soon(self._data_dir, usage_log.ACCOUNTS_OPENED)
         dialog = AccountDialog(self._data_dir, self._config, parent=self)

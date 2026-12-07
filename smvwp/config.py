@@ -375,6 +375,9 @@ class Settings:
     growth_alert_enabled: bool = True
     # 관리자 PIN 해시 (평문 아님). 비어 있으면 기본 PIN을 쓴다.
     admin_pin_hash: str = ""
+    # cron · 수집 · 스캔 · 설정을 바꿀 수 있는 OS 계정 (쉼표로 여럿, `smvwp.admin_user`).
+    # 다른 계정은 창이 보기 전용으로 뜨고 바꾸는 명령은 멈춘다. 비우면 처음 값 (2026-12-08).
+    admin_users: str = "jioh"
     # FULL 도달 예측 (15분 표본 최소제곱 회귀). 최소 표본을 기대치보다 낮게
     # 잡은 이유는 cron 누락이나 재시작으로 표본이 빠져도 예측이 통째로 멈추지
     # 않게 하기 위함이다.

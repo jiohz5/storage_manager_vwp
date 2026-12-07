@@ -1039,15 +1039,24 @@ class ScanTab(QFrame):
         한다. 값만 담아 두고 그리기는 다음 새로고침이 한다."""
 
         try:
-            self._cron_status = cron_status.read_status()
+            # 보기 전용 창은 이 계정의 (빈) crontab 을 읽지 않는다 - 그리기도 `_render_cron_status`
+            # 가 관리자의 것으로 한다 (읽는 사이 보기 전용이 돼도).
+            self._cron_status = self._admin_cron() if self._view_only else cron_status.read_status()
         except Exception:  # pragma: no cover - 진단 표시가 창을 죽이면 안 된다
             logger.exception("cron 상태를 읽지 못했습니다")
             self._cron_status = None
         finally:
             self._cron_checking = False
 
+    def _admin_cron(self):
+        """보기 전용 창의 cron - 관리자 계정의 것이라 읽지 않는다 (`cron_status.for_admin`)."""
+
+        from .. import admin_user
+
+        return cron_status.for_admin(admin_user.label(admin_user.admins_of(self._get_config().settings)))
+
     def _render_cron_status(self) -> None:
-        status = self._cron_status
+        status = self._admin_cron() if self._view_only else self._cron_status
         # 현황 쪽 '스캔 일정' 카드의 crontab 알약도 같은 것으로 (2026-12-07).
         overview_page = getattr(self, "overview_page", None)
         if overview_page is not None:
@@ -1061,7 +1070,7 @@ class ScanTab(QFrame):
         # 경고하면 "고치라"는 잘못된 신호가 된다.
         if auto and key == "cron.nightly_missing":
             key = "cron.nightly_by_gui"
-        self.cron_status_label.setText(i18n.t(key))
+        self.cron_status_label.setText(i18n.t(key, user=status.owner))
         warn = key in ("cron.none", "cron.nightly_missing")
         label = self.cron_status_label
         label.setObjectName("captionWarn" if warn else "caption")
@@ -1082,6 +1091,10 @@ class ScanTab(QFrame):
         for button in (self.scan_run_btn, self.scan_stop_btn):
             button.setEnabled(False)
             button.setToolTip(i18n.t("scan.view_only_tip") if view_only else button.toolTip())
+        if self._view_only:
+            # 이 계정의 crontab 은 비어 있다 - '수집 없음 · 밤 없음' 경고 대신 '관리자의 cron'.
+            self._cron_status = self._admin_cron()
+            self._render_cron_status()
 
     def _maybe_start_nightly_scan(self) -> None:
         """시간창에 들어왔으면 스스로 시작한다 (밤마다 한 번).

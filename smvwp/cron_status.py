@@ -70,6 +70,9 @@ class CronStatus:
     error: Optional[str] = None
     # 줄마다 (`ENTRY_MARKERS` 의 열쇠) - 꺼 둔 줄 · 일정 · 명령까지 (2026-12-07).
     entries: Dict[str, CronEntry] = field(default_factory=dict)
+    # 읽지 않은 남의 crontab - cron 을 맡은 관리자 (`for_admin`). 보기 전용 창은 자기 계정의 빈
+    # crontab 을 읽어 '수집 없음 · 밤 없음' 을 경고색으로 띄웠다 (2026-12-08).
+    owner: str = ""
 
     @property
     def both(self) -> bool:
@@ -131,9 +134,17 @@ def read_status(runner=None) -> CronStatus:
     )
 
 
+def for_admin(admins: str) -> CronStatus:
+    """보기 전용 창 - cron 은 관리자 계정의 것이라 이 계정의 crontab 은 읽지 않는다 ('모름' 으로 그린다)."""
+
+    return CronStatus(available=False, owner=admins)
+
+
 def summary_key(status: CronStatus) -> str:
     """화면에 쓸 i18n 키. 판정을 한 곳에 모아 둔다."""
 
+    if status.owner:
+        return "cron.admin"
     if not status.available:
         return "cron.unknown"
     if status.both:
