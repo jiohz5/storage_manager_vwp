@@ -790,9 +790,11 @@ def _long_writes(report: Report, files, lines: List[str]) -> None:
 def _gui_speed(report: Report, files, lines: List[str]) -> None:
     """창이 뜨기까지 걸린 시간과 화면이 멈춘 자리 (`gui.stall_watch` 가 남긴 줄)."""
 
-    from .gui.stall_watch import STALL_PREFIX, STARTUP_PREFIX
+    from .gui.stall_watch import FROZEN_MARK, STALL_PREFIX, STARTUP_PREFIX
 
     startup, stalls = [], []
+    frozen = 0
+    notes: dict = {}   # 자리 -> 마지막 곁들임 (`| 표본 … · 처음 …`, `| 다른 일: …`)
     for log in files:
         if not log.name.startswith("gui"):
             continue
@@ -805,7 +807,15 @@ def _gui_speed(report: Report, files, lines: List[str]) -> None:
                     seconds = float(text.split("초", 1)[0])
                 except ValueError:
                     continue
-                stalls.append((seconds, text.split(" - ", 1)[-1]))
+                # 자리 뒤 `| …` 는 곁들임이다 - 자리끼리 모을 때는 뗀다.
+                head, _sep, rest = text.partition(" - ")
+                at, _bar, note = (rest or text).partition(" | ")
+                at = at.strip()
+                stalls.append((seconds, at))
+                if note:
+                    notes[at] = note.strip()
+                if FROZEN_MARK in head:
+                    frozen += 1
     lines.append("")
     lines.append(f"창 시작 (최근 6줄): {len(startup)}줄")
     for line in startup[-6:]:
@@ -817,6 +827,10 @@ def _gui_speed(report: Report, files, lines: List[str]) -> None:
         places[at] = (total + seconds, count + 1, max(longest, seconds))
     for at, (total, count, longest) in sorted(places.items(), key=lambda kv: -kv[1][0])[:8]:
         lines.append(f"  {count}번 합 {total:.0f}초 (가장 긴 것 {longest:.1f}초) - {at[:200]}")
+        if at in notes:
+            lines.append(f"      | {notes[at][:240]}")
+    if frozen:
+        lines.append(f"  그 가운데 프로세스가 통째로 멈춘 것 {frozen}번 (화면 코드 밖 - GIL·스왑·NFS)")
     seconds = [float(match.group(1)) for match in
                (re.search(r"([\d.]+)초\s*$", line) for line in startup[-6:]) if match]
     report.code("A", *([seconds[-1], max(seconds)] if seconds else [None]))
@@ -829,6 +843,9 @@ def _gui_speed(report: Report, files, lines: List[str]) -> None:
         worst = max(places.items(), key=lambda kv: kv[1][0])
         report.note(f"! 화면 멈춤 {len(stalls)}번, 가장 긴 것 {max(s for s, _ in stalls):.1f}초"
                     f" - 가장 많이 멈춘 자리: {worst[0][:160]}")
+    if frozen:
+        report.note(f"! 화면 멈춤 가운데 {frozen}번은 프로세스가 통째로 멈췄습니다 - 화면 코드가 "
+                    f"아니라 GIL·스왑·NFS 쪽")
 
 
 # -- 진단 코드 (2026-12-06) -----------------------------------------------------

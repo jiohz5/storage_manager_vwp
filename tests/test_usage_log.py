@@ -258,5 +258,46 @@ class RecordSoonTests(unittest.TestCase):
         self.assertEqual(actions, [usage_log.ACCOUNT_VIEWED, usage_log.GUIDE_OPENED])
 
 
+class BusyTests(unittest.TestCase):
+    """사용 기록 한 줄이 남의 읽기를 막지 않는다 (2026-12-07 실기 - 쓰기 잠금 16.3초)."""
+
+    def test_a_busy_database_is_let_go_and_tried_again(self):
+        import sqlite3
+        import threading
+        import time
+
+        from smvwp import paths
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, \
+                patch.object(paths, "journal_mode_for", return_value="DELETE"), \
+                patch.object(usage_log, "BUSY_MS", 200), \
+                patch.object(usage_log, "RETRY_SECONDS", 1.0):
+            data_dir = Path(tmp)
+            with scan_store.session(data_dir) as conn:
+                conn.execute("SELECT 1 FROM usage_events").fetchall()
+            db = scan_store.db_path(data_dir)
+            # 다른 PC 의 긴 읽기 - 1.5초 동안 읽기 잠금을 쥔다.
+            reader = sqlite3.connect(str(db), check_same_thread=False)
+            reader.execute("BEGIN")
+            reader.execute("SELECT COUNT(*) FROM usage_events").fetchall()
+            threading.Timer(1.5, reader.rollback).start()
+
+            row = (data_dir, "2026-12-07T00:28:00+00:00", "me", "host", usage_log.LOAD_VIEWED, None)
+            writer = threading.Thread(target=usage_log._write, args=([row],))
+            writer.start()
+            time.sleep(0.6)
+            # 쓰는 쪽이 놓았으면 새 읽기는 바로 들어온다 (예전에는 30초까지 막혔다).
+            third = sqlite3.connect(str(db), timeout=0.1)
+            try:
+                third.execute("SELECT COUNT(*) FROM usage_events").fetchall()
+            finally:
+                third.close()
+            writer.join(timeout=15)
+            reader.close()
+            with scan_store.session(data_dir) as conn:
+                actions = [r["action"] for r in conn.execute("SELECT action FROM usage_events")]
+        self.assertEqual(actions, [usage_log.LOAD_VIEWED])
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

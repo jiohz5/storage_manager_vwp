@@ -245,22 +245,53 @@ def _drain() -> None:
                 _pending.task_done()
 
 
-def _write(batch) -> None:
+# 사용 기록은 부가 정보라 남을 막지 않는다 (2026-12-07 실기 `쓰기 잠금을 오래 쥠: 16.3초 -
+# usage_log._write`).
+#
+# 데이터 폴더가 NFS 면 DB 는 롤백 저널이라, commit 은 읽는 쪽이 모두 놓기를 기다린다. 그
+# 사이 쓰는 쪽이 쥔 잠금(PENDING) 때문에 **새 읽기도 못 들어온다** - 다른 PC 의 창, 수집기,
+# 스캔이 다 같이 선다. 기본 기다림(30초)을 사용 기록 한 줄이 쓰면 안 된다. 잠깐만
+# 기다리고 안 되면 놓았다가(되돌리기) 조금 뒤에 다시 한다.
+BUSY_MS = 2000
+RETRY_SECONDS = 3.0
+ATTEMPTS = 5
+
+
+def _insert(data_dir: Path, rows) -> None:
     from . import scan_store
+
+    with scan_store.session(data_dir) as conn:
+        conn.execute(f"PRAGMA busy_timeout = {int(BUSY_MS)}")
+        try:
+            conn.executemany(
+                "INSERT INTO usage_events "
+                "(happened_at, user_name, host_name, action, detail) "
+                "VALUES (?, ?, ?, ?, ?)",
+                rows,
+            )
+            conn.commit()
+        except Exception:
+            # commit 이 못 끝나면 잠금을 쥔 채 남는다 - 바로 놓아야 남이 읽는다.
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+
+
+def _write(batch) -> None:
+    from . import sqlite_db
 
     by_dir = {}
     for data_dir, *row in batch:
         by_dir.setdefault(data_dir, []).append(tuple(row))
     for data_dir, rows in by_dir.items():
-        try:
-            with scan_store.session(data_dir) as conn:
-                conn.executemany(
-                    "INSERT INTO usage_events "
-                    "(happened_at, user_name, host_name, action, detail) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    rows,
-                )
-                conn.commit()
-        except Exception:
-            # 기록은 부가 정보다 - 남기지 못했다는 것만 남긴다.
-            logger.warning("사용 기록 %d건을 남기지 못했습니다", len(rows), exc_info=True)
+        for attempt in range(1, ATTEMPTS + 1):
+            try:
+                _insert(data_dir, rows)
+                break
+            except Exception as exc:
+                if sqlite_db.is_busy(exc) and attempt < ATTEMPTS:
+                    time.sleep(RETRY_SECONDS)
+                    continue
+                # 기록은 부가 정보다 - 남기지 못했다는 것만 남긴다.
+                logger.warning("사용 기록 %d건을 남기지 못했습니다", len(rows), exc_info=True)
+                break

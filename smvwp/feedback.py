@@ -148,8 +148,15 @@ def _level_letter(record: logging.LogRecord) -> str:
     return "I"
 
 
+# 기록이 `extra` 로 대 주는 자리 `[(파일 경로, 줄), ...]` - 남긴 줄 바로 뒤에 다섯 글자로 붙는다.
+# 화면 멈춤은 남긴 줄이 늘 `stall_watch` 라, 멈춘 자리를 이것으로 단다 (`fb` 가 푼다).
+SITES_KEY = "smvwp_sites"
+
+
 def code_for(record: logging.LogRecord, with_numbers: bool = True) -> str:
     parts = [_level_letter(record), site_code(rel_path(record.pathname), record.lineno)]
+    for path, line in getattr(record, SITES_KEY, None) or ():
+        parts.append(site_code(rel_path(path), line))
     if record.exc_info and record.exc_info[0] is not None:
         kind, _value, tb = record.exc_info
         frames: List[Tuple[str, int]] = []

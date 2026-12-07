@@ -92,6 +92,20 @@ class HandlerTests(unittest.TestCase):
         self.assertIn(f"[SM W-{site}-3-31.2]", line)
         self.assertIn("스캔 DB 잠김 3벌 대기", line)
 
+    def test_a_place_handed_over_rides_after_the_logging_line(self):
+        """화면 멈춤은 남긴 줄이 늘 같다 - 멈춘 자리를 `extra` 로 받아 다섯 글자로 단다."""
+
+        place = _line_of("피드백-시험-안쪽")
+        self.log.warning("화면 멈춤 %.1f초 - %s", 41.8, "x",  # 피드백-시험-멈춤
+                         extra={feedback.SITES_KEY: [(str(ROOT / HERE), place)]})
+        site = feedback.site_code(HERE, _line_of("피드백-시험-멈춤"))
+        inner = feedback.site_code(HERE, place)
+        [line] = self.lines()
+        self.assertIn(f"[SM W-{site}-{inner}-41.8]", line)
+        text = "\n".join(feedback.decode(f"W-{site}-{inner}-41.8",
+                                         feedback.working_tree_sources(ROOT)))
+        self.assertIn(f"{HERE}:{place}", text)
+
     def test_an_exception_names_where_it_was_raised_and_who_called(self):
         try:
             _outer()

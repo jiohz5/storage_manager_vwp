@@ -236,6 +236,26 @@ class GuiSpeedTests(_Case):
         self.assertIn("2번 합 5초 (가장 긴 것 3.2초)", text)
 
 
+class GuiStallNoteTests(_Case):
+    """멈춘 자리 뒤 곁들임(`| 표본 … · 처음 …`, `| 다른 일: …`)은 떼고 자리끼리 모은다."""
+
+    def test_notes_do_not_split_a_place_and_whole_process_freezes_are_counted(self):
+        self.fill()
+        (self.data_dir / "logs" / "gui-host.log").write_text(
+            "2026-12-07 09:28:00 WARNING smvwp.gui.stall_watch [m] 화면 멈춤 41.8초 "
+            "(프로세스 전체 40.9초) - load_dialog.py:193 _build_ui < load_dialog.py:168 __init__"
+            " | 다른 일: smvwp-usage-log usage_log.py:257 _write\n"
+            "2026-12-07 09:29:00 WARNING smvwp.gui.stall_watch [m] 화면 멈춤 2.0초 - "
+            "load_dialog.py:193 _build_ui < load_dialog.py:168 __init__\n",
+            encoding="utf-8")
+        text = self.build()
+        self.assertIn("2번 합 44초 (가장 긴 것 41.8초) - load_dialog.py:193 _build_ui", text)
+        self.assertIn("| 다른 일: smvwp-usage-log usage_log.py:257 _write", text)
+        self.assertIn("프로세스가 통째로 멈춘 것 1번", text)
+        summary = text.split("== 요약 ==")[1].split("\n== ")[0]
+        self.assertIn("1번은 프로세스가 통째로 멈췄습니다", summary)
+
+
 class ProgressTests(_Case):
     """실기에서 오래 걸려 멈춘 것인지 알 수 없었다 - 절마다 한 줄, 느리면 중간에도."""
 
