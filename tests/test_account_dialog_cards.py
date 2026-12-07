@@ -145,9 +145,9 @@ class KindChipTests(_DialogCase):
 
 
 class SettingCardTests(_DialogCase):
-    def test_five_cards(self):
+    def test_six_cards(self):
         cards = self.dialog.setting_cards
-        self.assertEqual(list(cards), ["schedule", "parallel", "collect", "engine", "notify"])
+        self.assertEqual(list(cards), ["schedule", "parallel", "collect", "engine", "notify", "access"])
         for name, card in cards.items():
             with self.subTest(card=name):
                 self.assertEqual(card.objectName(), "card")

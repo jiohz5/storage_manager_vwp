@@ -88,6 +88,55 @@ def read_usersets(data_dir: Path, home: Optional[Path] = None) -> Dict[str, Tupl
     return sets
 
 
+# 세트 이름 - 빈칸과 파일 꼴의 기호(: = # ,)는 안 된다 (`--userset 이름` 으로 부른다).
+_SET_NAME = re.compile(r"^[^\s:=#,]+$")
+
+# 계정관리 창이 저장할 때 맨 위에 쓰는 말 (그 밖의 주석은 남지 않는다).
+USERSETS_HEADER = (
+    "# 계정 세트 - csh run.csh --userset 이름 (그 계정들만 보기 전용으로)\n"
+    "# 한 줄에 하나 - 이름: 계정, 계정   (이름 · 계정 id · 경로, * ? 로 여럿)\n"
+    "# 계정관리 창의 '관리자 · 계정 세트' 에서 고친다. 손으로 고쳐도 되지만 창에서 저장하면 주석은\n"
+    "# 이 머리말만 남는다.\n"
+)
+
+
+def valid_set_name(name: str) -> bool:
+    return bool(_SET_NAME.match(name or ""))
+
+
+def shared_file(data_dir: Path) -> Path:
+    """모두 같이 쓰는 세트 파일 - 계정관리 창이 고치는 쪽 (내 홈의 것은 손으로)."""
+
+    return Path(data_dir) / USERSETS_FILE
+
+
+def read_shared(data_dir: Path) -> List[Tuple[str, List[str]]]:
+    """모두 같이 쓰는 세트 - 적힌 차례대로. 없거나 못 읽으면 빈 목록."""
+
+    try:
+        text = shared_file(data_dir).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return []
+    return list(parse_usersets(text).items())
+
+
+def format_usersets(sets) -> str:
+    """`[(이름, [계정 말])]` -> usersets.conf 글 (머리말 + 한 줄에 세트 하나)."""
+
+    lines = [f"{name}: {', '.join(words)}" for name, words in sets if name and words]
+    return USERSETS_HEADER + "".join(line + "\n" for line in lines)
+
+
+def write_usersets(data_dir: Path, sets) -> Path:
+    """모두 같이 쓰는 세트 파일을 통째로 다시 쓴다 (원자적으로 - 읽는 쪽이 반쯤 쓴 것을 안 본다)."""
+
+    from . import atomic
+
+    path = shared_file(data_dir)
+    atomic.write_text(path, format_usersets(sets))
+    return path
+
+
 def split_names(values: Optional[Iterable[str]]) -> List[str]:
     """`["a,b", "c d"]` -> `["a", "b", "c", "d"]` - 쉼표 · 띄어쓰기 어느 쪽으로 나눠도."""
 

@@ -1299,6 +1299,39 @@ STRINGS = {
     "accounts.card.collect": "수집 · 보관 · 표시",
     "accounts.card.engine": "측정 방법",
     "accounts.card.notify": "알림 · 연동",
+    "accounts.card.access": "관리자 · 계정 세트",
+    "accounts.access_tip": (
+        "관리자만 cron · 수집 · 상세 스캔 · 설정을 바꿉니다 - 다른 계정은 창이 보기 전용으로 뜨고 "
+        "바꾸는 명령은 멈춥니다. 계정 세트는 'csh run.csh --userset 이름' 으로 그 계정들만 보기 "
+        "전용으로 띄우는 묶음입니다."
+    ),
+    "accounts.admin_users": "관리자 계정",
+    "accounts.admin_users_hint": "OS 로그인 계정(VWP id) - 쉼표로 여럿. 비우면 jioh.",
+    "accounts.admin_note_ok": "지금 계정 {user} · 관리자 ({count}명)",
+    "accounts.admin_note_out": "지금 계정 {user} 은 이 목록에 없습니다 - 저장하면 다음부터 이 계정의 창은 보기 전용입니다",
+    "accounts.admin_out_title": "관리자에서 빠집니다",
+    "accounts.admin_out_body": (
+        "지금 계정({user})이 관리자 목록({admins})에 없습니다.\n"
+        "저장하면 다음부터 이 계정은 창이 보기 전용으로 뜨고 cron · 수집 · 설정을 바꿀 수 없습니다.\n"
+        "그래도 저장할까요?"
+    ),
+    "accounts.usersets": "계정 세트",
+    "accounts.usersets_where": "모두 같이 씀 · usersets.conf",
+    "accounts.usersets_where_tip": (
+        "{path} 에 저장 - 모두 같이 씁니다. 나만 쓰는 세트는 ~/.storage_manager_vwp/usersets.conf "
+        "(같은 이름이면 그쪽이 먼저)"
+    ),
+    "accounts.usersets_save_failed": "계정 세트를 저장하지 못했습니다: {error}",
+    "usersets.col.name": "세트 이름",
+    "usersets.col.words": "계정 (이름 · 경로, * ? 로 여럿)",
+    "usersets.col.match": "맞는 계정",
+    "usersets.add": "+ 세트 더하기",
+    "usersets.remove": "고른 세트 빼기",
+    "usersets.match": "계정 {count}개",
+    "usersets.no_match": "맞는 계정 없음",
+    "usersets.unknown": "맞는 계정이 없는 말: {names}",
+    "usersets.bad_name": "세트 이름 '{name}' 은 쓸 수 없습니다 - 빈칸과 : = # , 없이",
+    "usersets.twice": "세트 이름 '{name}' 이 두 번 있습니다",
     "accounts.engine_readonly": "어느 쪽이든 읽기만 합니다 (ls · du · stat · find)",
     "accounts.changes.none": "바뀐 설정 없음",
     "accounts.changes.count": "바뀐 설정 {count}개",

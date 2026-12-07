@@ -51,10 +51,11 @@ from PyQt5.QtWidgets import (
 )
 
 from .. import config as config_module
-from .. import formatting, i18n, readability, scan_store
+from .. import admin_user, formatting, i18n, readability, scan_store, scope
 from ..scheduler import ThreadWorker
 from . import icons, theme
 from .holiday_picker import HolidayPicker
+from .userset_editor import UsersetEditor
 from .shell import IconTile, InfoTip, Switch
 
 # 계정 경로의 관례 접두사. 이름을 입력하면 `<접두사><이름>`으로 경로를 채워
@@ -475,6 +476,29 @@ class AccountDialog(QDialog):
             _setting_row(box, i18n.t(label_key), edit)
         self.setting_cards["notify"] = card
 
+        # 관리자 · 계정 세트 (2026-12-08) - 누가 바꾸나(`admin_user`), 그리고 `--userset` 으로 띄울
+        # 계정 묶음(`scope`, <데이터>/usersets.conf). 둘 다 저장 줄이 함께 센다.
+        card, box = _card("users", "home", i18n.t("accounts.card.access"), i18n.t("accounts.access_tip"))
+        self.admin_edit = QLineEdit(settings.admin_users)
+        self.admin_edit.setPlaceholderText(admin_user.DEFAULT_ADMINS)
+        self.admin_edit.setMinimumWidth(260)
+        _setting_row(box, i18n.t("accounts.admin_users"), self.admin_edit,
+                     i18n.t("accounts.admin_users_hint"))
+        self.admin_note = QLabel()
+        self.admin_note.setObjectName("caption")
+        self.admin_note.setWordWrap(True)
+        box.addWidget(self.admin_note)
+        self.admin_edit.textChanged.connect(self._show_admin_note)
+        self._show_admin_note()
+        sets_title = QLabel(i18n.t("accounts.usersets"))
+        box.addWidget(sets_title)
+        self.userset_editor = UsersetEditor(self._config.accounts)
+        self.userset_editor.set_sets(scope.read_shared(self._data_dir))
+        self.userset_editor.set_where(i18n.t("accounts.usersets_where"), i18n.t(
+            "accounts.usersets_where_tip", path=str(scope.shared_file(self._data_dir))))
+        box.addWidget(self.userset_editor)
+        self.setting_cards["access"] = card
+
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(14)
@@ -483,12 +507,29 @@ class AccountDialog(QDialog):
         grid.addWidget(cards["parallel"], 0, 1)
         grid.addWidget(cards["collect"], 1, 0)
         grid.addWidget(cards["engine"], 1, 1)
-        grid.addWidget(cards["notify"], 2, 0, 1, 2)
+        grid.addWidget(cards["access"], 2, 0, 1, 2)
+        grid.addWidget(cards["notify"], 3, 0, 1, 2)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
-        for row in range(3):
+        for row in range(4):
             grid.setRowStretch(row, 0)
         return grid
+
+    def _admins_typed(self) -> List[str]:
+        return admin_user.parse(self.admin_edit.text()) or admin_user.parse(admin_user.DEFAULT_ADMINS)
+
+    def _show_admin_note(self, *_args) -> None:
+        """관리자 칸 아래 한 줄 - 지금 계정이 이 목록에 드나 (빠지면 저장 뒤 이 계정은 보기 전용)."""
+
+        user = admin_user.current_user()
+        admins = self._admins_typed()
+        inside = admin_user.is_admin(admins, user)
+        self.admin_note.setText(
+            i18n.t("accounts.admin_note_ok", user=user or "?", count=len(admins)) if inside
+            else i18n.t("accounts.admin_note_out", user=user or "?"))
+        self.admin_note.setObjectName("caption" if inside else "captionWarn")
+        self.admin_note.style().unpolish(self.admin_note)
+        self.admin_note.style().polish(self.admin_note)
 
     def _build_save_bar(self) -> QFrame:
         """창 아래에 붙은 저장 줄 (점검 6) - 바뀐 설정 수, 무엇이, 되돌리기 · 취소 · 저장."""
@@ -558,6 +599,9 @@ class AccountDialog(QDialog):
             ("accounts.notification_command", *edit(self.command_edit)),
             ("accounts.notification_webhook", *edit(self.webhook_edit)),
             ("accounts.quota_command", *edit(self.quota_edit)),
+            ("accounts.admin_users", *edit(self.admin_edit)),
+            ("accounts.usersets", self.userset_editor.text, self.userset_editor.set_text,
+             self.userset_editor.changed),
         ]
 
     def _remember_settings(self) -> None:
@@ -946,6 +990,29 @@ class AccountDialog(QDialog):
             )
             return
 
+        problems = self.userset_editor.problems()
+        if problems:
+            QMessageBox.critical(self, i18n.t("accounts.save_failed"), "\n".join(problems))
+            return
+        admins = self._admins_typed()
+        user = admin_user.current_user()
+        if not admin_user.is_admin(admins, user):
+            # 관리자에서 빠지면 다음부터 이 계정의 창은 보기 전용이다 - 모르고 잠그지 않게 묻는다.
+            answer = QMessageBox.question(
+                self, i18n.t("accounts.admin_out_title"),
+                i18n.t("accounts.admin_out_body", user=user or "?", admins=admin_user.label(admins)),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                return
+        if "accounts.usersets" in self.changed_settings():
+            try:
+                scope.write_usersets(self._data_dir, self.userset_editor.sets())
+            except OSError as exc:
+                QMessageBox.critical(self, i18n.t("accounts.save_failed"),
+                                     i18n.t("accounts.usersets_save_failed", error=exc))
+                return
+
+        settings.admin_users = admin_user.label(admins)
         settings.language = self.language_combo.currentData()
         settings.collector_interval_seconds = self.interval_spin.value() * 60
         settings.notification_cooldown_minutes = self.cooldown_spin.value()

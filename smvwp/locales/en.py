@@ -1294,6 +1294,39 @@ STRINGS = {
     "accounts.card.collect": "Collect · keep · display",
     "accounts.card.engine": "How to measure",
     "accounts.card.notify": "Alerts · integration",
+    "accounts.card.access": "Administrators · account sets",
+    "accounts.access_tip": (
+        "Only administrators change cron, collection, detail scans and settings - other users get a "
+        "view-only window and changing commands stop. An account set opens just those accounts "
+        "view-only with 'csh run.csh --userset NAME'."
+    ),
+    "accounts.admin_users": "Administrators",
+    "accounts.admin_users_hint": "OS login accounts (VWP id), comma separated. Empty means jioh.",
+    "accounts.admin_note_ok": "You are {user} · administrator ({count} in total)",
+    "accounts.admin_note_out": "You ({user}) are not in this list - after saving, your window opens view-only",
+    "accounts.admin_out_title": "Leaving the administrators",
+    "accounts.admin_out_body": (
+        "Your account ({user}) is not in the administrator list ({admins}).\n"
+        "After saving, your window opens view-only and you cannot change cron, collection or settings.\n"
+        "Save anyway?"
+    ),
+    "accounts.usersets": "Account sets",
+    "accounts.usersets_where": "Shared · usersets.conf",
+    "accounts.usersets_where_tip": (
+        "Saved to {path} - shared by everyone. Personal sets go in ~/.storage_manager_vwp/usersets.conf "
+        "(it wins for the same name)"
+    ),
+    "accounts.usersets_save_failed": "Could not save the account sets: {error}",
+    "usersets.col.name": "Set name",
+    "usersets.col.words": "Accounts (name · path, * ? for many)",
+    "usersets.col.match": "Matches",
+    "usersets.add": "+ Add a set",
+    "usersets.remove": "Remove selected",
+    "usersets.match": "{count} accounts",
+    "usersets.no_match": "No account matches",
+    "usersets.unknown": "No account matches: {names}",
+    "usersets.bad_name": "Set name '{name}' cannot be used - no spaces or : = # ,",
+    "usersets.twice": "Set name '{name}' appears twice",
     "accounts.engine_readonly": "Either way it only reads (ls · du · stat · find)",
     "accounts.changes.none": "No settings changed",
     "accounts.changes.count": "{count} settings changed",

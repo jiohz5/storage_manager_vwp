@@ -160,7 +160,7 @@ smvwp_cli.py usersets                  # 세트마다 어느 계정이 맞는지
 
 | 파일 | 누구 것 |
 |---|---|
-| `<데이터 폴더>/usersets.conf` | 모두 같이 (관리자가 둔다) |
+| `<데이터 폴더>/usersets.conf` | 모두 같이 - 관리자가 **계정관리 › 관리자 · 계정 세트** 에서 고친다 |
 | `~/.storage_manager_vwp/usersets.conf` | 나만 - 같은 이름이면 이쪽이 먼저 |
 
 ```

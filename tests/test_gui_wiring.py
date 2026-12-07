@@ -675,6 +675,8 @@ class TableFactoryTests(unittest.TestCase):
         ("account_dialog.py", "_build_accounts_card"),
         # 막대·추세선이 칸 위젯이고 등급 색을 대리자가 칠한다. 정렬도 직접 한다.
         ("main_window.py", "_build_ui"),
+        # 계정 세트 표 - 세트 이름·계정 말을 칸에서 바로 고친다 (읽기 전용 표가 아니다).
+        ("userset_editor.py", "__init__"),
     }
 
     def test_tables_come_from_the_shared_factory(self):
