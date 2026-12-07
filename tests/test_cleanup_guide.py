@@ -328,12 +328,57 @@ class RunsBackupColumnTests(_Gui):
         page.set_health([run_health(health.BACKED_UP, "/p/t/01_run_a", mirror="/b/2026/t/gds"),
                          run_health(health.MISSING, "/p/t/02_run_b", missing=["gds"])])
         cells = self.cells(page, scan_pages.RUN_BACKUP)
-        self.assertEqual(cells["t / 01_run_a"].text(), "확인")
-        self.assertEqual(cells["t / 01_run_a"].data(CellDelegate.CHIP_ROLE)[1], "tier_normal")
+        # 알약은 백업 계정 쪽 한 마디, 옆 말은 BACKUP 크기 · 백업 쪽 크기 · 덮은 비율 (2026-12-07)
+        self.assertEqual(cells["t / 01_run_a"].data(CellDelegate.CHIP_ROLE),
+                         ("백업 계정 확인", "tier_normal"))
+        self.assertEqual(cells["t / 01_run_a"].text(), "BACKUP 있음 100.0 GB · 백업 쪽 100.0 GB (100%)")
         self.assertIn("/b/2026/t/gds", cells["t / 01_run_a"].toolTip())
-        self.assertEqual(cells["t / 02_run_b"].text(), "안 보임")
+        self.assertIn("정리 후보", cells["t / 01_run_a"].toolTip())
+        self.assertEqual(cells["t / 02_run_b"].data(CellDelegate.CHIP_ROLE)[0], "백업 계정에 없음")
+        self.assertEqual(cells["t / 02_run_b"].text(), "BACKUP 있음 100.0 GB · 백업 쪽에서 못 찾음")
         self.assertIn("gds", cells["t / 02_run_b"].toolTip())
         self.assertEqual(cells["t / 03_run_c"].text(), i18n.t("common.none"))
+
+    def test_partial_coverage_and_no_backup_dir_say_how_much(self):
+        from smvwp.gui import scan_pages
+        from smvwp.gui.widgets import CellDelegate
+
+        page = self.page()
+        page.set_health([run_health(health.PARTIAL, "/p/t/01_run_a", mirror="/b/t", mirror_kb=60 * GB),
+                         run_health(health.NO_BACKUP_DIR, "/p/t/02_run_b", backup_kb=None),
+                         run_health(health.NO_LINK, "/p/t/03_run_c")])
+        cells = self.cells(page, scan_pages.RUN_BACKUP)
+        self.assertEqual(cells["t / 01_run_a"].text(), "BACKUP 있음 100.0 GB · 백업 쪽 60.0 GB (60%)")
+        self.assertEqual(cells["t / 02_run_b"].text(), "BACKUP 아직 없음")
+        self.assertEqual(cells["t / 02_run_b"].data(CellDelegate.CHIP_ROLE)[0], "BACKUP 아직 없음")
+        self.assertEqual(cells["t / 03_run_c"].text(), "백업 계정 연결 없음")
+
+    def test_columns_fit_their_values_and_the_table_gets_most_of_the_height(self):
+        """칸 폭은 값에 맞추고 (이름 칸만 늘어난다), 표 : 그 안 = 4 : 1 (2026-12-07)."""
+
+        from PyQt5.QtWidgets import QApplication, QHeaderView
+
+        from smvwp.gui import scan_pages
+        from smvwp.gui.scan_pages import RunsPage
+
+        page = RunsPage()
+        self.addCleanup(page.close)
+        rows = [run_row(f"/p/t/{index:02d}_run_x", (50 - index) * GB, 3) for index in range(40)]
+        page.show_runs([("proj", "/p", {"rows": rows, "count": 40, "kb": 1000 * GB}, 900 * GB)],
+                       "proj")
+        header = page.table.horizontalHeader()
+        for column in range(page.table.columnCount()):
+            with self.subTest(column=column):
+                want = (QHeaderView.Stretch if column == scan_pages.RUN_NAME
+                        else QHeaderView.ResizeToContents)
+                self.assertEqual(header.sectionResizeMode(column), want)
+        page.enable_inside(True)
+        page.resize(1200, 900)
+        page.show()
+        for _ in range(3):
+            QApplication.instance().processEvents()
+        table_height, inside_height = page.split.sizes()
+        self.assertGreaterEqual(table_height, 3 * inside_height)
 
     def test_without_the_check_the_column_is_empty(self):
         from smvwp.gui import scan_pages

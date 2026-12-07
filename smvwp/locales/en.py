@@ -95,7 +95,7 @@ STRINGS = {
         "'Explore folders' for totals with subfolders. Double-click opens a terminal there."
     ),
     "scan.tab.large": "Large files",
-    "scan.tab.runs": "Run folders",
+    "scan.tab.runs": "By run folder",
     "runs.col.account": "Account",
     "runs.col.run": "Task / run",
     "runs.col.size": "Total under run",
@@ -113,21 +113,21 @@ STRINGS = {
     "runs.band.title": "{count} run folders hold",
     "runs.band.share": "{pct}% of the measured size",
     "runs.band.change": "{delta} since the last scan",
-    "runs.chip.new": "New runs {count}",
+    "runs.chip.new": "Newly created run folders {count}",
     "runs.chip.new_tip": "Runs that were not there when the last scan looked at that place.",
-    "runs.chip.grew": "Runs that grew sharply {count}",
+    "runs.chip.grew": "Run folders that grew sharply {count}",
     "runs.chip.grew_tip": "Runs over 1.5 times their size at the last scan.",
-    "runs.chip.gone": "Deleted runs {count}",
+    "runs.chip.gone": "Deleted run folders {count}",
     "runs.chip.gone_tip": (
         "Runs the last scan had that were gone when this scan looked at that place - check "
         "here whether a clean-up you asked for happened."
     ),
-    "runs.chip.idle": "Untouched 6+ months {count}",
+    "runs.chip.idle": "Run folders untouched 6+ months {count}",
     "runs.chip.idle_tip": (
         "Even the newest file under the run is over 180 days old - likely a finished run. "
         "It does not mean it can be deleted (it may be a backup or an archive)."
     ),
-    "runs.new": "New run",
+    "runs.new": "Newly created",
     "runs.new_tip": "Not there when the last scan looked at that place.",
     "runs.gone": "Deleted",
     "runs.gone_tip": "It was {size} at the last scan and is gone now.",
@@ -1742,12 +1742,16 @@ STRINGS = {
     "guide.brief.more": "… {count} more (save the list for all)",
     # Run folders - backup column and big folders inside a run.
     "runs.col.backup": "Backup",
-    "runs.backup.backed_up": "confirmed",
-    "runs.backup.missing": "missing",
-    "runs.backup.partial": "partial",
-    "runs.backup.no_backup_dir": "before BACKUP",
+    "runs.backup.backed_up": "on backup account",
+    "runs.backup.missing": "not on backup account",
+    "runs.backup.partial": "partly on backup account",
+    "runs.backup.no_backup_dir": "no BACKUP yet",
     "runs.backup.unseen": "unknown",
-    "runs.backup.no_link": "no link",
+    "runs.backup.no_link": "no backup account linked",
+    "runs.backup.mine": "BACKUP {size}",
+    "runs.backup.mirror": "backup side {size}",
+    "runs.backup.not_found": "not found on the backup side",
+    "runs.backup.unseen_detail": "BACKUP not recorded",
     "runs.backup.tip": "Backup side: {account}\n{path}",
     "runs.backup.missing_tip": "Not found on the backup side: {names}",
     "runs.inside.title": "Inside {run} - {count} folders over {size}",

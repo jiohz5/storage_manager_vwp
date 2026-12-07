@@ -262,7 +262,7 @@ class PageTests(_Case):
         self.assertIn("grp … y / 02_run_deep", names)
         self.assertTrue(self.page.table.isColumnHidden(scan_pages.RUN_ACCOUNT))
         changes = dict(zip(names, self.cells(scan_pages.RUN_CHANGE)))
-        self.assertEqual(changes["newtask / 00_run_n"], "새 run")
+        self.assertEqual(changes["newtask / 00_run_n"], "새로 만들어짐")
         sizes = dict(zip(names, self.cells(scan_pages.RUN_SIZE)))
         self.assertEqual(sizes["old / 09_run_old"], "지워짐")
 
@@ -273,8 +273,8 @@ class PageTests(_Case):
         self.assertIn("5", band.caption.text())
         chips = [band.chips.itemAt(i).widget().text() for i in range(band.chips.count())
                  if band.chips.itemAt(i).widget() is not None]
-        self.assertIn("새 run 1", chips)
-        self.assertIn("지워진 run 1", chips)
+        self.assertIn("새로 만들어진 run 폴더 1", chips)
+        self.assertIn("지워진 run 폴더 1", chips)
 
     def test_all_accounts_puts_every_account_in_one_table(self):
         from smvwp.gui import scan_pages

@@ -96,7 +96,7 @@ STRINGS = {
         "구조는 '폴더 펼쳐 보기' 에서 봅니다. 두 번 누르면 그 폴더에서 터미널."
     ),
     "scan.tab.large": "큰 파일",
-    "scan.tab.runs": "run 폴더",
+    "scan.tab.runs": "run 폴더별",
     "runs.col.account": "계정",
     "runs.col.run": "과제 / run",
     "runs.col.size": "run 아래 합계",
@@ -114,21 +114,21 @@ STRINGS = {
     "runs.band.title": "run 폴더 {count}개가",
     "runs.band.share": "잰 용량의 {pct}%",
     "runs.band.change": "지난 스캔 대비 {delta}",
-    "runs.chip.new": "새 run {count}",
+    "runs.chip.new": "새로 만들어진 run 폴더 {count}",
     "runs.chip.new_tip": "지난 스캔이 그 자리를 열어 봤는데 없던 run 입니다.",
-    "runs.chip.grew": "크게 는 run {count}",
+    "runs.chip.grew": "크게 늘어난 run 폴더 {count}",
     "runs.chip.grew_tip": "지난 스캔의 1.5배 넘게 커진 run 입니다.",
-    "runs.chip.gone": "지워진 run {count}",
+    "runs.chip.gone": "지워진 run 폴더 {count}",
     "runs.chip.gone_tip": (
         "지난 스캔에는 있었는데 이번 스캔이 그 자리를 열어 봤을 때 없던 run 입니다. "
         "정리를 부탁한 것이 됐는지 여기서 봅니다."
     ),
-    "runs.chip.idle": "6개월 넘게 그대로인 run {count}",
+    "runs.chip.idle": "6개월 넘게 그대로인 run 폴더 {count}",
     "runs.chip.idle_tip": (
         "그 아래 가장 새 파일도 180일 넘게 된 run 입니다 - 끝난 run 일 가능성이 큽니다. "
         "지워도 된다는 뜻은 아닙니다 (백업·보관본일 수 있습니다)."
     ),
-    "runs.new": "새 run",
+    "runs.new": "새로 만들어짐",
     "runs.new_tip": "지난 스캔이 그 자리를 열어 봤는데 없던 run 입니다.",
     "runs.gone": "지워짐",
     "runs.gone_tip": "지난 스캔 때 {size} 였는데 이번 스캔에는 없습니다.",
@@ -1747,12 +1747,16 @@ STRINGS = {
     "guide.brief.more": "… 그 밖에 {count}건 (목록 저장으로 전부)",
     # run 폴더 - 백업 칸과 run 안 큰 폴더.
     "runs.col.backup": "백업",
-    "runs.backup.backed_up": "확인",
-    "runs.backup.missing": "안 보임",
-    "runs.backup.partial": "일부",
-    "runs.backup.no_backup_dir": "BACKUP 전",
+    "runs.backup.backed_up": "백업 계정 확인",
+    "runs.backup.missing": "백업 계정에 없음",
+    "runs.backup.partial": "백업 계정에 일부",
+    "runs.backup.no_backup_dir": "BACKUP 아직 없음",
     "runs.backup.unseen": "모름",
-    "runs.backup.no_link": "연결 없음",
+    "runs.backup.no_link": "백업 계정 연결 없음",
+    "runs.backup.mine": "BACKUP 있음 {size}",
+    "runs.backup.mirror": "백업 쪽 {size}",
+    "runs.backup.not_found": "백업 쪽에서 못 찾음",
+    "runs.backup.unseen_detail": "BACKUP 여부 기록 없음",
     "runs.backup.tip": "백업 쪽: {account}\n{path}",
     "runs.backup.missing_tip": "백업 쪽에서 못 찾은 항목: {names}",
     "runs.inside.title": "{run} 안 - {size} 넘는 폴더 {count}개",

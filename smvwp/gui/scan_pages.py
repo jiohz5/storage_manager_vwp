@@ -1721,6 +1721,38 @@ INSIDE_COLUMN_KEYS = ["runs.inside.col.folder", "runs.col.size", "runs.inside.co
 (IN_FOLDER, IN_SIZE, IN_SHARE, IN_FILES, IN_COLD, IN_TOUCHED) = range(6)
 
 # 백업 칸의 알약 - 상태마다 글과 종류 (`health`). 정렬은 위험한 것이 위로.
+# 값에 맞추는 칸 - 이름 칸 말고 전부.
+FIT_RUN_COLUMNS = (RUN_ACCOUNT, RUN_SIZE, RUN_CHANGE, RUN_BACKUP, RUN_FILES, RUN_TOUCHED, RUN_COLD,
+                   RUN_OWNER)
+# run 폴더 표 : 그 안 큰 폴더 - 위아래 나눔의 처음 몫.
+TABLE_SHARE = 4
+
+
+def backup_detail(found) -> str:
+    """백업 칸의 알약 옆 말 - `BACKUP 있음 1.2 TB · 백업 쪽 1.2 TB (98%)`.
+
+    예전에는 `확인` 한 마디라, run 안에 BACKUP 이 있는지 · 얼마인지 · 백업 계정 쪽이 얼마나
+    덮는지 몰랐다 (2026-12-07 "단순 확인 말고 자세한 정보"). 모르는 값은 빼고 쓴다."""
+
+    from .. import health
+
+    mine = found.backup_size_kb
+    if found.status == health.UNSEEN:
+        return i18n.t("runs.backup.unseen_detail")
+    if found.status == health.NO_BACKUP_DIR or mine is None:
+        return ""
+    head = i18n.t("runs.backup.mine", size=formatting.format_kb(mine))
+    if found.status == health.MISSING:
+        return f"{head} · {i18n.t('runs.backup.not_found')}"
+    mirror = found.mirror_size_kb
+    if mirror is None:
+        return head
+    side = i18n.t("runs.backup.mirror", size=formatting.format_kb(mirror))
+    if mine > 0:
+        side += f" ({min(999, round(mirror * 100 / mine))}%)"
+    return f"{head} · {side}"
+
+
 BACKUP_CHIPS = {
     "backed_up": "tier_normal",
     "missing": "tier_emergency",
@@ -1909,10 +1941,10 @@ class RunsPage(QWidget):
         table = _table(len(RUN_COLUMN_KEYS))
         header = table.horizontalHeader()
         header.setSectionResizeMode(RUN_NAME, QHeaderView.Stretch)
-        for column, width in ((RUN_SIZE, 160), (RUN_CHANGE, 150), (RUN_COLD, 120)):
-            header.setSectionResizeMode(column, QHeaderView.Interactive)
-            table.setColumnWidth(column, width)
-        for column in (RUN_ACCOUNT, RUN_FILES, RUN_TOUCHED, RUN_OWNER):
+        # 나머지 칸은 값에 맞춘다 (2026-12-07 "값에 따라 컬럼폭 저스트하게") - 예전에는 크기 160 ·
+        # 대비 150 · 오래된 몫 120 으로 박아 두어 짧은 값 옆이 비고 이름 칸이 좁았다. 막대·알약
+        # 몫은 칸 그리개(`CellDelegate.sizeHint`)가 더한다.
+        for column in FIT_RUN_COLUMNS:
             header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
         table.setColumnHidden(RUN_ACCOUNT, True)
         self.cells = widgets.ChangeBarDelegate(table)
@@ -1932,16 +1964,16 @@ class RunsPage(QWidget):
         self.all_check.toggled.connect(self._redraw)
         bar.insertWidget(0, self.all_check)   # 맨 왼쪽 - 오른쪽 안내 글과 붙어 읽히지 않게
         layout.insertLayout(at, bar)
-        header.setSectionResizeMode(RUN_BACKUP, QHeaderView.ResizeToContents)
         # run 안 큰 폴더 - 상세 스캔 탭만 켠다. 표와 위아래로 나눠 경계를 끌어 조절한다.
+        # 표가 4 : 안쪽 1 (2026-12-07 "표를 좀 더 길게" - 예전 3 : 2 는 표가 몇 줄 안 보였다).
         self.inside = RunInsidePanel()
         self.inside.setVisible(False)
         self.split = QSplitter(Qt.Vertical)
         self.split.setChildrenCollapsible(False)
         self.split.addWidget(table)
         self.split.addWidget(self.inside)
-        self.split.setStretchFactor(0, 3)
-        self.split.setStretchFactor(1, 2)
+        self.split.setStretchFactor(0, TABLE_SHARE)
+        self.split.setStretchFactor(1, 1)
         layout.addWidget(self.split, 1)
         layout.addStretch(0)
         table.itemSelectionChanged.connect(self._on_selection)
@@ -2143,8 +2175,6 @@ class RunsPage(QWidget):
             for column in (RUN_SIZE, RUN_CHANGE, RUN_FILES, RUN_COLD):
                 table.item(index, column).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.paths.start_owners()
-        path_actions.fit_text_column(table, RUN_SIZE, widgets.CellDelegate.BAR_MIN + 10)
-        path_actions.fit_text_column(table, RUN_CHANGE)
         table.setSortingEnabled(True)
         table.sortItems(RUN_SIZE, Qt.DescendingOrder)
         fit_table(table)
@@ -2155,15 +2185,17 @@ class RunsPage(QWidget):
         from .. import health
 
         found = None if gone else self._health.get(workflow.normalize(path))
-        if found is None or found.status == health.NO_LINK:
-            item = widgets.NumericItem(i18n.t("common.none"), None)
-            if found is not None:
-                item.setToolTip(i18n.t("runs.backup.no_link"))
+        if found is None:
+            return widgets.NumericItem(i18n.t("common.none"), None)
+        if found.status == health.NO_LINK:
+            item = widgets.NumericItem(i18n.t("runs.backup.no_link"), 99)
+            item.setToolTip(i18n.t("health.tip.no_link"))
             return item
         rank = health.STATUS_ORDER.index(found.status) if found.status in health.STATUS_ORDER else 99
-        item = widgets.NumericItem(i18n.t(f"runs.backup.{found.status}"), rank)
-        item.setData(widgets.CellDelegate.CHIP_ROLE, (item.text(), BACKUP_CHIPS.get(found.status, "soft")))
-        tips = []
+        chip = i18n.t(f"runs.backup.{found.status}")
+        item = widgets.NumericItem(backup_detail(found) or chip, rank)
+        item.setData(widgets.CellDelegate.CHIP_ROLE, (chip, BACKUP_CHIPS.get(found.status, "soft")))
+        tips = [i18n.t(f"health.tip.{found.status}")]
         if found.mirror_path:
             tips.append(i18n.t("runs.backup.tip", account=found.mirror_account_id and self._account_name(
                 found.mirror_account_id) or "-", path=found.mirror_path))
