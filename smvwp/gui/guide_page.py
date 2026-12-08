@@ -5,6 +5,9 @@
 몫 막대.
 
 글은 짧게 - 단계의 뜻·하는 법은 카드와 안내 한 줄의 툴팁에 둔다.
+
+다른 계정 쪽처럼 화면 머리 오른쪽에서 고른 계정 하나를 본다 (그 계정으로 만든 지침을
+부르는 쪽이 넘긴다). 카드 위 '모든 계정' 을 켜면 계정 전부 - 그때만 계정 칸이 선다.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from PyQt5.QtWidgets import (
     QAbstractButton,
     QApplication,
     QButtonGroup,
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -195,9 +199,11 @@ class GuidePage(QWidget):
         body.setSpacing(14)
         layout.addLayout(body, 1)
 
-        # 왼쪽 - 단계 카드.
+        # 왼쪽 - 단계 카드. 맨 위에 '모든 계정' - 끄면(처음) 위 콤보로 고른 계정 하나.
         cards = QVBoxLayout()
         cards.setSpacing(8)
+        self.all_check = QCheckBox()
+        cards.addWidget(self.all_check)
         self.cards: Dict[str, StepCard] = {}
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
@@ -295,6 +301,8 @@ class GuidePage(QWidget):
     # -- 글 --
     def retranslate(self) -> None:
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in COLUMN_KEYS])
+        self.all_check.setText(i18n.t("guide.all_accounts"))
+        self.all_check.setToolTip(i18n.t("guide.all_accounts_tip"))
         for card in self.cards.values():
             card.retranslate()
         self.brief_btn.setText(i18n.t("guide.brief.button"))
@@ -302,18 +310,33 @@ class GuidePage(QWidget):
         self.command_label.setText(i18n.t("guide.commands"))
         self.command_label.setToolTip(i18n.t("guide.commands_tip"))
         self.copy_btn.setText(i18n.t("guide.commands_copy"))
-        self.band.caption.setText(i18n.t("guide.band.title"))
+        self._show_title()
         if self._guide is not None:
-            self.show_guide(self._guide)
+            self.show_guide(self._guide, self.scanned_at)
+
+    def all_accounts(self) -> bool:
+        return self.all_check.isChecked()
+
+    def _show_title(self) -> None:
+        """띠 제목 - 계정 하나면 그 이름을 붙인다 (`정리 후보 (백업 확인) · proj`)."""
+
+        name = self._guide.account_name if self._guide is not None else ""
+        self.band.caption.setText(i18n.t("guide.band.title_account", account=name) if name
+                                  else i18n.t("guide.band.title"))
 
     def _list_title(self) -> str:
-        return i18n.t("guide.list_title", step=i18n.t(f"guide.step.{self._step}"))
+        title = i18n.t("guide.list_title", step=i18n.t(f"guide.step.{self._step}"))
+        name = self._guide.account_name if self._guide is not None else ""
+        return f"{title} · {name}" if name else title
 
     # -- 입력 --
     def show_guide(self, guide: Optional[cleanup_guide.Guide], scanned_at: str = "") -> None:
         self._guide = guide
-        if scanned_at:
-            self.scanned_at = scanned_at
+        # 계정마다 끝난 때가 다르다 - 비어 오면 비운다 (다른 계정의 때가 브리핑에 남지 않게).
+        self.scanned_at = scanned_at
+        self._show_title()
+        # 계정 칸은 계정 전부를 볼 때만 - 하나면 모든 줄이 같은 이름이다.
+        self.table.setColumnHidden(COL_ACCOUNT, guide is not None and guide.account_id is not None)
         if guide is None:
             self.band.set_value("-")
             self.band.sub.setText(i18n.t("guide.health_loading"))

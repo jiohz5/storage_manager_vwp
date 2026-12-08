@@ -267,6 +267,32 @@ class MainWindowSmokeTests(_GuiCase):
         _app().processEvents()
         self.assertFalse(account_bar.isVisible())
 
+    def test_the_guide_page_has_the_account_picker_and_sits_under_accounts(self):
+        """2026-12-08 '정리지침도 우측상단에 계정별로 보게 / 계정별 아래로 메뉴 위치 변경'."""
+
+        from smvwp import i18n
+        from smvwp.gui.scan_pages import TAB_ACCOUNTS, TAB_GUIDE
+
+        window = self.window
+        window.resize(1840, 960)
+        window.show()
+        _app().processEvents()
+        sidebar = window.sidebar
+        box = sidebar.scan_items[TAB_ACCOUNTS].parentWidget().layout()
+        self.assertEqual(box.indexOf(sidebar.scan_items[TAB_GUIDE]),
+                         box.indexOf(sidebar.scan_items[TAB_ACCOUNTS]) + 1)
+        self.assertEqual(sidebar.scan_items[TAB_GUIDE].text(), i18n.t("scan.tab.guide"))
+
+        sidebar.scan_items[TAB_GUIDE].click()
+        _app().processEvents()
+        self.assertEqual(window._scan_tab.current_page(), TAB_GUIDE)
+        self.assertIn(window._scan_tab.account_bar, window.page_header.shown_actions())
+        self.assertTrue(window._scan_tab.scan_account_combo.isVisible())
+
+        sidebar.scan_items[TAB_ACCOUNTS].click()
+        _app().processEvents()
+        self.assertFalse(window._scan_tab.account_bar.isVisible())
+
     def test_the_sidebar_opens_reports_accounts_and_tools(self):
         from unittest.mock import patch
 
@@ -1046,7 +1072,7 @@ class ScanTabHeightTests(_GuiCase):
 
         tabs = self.window._scan_tab.detail_tabs
         self.assertEqual(tabs.count(), len(TAB_KEYS))
-        self.assertEqual(len(TAB_KEYS), 9)   # 현황·정리 지침·요약·계정별·용량 변화·큰 파일·큰 폴더·run 폴더·사람별
+        self.assertEqual(len(TAB_KEYS), 9)   # 현황·요약·계정별·정리 지침·용량 변화·큰 파일·큰 폴더·run 폴더·사람별
 
     def test_each_detail_tab_has_a_name(self):
         tabs = self.window._scan_tab.detail_tabs

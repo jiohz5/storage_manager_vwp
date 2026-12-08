@@ -160,6 +160,76 @@ class StepTests(unittest.TestCase):
         self.assertEqual(step.total_kb, sum(row["kb"] for row in rows))
 
 
+class AccountFilterTests(unittest.TestCase):
+    """계정 하나만 (2026-12-08 '정리지침도 우측상단에 계정별로 보게').
+
+    정리 지침은 계정 전부를 한 지침으로 냈다. 다른 쪽(용량 변화·큰 파일·큰 폴더·run 폴더)처럼
+    화면 머리 오른쪽에서 고른 계정 하나만 본다. 겹침 덜어 내기는 계정 전부로 하므로 계정마다의
+    합은 전부의 합과 같다."""
+
+    OTHER = config_module.Account(name="other", path="/q", account_id="c1")
+
+    def setUp(self):
+        i18n.set_language("ko")
+
+    def build(self, account_id=None, entries=None):
+        items = [run_health(health.BACKED_UP, "/p/t/01_run_a", backup_kb=150 * GB)]
+        if entries is None:
+            entries = [
+                entry(runs=[run_row("/p/t/01_run_a", 200 * GB, 400),
+                            run_row("/p/t/02_run_b", 80 * GB, 400)]),
+                entry(runs=[run_row("/q/x/01_run_c", 300 * GB, 400)],
+                      large=[("/q/big.tar", 40 * GB, 40 * GB, True)], name="other", account_id="c1"),
+            ]
+        return cleanup_guide.build(health.HealthSummary(items=items), SimpleNamespace(accounts=entries),
+                                   ACCOUNTS + [self.OTHER], cold_days=180, now=NOW,
+                                   account_id=account_id)
+
+    @staticmethod
+    def numbers(guide):
+        return {step.key: (step.count, step.total_kb) for step in guide.steps}
+
+    def test_one_account_lists_only_its_own(self):
+        guide = self.build("a1")
+        self.assertEqual(guide.account_id, "a1")
+        self.assertEqual(guide.account_name, "proj")
+        self.assertEqual(self.numbers(guide)[cleanup_guide.STEP_BACKED_UP], (1, 150 * GB))
+        # 01_run_a 는 BACKUP 밖의 몫 50GB 만 - 계정 하나로 봐도 두 번 세지 않는다.
+        self.assertEqual(self.numbers(guide)[cleanup_guide.STEP_IDLE_RUNS], (2, 130 * GB))
+        self.assertEqual(self.numbers(guide)[cleanup_guide.STEP_LARGE], (0, 0))
+        self.assertEqual({item.account_id for step in guide.steps for item in step.items}, {"a1"})
+
+        other = self.build("c1")
+        self.assertEqual(other.account_name, "other")
+        self.assertEqual(self.numbers(other)[cleanup_guide.STEP_BACKED_UP], (0, 0))
+        self.assertEqual(self.numbers(other)[cleanup_guide.STEP_IDLE_RUNS], (1, 300 * GB))
+        self.assertEqual(self.numbers(other)[cleanup_guide.STEP_LARGE], (1, 40 * GB))
+        self.assertEqual(other.reclaimable_kb, 0)
+
+    def test_without_an_account_it_is_every_account_as_before(self):
+        everyone = self.build()
+        self.assertIsNone(everyone.account_id)
+        self.assertEqual(everyone.account_name, "")
+        for key in cleanup_guide.STEPS:
+            with self.subTest(step=key):
+                count, total = self.numbers(everyone)[key]
+                parts = [self.numbers(self.build(account))[key] for account in ("a1", "b1", "c1")]
+                self.assertEqual((count, total), (sum(p[0] for p in parts), sum(p[1] for p in parts)))
+
+    def test_the_cut_comes_after_choosing_the_account(self):
+        """한 단계에 싣는 줄은 300 - 계정 전부에서 자른 뒤 고르면 작은 계정의 줄이 사라진다."""
+
+        big = [run_row(f"/q/x/{index:03d}_run_x", (100 + index) * GB, 400)
+               for index in range(cleanup_guide.ITEMS_PER_STEP)]
+        entries = [entry(runs=[run_row("/p/t/09_run_small", GB, 400)]),
+                   entry(runs=big, name="other", account_id="c1")]
+        everyone = self.build(entries=entries).step(cleanup_guide.STEP_IDLE_RUNS)
+        self.assertNotIn("/p/t/09_run_small", [item.path for item in everyone.items])
+        mine = self.build("a1", entries=entries).step(cleanup_guide.STEP_IDLE_RUNS)
+        self.assertEqual([item.path for item in mine.items], ["/p/t/09_run_small"])
+        self.assertEqual((mine.count, mine.total_kb), (1, GB))
+
+
 class CommandTests(unittest.TestCase):
     """확인 명령은 읽기만 한다 - 이 프로그램은 어떤 경우에도 파일을 지우지 않는다."""
 
@@ -549,7 +619,7 @@ class OwnerArrivalTests(_Gui):
 
 
 class ScanTabGuideTests(_Gui):
-    """상세 스캔 탭 - 정리 지침은 현황 다음, run 폴더는 처음부터 모든 계정에 run 안까지."""
+    """상세 스캔 탭 - 정리 지침은 계정별 다음에 고른 계정 하나로, run 폴더는 run 안까지."""
 
     def setUp(self):
         super().setUp()
@@ -589,13 +659,53 @@ class ScanTabGuideTests(_Gui):
         with patch("smvwp.gui.scan_tab._HealthWorker.start", run_now):
             self.tab._on_scan_status_ready(self.snapshot)
 
-    def test_the_guide_is_the_second_page_of_the_detail_scan(self):
-        from smvwp.gui.scan_pages import TAB_GUIDE, TAB_KEYS, TAB_OVERVIEW
+    def test_the_guide_comes_right_after_the_accounts_page(self):
+        """2026-12-08 '계정별 아래로 메뉴 위치 변경' - 예전에는 현황 바로 다음이었다. 계정 하나를
+        고르는 쪽들(정리 지침·용량 변화·큰 파일·큰 폴더·run 폴더)이 계정별 아래에 모인다."""
 
-        self.assertEqual(TAB_GUIDE, TAB_OVERVIEW + 1)
+        from smvwp.gui.scan_pages import TAB_ACCOUNTS, TAB_GUIDE, TAB_KEYS
+
+        self.assertEqual(TAB_KEYS, [
+            "scan.tab.overview", "scan.tab.summary", "scan.tab.accounts", "scan.tab.guide",
+            "scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs", "scan.tab.owners"])
+        self.assertEqual(TAB_GUIDE, TAB_ACCOUNTS + 1)
         self.assertEqual(TAB_KEYS[TAB_GUIDE], "scan.tab.guide")
-        self.assertIs(self.tab.detail_stack.widget(TAB_GUIDE), self.tab.guide_page)
+        for index, page in enumerate((
+                self.tab.overview_page, self.tab.summary_page, self.tab.accounts_page,
+                self.tab.guide_page, self.tab.growth_page, self.tab.large_page, self.tab.dirs_page,
+                self.tab.runs_page, self.tab.owners_page)):
+            self.assertIs(self.tab.detail_stack.widget(index), page, TAB_KEYS[index])
         self.assertTrue(i18n.t("shell.scan.sub.guide"))
+
+    def test_the_guide_follows_the_account_picked_at_the_top_right(self):
+        from smvwp.gui.guide_page import COL_ACCOUNT
+        from smvwp.gui.scan_pages import TAB_GUIDE
+
+        page = self.tab.guide_page
+        self.assertFalse(page.all_check.isChecked(), "처음에는 고른 계정 하나")
+        self.tab.retranslate()   # 창이 띄울 때처럼 - 위 콤보를 계정으로 채운다
+        combo = self.tab.scan_account_combo
+        self.tab.show_page(TAB_GUIDE)
+        combo.setCurrentIndex(combo.findData("a1"))
+        self.ready()
+        card = page.cards[cleanup_guide.STEP_BACKED_UP]
+        self.assertEqual((card.count, card.size_kb), (1, 600 * GB))
+        self.assertTrue(page.table.isColumnHidden(COL_ACCOUNT), "계정 하나면 계정 칸이 필요 없다")
+        self.assertIn("proj", page.band.caption.text())
+
+        # 위 콤보로 백업 쪽 계정을 고르면 그 계정의 지침 - 프로젝트 쪽 BACKUP 은 거기 없다.
+        combo.setCurrentIndex(combo.findData("b1"))
+        self.assertEqual((card.count, card.size_kb), (0, 0))
+        self.assertEqual(page.table.rowCount(), 0)
+        self.assertIn("proj_backup", page.band.caption.text())
+
+        # '모든 계정' - 예전 모습 그대로 (계정 칸이 선다).
+        page.all_check.setChecked(True)
+        self.assertEqual((card.count, card.size_kb), (1, 600 * GB))
+        self.assertFalse(page.table.isColumnHidden(COL_ACCOUNT))
+        self.assertNotIn("proj_backup", page.band.caption.text())
+        page.all_check.setChecked(False)
+        self.assertEqual(card.count, 0)
 
     def test_the_guide_shows_the_confirmed_backup_without_any_link(self):
         from smvwp.gui.scan_pages import TAB_GUIDE

@@ -17,6 +17,12 @@
 
 앞 단계에 든 경로 안의 것은 뒤 단계에서 빼서 **같은 용량을 두 번 세지 않는다.**
 
+## 계정 하나로
+
+상세 스캔의 다른 쪽처럼 화면 머리 오른쪽에서 고른 계정 하나만 본다 (`build(account_id=)`,
+2026-12-08). 겹침 덜어 내기는 계정 전부로 한 뒤 고르므로 계정마다의 합은 전부의 합과 같다.
+고르기는 단계마다 300줄로 자르기 **전에** 한다 - 자른 뒤 고르면 작은 계정의 줄이 빠진다.
+
 ## "지워도 된다" 고 말하지 않는다
 
 `health` 와 같은 선이다. 백업 확인도 이름과 크기를 견준 정황일 뿐이다. 그래서 단계마다
@@ -89,6 +95,9 @@ class Guide:
     cold_days: int = 180
     # 대조를 읽지 못했으면 False - 백업 두 단계가 비어 있어도 '없음' 이 아니라 '모름' 이다.
     health_known: bool = True
+    # 계정 하나만 보는 지침이면 그 계정 (`build(account_id=)`). None 이면 모든 계정.
+    account_id: Optional[str] = None
+    account_name: str = ""
 
     def step(self, key: str) -> GuideStep:
         return next(step for step in self.steps if step.key == key)
@@ -133,11 +142,12 @@ def _finish(step: GuideStep, items: List[GuideItem]) -> GuideStep:
 
 
 def build(health_summary, snapshot, accounts, cold_days: int = 180,
-          now: Optional[float] = None) -> Guide:
+          now: Optional[float] = None, account_id: Optional[str] = None) -> Guide:
     """대조 결과(`health.check_all`)와 스캔 스냅샷으로 지침을 만든다.
 
     `health_summary` 가 None 이면 대조를 못 읽은 것 - 백업 두 단계는 비고 `health_known`
-    이 거짓이다. `accounts` 는 설정의 계정들 (찾은 백업 계정 이름을 적으려고)."""
+    이 거짓이다. `accounts` 는 설정의 계정들 (찾은 백업 계정 이름을 적으려고).
+    `account_id` 를 주면 그 계정의 줄만 싣는다 - 겹침은 계정 전부로 덜어 낸 뒤다."""
 
     now = time.time() if now is None else now
     names: Dict[str, str] = {account.account_id: account.name for account in accounts}
@@ -215,14 +225,20 @@ def build(health_summary, snapshot, accounts, cold_days: int = 180,
                 previous_kb=row[2] if len(row) > 2 else None,
             ))
 
+    def mine(items: List[GuideItem]) -> List[GuideItem]:
+        # 자르기(`_finish`) 전에 고른다.
+        return items if account_id is None else [item for item in items if item.account_id == account_id]
+
     steps = [
-        _finish(GuideStep(STEP_BACKED_UP), backed),
-        _finish(GuideStep(STEP_BACKUP_FIRST), first),
-        _finish(GuideStep(STEP_IDLE_RUNS), idle),
-        _finish(GuideStep(STEP_COLD), cold),
-        _finish(GuideStep(STEP_LARGE), large),
+        _finish(GuideStep(STEP_BACKED_UP), mine(backed)),
+        _finish(GuideStep(STEP_BACKUP_FIRST), mine(first)),
+        _finish(GuideStep(STEP_IDLE_RUNS), mine(idle)),
+        _finish(GuideStep(STEP_COLD), mine(cold)),
+        _finish(GuideStep(STEP_LARGE), mine(large)),
     ]
-    return Guide(steps=steps, cold_days=cold_days, health_known=health_summary is not None)
+    return Guide(steps=steps, cold_days=cold_days, health_known=health_summary is not None,
+                 account_id=account_id,
+                 account_name=names.get(account_id, account_id) if account_id is not None else "")
 
 
 # ---------------------------------------------------------------------------

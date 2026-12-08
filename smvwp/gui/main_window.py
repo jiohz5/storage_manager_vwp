@@ -685,8 +685,10 @@ class MainWindow(QMainWindow):
         for widget in (self.df_chip, self.filter_edit, self.collect_btn, self._account_bar, self.back_btn):
             widget.setVisible(False)
 
-    # 고른 계정 하나를 보는 상세 스캔 쪽 - 화면 머리에 계정 고르기가 선다.
-    _ACCOUNT_PAGES = ("scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs")
+    # 고른 계정 하나를 보는 상세 스캔 쪽 - 화면 머리에 계정 고르기가 선다. 정리 지침도
+    # (2026-12-08 '우측 상단에 계정별로').
+    _ACCOUNT_PAGES = ("scan.tab.guide", "scan.tab.growth", "scan.tab.large", "scan.tab.dirs",
+                      "scan.tab.runs")
 
     def _show_page_header(self) -> None:
         """화면 머리와 옆 메뉴를 지금 쪽에 맞춘다 - 어떤 길로 옮겨 왔든 (옆 메뉴, 홈

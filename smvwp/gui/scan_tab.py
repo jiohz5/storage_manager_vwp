@@ -488,8 +488,10 @@ class ScanTab(QFrame):
         # 쪽은 그리기만 한다. 사람이 쪽에서 무엇을 고르면 신호로 알려 오고,
         # 계정 선택과 탭 옮기기는 여기서 한다 (`scan_pages` 참고).
         self.overview_page = OverviewPage()
-        # 정리 지침 - 무엇부터 어떻게 비우나 (`cleanup_guide`).
+        # 정리 지침 - 무엇부터 어떻게 비우나 (`cleanup_guide`). 다른 계정 쪽처럼 위 콤보로 고른
+        # 계정 하나 - '모든 계정' 을 켜면 예전처럼 계정 전부 (2026-12-08).
         self.guide_page = GuidePage()
+        self.guide_page.all_check.toggled.connect(lambda _on: self._draw_page(TAB_GUIDE))
         self.summary_page = SummaryPage()
         self.accounts_page = AccountsPage()
         self.growth_page = GrowthPage()
@@ -507,8 +509,9 @@ class ScanTab(QFrame):
         self.runs_page.all_check.toggled.connect(self._on_runs_all_toggled)
         # 상세 스캔 탭의 사람별은 모든 계정을 사람으로 모은다 (계정 하나는 계정 상세 창).
         self.owners_page = PeoplePage()
+        # 순서는 `TAB_KEYS` 그대로다.
         self._pages = (
-            self.overview_page, self.guide_page, self.summary_page, self.accounts_page,
+            self.overview_page, self.summary_page, self.accounts_page, self.guide_page,
             self.growth_page, self.large_page, self.dirs_page, self.runs_page, self.owners_page,
         )
         for page, key in zip(self._pages, TAB_KEYS):
@@ -751,15 +754,26 @@ class ScanTab(QFrame):
         self._health_version += 1
         self._draw_pages()
 
+    def _guide_account_id(self) -> Optional[str]:
+        """정리 지침이 볼 계정 - 위 콤보의 계정, '모든 계정' 이면 None."""
+
+        if self.guide_page.all_accounts():
+            return None
+        account = self._selected_account()
+        return account.account_id if account is not None else None
+
     def _draw_guide(self) -> None:
         snapshot = self._scan_snapshot
         if self._health_summary is None and not self._health_failed:
             self.guide_page.show_guide(None)
             return
         config = self._get_config()
+        account_id = self._guide_account_id()
         guide = cleanup_guide.build(self._health_summary, snapshot, config.accounts,
-                                    cold_days=config.settings.detail_scan_cold_days)
-        scanned = [entry.current_scan_at for entry in snapshot.accounts if entry.current_scan_at]
+                                    cold_days=config.settings.detail_scan_cold_days,
+                                    account_id=account_id)
+        scanned = [entry.current_scan_at for entry in snapshot.accounts
+                   if entry.current_scan_at and account_id in (None, entry.account_id)]
         self.guide_page.show_guide(
             guide, scanned_at=formatting.local_minute_text(max(scanned)) if scanned else "")
 
@@ -877,7 +891,7 @@ class ScanTab(QFrame):
         if index == TAB_OVERVIEW:
             return (self.overview,)
         if index == TAB_GUIDE:
-            return (id(snapshot), self._health_version, path_check.version(),
+            return (id(snapshot), self._health_version, path_check.version(), self._guide_account_id(),
                     self._get_config().settings.detail_scan_cold_days,
                     tuple((item.account_id, item.name) for item in self._get_config().accounts))
         if index == TAB_ACCOUNTS:

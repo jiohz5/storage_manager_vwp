@@ -48,12 +48,13 @@ from .. import formatting, i18n, large_files, path_check, people, scan_digest, s
 from .. import partial_read, workflow
 from . import path_actions, theme, visuals, widgets
 
-# 세부 탭. 순서가 곧 화면 순서다 - 현황(`overview_page`)이 먼저 열린다.
-# 정리 지침(`guide_page`)은 현황 바로 다음 - 상세 스캔에서 가장 먼저 답할 것이 '무엇부터
-# 어떻게 비우나' 다.
-TAB_KEYS = ["scan.tab.overview", "scan.tab.guide", "scan.tab.summary", "scan.tab.accounts",
+# 세부 탭. 순서가 곧 화면 순서다 (옆 메뉴의 하위 메뉴도) - 현황(`overview_page`)이 먼저 열린다.
+# 계정별 다음은 고른 계정 하나를 보는 쪽들 - 화면 머리 오른쪽에 계정 고르기가 선다. 정리
+# 지침(`guide_page`)이 그 맨 앞이다 (2026-12-08 '계정별 아래로' - 예전에는 현황 바로 다음에
+# 계정 전부를 한 지침으로 냈다).
+TAB_KEYS = ["scan.tab.overview", "scan.tab.summary", "scan.tab.accounts", "scan.tab.guide",
             "scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs", "scan.tab.owners"]
-(TAB_OVERVIEW, TAB_GUIDE, TAB_SUMMARY, TAB_ACCOUNTS, TAB_GROWTH, TAB_LARGE, TAB_DIRS, TAB_RUNS,
+(TAB_OVERVIEW, TAB_SUMMARY, TAB_ACCOUNTS, TAB_GUIDE, TAB_GROWTH, TAB_LARGE, TAB_DIRS, TAB_RUNS,
  TAB_OWNERS) = range(9)
 
 OWNER_COLUMN_KEYS = ["owners.col.name", "owners.col.size", "owners.col.delta", "owners.col.files"]
