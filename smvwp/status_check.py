@@ -185,7 +185,7 @@ def gather(data_dir: Path, config, now: Optional[datetime] = None) -> List[Item]
     outdated = nightly_scan.outdated_summaries(data_dir, config)
     items.append(Item("summaries", "스캔 탭 요약", WARN if outdated else OK,
                       f"{outdated}개 계정이 옛 요약" if outdated else "맞음",
-                      "cron 을 내리고 창을 닫은 채 smvwp_cli.py prepare 를 한 번 돌리세요"
+                      "smvwp_cli.py prepare 를 한 번 돌리세요 (업데이트 뒤 ./setup_cron.csh 가 함께 돌립니다)"
                       if outdated else ""))
 
     sizes = [("표본", store.db_path(data_dir)), ("스캔", scan_store.db_path(data_dir))]

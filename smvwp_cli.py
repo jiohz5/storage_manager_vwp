@@ -310,8 +310,10 @@ def command_cron(args) -> int:
     """cron 걸기 · 내리기 · 보기 (`setup_cron.csh` 가 부른다, `smvwp.cron_setup`).
 
     지금 crontab 의 우리 줄, 지금 돌고 있는 수집 · 상세 스캔, 줄마다 무엇이 무엇으로 바뀌는지,
-    돌고 있는 것을 어떻게 하는지를 보이고 **묻지 않고** 바꾼다 - cron 이 띄워 돌던 상세 스캔과
-    옛 판 스캔에는 안전 중지를 요청한다 (2026-12-09). 걸기는 관리자만 (`admin_gate`)."""
+    돌고 있는 것을 어떻게 하는지를 보이고 **묻지 않고 끝까지** 간다 (2026-12-09 "멈추게 하고
+    재기동까지 한 번에, 선택권 없이"): 새 줄 쓰기 -> cron 이 띄운 · 옛 판 상세 스캔에 안전 중지
+    -> 멈출 때까지 기다리기 -> 준비(`prepare`) -> 멈춘 스캔을 새 판으로 다시 띄우기. 걸기는
+    관리자만 (`admin_gate`)."""
 
     import os
     import socket
@@ -340,7 +342,7 @@ def command_cron(args) -> int:
     plan = cron_setup.make_plan(
         action, crontab, desired, cron_setup.running_processes(), lock_info=lock,
         version=smvwp.__version__, app_dir=app_dir, code_mtime=cron_setup.code_time(Path(app_dir)),
-        keep_running=args.keep_running, can_stop=admin and data_dir is not None)
+        can_stop=admin and data_dir is not None)
 
     title = {"install": "cron 걸기", "remove": "cron 내리기", "show": "cron 보기"}[action]
     if action == "install" and args.collector_only:
@@ -372,12 +374,13 @@ def command_cron(args) -> int:
         print(f"ERROR: 지금 crontab 을 읽지 못해 바꾸지 않습니다 (남의 줄을 지우게 됩니다): {crontab.error}",
               file=sys.stderr)
         return 1
-    if not plan.has_work:
-        print("바꿀 것이 없습니다 - 이미 이대로 걸려 있습니다.")
+    if action == "remove" and not plan.has_work:
+        print("바꿀 것이 없습니다 - 이 도구의 줄이 없고 돌고 있는 상세 스캔도 없습니다.")
         return 0
-    # 묻지 않는다 (2026-12-09) - 걸려 있던 cron 스캔은 안전 중지를 요청하고 새 줄을 바로 얹는다.
-    # 걸기는 관리자만 하므로(`admin_gate`) 그 사람이 돌린 것이 곧 뜻이다. `--yes` 는 예전
-    # 스크립트가 붙여 부르므로 받기만 한다.
+    # 묻지 않는다 (2026-12-09) - 걸기는 관리자만 하므로(`admin_gate`) 그 사람이 돌린 것이 곧
+    # 뜻이다. `--yes` 는 예전 스크립트가 붙여 부르므로 받기만 한다.
+    pad = cron_setup.pad
+    print(f"== {'내리는' if action == 'remove' else '거는'} 중 ==")
     if plan.changes_crontab:
         if action == "install":
             (Path(data_dir) / "logs").mkdir(parents=True, exist_ok=True)
@@ -386,21 +389,100 @@ def command_cron(args) -> int:
         except cron_setup.CronSetupError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
+        print(f"  {pad('crontab')}{'우리 줄을 내렸습니다' if action == 'remove' else '새 줄을 걸었습니다'}")
+    else:
+        print(f"  {pad('crontab')}그대로 - 이미 이대로 걸려 있습니다")
     if plan.stop_scan:
         scan_lock.request_stop(data_dir, lock.run_id)
+        print(f"  {pad('상세 스캔')}안전 중지를 요청했습니다 (run {lock.run_id[:8]})")
+
+    restarted = None
+    if action == "install":
+        restarted = _cron_stop_prepare_restart(args, plan, lock, data_dir, desired, python_bin, app_dir)
 
     print("")
     print("== 끝 ==")
     after = cron_setup.read_crontab()
     for key in cron_setup.KEYS:
         lines = after.ours(key)
-        print(f"  {cron_setup.pad(cron_setup.NAMES[key])}{cron_setup.state_text(lines)}")
-    if plan.stop_scan:
-        print(f"  상세 스캔에 안전 중지를 요청했습니다 (run {lock.run_id[:8]}) - 멈췄는지는: "
-              f"{python_bin} {app_dir}/smvwp_cli.py scan --status")
+        print(f"  {pad(cron_setup.NAMES[key])}{cron_setup.state_text(lines)}")
+    if restarted:
+        print(f"  {pad('상세 스캔')}{restarted}")
+    if plan.stop_scan or restarted:
+        print(f"  상태 보기: {python_bin} {app_dir}/smvwp_cli.py scan --status")
     if action == "remove":
         print("  업데이트가 끝나면 다시 거세요: ./setup_cron.csh")
     return 0
+
+
+def _cron_stop_prepare_restart(args, plan, lock, data_dir, desired, python_bin, app_dir) -> str:
+    """`cron` 걸기의 뒤쪽 - 멈추기를 기다리고, 준비하고, 멈춘 스캔을 새 판으로 다시 띄운다.
+
+    끝 줄에 보탤 말 (다시 띄웠으면 무엇을, 아니면 빈 글)."""
+
+    from types import SimpleNamespace
+
+    import smvwp
+    from smvwp import cron_setup, scan_lock
+
+    pad = cron_setup.pad
+    outcome = cron_setup.FREE
+    if plan.stop_scan:
+        print(f"  {pad('')}재던 디렉터리를 마저 끝내고 멈추기를 기다립니다 "
+              f"(최대 {cron_setup.STOP_WAIT_SECONDS // 60}분 - Ctrl+C 는 기다림만 그만)")
+        outcome = cron_setup.wait_for_stop(data_dir, lock.run_id, smvwp.__version__, app_dir)
+        print(f"  {pad('')}" + {
+            cron_setup.FREE: "멈췄습니다",
+            cron_setup.TAKEN: "멈췄고, 이 판의 다른 실행이 이어 돌고 있습니다 - 다시 띄우지 않습니다",
+            cron_setup.TIMEOUT: "아직 멈추는 중 - 다시 띄운 스캔이 잠금이 빌 때까지 기다렸다가 이어받습니다",
+            cron_setup.INTERRUPTED: "기다림을 그만뒀습니다 - 다시 띄운 스캔이 잠금이 빌 때까지 기다렸다가 "
+                                    "이어받습니다",
+        }[outcome])
+
+    # 업데이트 뒤 준비 - 잠금이 비어 있을 때만 (돌고 있는 스캔과 겹치지 않게). 못 하면 다음
+    # 스캔 · 수집이 DB 를 맞추므로 넘어간다.
+    if scan_lock.is_locked(data_dir):
+        print(f"  {pad('준비')}건너뜀 - 상세 스캔이 돌고 있습니다 (DB 는 다음 스캔 · 수집이 맞춥니다)")
+    else:
+        print(f"  {pad('준비')}prepare")
+        code = command_prepare(SimpleNamespace(data_dir=str(data_dir), inside_cron=True))
+        if code != 0:
+            print(f"  {pad('')}준비가 끝 코드 {code} 로 끝났습니다 - 위 줄을 보세요. 이어서 갑니다")
+
+    if not plan.stop_scan or outcome == cron_setup.TAKEN:
+        return ""
+    try:
+        settings = config_module.load_config(data_dir).settings
+    except config_module.ConfigError:
+        settings = config_module.Settings()
+    night = cron_setup.in_night_window(settings)
+    key = cron_setup.restart_key(desired, night, bool(getattr(settings, "daytime_scan", False)))
+    if not key:
+        why = ("스캔 줄을 걸지 않았습니다 (--collector-only)" if not desired.get("nightly")
+               else "낮이고 낮 스캔이 꺼져 있습니다 (설정 daytime_scan) - 밤 줄 22:00 에 이어 잽니다")
+        print(f"  {pad('다시 띄우기')}안 함 - {why}")
+        return ""
+    wait = (cron_setup.RESTART_WAIT_SECONDS if outcome == cron_setup.FREE
+            else cron_setup.RESTART_LONG_WAIT_SECONDS)
+    command = cron_setup.job_command(key, python_bin, app_dir, str(data_dir), cron_setup.nice_prefix(),
+                                     wait_lock=wait)
+    log = f"{data_dir}/logs/{cron_setup.LOGS[key]}"
+    try:
+        proc = cron_setup.launch(command)
+    except OSError as exc:
+        print(f"  {pad('다시 띄우기')}못 했습니다 ({exc}) - {cron_setup.NAMES[key]} 줄이 다음 때에 잽니다")
+        return ""
+    print(f"  {pad('다시 띄우기')}{cron_setup.NAMES[key]} - PID {proc.pid}, 새 세션 (창을 닫아도 돕니다)")
+    print(f"  {pad('')}로그 {log}")
+    state, detail = cron_setup.confirm_start(data_dir, proc, lock.run_id, smvwp.__version__)
+    if state == cron_setup.STARTED:
+        said = f"돌기 시작했습니다 (run {detail.run_id[:8]}, 판 {detail.version})"
+    elif state == cron_setup.ENDED:
+        said = f"곧 끝났습니다 (끝 코드 {detail}) - 로그의 끝 줄에 까닭이 있습니다"
+    else:
+        said = f"잠금이 비기를 기다리는 중 (최대 {wait // 60}분) - 비면 이어 잽니다"
+    print(f"  {pad('')}{said}")
+    return f"{cron_setup.NAMES[key]} 다시 띄움 - {said}"
 
 
 # -- prepare ---------------------------------------------------------------
@@ -471,14 +553,21 @@ def command_prepare(args) -> int:
         ("서버 부하 날마다 묶기", lambda: f"{_roll_server_days(data_dir)}일"),
     ]
 
-    print(f"업데이트 뒤 준비 - {data_dir}")
-    print("(cron 을 내리고 창을 모두 닫은 채 돌립니다. 처음 한 번은 표가 크면 오래 걸립니다.)")
+    # `setup_cron.csh` 가 부를 때(`inside_cron`)는 그 흐름 안의 한 단계 - 머리 · 끝 안내를 줄인다.
+    inside = bool(getattr(args, "inside_cron", False))
+    if not inside:
+        print(f"업데이트 뒤 준비 - {data_dir}")
+        print("(cron 을 내리고 창을 모두 닫은 채 돌립니다. 처음 한 번은 표가 크면 오래 걸립니다.)")
+    lead = "    " if inside else "  "
     total = time.monotonic()
     for label, work in steps:
         started = time.monotonic()
         note = work()
-        print(f"  {label:<14} {time.monotonic() - started:7.1f}초" + (f"  {note}" if note else ""))
-    print(f"끝 ({time.monotonic() - total:.1f}초). 이제 cron 을 다시 올립니다: ./setup_cron.csh")
+        print(f"{lead}{label:<14} {time.monotonic() - started:7.1f}초" + (f"  {note}" if note else ""))
+    if inside:
+        print(f"{lead}준비 끝 ({time.monotonic() - total:.1f}초)")
+    else:
+        print(f"끝 ({time.monotonic() - total:.1f}초). 이제 cron 을 다시 올립니다: ./setup_cron.csh")
     return 0
 
 
@@ -901,6 +990,14 @@ def command_scan(args) -> int:
         triggered_by = nightly_scan.TRIGGER_DAYTIME
     else:
         triggered_by = "terminal" if args.now else "cron"
+    # cron 으로 뜬 야간 실행만 기다린다. 낮에 사람이 눌러 둔 스캔이 아직 돌고 있으면 그것이
+    # 야간 창을 보고 물러나는데, 재던 디렉터리를 마저 끝내느라 시간이 걸린다. 여기서 안
+    # 기다리면 그날 밤을 통째로 잃는다. `--wait-lock` 은 `setup_cron` 이 다시 띄울 때 - 안전
+    # 중지를 건 옛 스캔이 잠금을 놓기를 기다렸다가 이어받는다 (2026-12-09).
+    if args.wait_lock is not None:
+        lock_wait = max(0.0, float(args.wait_lock))
+    else:
+        lock_wait = 0.0 if (args.now or args.daytime) else nightly_scan.DEFAULT_LOCK_WAIT_SECONDS
     summary = nightly_scan.run_nightly_scan(
         data_dir,
         config,
@@ -908,10 +1005,7 @@ def command_scan(args) -> int:
         bypass_window=args.now or args.daytime,
         full_power=args.full,
         parallel_accounts=args.parallel,
-        # cron 으로 뜬 야간 실행만 기다린다. 낮에 사람이 눌러 둔 스캔이 아직
-        # 돌고 있으면 그것이 야간 창을 보고 물러나는데, 재던 디렉터리를 마저
-        # 끝내느라 시간이 걸린다. 여기서 안 기다리면 그날 밤을 통째로 잃는다.
-        lock_wait_seconds=0.0 if (args.now or args.daytime) else nightly_scan.DEFAULT_LOCK_WAIT_SECONDS,
+        lock_wait_seconds=lock_wait,
     )
 
     if not summary.started:
@@ -1187,8 +1281,6 @@ def build_parser() -> argparse.ArgumentParser:
                       help="이 도구의 줄 셋을 내린다 (업데이트 전에) - 다른 줄은 그대로")
     cron.add_argument("--show", action="store_true", help="보기만 한다")
     cron.add_argument("--yes", action="store_true", help="예전 호환 - 이제 묻지 않으므로 붙여도 같다")
-    cron.add_argument("--keep-running", action="store_true",
-                      help="돌고 있는 상세 스캔은 멈추지 않는다 (옛 판 · cron 이 띄운 것이어도)")
     cron.set_defaults(func=command_cron)
 
     prepare = sub.add_parser(
@@ -1260,6 +1352,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="낮에 --now 로 돌릴 때도 밤 방식(세게, 쉬지 않고) - 진단용",
     )
+    # setup_cron 이 다시 띄울 때만 붙인다 - 잠금이 비기를 이만큼(초) 기다린다. 사람이 쓸 것이
+    # 아니라 도움말에는 숨긴다.
+    scan.add_argument("--wait-lock", type=float, default=None, help=argparse.SUPPRESS)
     scan.add_argument("--stop", action="store_true", help="실행 중인 스캔에 안전 중지 요청")
     scan.add_argument(
         "--status",
