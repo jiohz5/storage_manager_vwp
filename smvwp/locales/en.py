@@ -127,6 +127,10 @@ STRINGS = {
         "Runs the last scan had that were gone when this scan looked at that place - check "
         "here whether a clean-up you asked for happened."
     ),
+    "runs.chip.outside": "Runs outside the total {count}",
+    "runs.chip.outside_tip": "Runs under a folder that could not be measured to the end (error), so they are not in the account total - left out of the list and the sum. The next pass measures that folder again.",
+    "runs.chip.stale": "Runs gone on re-measure {count}",
+    "runs.chip.stale_tip": "Run lines left while a big folder was measured in pieces, but missing when the folder below was measured again (deleted or renamed) - left out of the list and the sum.",
     "runs.chip.idle": "Run folders untouched 6+ months {count}",
     "runs.chip.idle_tip": (
         "Even the newest file under the run is over 180 days old - likely a finished run. "
@@ -1777,8 +1781,17 @@ STRINGS = {
     "now.chip.processes_tip": "Each volume group runs in its own process (uses several cores).",
     "now.chip.measuring": "Measuring our share",
     "now.chip.measuring_tip": "The scan measures our share (CPU, NFS) every few seconds - empty for the first few seconds. Only on Linux (/proc).",
-    "now.chip.ours": "Our CPU {cores} cores",
+    "now.chip.ours": "Our CPU {pct}% · {cores} cores",
     "now.chip.ours_tip": "CPU used by our scan ({processes} processes incl. du children and volume processes) - one core = 1.0, {pct}% of the server's {cpus} cores.",
+    "now.chip.rank": "top #{rank}",
+    "now.chip.share": "{pct}% of CPU in use",
+    "now.chip.share_tip": "Our scan's part of all the CPU every process is using right now ({used} cores' worth) - the sum of top's %CPU.",
+    "now.top.heading": "top style (one core = 100%) - our scan counts as one line with its du children and volume processes",
+    "now.top.line": "{place}. {name} · {user} · {pct}%",
+    "now.top.ours": "◀ our scan ({count} processes, biggest {biggest}%)",
+    "now.bar.ours": "Our scan - {pct}% of the server's CPU",
+    "now.bar.others": "Other jobs - {pct}% of the server's CPU ({idle}% idle)",
+    "now.bar.tip": "The server's whole CPU: our scan (dark) and other jobs (faint) - the rest is idle.",
     "now.chip.busy": "Server total {pct}%",
     "now.chip.busy_tip": "CPU use of the whole machine running the scan (ours included).",
     "now.chip.others": "Other jobs {pct}%",

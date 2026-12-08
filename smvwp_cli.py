@@ -473,6 +473,9 @@ def command_prepare(args) -> int:
         # 전에 끝난 스캔에는 그때의 사용량이 없어, 표본 이력에서 찾아 채운다.
         ("스캔 때의 사용량 채우기",
          lambda: f"{nightly_scan.backfill_scan_usage(data_dir, config)}개 계정"),
+        # 서버 부하 창은 지난 날의 작업 · 마운트 요약을 이 묶음에서 읽는다 - 수집기도 15분마다
+        # 조금씩 하지만, 업데이트 뒤 밀린 날(최대 90일)을 한 번에.
+        ("서버 부하 날마다 묶기", lambda: f"{_roll_server_days(data_dir)}일"),
     ]
 
     print(f"업데이트 뒤 준비 - {data_dir}")
@@ -484,6 +487,13 @@ def command_prepare(args) -> int:
         print(f"  {label:<14} {time.monotonic() - started:7.1f}초" + (f"  {note}" if note else ""))
     print(f"끝 ({time.monotonic() - total:.1f}초). 이제 cron 을 다시 올립니다: ./setup_cron.csh")
     return 0
+
+
+def _roll_server_days(data_dir) -> int:
+    from smvwp import scan_store
+
+    with scan_store.session(data_dir) as conn:
+        return scan_store.server_days.roll_days(conn)
 
 
 # -- load ------------------------------------------------------------------

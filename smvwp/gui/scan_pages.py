@@ -2260,13 +2260,20 @@ class RunsPage(QWidget):
                                   f"{formatting.format_kb(row['kb'])}")
             for account, root, row in sorted(live, key=lambda item: -item[2]["kb"])
         ]), measured or size)
+        # 계정 합계에 안 들어 뺀 run 줄 (`task_runs` - 나눠 잰 폴더의 옛 줄). 몇 개 · 얼마를 뺐는지.
+        left_out = {key: sum(runs.get(key) or 0 for _a, _r, runs, _t in blocks)
+                    for key in ("outside", "outside_kb", "stale", "stale_kb")}
         band.set_chips([
-            (i18n.t(key, count=number), kind, i18n.t(tip))
-            for key, kind, number, tip in (
-                ("runs.chip.new", "change_up", new, "runs.chip.new_tip"),
-                ("runs.chip.grew", "change_up", grew, "runs.chip.grew_tip"),
-                ("runs.chip.gone", "change_down", gone, "runs.chip.gone_tip"),
-                ("runs.chip.idle", "stale", idle, "runs.chip.idle_tip"),
+            (i18n.t(key, count=number), kind, i18n.t(tip) + extra)
+            for key, kind, number, tip, extra in (
+                ("runs.chip.new", "change_up", new, "runs.chip.new_tip", ""),
+                ("runs.chip.grew", "change_up", grew, "runs.chip.grew_tip", ""),
+                ("runs.chip.gone", "change_down", gone, "runs.chip.gone_tip", ""),
+                ("runs.chip.idle", "stale", idle, "runs.chip.idle_tip", ""),
+                ("runs.chip.outside", "stale", left_out["outside"], "runs.chip.outside_tip",
+                 f" ({formatting.format_kb(left_out['outside_kb'])})"),
+                ("runs.chip.stale", "stale", left_out["stale"], "runs.chip.stale_tip",
+                 f" ({formatting.format_kb(left_out['stale_kb'])})"),
             )
             if number
         ] + ([removed_chip(removed_kb)] if removed_kb else []))

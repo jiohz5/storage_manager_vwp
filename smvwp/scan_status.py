@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 # 옛 것은 쓰지 않고 창이 스스로 읽는다. 깜빡해도 세대가 바뀌는 다음 밤에 새로 남는다.
 # 3: 증가 경로를 증감의 크기 순으로(줄어든 곳도), 지난번 나눠 쟀거나 못 잰 경로를 가림
 #    (`previous_note`), 변화가 몰린 곳(`focus`), 큰 파일의 '견줬나'.
-SUMMARY_FORMAT = 9   # 2: 측정 기간·디렉터리 수·잰 합계·디렉터리당 시간을 보탰다
+SUMMARY_FORMAT = 10  # 2: 측정 기간·디렉터리 수·잰 합계·디렉터리당 시간을 보탰다
                      # 3: 용량 변화 줄의 '가장 많이 변한 곳'
                      # 4: 계정 증감을 두 바퀴 모두 잰 곳끼리 (`comparable_change`)
                      # 5: 크고 오래 안 바뀐 폴더 (`cold_folders`)
@@ -39,6 +39,7 @@ SUMMARY_FORMAT = 9   # 2: 측정 기간·디렉터리 수·잰 합계·디렉터
                      # 7: 사람(파일 주인)별 사용량 (`owners`)
                      # 8: 과제 run 폴더마다 합계와 지난 스캔 대비 (`runs`)
                      # 9: 덜 센 경로의 못 읽은 사유와 보기 (`partial_details`)
+                     # 10: run 폴더는 계정 합계에 든 것만 (`runs` 의 outside·stale)
 
 # 지금 형식에 더해 창이 그대로 읽어도 되는 옛 형식 - **칸만 보탠 판**은 바로 앞 번호를
 # 여기에 남긴다 (없는 칸은 빈 셈). 칸의 뜻이 바뀐 판이면 비운다.
@@ -47,7 +48,7 @@ SUMMARY_FORMAT = 9   # 2: 측정 기간·디렉터리 수·잰 합계·디렉터
 # 스캔 DB 를 19.6초 쥐어 수집기 표본 · 사용 기록이 밀리고 홈이 늦게 떴고, 창이 만든 요약에는
 # run 폴더가 없어(`focus` 없이) 'run 폴더별' 이 비었다 (2026-12-07 실기). 새 형식은 다음 밤
 # 스캔이나 `prepare` 가 남긴다 (`save_summaries` 는 지금 형식만 '남겼다' 로 본다).
-SUMMARY_ALSO_READABLE = (8,)
+SUMMARY_ALSO_READABLE = (9, 8)
 
 
 def _summary_key(account_id: str, generation: int, top_n: int, max_depth: int,

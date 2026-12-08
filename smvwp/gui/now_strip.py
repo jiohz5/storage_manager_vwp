@@ -105,9 +105,18 @@ def load_chips(now: "scan_now.Now", clock: Optional[datetime] = None) -> List[Ch
     ours = body.get("ours")
     if ours is not None:
         share = f"{ours / cpus:.1f}" if cpus else "?"
-        chips.append((i18n.t("now.chip.ours", cores=f"{ours / 100:.1f}"), "change_up",
+        chips.append((i18n.t("now.chip.ours", pct=f"{ours:.0f}", cores=f"{ours / 100:.1f}"), "change_up",
                       i18n.t("now.chip.ours_tip", pct=share, cpus=cpus or "?",
                              processes=body.get("processes") or 0) + ("\n" + age if age else "")))
+    # top 에서 몇 위 · 쓰이는 CPU 중 몇 % (`scan_now.rank_loads`) - 몇 초마다 잰 것에만 있다.
+    rank = body.get("rank")
+    if rank:
+        chips.append((i18n.t("now.chip.rank", rank=rank), "change_up" if rank <= 3 else "soft",
+                      top_tip(body.get("top") or [])))
+    used_share = body.get("share")
+    if used_share is not None:
+        chips.append((i18n.t("now.chip.share", pct=f"{used_share:.0f}"), "soft",
+                      i18n.t("now.chip.share_tip", used=f"{(body.get('used') or 0) / 100:.1f}")))
     busy = body.get("busy")
     if busy is not None:
         chips.append((i18n.t("now.chip.busy", pct=f"{busy:.0f}"), "soft",
@@ -124,6 +133,39 @@ def load_chips(now: "scan_now.Now", clock: Optional[datetime] = None) -> List[Ch
         chips.append((i18n.t("now.chip.verdict", text=sample.get("verdict_text") or level),
                       VERDICT_CHIPS.get(level, "soft"), i18n.t("now.chip.verdict_tip")))
     return chips
+
+
+def top_tip(top) -> str:
+    """순위 알약의 툴팁 - top 처럼 큰 것부터, 우리 묶음에는 표시를."""
+
+    lines = [i18n.t("now.top.heading")]
+    for place, entry in enumerate(top, start=1):
+        line = i18n.t("now.top.line", place=place, name=entry.get("name") or "?",
+                      user=entry.get("user") or "?", pct=f"{float(entry.get('cpu') or 0):.0f}")
+        if entry.get("ours"):
+            line += "  " + i18n.t("now.top.ours", count=entry.get("count") or 1,
+                                  biggest=f"{float(entry.get('biggest') or 0):.0f}")
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def share_parts(now: Optional["scan_now.Now"]) -> List[Tuple[int, str, str]]:
+    """서버 CPU 전체(1000 = 100%) 가운데 우리 · 다른 작업 - 나머지는 놀고 있다."""
+
+    body = (now.live or now.sample) if now is not None else None
+    if not body:
+        return []
+    cpus = int(body.get("cpu_count") or 0)
+    ours, others = body.get("ours"), body.get("others")
+    if not cpus or ours is None or others is None:
+        return []
+    mine = ours / cpus
+    idle = max(0.0, 100.0 - mine - others)
+    return [
+        (int(round(mine * 10)), "accent", i18n.t("now.bar.ours", pct=f"{mine:.0f}")),
+        (int(round(others * 10)), "neutral", i18n.t("now.bar.others", pct=f"{others:.0f}",
+                                                     idle=f"{idle:.0f}")),
+    ]
 
 
 # 세기 알약 셋 - (묶음, 글 키, 동시 볼륨 설정, 계정 안 동시 설정). 스캔 세기 창의 줄과 같다.
@@ -164,9 +206,12 @@ def running_mode(now: Optional["scan_now.Now"]) -> str:
 
 
 class NowStrip(QWidget):
-    """알약 두 줄 - 위는 무슨 스캔·몇으로, 아래는 우리 몫. `show_now(None)` 이면 '없음' 하나."""
+    """알약 두 줄 - 위는 무슨 스캔·몇으로, 아래는 우리 몫. `show_now(None)` 이면 '없음' 하나.
 
-    def __init__(self, parent=None, strength: bool = True):
+    `share_bar` 면 그 아래 막대 하나 - 서버 CPU 가운데 우리 · 다른 작업 · 여유 (진행 보기 ·
+    서버 부하 창). 상세 스캔 머리는 세로 예산이 빠듯해 알약만."""
+
+    def __init__(self, parent=None, strength: bool = True, share_bar: bool = False):
         super().__init__(parent)
         self.setObjectName("nowStrip")
         self.setStyleSheet("QWidget#nowStrip { background: transparent; }")
@@ -180,6 +225,12 @@ class NowStrip(QWidget):
         self.bottom.setSpacing(6)
         box.addLayout(self.top)
         box.addLayout(self.bottom)
+        self.share_bar: Optional[visuals.ShareStack] = None
+        if share_bar:
+            self.share_bar = visuals.ShareStack()
+            self.share_bar.setToolTip(i18n.t("now.bar.tip"))
+            box.addWidget(self.share_bar)
+            self.share_bar.setVisible(False)
         self.chips: List[Chip] = []
         self.now: Optional[scan_now.Now] = None
 
@@ -197,6 +248,8 @@ class NowStrip(QWidget):
             if self._strength:
                 self._add(self.top, strength_chips(now))
             self._add(self.bottom if self._strength else self.top, load_chips(now))
+        if self.share_bar is not None:
+            self.share_bar.set_parts(share_parts(now), 1000)
         # 알약이 늘거나 줄었다 - 감싼 카드에 알린다. 안 알리면 보이기 전에 채운 줄(창을 열며 읽은
         # 것)의 높이를 카드가 0 으로 기억해 알약이 눌려 겹쳤다.
         self.updateGeometry()

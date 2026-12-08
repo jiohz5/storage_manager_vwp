@@ -87,7 +87,10 @@ class LiveMeter:
         moment = time.monotonic()
         system = procstat.read_system_counters()
         pids = procstat.our_pids()
-        procs = procstat.read_pids(pids)
+        # 모든 프로세스 - top 에서 우리가 몇 위인지, 쓰이는 CPU 중 몇 %인지 내려면 남의 것도
+        # 알아야 한다. `our_pids` 가 이미 /proc 를 한 바퀴 돌므로 그 곱절 남짓이다 (2026-12-08
+        # "top 기준 상위라던지, 다른 프로세스 중에 얼마나 지분인지").
+        procs = procstat.snapshot()
         mounts = nfsstat.read_mountstats() if nfsstat.available() else {}
         before, self._before = self._before, (moment, system, procs, mounts)
         if before is None:
@@ -97,23 +100,66 @@ class LiveMeter:
             return None
         usage = procstat.cpu_usage(before[1], system)
         loads = procstat.diff(before[2], procs, seconds, our_pids=pids)
-        ours = sum(item.cpu_percent for item in loads)
+        ranking = rank_loads(loads)
         deltas = nfsstat.delta(before[3], mounts, seconds) if mounts else {}
         return summarize_live(
             cpu_count=system.cpu_count, busy=usage.busy_percent, iowait=usage.iowait_percent,
-            ours=ours, processes=len(pids),
+            ours=ranking["ours"], processes=len(pids),
             nfs_ops=sum(item.ops_per_second for item in deltas.values()) if mounts else None,
-            seconds=seconds)
+            seconds=seconds, ranking=ranking)
 
 
-def summarize_live(cpu_count, busy, iowait, ours, processes, nfs_ops, seconds) -> dict:
-    """파일에 적는 몇 초 구간 한 벌. `ours` 는 top 기준(코어 하나 = 100)."""
+# 상위 목록에 싣는 남의 프로세스 수 (우리 묶음 하나는 따로 늘 싣는다).
+TOP_SHOWN = 5
+
+
+def rank_loads(loads, limit: int = TOP_SHOWN) -> dict:
+    """우리 스캔 묶음을 작업 하나로 쳤을 때 top 에서 몇 위인가, 쓰이는 CPU 중 몇 %인가.
+
+    top 은 프로세스마다 한 줄이지만 우리 스캔은 du 자식 · 볼륨 프로세스로 나뉘어 하나하나는
+    작아 보인다 - 묶어서 본다. `used` 는 모든 프로세스 CPU 의 합(top 기준, 코어 하나 = 100),
+    `share` 는 그 가운데 우리 몫 (아무도 안 쓰면 None). `top` 은 큰 것부터 남의 것 `limit` 개와
+    우리 묶음 `{name, user, cpu, ours, count}`."""
+
+    from . import procstat
+
+    ours = [item for item in loads if item.is_ours]
+    others = sorted((item for item in loads if not item.is_ours),
+                    key=lambda item: (-item.cpu_percent, item.pid))
+    ours_cpu = sum(item.cpu_percent for item in ours)
+    used = ours_cpu + sum(item.cpu_percent for item in others)
+    biggest = max(ours, key=lambda item: item.cpu_percent, default=None)
+    entries = [
+        {"name": item.comm, "user": procstat.user_name(item.uid), "cpu": round(item.cpu_percent, 1),
+         "ours": False, "count": 1}
+        for item in others[:limit] if item.cpu_percent > 0
+    ]
+    if ours:
+        main = min(ours, key=lambda item: item.pid)   # 맨 처음 뜬 것 - 스캔 프로세스 자신
+        entries.append({"name": main.comm, "user": procstat.user_name(main.uid),
+                        "cpu": round(ours_cpu, 1), "ours": True, "count": len(ours),
+                        "biggest": round(biggest.cpu_percent, 1) if biggest else 0.0})
+    entries.sort(key=lambda entry: (-entry["cpu"], not entry["ours"]))
+    return {
+        "ours": ours_cpu,
+        "rank": 1 + sum(1 for item in others if item.cpu_percent > ours_cpu),
+        "share": (ours_cpu / used * 100.0) if used > 0 else None,
+        "used": used,
+        "top": entries,
+    }
+
+
+def summarize_live(cpu_count, busy, iowait, ours, processes, nfs_ops, seconds,
+                   ranking: Optional[dict] = None) -> dict:
+    """파일에 적는 몇 초 구간 한 벌. `ours` 는 top 기준(코어 하나 = 100).
+
+    `ranking` (`rank_loads`) 이 있으면 top 순위 · 쓰이는 CPU 중 우리 몫 · 상위 목록도 싣는다."""
 
     others = None
     if busy is not None:
         share = (ours / cpu_count) if (ours is not None and cpu_count) else 0.0
         others = max(0.0, busy - share)
-    return {
+    body = {
         "at": _utc_now().isoformat(), "seconds": round(float(seconds), 1),
         "cpu_count": int(cpu_count or 0),
         "busy": None if busy is None else round(float(busy), 1),
@@ -123,6 +169,15 @@ def summarize_live(cpu_count, busy, iowait, ours, processes, nfs_ops, seconds) -
         "processes": int(processes or 0),
         "nfs_ops": None if nfs_ops is None else round(float(nfs_ops), 1),
     }
+    if ranking:
+        share = ranking.get("share")
+        body.update({
+            "rank": int(ranking.get("rank") or 0) or None,
+            "share": None if share is None else round(float(share), 1),
+            "used": round(float(ranking.get("used") or 0.0), 1),
+            "top": list(ranking.get("top") or []),
+        })
+    return body
 
 
 def summarize_sample(sample, verdict=None) -> dict:

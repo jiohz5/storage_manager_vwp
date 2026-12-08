@@ -427,7 +427,7 @@ def process_one_checkpoint(
     # 예전 규칙(이름이 꼭 `.snapshot`)으로 깔린 스냅샷 체크포인트 - 재지 않고 끝낸다. 스캔을
     # 시작할 때 걷어내지만(`scan_store.drop_snapshot_rows`) 그 사이 깔린 것이 있을 수 있다.
     if snapshots.is_snapshot_dir(os.path.basename(path.rstrip("/"))):
-        return _write_retrying(conn, path, lambda: _mark_empty(conn, checkpoint))
+        return _write_retrying(conn, path, lambda: _mark_empty(conn, checkpoint, generation))
 
     chunk = names.chunk(checkpoint["id"]) if names is not None and engine == ENGINE_PYTHON else None
     try:
@@ -448,8 +448,9 @@ def process_one_checkpoint(
         # 큐에 넣은 뒤 디렉터리가 사라졌다 (낮 동안 지워졌거나, 어젯밤 남긴
         # 체크포인트). 잴 것이 없는 것이지 실패가 아니다 - 예전에는 '크기를 재지
         # 못한 경로' 로 남았고, 화면과 문서는 그것을 권한 문제처럼 안내했다.
-        # 잰 값이 없을 때만 확인하므로 정상 경로에는 비용이 없다.
-        return _write_retrying(conn, path, lambda: _mark_empty(conn, checkpoint))
+        # 잰 값이 없을 때만 확인하므로 정상 경로에는 비용이 없다. 위 폴더가 먼저 남긴 그 아래
+        # 줄(시간 초과로 끊긴 잼)도 걷어낸다 - 없는 폴더의 run 이 run 합계에만 남았다.
+        return _write_retrying(conn, path, lambda: _mark_empty(conn, checkpoint, generation))
 
     # 잰 것과 체크포인트의 상태 표시를 **한 트랜잭션**에 넣는다.
     #
@@ -473,7 +474,8 @@ SAVE_RETRY_WAITS = (5.0, 15.0, 30.0, 60.0)
 _sleep = time.sleep
 
 
-def _mark_empty(conn, checkpoint) -> str:
+def _mark_empty(conn, checkpoint, generation) -> str:
+    scan_store.drop_rows_under(conn, checkpoint["account_id"], generation, checkpoint["path"])
     scan_store.mark_done(conn, checkpoint["id"], size_kb=0)
     return scan_store.STATUS_DONE
 
@@ -525,6 +527,9 @@ def _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds) -> str
     path = checkpoint["path"]
 
     if outcome.entries:
+        # 이 폴더를 지금 다시 쟀다 - 위 폴더가 시간 초과로 끊기며 먼저 남긴 그 아래 줄은
+        # 낡았다 (그사이 지워졌거나 이름이 바뀐 run 이 run 합계에만 남았다, 2026-12-08 실기).
+        scan_store.drop_rows_under(conn, account_id, generation, path)
         scan_store.save_tree_entries(
             conn, account_id, generation, outcome.entries, path,
             details=getattr(outcome, "details", None), commit=False,

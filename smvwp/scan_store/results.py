@@ -117,6 +117,26 @@ def save_tree_entries(
     return len(rows)
 
 
+def drop_rows_under(conn: sqlite3.Connection, account_id: str, generation: int, path: str) -> int:
+    """이 세대에서 `path` 와 그 아래 줄을 지운다 - 이 폴더를 지금 다시 재니 옛 줄은 낡았다.
+
+    큰 폴더를 시간 안에 못 끝내면 끝난 아래 폴더까지만 남기는데, 못 끝난 아래 폴더 **안에서**
+    이미 끝난 폴더(run 도)의 줄도 함께 남는다. 그 아래 폴더를 따로 다시 잴 때(몇 시간 뒤 ·
+    다음 밤) 지워졌거나 이름이 바뀐 것은 새로 잰 것이 모르니, 옛 줄이 남아 run 합계가 계정
+    합계보다 커졌다 (2026-12-08 실기). 다시 재는 폴더 아래의 체크포인트는 늘 이것보다 뒤에
+    재므로 남의 몫을 지우지 않는다. 우리 DB 의 줄만 지운다.
+
+    `account_id, generation, path` 가 기본 키라 경로 범위 하나다 (`/` 다음 글자가 `0`)."""
+
+    root = path.rstrip("/")
+    cursor = conn.execute(
+        "DELETE FROM baseline_results WHERE account_id = ? AND generation = ? "
+        "AND (path = ? OR (path > ? AND path < ?))",
+        (account_id, generation, root, root + "/", root + "0"),
+    )
+    return cursor.rowcount or 0
+
+
 def tree_entries(
     conn: sqlite3.Connection, account_id: str, generation: int
 ) -> List[sqlite3.Row]:

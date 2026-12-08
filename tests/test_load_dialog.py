@@ -503,7 +503,7 @@ class LoadDialogTests(unittest.TestCase):
             live={"at": moment, "cpu_count": 32, "busy": 40.0, "ours": 160.0, "others": 35.0,
                   "processes": 4, "nfs_ops": 900.0}))
         self.assertFalse(dialog.now_card.isHidden())
-        self.assertIn(i18n.t("now.chip.ours", cores="1.6"), dialog.now_strip.chip_texts())
+        self.assertIn(i18n.t("now.chip.ours", pct="160", cores="1.6"), dialog.now_strip.chip_texts())
         settings = self.config.settings
         weekend = i18n.t("load.speed.weekend", volumes=settings.weekend_parallel_accounts,
                          workers=settings.checkpoint_workers)

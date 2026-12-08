@@ -130,6 +130,7 @@ def _save_server_samples(data_dir: Path, settings, server_sample, watch: "_Stopw
             scan_store.prune_usage_events(scan_conn, usage_log.DEFAULT_RETENTION_DAYS)
             # 상세 스캔 실행 기록 - 1년 (`history_retention_days`). 마지막 실행 하나는 남긴다.
             scan_store.prune_runs(scan_conn, settings.history_retention_days)
+            _roll_server_days(scan_conn)
     except Exception as exc:  # pragma: no cover - 방어적 처리
         if committed:
             # 표본은 들어갔다 - 옛것 정리만 못 했다 (다음 수집이 한다). 다시 미루면 두 번 들어간다.
@@ -149,6 +150,22 @@ def _save_server_samples(data_dir: Path, settings, server_sample, watch: "_Stopw
         else:
             watch.server_sample = f"저장 실패: {type(exc).__name__}: {exc}"
             logger.exception("서버 부하 표본 저장 실패 (수집 결과는 이미 저장됨)")
+
+
+# 수집 한 번에 묶는 날 수 - 업데이트 뒤 처음에는 90일이 밀려 있다 (`prepare` 가 한 번에 한다).
+# 하루씩 커밋하므로 쓰기 잠금은 하루치 동안만 쥔다.
+ROLL_DAYS_PER_CYCLE = 10
+
+
+def _roll_server_days(conn) -> None:
+    """서버 부하 창이 읽는 날마다 묶음 (`scan_store.server_days`). 못 해도 수집은 그대로."""
+
+    try:
+        scan_store.server_days.roll_days(conn, max_days=ROLL_DAYS_PER_CYCLE)
+    except Exception as exc:
+        conn.rollback()
+        (logger.info if sqlite_db.is_busy(exc) else logger.warning)(
+            "서버 부하 창이 읽을 날마다 묶음을 못 남겼습니다 - 다음 수집이 합니다 (%s)", exc)
 
 
 class _Stopwatch:

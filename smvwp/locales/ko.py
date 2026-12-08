@@ -128,6 +128,10 @@ STRINGS = {
         "지난 스캔에는 있었는데 이번 스캔이 그 자리를 열어 봤을 때 없던 run 입니다. "
         "정리를 부탁한 것이 됐는지 여기서 봅니다."
     ),
+    "runs.chip.outside": "계정 합계 밖 run {count}",
+    "runs.chip.outside_tip": "그 위 폴더를 끝까지 못 재(오류) 계정 잰 합계에 들지 않은 run 입니다 - 목록과 합계에서 뺐습니다. 다음 바퀴가 그 폴더를 다시 잽니다.",
+    "runs.chip.stale": "다시 잴 때 없던 run {count}",
+    "runs.chip.stale_tip": "큰 폴더를 나눠 잴 때 먼저 남은 run 줄인데, 그 아래를 다시 잴 때는 없었습니다 (지워졌거나 이름이 바뀜) - 목록과 합계에서 뺐습니다.",
     "runs.chip.idle": "6개월 넘게 그대로인 run 폴더 {count}",
     "runs.chip.idle_tip": (
         "그 아래 가장 새 파일도 180일 넘게 된 run 입니다 - 끝난 run 일 가능성이 큽니다. "
@@ -1782,8 +1786,17 @@ STRINGS = {
     "now.chip.processes_tip": "볼륨 묶음마다 프로세스를 따로 띄웁니다 (코어를 여럿 씁니다).",
     "now.chip.measuring": "우리 몫 재는 중",
     "now.chip.measuring_tip": "스캔이 몇 초마다 우리 몫(CPU·NFS)을 잽니다 - 처음 몇 초는 비교할 값이 없어 비어 있습니다. 리눅스(/proc)에서만 잽니다.",
-    "now.chip.ours": "우리 CPU {cores}코어",
+    "now.chip.ours": "우리 CPU {pct}% · {cores}코어",
     "now.chip.ours_tip": "우리 스캔(du 자식·볼륨 프로세스까지 {processes}개)이 쓴 CPU - 코어 하나 = 1.0, 서버 {cpus}코어의 {pct}%.",
+    "now.chip.rank": "top {rank}위",
+    "now.chip.share": "쓰이는 CPU 중 {pct}%",
+    "now.chip.share_tip": "지금 서버에서 모든 프로세스가 쓰는 CPU(코어 {used}개어치) 가운데 우리 스캔 몫 - top 의 %CPU 를 모두 더한 것에 견줍니다.",
+    "now.top.heading": "top 기준 (코어 하나 = 100%) - 우리 스캔은 du 자식·볼륨 프로세스까지 묶어 한 줄",
+    "now.top.line": "{place}. {name} · {user} · {pct}%",
+    "now.top.ours": "◀ 우리 스캔 (프로세스 {count}개, 가장 큰 것 {biggest}%)",
+    "now.bar.ours": "우리 스캔 - 서버 CPU 전체의 {pct}%",
+    "now.bar.others": "다른 작업 - 서버 CPU 전체의 {pct}% (여유 {idle}%)",
+    "now.bar.tip": "서버 CPU 전체 가운데 우리 스캔(진한 칸) · 다른 작업(흐린 칸) - 나머지는 놀고 있습니다.",
     "now.chip.busy": "서버 전체 {pct}%",
     "now.chip.busy_tip": "스캔이 도는 장비 전체의 CPU 사용률 (우리 것 포함).",
     "now.chip.others": "다른 작업 {pct}%",

@@ -121,7 +121,7 @@ class ScanProgressDialog(QDialog):
         self.now_title = QLabel(i18n.t("now.heading"))
         self.now_title.setObjectName("sectionTitle")
         now_box.addWidget(self.now_title)
-        self.now_strip = now_strip.NowStrip()
+        self.now_strip = now_strip.NowStrip(share_bar=True)
         now_box.addWidget(self.now_strip)
         self.working_caption = QLabel()
         self.working_caption.setObjectName("muted")

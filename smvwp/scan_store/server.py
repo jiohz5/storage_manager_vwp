@@ -10,6 +10,8 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Tuple
 
+from . import server_days
+
 
 # ---------------------------------------------------------------------------
 # 서버 전체 부하 이력
@@ -284,6 +286,8 @@ def prune_server_samples(
     cursor = conn.execute(
         "DELETE FROM server_samples WHERE sampled_at < ?" + scope, (cutoff,) + extra
     )
+    # 부하 창이 읽는 날마다 묶음도 같은 날 · 같은 출처로 (`server_days`).
+    server_days.prune(conn, cutoff, source)
     conn.commit()
     return cursor.rowcount
 

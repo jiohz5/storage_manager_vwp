@@ -108,6 +108,7 @@ from .results import (
     PREVIOUS_UNMEASURED,
     NewPaths,
     change_focus,
+    drop_rows_under,
     generation_completed_at,
     generation_paths,
     growth_delta,
@@ -141,6 +142,7 @@ from .task_runs import (
     run_folders,
 )
 from .snapshot_rows import drop_snapshot_rows
+from . import server_days
 from .server import (
     BUSIEST_BY_CPU,
     BUSIEST_BY_MEMORY,
@@ -249,6 +251,7 @@ __all__ = [
     "save_large_dirs",
     "save_large_files",
     "save_tree_entries",
+    "drop_rows_under",
     "subtree",
     "top_paths",
     "tree_entries",
@@ -259,6 +262,7 @@ __all__ = [
     "run_change",
     "run_folders",
     "drop_snapshot_rows",
+    "server_days",
     "BUSIEST_BY_CPU",
     "BUSIEST_BY_MEMORY",
     "SOURCE_COLLECTOR",

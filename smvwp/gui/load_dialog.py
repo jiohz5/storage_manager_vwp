@@ -29,6 +29,8 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -80,6 +82,10 @@ MOUNT_COLUMNS = (
 )
 
 HOUR_OURS, HOUR_OTHERS, HOUR_LOAD, HOUR_WAITING, HOUR_SAMPLES = range(1, 6)
+# 이보다 오래 걸린 읽기는 경고로 남긴다 - 어느 단계가 느렸는지 피드백 코드로 받으려고.
+SLOW_READ_SECONDS = 5.0
+
+logger = logging.getLogger(__name__)
 # 지금 도는 스캔을 다시 읽는 간격 (`scan_now.FLUSH_SECONDS`).
 NOW_REFRESH_MS = 5000
 
@@ -129,20 +135,32 @@ class _LoadReader(ThreadWorker):
 
     def _work(self, days: int, by: str):
         since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        started = time.monotonic()
         with scan_store.session(self._data_dir) as conn:
             samples = scan_store.server_samples(conn, since=since, limit=200000)
             if not samples:
                 total, newest = scan_store.server_sample_overview(conn)
             else:
+                read_samples = time.monotonic()
+                # 작업 · 마운트는 날마다 묶어 둔 것에서 (`server_days`) - 30일치 표본을 GROUP BY
+                # 로 두 번 훑느라 창이 한참 걸려 떴다 (2026-12-08 실기). 우리 것은 따로 고른다 -
+                # 전체 상위 30 에서 고르면 남의 큰 작업에 밀려 빠진다.
+                jobs, jobs_ours = scan_store.server_days.jobs(conn, since, by=by, limit=30)
+                read_jobs = time.monotonic()
+                mounts = scan_store.server_days.mounts(conn, since)
+                done = time.monotonic()
+                if done - started >= SLOW_READ_SECONDS:
+                    logger.warning(
+                        "서버 부하 창 읽기가 오래 걸렸습니다 %.1f초 (%d일 - 표본 %d벌 %.1f초 · 작업 %.1f초 "
+                        "· 마운트 %.1f초)", done - started, days, len(samples), read_samples - started,
+                        read_jobs - read_samples, done - read_jobs)
                 return {
                     "samples": len(samples),
                     "split": loadreport.split_by_scan(samples),
                     "hours": loadreport.hourly_profile(samples),
-                    "jobs": scan_store.busiest_processes(conn, since=since, by=by, limit=30),
-                    # 우리 것은 따로 - 전체 상위 30 에서 고르면 남의 큰 작업에 밀려 빠진다.
-                    "jobs_ours": scan_store.busiest_processes(conn, since=since, by=by, limit=30,
-                                                              ours=True),
-                    "mounts": scan_store.mount_activity(conn, since=since),
+                    "jobs": jobs,
+                    "jobs_ours": jobs_ours,
+                    "mounts": mounts,
                 }
         # 비었다 - 왜인가 (`loadreport.why_empty`). 마지막 수집의 기록과 df 표본 시각.
         with store.session(self._data_dir) as conn:
@@ -217,7 +235,7 @@ class LoadDialog(QDialog):
         self.now_title = QLabel(i18n.t("now.heading"))
         self.now_title.setObjectName("sectionTitle")
         now_box.addWidget(self.now_title)
-        self.now_strip = now_strip.NowStrip(strength=False)
+        self.now_strip = now_strip.NowStrip(strength=False, share_bar=True)
         now_box.addWidget(self.now_strip, 1)
         self.now_card.setVisible(False)
         root.addWidget(self.now_card)

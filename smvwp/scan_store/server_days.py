@@ -1,0 +1,268 @@
+"""서버 부하 창이 읽는 작업 · 마운트 요약을 날마다 묶어 둔다.
+
+## 왜
+
+'서버 부하 · 세기' 창은 고른 기간(기본 30일) 동안 서버를 쓴 작업과 마운트를 보인다
+(`busiest_processes`, `mount_activity`). 표본마다 상위 프로세스 10개와 마운트마다 한 줄이
+남고, 스캔 중에는 그 표본이 1분마다다. 30일이면 프로세스 줄만 수십만이라, NFS 위에서 그것을
+GROUP BY 로 두 번(전부 · 우리 것) 훑느라 창이 한참 걸려 떴다 (2026-12-08 실기 "부하 세기
+메뉴가 너무 늦게 뜬다"). 그동안 쥔 읽기 잠금은 스캔의 커밋도 세운다.
+
+## 어떻게
+
+지난 날의 표본은 다시 바뀌지 않는다. 수집기가 하루에 (작업 · 마운트마다) 한 줄씩 묶어 두고
+(`roll_days`), 창은 묶은 날은 묶음에서, 오늘 · 범위 첫날(일부만) · 아직 안 묶은 날만 원래
+표에서 읽어 합친다 (`jobs`, `mounts`). 평균은 합과 개수로 남겨야 날끼리 합칠 수 있다.
+
+- 날은 UTC 날짜다 (`sampled_at` 앞 10자). 창의 기간은 '지금부터 N일' 이라 날 경계와 상관없다.
+- 잠겨 미뤄 뒀던 표본이 늦게 들어오면 그날의 표본 수가 달라진다 - 최근 `RECHECK_DAYS` 일은
+  묶을 때마다 수를 견줘 다시 묶는다 (색인만 세므로 싸다).
+- 표본을 지울 때(`prune_server_samples`) 같은 날 · 같은 출처의 묶음도 지운다 (`prune`).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import date, datetime, timedelta, timezone
+from typing import Dict, Iterable, List, Optional, Tuple
+
+from .db import utc_now_iso
+
+# 늦게 들어온 표본을 찾아 다시 묶는 최근 날 수.
+RECHECK_DAYS = 7
+
+_JOB_SUMS = (
+    "COUNT(*), SUM(p.cpu_percent), COUNT(p.cpu_percent), MAX(p.cpu_percent), "
+    "MAX(p.rss_kb), MAX(p.cmdline)"
+)
+_MOUNT_SUMS = (
+    "COUNT(*), SUM(m.ops), SUM(m.ops_per_second), COUNT(m.ops_per_second), "
+    "MAX(m.ops_per_second), SUM(m.read_bytes), SUM(m.avg_rtt_ms), COUNT(m.avg_rtt_ms), "
+    "MAX(m.avg_rtt_ms), SUM(m.avg_queue_ms), COUNT(m.avg_queue_ms), MAX(m.queue_share)"
+)
+_JOB_FIELDS = ("samples", "cpu_sum", "cpu_n", "cpu_peak", "rss_peak", "cmdline")
+_MOUNT_FIELDS = ("samples", "total_ops", "ops_sum", "ops_n", "ops_peak", "read_bytes",
+                 "rtt_sum", "rtt_n", "rtt_peak", "queue_sum", "queue_n", "queue_share_peak")
+# 합칠 때 - 더하는 칸과 큰 것을 고르는 칸.
+_PEAKS = {"cpu_peak", "rss_peak", "cmdline", "ops_peak", "rtt_peak", "queue_share_peak"}
+
+
+def _day(text: str) -> str:
+    return str(text)[:10]
+
+
+def _next(day: str) -> str:
+    return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+
+
+def _today(now: Optional[datetime]) -> str:
+    return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date().isoformat()
+
+
+def _count(conn, day: str) -> int:
+    return conn.execute(
+        "SELECT COUNT(*) FROM server_samples WHERE sampled_at >= ? AND sampled_at < ?",
+        (day, _next(day)),
+    ).fetchone()[0]
+
+
+def _roll(conn, day: str, samples: int) -> None:
+    """그날 하나를 (다시) 묶는다 - 한 트랜잭션."""
+
+    end = _next(day)
+    conn.execute("DELETE FROM server_daily_jobs WHERE day = ?", (day,))
+    conn.execute("DELETE FROM server_daily_mounts WHERE day = ?", (day,))
+    conn.execute(
+        "INSERT INTO server_daily_jobs (day, source, user_name, comm, is_ours, "
+        + ", ".join(_JOB_FIELDS) + ") "
+        "SELECT ?, s.source, COALESCE(p.user_name, ''), p.comm, p.is_ours, " + _JOB_SUMS + " "
+        "FROM server_sample_processes p JOIN server_samples s ON s.id = p.sample_id "
+        "WHERE s.sampled_at >= ? AND s.sampled_at < ? "
+        "GROUP BY s.source, COALESCE(p.user_name, ''), p.comm, p.is_ours",
+        (day, day, end),
+    )
+    conn.execute(
+        "INSERT INTO server_daily_mounts (day, source, mount_point, device, "
+        + ", ".join(_MOUNT_FIELDS) + ") "
+        "SELECT ?, s.source, m.mount_point, COALESCE(m.device, ''), " + _MOUNT_SUMS + " "
+        "FROM server_sample_mounts m JOIN server_samples s ON s.id = m.sample_id "
+        "WHERE s.sampled_at >= ? AND s.sampled_at < ? "
+        "GROUP BY s.source, m.mount_point, COALESCE(m.device, '')",
+        (day, day, end),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO server_daily_done (day, samples, rolled_at) VALUES (?, ?, ?)",
+        (day, samples, utc_now_iso()),
+    )
+    conn.commit()
+
+
+def roll_days(conn: sqlite3.Connection, now: Optional[datetime] = None,
+              max_days: Optional[int] = None) -> int:
+    """오늘(UTC) 전의 날 중 안 묶은 날과, 최근 날 중 표본 수가 바뀐 날을 묶는다. 묶은 날 수.
+
+    날마다 커밋한다 - 쓰기 잠금을 하루치 동안만 쥔다. `max_days` 면 그만큼만 (수집기는 한 번에
+    조금씩, `prepare` 는 전부)."""
+
+    today = _today(now)
+    done = {row["day"]: row["samples"] for row in conn.execute(
+        "SELECT day, samples FROM server_daily_done")}
+    days = [row[0] for row in conn.execute(
+        "SELECT DISTINCT substr(sampled_at, 1, 10) FROM server_samples WHERE sampled_at < ? "
+        "ORDER BY 1 DESC", (today,))]
+    recheck_from = (date.fromisoformat(today) - timedelta(days=RECHECK_DAYS)).isoformat()
+    rolled = 0
+    for day in days:
+        if max_days is not None and rolled >= max_days:
+            break
+        if day in done and day < recheck_from:
+            continue
+        samples = _count(conn, day)
+        if done.get(day) == samples:
+            continue
+        _roll(conn, day, samples)
+        rolled += 1
+    return rolled
+
+
+def prune(conn: sqlite3.Connection, cutoff_iso: str, source: Optional[str] = None) -> None:
+    """`cutoff_iso` 의 날 **전** 묶음을 지운다 (그날은 일부만 지워졌고, 창은 그날을 원래 표에서
+    읽는다). `source` 를 주면 그 출처의 줄만 - 표시는 남은 출처가 있으니 둔다. 커밋은 부르는 쪽."""
+
+    day = _day(cutoff_iso)
+    scope = " AND source = ?" if source else ""
+    extra = (source,) if source else ()
+    conn.execute("DELETE FROM server_daily_jobs WHERE day < ?" + scope, (day,) + extra)
+    conn.execute("DELETE FROM server_daily_mounts WHERE day < ?" + scope, (day,) + extra)
+    if not source:
+        conn.execute("DELETE FROM server_daily_done WHERE day < ?", (day,))
+
+
+# ---------------------------------------------------------------------------
+# 읽기 - 묶은 날 + 원래 표의 나머지
+# ---------------------------------------------------------------------------
+
+def _plan(conn, since: str, now: Optional[datetime]) -> Tuple[List[str], List[Tuple[str, Optional[str]]]]:
+    """(묶음에서 읽을 날들, 원래 표에서 읽을 [시작, 끝) 구간들). 끝이 None 이면 지금까지."""
+
+    today = _today(now)
+    first = _day(since)
+    done = {row[0] for row in conn.execute(
+        "SELECT day FROM server_daily_done WHERE day > ? AND day < ?", (first, today))}
+    rolled = sorted(done)
+    spans: List[Tuple[str, Optional[str]]] = []
+    start = since
+    for day in rolled:
+        if start < day:
+            spans.append((start, day))
+        start = _next(day)
+    spans.append((max(start, since), None))
+    return rolled, spans
+
+
+def _where(span: Tuple[str, Optional[str]]) -> Tuple[str, list]:
+    start, end = span
+    if end is None:
+        return "s.sampled_at >= ?", [start]
+    return "s.sampled_at >= ? AND s.sampled_at < ?", [start, end]
+
+
+def _merge(groups: Dict[tuple, dict], key: tuple, values: Iterable, fields) -> None:
+    current = groups.get(key)
+    if current is None:
+        groups[key] = dict(zip(fields, values))
+        return
+    for field, value in zip(fields, values):
+        if value is None:
+            continue
+        old = current.get(field)
+        if old is None:
+            current[field] = value
+        elif field in _PEAKS:
+            current[field] = max(old, value)
+        else:
+            current[field] = old + value
+
+
+def _job_groups(conn, since: str, now: Optional[datetime]) -> Dict[tuple, dict]:
+    rolled, spans = _plan(conn, since, now)
+    groups: Dict[tuple, dict] = {}
+    if rolled:
+        marks = ", ".join("?" for _ in rolled)
+        for row in conn.execute(
+                "SELECT user_name, comm, is_ours, " + ", ".join(
+                    f"MAX({f})" if f in _PEAKS else f"SUM({f})" for f in _JOB_FIELDS) + " "
+                "FROM server_daily_jobs WHERE day IN (" + marks + ") "
+                "GROUP BY user_name, comm, is_ours", rolled):
+            _merge(groups, (row[0], row[1], row[2]), tuple(row)[3:], _JOB_FIELDS)
+    for span in spans:
+        where, params = _where(span)
+        for row in conn.execute(
+                "SELECT COALESCE(p.user_name, ''), p.comm, p.is_ours, " + _JOB_SUMS + " "
+                "FROM server_sample_processes p JOIN server_samples s ON s.id = p.sample_id "
+                "WHERE " + where + " GROUP BY COALESCE(p.user_name, ''), p.comm, p.is_ours",
+                params):
+            _merge(groups, (row[0], row[1], row[2]), tuple(row)[3:], _JOB_FIELDS)
+    return groups
+
+
+def jobs(conn: sqlite3.Connection, since: str, by: str = "cpu", limit: int = 20,
+         now: Optional[datetime] = None) -> Tuple[List[dict], List[dict]]:
+    """(그 기간에 서버를 쓴 작업 상위 `limit` 개, 그 가운데 우리 스캔 작업 상위 `limit` 개).
+
+    줄은 `busiest_processes` 와 같은 칸 (`user_name, comm, is_ours, samples, cpu_avg, cpu_peak,
+    rss_peak, cmdline`). 한 번 읽어 둘 다 낸다 - 예전에는 같은 표를 두 번 훑었다."""
+
+    rows = []
+    for (user, comm, ours), group in _job_groups(conn, since, now).items():
+        count = group.get("cpu_n") or 0
+        rows.append({
+            "user_name": user or None, "comm": comm, "is_ours": int(ours or 0),
+            "samples": group.get("samples") or 0,
+            "cpu_avg": (group["cpu_sum"] / count) if count and group.get("cpu_sum") is not None else None,
+            "cpu_peak": group.get("cpu_peak"), "rss_peak": group.get("rss_peak"),
+            "cmdline": group.get("cmdline"),
+        })
+    if by == "mem":
+        rows.sort(key=lambda row: -(row["rss_peak"] or 0))
+    else:
+        rows.sort(key=lambda row: -(row["cpu_peak"] or 0))
+    return rows[:limit], [row for row in rows if row["is_ours"]][:limit]
+
+
+def mounts(conn: sqlite3.Connection, since: str, now: Optional[datetime] = None) -> List[dict]:
+    """마운트별 요약 - `mount_activity` 와 같은 칸, 오간 양이 큰 것부터."""
+
+    rolled, spans = _plan(conn, since, now)
+    groups: Dict[tuple, dict] = {}
+    if rolled:
+        marks = ", ".join("?" for _ in rolled)
+        for row in conn.execute(
+                "SELECT mount_point, device, " + ", ".join(
+                    f"MAX({f})" if f in _PEAKS else f"SUM({f})" for f in _MOUNT_FIELDS) + " "
+                "FROM server_daily_mounts WHERE day IN (" + marks + ") "
+                "GROUP BY mount_point, device", rolled):
+            _merge(groups, (row[0], row[1]), tuple(row)[2:], _MOUNT_FIELDS)
+    for span in spans:
+        where, params = _where(span)
+        for row in conn.execute(
+                "SELECT m.mount_point, COALESCE(m.device, ''), " + _MOUNT_SUMS + " "
+                "FROM server_sample_mounts m JOIN server_samples s ON s.id = m.sample_id "
+                "WHERE " + where + " GROUP BY m.mount_point, COALESCE(m.device, '')", params):
+            _merge(groups, (row[0], row[1]), tuple(row)[2:], _MOUNT_FIELDS)
+
+    def average(group, total, count):
+        n = group.get(count) or 0
+        return (group[total] / n) if n and group.get(total) is not None else None
+
+    rows = [{
+        "mount_point": mount, "device": device or None,
+        "samples": group.get("samples") or 0, "total_ops": group.get("total_ops"),
+        "ops_avg": average(group, "ops_sum", "ops_n"), "ops_peak": group.get("ops_peak"),
+        "read_bytes": group.get("read_bytes"),
+        "rtt_avg": average(group, "rtt_sum", "rtt_n"), "rtt_peak": group.get("rtt_peak"),
+        "queue_avg": average(group, "queue_sum", "queue_n"),
+        "queue_share_peak": group.get("queue_share_peak"),
+    } for (mount, device), group in groups.items()]
+    rows.sort(key=lambda row: -(row["total_ops"] or 0))
+    return rows

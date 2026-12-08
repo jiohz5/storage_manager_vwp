@@ -213,6 +213,54 @@ CREATE TABLE IF NOT EXISTS server_sample_mounts (
     PRIMARY KEY (sample_id, mount_point)
 );
 
+-- 서버 부하 창이 읽는 날마다 묶음 (`server_days`) - 작업(사람·이름·우리 것)별, 마운트별.
+--
+-- 창은 30일 동안 그 시간에 서버를 쓴 작업과 마운트를 보인다. 스캔 중에는 1분마다 상위 10개를
+-- 남기므로 30일이면 수십만 줄이고, NFS 위에서 그것을 두 번 GROUP BY 하느라 창이 한참 걸려
+-- 떴다 (2026-12-08 실기). 지난 날은 다시 바뀌지 않으니 수집기가 하루 한 줄씩 묶어 두고, 창은
+-- 묶은 날은 여기서, 오늘 · 범위 첫날 · 아직 안 묶은 날만 원래 표에서 읽는다. 날은 UTC 날짜다
+-- (`sampled_at` 앞 10자). 평균은 합과 개수로 남겨야 날끼리 합칠 수 있다. `source` 는 보존
+-- 기간이 달라(`prune_server_samples`) 함께 지우려고 남긴다.
+CREATE TABLE IF NOT EXISTS server_daily_jobs (
+    day TEXT NOT NULL,
+    source TEXT NOT NULL,
+    user_name TEXT NOT NULL,
+    comm TEXT NOT NULL,
+    is_ours INTEGER NOT NULL,
+    samples INTEGER,
+    cpu_sum REAL,
+    cpu_n INTEGER,
+    cpu_peak REAL,
+    rss_peak INTEGER,
+    cmdline TEXT,
+    PRIMARY KEY (day, source, user_name, comm, is_ours)
+);
+CREATE TABLE IF NOT EXISTS server_daily_mounts (
+    day TEXT NOT NULL,
+    source TEXT NOT NULL,
+    mount_point TEXT NOT NULL,
+    device TEXT NOT NULL,
+    samples INTEGER,
+    total_ops INTEGER,
+    ops_sum REAL,
+    ops_n INTEGER,
+    ops_peak REAL,
+    read_bytes INTEGER,
+    rtt_sum REAL,
+    rtt_n INTEGER,
+    rtt_peak REAL,
+    queue_sum REAL,
+    queue_n INTEGER,
+    queue_share_peak REAL,
+    PRIMARY KEY (day, source, mount_point, device)
+);
+-- 묶은 날과 그때 그날의 표본 수 - 늦게 들어온 표본(잠겨 미뤄 둔 것)이 있으면 다시 묶는다.
+CREATE TABLE IF NOT EXISTS server_daily_done (
+    day TEXT PRIMARY KEY,
+    samples INTEGER NOT NULL,
+    rolled_at TEXT NOT NULL
+);
+
 -- 누가 이 도구를 어떻게 쓰는지.
 --
 -- 몇 명이 쓸지, 무엇을 보러 들어오는지, 스캔을 직접 돌리는 사람이 있는지가

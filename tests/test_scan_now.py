@@ -399,7 +399,7 @@ class ProgressDialogNowTests(_Gui):
         self.assertIn("낮 스캔", texts)
         self.assertIn(i18n.t("now.chip.volumes", count=2), texts)
         self.assertIn(i18n.t("now.chip.workers", count=4), texts)
-        self.assertIn(i18n.t("now.chip.ours", cores="3.2"), texts)
+        self.assertIn(i18n.t("now.chip.ours", pct="320", cores="3.2"), texts)
         table = dialog.working_table
         self.assertEqual(table.rowCount(), 2)
         self.assertEqual({table.item(row, 1).text() for row in range(2)}, {"/p/t/01_run", "/b/x"})
@@ -459,7 +459,7 @@ class ScanTabHeadTests(_Gui):
         tab._on_now_ready(self.now(mode="weekend", daytime=False))
         self.assertFalse(tab.now_strip.isHidden())
         texts = " ".join(tab.now_strip.chip_texts())
-        self.assertIn(i18n.t("now.chip.ours", cores="3.2"), texts)
+        self.assertIn(i18n.t("now.chip.ours", pct="320", cores="3.2"), texts)
         self.assertIn(i18n.t("now.chip.others", pct="30"), texts)
         self.assertEqual(len(self.doing(tab)), 1)
         self.assertIn("주말", self.doing(tab)[0])

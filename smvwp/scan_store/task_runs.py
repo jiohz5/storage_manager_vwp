@@ -28,6 +28,19 @@ run 이 나오는 깊이도, 과제명 자리도 계정마다 다르니 가정�
 
 `account_id, generation, path` 가 기본 키라 "그 폴더 아래 줄이 하나라도 있나" 는 경로
 범위 하나로 끝난다 (`path > 'a/b/' AND path < 'a/b0'` - `/` 다음 글자가 `0`).
+
+## 계정 합계에 든 run 만 센다
+
+계정 잰 합계는 측정 단위(깊이 0 줄 - 체크포인트 루트, 끊긴 잼이면 끝난 바로 아래 폴더)의
+합이다 (`measured_total_kb`). run 은 그 단위 하나 안에 있어야 그 합에 든다. 큰 폴더가 시간
+초과로 끊기면 못 끝난 아래 폴더 **안의** 끝난 run 줄이 먼저 남는데,
+
+- 그 아래 폴더를 다시 잴 때 run 이 지워졌거나 이름이 바뀌었으면 옛 줄이 남는다 - 다시 잰
+  단위보다 **먼저** 남긴 줄이다 (`stale`).
+- 그 아래 폴더를 못 쟀으면(오류) 그 run 을 감싼 단위가 없다 (`outside`).
+
+어느 쪽이든 run 합계에만 들어 '잰 용량의 120%' 가 됐다 (2026-12-08 실기). 이제 스캔이 다시
+잴 때 옛 줄을 지우지만(`drop_rows_under`) 그 전에 남은 줄도 있어 읽을 때도 가린다.
 """
 
 from __future__ import annotations
@@ -48,7 +61,7 @@ RUN_NOTE_UNKNOWN = "unknown"  # 지난 세대에 없지만 그 자리를 안 열
 BY_SIZE = 400
 BY_CHANGE = 100
 
-_COLUMNS = "path, size_kb, file_count, newest_mtime, cold_kb"
+_COLUMNS = "path, size_kb, file_count, newest_mtime, cold_kb, completed_at"
 
 
 def is_task_run(path: str, account_path: str = "") -> bool:
@@ -71,18 +84,70 @@ def is_task_run(path: str, account_path: str = "") -> bool:
     return not any(workflow.is_run_dir(part) for part in parts[:-1])
 
 
-def _run_rows(conn, account_id: str, generation: int, account_path: str) -> Dict[str, sqlite3.Row]:
-    """그 세대의 과제 run 줄 `{경로: 줄}`. `_` 는 LIKE 의 한 글자라 ESCAPE 와 함께."""
+def _units(conn, account_id: str, generation: int) -> Dict[str, Optional[str]]:
+    """그 세대의 측정 단위 `{경로: 잰 때}` - 계정 합계가 더하는 줄 (`measured_total_kb`)."""
+
+    return {
+        row["path"].rstrip("/"): row["completed_at"]
+        for row in conn.execute(
+            "SELECT path, completed_at FROM baseline_results "
+            "WHERE account_id = ? AND generation = ? AND depth <= 0 "
+            "UNION ALL SELECT path, completed_at FROM baseline_results "
+            "WHERE account_id = ? AND generation = ? AND depth IS NULL",
+            (account_id, generation, account_id, generation),
+        )
+    }
+
+
+def _unit_of(path: str, units: Dict[str, Optional[str]], account_path: str) -> Optional[str]:
+    """`path` 를 감싼 측정 단위 (자신 또는 조상). 없으면 None - 계정 루트 위로는 안 간다."""
+
+    root = (account_path or "").rstrip("/")
+    current = path
+    while current:
+        if current in units:
+            return current
+        if (root and current == root) or "/" not in current:
+            return None
+        current = current.rsplit("/", 1)[0]
+    return None
+
+
+def _run_rows(conn, account_id: str, generation: int, account_path: str,
+              left_out: Optional[dict] = None) -> Dict[str, sqlite3.Row]:
+    """그 세대의 과제 run 줄 `{경로: 줄}`. `_` 는 LIKE 의 한 글자라 ESCAPE 와 함께.
+
+    계정 합계에 안 드는 줄은 빼고 `left_out` 에 센다 - 감싼 단위가 없으면 `outside`, 감싼
+    단위를 그 줄보다 나중에 다시 쟀으면(그때 없었다) `stale`."""
 
     rows = conn.execute(
         f"SELECT {_COLUMNS} FROM baseline_results "
         "WHERE account_id = ? AND generation = ? AND path LIKE ? ESCAPE '\\'",
         (account_id, generation, "%\\_run\\_%"),
     ).fetchall()
-    return {
+    found = {
         row["path"].rstrip("/"): row for row in rows
         if is_task_run(row["path"], account_path)
     }
+    if not found:
+        return found
+    units = _units(conn, account_id, generation)
+    if not units:
+        return found   # 측정 단위를 모르는 옛 DB - 가릴 근거가 없다
+    kept: Dict[str, sqlite3.Row] = {}
+    for path, row in found.items():
+        unit = _unit_of(path, units, account_path)
+        if unit is None:
+            why = "outside"
+        else:
+            unit_at, row_at = units[unit], row["completed_at"]
+            why = "stale" if (unit_at and row_at and row_at < unit_at) else ""
+        if not why:
+            kept[path] = row
+        elif left_out is not None:
+            left_out[why] += 1
+            left_out[why + "_kb"] += row["size_kb"] or 0
+    return kept
 
 
 def _opened(conn, account_id: str, generation: int, folder: str) -> bool:
@@ -169,13 +234,16 @@ def run_folders(conn, account_id: str, generation: Optional[int],
       바뀐 양 - 순회가 남기지 않은 스캔(`du` 엔진)이면 None.
     - `count`·`kb`: 이번 세대의 run 전부 (줄을 자르기 전).
     - `compared`: 지난 세대가 있어 견줬나. 아니면 `new`·`gone`·`change_kb` 는 0 이다.
-    - `change_kb`: 아는 증감의 합 (두 세대 모두 있는 run + 새 run - 지워진 run)."""
+    - `change_kb`: 아는 증감의 합 (두 세대 모두 있는 run + 새 run - 지워진 run).
+    - `outside`·`outside_kb`·`stale`·`stale_kb`: 계정 합계에 안 들어 뺀 이번 세대 run 줄
+      (위 '계정 합계에 든 run 만 센다')."""
 
+    left_out = {"outside": 0, "outside_kb": 0, "stale": 0, "stale_kb": 0}
     empty = {"rows": [], "count": 0, "kb": 0, "compared": False, "new": 0, "gone": 0,
-             "change_kb": 0}
+             "change_kb": 0, **left_out}
     if not generation:
         return empty
-    current = _run_rows(conn, account_id, generation, account_path)
+    current = _run_rows(conn, account_id, generation, account_path, left_out)
     previous: Dict[str, sqlite3.Row] = {}
     compared = False
     if previous_generation:
@@ -213,6 +281,7 @@ def run_folders(conn, account_id: str, generation: Optional[int],
         "new": sum(1 for row in rows if row["note"] == RUN_NOTE_NEW),
         "gone": sum(1 for row in rows if row["note"] == RUN_NOTE_GONE),
         "change_kb": sum(change for change in changes if change is not None),
+        **left_out,
     }
     by_size = sorted(rows, key=lambda row: (-row["kb"], row["path"]))
     kept = by_size[:BY_SIZE]
