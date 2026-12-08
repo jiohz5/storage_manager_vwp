@@ -47,6 +47,10 @@ class LoadTestDialogTests(unittest.TestCase):
             accounts.append(config_module.Account(name=name, path=str(path)))
         self.config = config_module.AppConfig(settings=config_module.Settings(), accounts=accounts)
         config_module.save_config(self.data_dir, self.config)
+        # 볼륨 둘로 고정 - 리눅스(CI)에서는 같은 임시 폴더의 두 계정이 한 볼륨으로 묶인다
+        groups = patch("smvwp.loadtest.volume_groups", return_value=[[account.path] for account in accounts])
+        groups.start()
+        self.addCleanup(groups.stop)
 
     def dialog(self, **kwargs):
         from smvwp.gui.loadtest_dialog import LoadTestDialog
