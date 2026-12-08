@@ -208,6 +208,17 @@ class Board:
     def active(self) -> bool:
         return self._data_dir is not None
 
+    @property
+    def role(self) -> str:
+        with self._lock:
+            return str(self._doc.get("role") or "") if self._data_dir is not None else ""
+
+    def info(self, key: str, default=None):
+        with self._lock:
+            if self._data_dir is None:
+                return default
+            return (self._doc.get("info") or {}).get(key, default)
+
     # -- 고치기 (메모리만) --
     def update(self, **info) -> None:
         with self._lock:

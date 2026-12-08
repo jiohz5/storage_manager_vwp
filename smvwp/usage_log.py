@@ -305,6 +305,11 @@ def _write(batch) -> None:
                 if sqlite_db.is_busy(exc) and attempt < ATTEMPTS:
                     time.sleep(RETRY_SECONDS)
                     continue
-                # 기록은 부가 정보다 - 남기지 못했다는 것만 남긴다.
-                logger.warning("사용 기록 %d건을 남기지 못했습니다", len(rows), exc_info=True)
+                # 기록은 부가 정보다 - 남기지 못했다는 것만 남긴다. 잠겨서 못 한 것은 손쓸 일이
+                # 아니라 경고로 올리지 않는다 (2026-12-08 실기 W-SJ5BH 둘 - 누가 쥐었나는
+                # `쓰기 잠금을 오래 쥠` 코드가 말한다).
+                if sqlite_db.is_busy(exc):
+                    logger.info("사용 기록 %d건을 남기지 못했습니다 (스캔 DB 잠김)", len(rows))
+                else:
+                    logger.warning("사용 기록 %d건을 남기지 못했습니다", len(rows), exc_info=True)
                 break

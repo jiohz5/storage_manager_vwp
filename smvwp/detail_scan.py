@@ -30,10 +30,11 @@ import logging
 import os
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from typing import List, Optional
 
-from . import procio, scan_store, snapshots, walker
+from . import procio, scan_store, snapshots, sqlite_db, walker
 
 logger = logging.getLogger(__name__)
 
@@ -426,8 +427,7 @@ def process_one_checkpoint(
     # 예전 규칙(이름이 꼭 `.snapshot`)으로 깔린 스냅샷 체크포인트 - 재지 않고 끝낸다. 스캔을
     # 시작할 때 걷어내지만(`scan_store.drop_snapshot_rows`) 그 사이 깔린 것이 있을 수 있다.
     if snapshots.is_snapshot_dir(os.path.basename(path.rstrip("/"))):
-        scan_store.mark_done(conn, checkpoint["id"], size_kb=0)
-        return scan_store.STATUS_DONE
+        return _write_retrying(conn, path, lambda: _mark_empty(conn, checkpoint))
 
     chunk = names.chunk(checkpoint["id"]) if names is not None and engine == ENGINE_PYTHON else None
     try:
@@ -449,8 +449,7 @@ def process_one_checkpoint(
         # 체크포인트). 잴 것이 없는 것이지 실패가 아니다 - 예전에는 '크기를 재지
         # 못한 경로' 로 남았고, 화면과 문서는 그것을 권한 문제처럼 안내했다.
         # 잰 값이 없을 때만 확인하므로 정상 경로에는 비용이 없다.
-        scan_store.mark_done(conn, checkpoint["id"], size_kb=0)
-        return scan_store.STATUS_DONE
+        return _write_retrying(conn, path, lambda: _mark_empty(conn, checkpoint))
 
     # 잰 것과 체크포인트의 상태 표시를 **한 트랜잭션**에 넣는다.
     #
@@ -459,13 +458,45 @@ def process_one_checkpoint(
     # 재시작) 그 체크포인트를 다시 재며 같은 몫을 한 번 더 더했다. '쪼갰다' 표시와 자식
     # 넣기 사이도 같았다 - 표시만 남으면 그 아래를 이 바퀴에서 아무도 재지 않는다.
     # 덤으로 NFS 위 커밋(저널 왕복)이 체크포인트마다 넷에서 하나로 준다.
-    try:
-        return _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds)
-    except BaseException:
-        # 반쯤 넣은 것을 남기지 않는다 - 부르는 쪽이 이 연결로 다음 것을 커밋하면
-        # 함께 실려 버린다.
-        conn.rollback()
-        raise
+    return _write_retrying(
+        conn, path, lambda: _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds))
+
+
+# 잰 것을 넣으려는데 스캔 DB 가 잠겨 있으면(남이 쓰기 잠금을 `CONNECT_TIMEOUT_SECONDS` 넘게 쥠)
+# 이만큼 쉬고 다시 한다. 다 써도 안 되면 예전처럼 그 계정을 멈춘다 (체크포인트는 대기로 남아
+# 다음 실행이 잇는다).
+#
+# 2026-12-08 실기 `E-05M73-DXHK6-QNKAN` - 볼륨 프로세스 여럿이 같은 NFS 위 DB 에 쓰다가
+# `mark_done` 의 commit 이 잠김으로 끝났고, 그 계정은 그 밤 거기서 멈췄다. 몇 분씩 잰 것을
+# 버리고. 넣는 것은 한 트랜잭션이라 되돌린 뒤 다시 해도 두 번 더해지지 않는다.
+SAVE_RETRY_WAITS = (5.0, 15.0, 30.0, 60.0)
+_sleep = time.sleep
+
+
+def _mark_empty(conn, checkpoint) -> str:
+    scan_store.mark_done(conn, checkpoint["id"], size_kb=0)
+    return scan_store.STATUS_DONE
+
+
+def _write_retrying(conn, path: str, write):
+    """`write()` 를 한 트랜잭션으로. 잠겨서 못 하면 되돌리고 쉬었다 다시 (`SAVE_RETRY_WAITS`)."""
+
+    waits = list(SAVE_RETRY_WAITS)
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            return write()
+        except BaseException as exc:
+            # 반쯤 넣은 것을 남기지 않는다 - 부르는 쪽이 이 연결로 다음 것을 커밋하면
+            # 함께 실려 버린다. commit 이 잠겨 못 끝났으면 잠금을 쥔 채라 바로 놓아야 한다.
+            conn.rollback()
+            if not waits or not sqlite_db.is_busy(exc):
+                raise
+            wait = waits.pop(0)
+            logger.warning("잰 것을 넣으려는데 스캔 DB 가 잠겨 있습니다 - %.0f초 뒤 다시 (%d/%d): %s",
+                           wait, attempt, len(SAVE_RETRY_WAITS), path)
+            _sleep(wait)
 
 
 def _finish_names(chunk, path: str, outcome) -> None:

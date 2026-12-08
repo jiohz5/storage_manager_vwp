@@ -65,6 +65,7 @@ from . import (
     scan_store,
     scan_window,
     search_index,
+    sqlite_db,
     store,
     tiers,
 )
@@ -282,10 +283,12 @@ def _drain_checkpoints(
                 # 데이터 디렉터리가 NFS면 그 하나가 저널 파일 왕복이라
                 # 작업자 수만큼 쓰기 경합이 늘어난다. 표시용 정보를 위해
                 # 스캔을 느리게 만들 이유가 없다.
-                if run_id and workers <= 1:
-                    scan_store.set_current_target(
-                        conn, run_id, account.account_id, kind, checkpoint["path"]
-                    )
+                #
+                # 볼륨 여럿이 함께 돌아도 같다 - 갈래마다 같은 실행 행 한 칸을 고쳐 써서 마지막
+                # 하나만 남고, 갈래 수만큼 쓰기 잠금을 더 잡는다 (2026-12-08 실기 W-E1X23-P9V9X,
+                # 그 칸 하나를 고치느라 10초 넘게 쥠). 여럿일 때 어디를 - 는 `scan_now` 판이 맡는다.
+                if run_id and workers <= 1 and _one_lane():
+                    _show_target(conn, run_id, account.account_id, kind, checkpoint["path"])
                 # 여럿이어도 '지금 어디' 는 메모리 판에 (`scan_now` - 몇 초마다 작은 파일로).
                 scan_now.BOARD.working(account.account_id, account.name, checkpoint["path"])
                 try:
@@ -325,6 +328,28 @@ def _drain_checkpoints(
 DRAIN_DONE = "done"
 DRAIN_INTERRUPTED = "interrupted"
 DRAIN_FAILED = "error"
+
+
+def _one_lane() -> bool:
+    """이 실행이 한 갈래로만 도나 - 볼륨 프로세스 안(`scan_now.ROLE_GROUP`)이거나 동시 볼륨이 둘
+    이상이면 아니다. 판이 없으면(시험이 바로 부른 것) 한 갈래로 본다."""
+
+    if scan_now.BOARD.role == scan_now.ROLE_GROUP:
+        return False
+    return int(scan_now.BOARD.info("volumes", 1) or 1) <= 1
+
+
+def _show_target(conn, run_id: str, account_id: str, kind: str, path: str) -> None:
+    """'지금 이 경로' (표시 전용) - 잠겨 못 적어도 스캔은 간다."""
+
+    try:
+        scan_store.set_current_target(conn, run_id, account_id, kind, path)
+    except Exception as exc:
+        if conn.in_transaction:
+            conn.rollback()
+        if not sqlite_db.is_busy(exc):
+            raise
+        logger.info("지금 경로를 적지 못했습니다 (스캔 DB 잠김 - 표시만 늦습니다): %s", path)
 
 
 def _engine_plan(settings) -> "tuple[str, int, int]":
