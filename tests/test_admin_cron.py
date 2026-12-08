@@ -213,8 +213,8 @@ def lines(**kwargs):
                                     prefix=NICE, **kwargs)
 
 
-def lock(version=smvwp.__version__, app_dir=APP):
-    return scan_lock.LockInfo(run_id="r" * 32, pid=4242, triggered_by="cron",
+def lock(version=smvwp.__version__, app_dir=APP, triggered_by="cron"):
+    return scan_lock.LockInfo(run_id="r" * 32, pid=4242, triggered_by=triggered_by,
                               started_at="2026-12-07T13:00:00+00:00", host="vwp01",
                               version=version, app_dir=app_dir)
 
@@ -307,7 +307,28 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(self.plan([], lock_info=lock(version="")).stop_scan)
         self.assertTrue(self.plan([], lock_info=lock(version="2000.01.01.1")).stop_scan)
         self.assertTrue(self.plan([], lock_info=lock(app_dir="/old/smvwp")).stop_scan)
-        self.assertFalse(self.plan([], lock_info=lock()).stop_scan)
+        self.assertTrue(self.plan([], lock_info=lock(version="", triggered_by="gui")).stop_scan)
+        # 사람이 창 · 터미널에서 연 이 판의 스캔은 그대로 - cron 이 띄운 것이 아니다.
+        self.assertFalse(self.plan([], lock_info=lock(triggered_by="gui")).stop_scan)
+        self.assertFalse(self.plan([], lock_info=lock(triggered_by="terminal")).stop_scan)
+
+    def test_a_scan_cron_started_is_asked_to_stop_when_new_lines_go_on(self):
+        """2026-12-09 - setup_cron 은 걸려 있던 cron 작업에 안전 중지를 걸고 새 줄을 얹는다."""
+
+        old = lines(app="/old/smvwp")
+        for trigger in ("cron", "daytime"):
+            plan = self.plan(list(old.values()), lock_info=lock(triggered_by=trigger))
+            self.assertTrue(plan.changes_crontab)
+            self.assertTrue(plan.stop_scan, trigger)
+            self.assertTrue(plan.scan_from_cron)
+
+    def test_nothing_changing_leaves_a_current_cron_scan_alone(self):
+        """줄이 그대로면 새로 얹을 것이 없다 - 보러 왔다가 밤 스캔을 멈추게 하면 안 된다."""
+
+        plan = self.plan(list(lines().values()), lock_info=lock())
+        self.assertFalse(plan.changes_crontab)
+        self.assertFalse(plan.stop_scan)
+        self.assertFalse(plan.has_work)
 
     def test_keep_running_and_not_admin_never_stop(self):
         self.assertFalse(self.plan([], lock_info=lock(version=""), keep_running=True).stop_scan)
@@ -413,18 +434,33 @@ class CronCommandTests(_Folder):
         self.assertIn("== 끝 ==", said)
         self.assertTrue((self.data_dir / "logs").is_dir())
 
-    def test_without_a_terminal_or_yes_nothing_changes(self):
-        code, said = self.run_cron()
-        self.assertEqual(code, 1)
-        self.assertEqual(self.written, [])
-        self.assertIn("--yes", said)
+    def test_it_never_asks_yes_or_no(self):
+        """2026-12-09 - 묻지 않고 바로 건다 (터미널이든 아니든, --yes 가 없어도)."""
 
-    def test_a_no_answer_changes_nothing(self):
-        with patch("builtins.input", return_value="n"):
+        for tty in (True, False):
+            self.written.clear()
+            with patch("builtins.input", side_effect=AssertionError("묻지 않아야 함")):
+                code, said = self.run_cron(tty=tty)
+            self.assertEqual(code, 0, said)
+            self.assertEqual(len(self.written), 1)
+            self.assertNotIn("[y/N]", said)
+            self.assertIn("== 끝 ==", said)
+
+    def test_a_cron_scan_of_this_version_is_asked_to_stop_and_new_lines_go_on(self):
+        patcher = patch.object(scan_lock, "_pid_alive", lambda pid: True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        scan_lock.lock_file(self.data_dir).write_text(json.dumps({
+            "run_id": "c" * 32, "pid": os.getpid(), "triggered_by": "cron",
+            "started_at": "2026-12-07T13:00:00+00:00", "host": scan_lock.this_host(),
+            "version": smvwp.__version__, "app_dir": str(ROOT)}), encoding="utf-8")
+        with patch("builtins.input", side_effect=AssertionError("묻지 않아야 함")):
             code, said = self.run_cron(tty=True)
-        self.assertEqual(code, 1)
-        self.assertEqual(self.written, [])
-        self.assertIn("아무것도 바꾸지 않았습니다", said)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(len(self.written), 1)
+        self.assertTrue(scan_lock.is_stop_requested(self.data_dir, "c" * 32))
+        self.assertIn("cron 이 띄운 것", said)
+        self.assertIn("안전 중지를 요청했습니다", said)
 
     def test_nothing_to_do_does_not_ask(self):
         self.current = cron_setup.Crontab(lines=list(cron_setup.desired_lines(

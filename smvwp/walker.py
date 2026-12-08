@@ -324,6 +324,14 @@ class ParallelWalker:
         with self._cond:
             self._cond.notify_all()
 
+    def stop(self) -> None:
+        """밖에서 멈춘다 - 스레드마다 지금 읽던 폴더를 마치고 나온다 (부하 시험의 '멈춤').
+
+        시간이 다 된 것과 같은 길이라, 끝나지 않은 폴더는 결과에 들지 않는다."""
+
+        self._stop.set()
+        self._wake_all()
+
     def _expired(self) -> bool:
         return self._deadline is not None and time.monotonic() >= self._deadline
 

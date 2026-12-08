@@ -1,0 +1,544 @@
+"""부하 시험 (`smvwp.loadtest`) - 2026-12-09 "우리가 제공하는 세기를 실기에서 걸어 보고 얼마나
+부하가 가는지, 낮과 밤을 어느 세기로, 점유율에 어떤 문제가 생기는지 - 피드백 코드로도".
+
+시계 · 재기 · 갈래는 가짜로 넣어 흐름(약한 것부터, 과부하면 더 센 것은 건너뜀, 멈춤, 상세 스캔이
+시작되면 멈춤, 추천, 코드)을 본다. 순회는 임시 폴더를 실제로 걸어 본다 (스레드 · 자식 프로세스).
+"""
+
+import contextlib
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from smvwp import config as config_module
+from smvwp import feedback, loadtest, server_spec, walker
+
+
+def settings(**values):
+    base = config_module.Settings()
+    for name, value in values.items():
+        setattr(base, name, value)
+    return base
+
+
+class PlanTests(unittest.TestCase):
+    def test_the_strengths_we_offer_weakest_first_and_each_once(self):
+        steps = loadtest.plan_steps(settings(), volumes=2)
+        self.assertEqual([step.key for step in steps],
+                         ["base", "1x2", "1x4", "1x8", "1x16", "2x8", "1x32"])
+        night = next(step for step in steps if step.key == "2x8")
+        self.assertEqual(night.names, ("night", "weekend"))
+        self.assertEqual(next(step for step in steps if step.key == "1x2").names, ("day",))
+
+    def test_volume_lanes_never_exceed_the_real_volumes(self):
+        steps = loadtest.plan_steps(settings(nightly_parallel_accounts=8), volumes=1)
+        self.assertNotIn("8x8", [step.key for step in steps])
+        one = next(step for step in steps if step.key == "1x8")
+        self.assertEqual(one.names, ("preset", "night", "weekend"))
+
+    def test_the_estimate_counts_base_rest_and_steps(self):
+        steps = loadtest.plan_steps(settings(), volumes=1)
+        loaded = len(steps) - 1
+        self.assertEqual(loadtest.estimate_seconds(steps, 40), 20 + loaded * (40 + loadtest.REST_SECONDS))
+
+
+class RootTests(unittest.TestCase):
+    def test_few_top_folders_go_one_level_down(self):
+        tree = {"/a": ["/a/x", "/a/y"], "/a/x": ["/a/x/1", "/a/x/2"], "/a/y": []}
+        roots = loadtest.account_roots("/a", lambda path: tree.get(path, []), minimum=16)
+        self.assertEqual(roots, ["/a/x/1", "/a/x/2", "/a/y"])
+        self.assertEqual(loadtest.account_roots("/empty", lambda path: []), ["/empty"])
+
+    def test_accounts_take_turns_and_walked_folders_are_not_walked_again(self):
+        tree = {"/a": [f"/a/{n}" for n in range(3)], "/b": [f"/b/{n}" for n in range(2)]}
+        queue = loadtest.RootQueue(["/a", "/b"], lambda path: tree.get(path, []))
+        queue_roots = queue.roots
+        self.assertEqual(queue_roots, ["/a/0", "/b/0", "/a/1", "/b/1", "/a/2"])
+        self.assertEqual(queue.batch(2), ["/a/0", "/b/0"])
+        self.assertFalse(queue.advance(2))
+        self.assertEqual(queue.batch(2), ["/a/1", "/b/1"])
+        self.assertEqual(queue.batch(7)[:4], ["/a/1", "/b/1", "/a/2", "/a/0"])
+        self.assertTrue(queue.advance(4), "끝을 넘어 처음 것을 다시 걸었다 - 캐시")
+        self.assertTrue(queue.advance(1), "한 번 돌았으면 그 뒤로는 모두 되풀이")
+
+
+def sample(**values):
+    body = {"seconds": 3.0, "cpu_count": 32, "busy": 10.0, "others": 8.0, "ours": 0.0, "rank": 5,
+            "share": 10.0, "rtt": 1.0, "blocked_others": 0, "memory": 40.0}
+    body.update(values)
+    return body
+
+
+class SummaryTests(unittest.TestCase):
+    def test_averages_peaks_rate_and_verdicts(self):
+        step = loadtest.Step("1x8", 1, 8, ("preset",))
+        lanes = [loadtest.LaneResult(items=8000, roots_used=3, seconds=4.0)]
+        base = loadtest.summarize_step(loadtest.BASE_STEP, [sample(rtt=1.0)], [], settings())
+        result = loadtest.summarize_step(step, [sample(ours=80, rtt=3.0), sample(ours=120, rtt=5.0)], lanes,
+                                         settings(), baseline=base)
+        self.assertEqual(result.rate, 2000)
+        self.assertEqual(result.ours, 100)
+        self.assertEqual(result.ours_peak, 120)
+        self.assertEqual(result.rtt, 4.0)
+        self.assertEqual((result.day, result.night), ("ok", "ok"))
+        self.assertIn("r", result.problems)          # 바탕 1ms 의 2배 넘게
+        self.assertNotIn("c", result.problems)       # 평균이 꼭 한 코어
+
+    def test_problem_letters(self):
+        base = loadtest.summarize_step(loadtest.BASE_STEP, [sample(rtt=2.0, blocked_others=0)], [], settings())
+        step = loadtest.Step("1x32", 1, 32, ("preset",))
+        result = loadtest.summarize_step(
+            step, [sample(ours=250, rank=1, share=70, rtt=30.0, blocked_others=6, memory=95)],
+            [loadtest.LaneResult(items=100, seconds=1.0, hung=True)], settings(), baseline=base,
+            best_rate=100.0)
+        self.assertEqual(result.problems, "rdctsmx")
+        self.assertEqual(result.night, "busy")
+        self.assertTrue(result.cut)
+        self.assertTrue(any("NFS" in reason for reason in result.reasons))
+
+
+def step_result(key, rate, ours, night="ok", cut=False):
+    lanes, workers = (int(part) for part in key.split("x"))
+    return loadtest.StepResult(key=key, lanes=lanes, workers=workers, rate=rate, ours=ours, night=night, cut=cut)
+
+
+class RecommendTests(unittest.TestCase):
+    def test_the_weakest_that_is_nearly_as_fast_for_night_and_under_a_core_for_day(self):
+        steps = [step_result("1x2", 2000, 14), step_result("1x4", 4000, 28), step_result("1x8", 8000, 56),
+                 step_result("1x16", 8200, 112), step_result("2x8", 16000, 112),
+                 step_result("1x32", 8100, 224, night="watch")]
+        base = loadtest.StepResult(key="base", lanes=0, workers=0, night="ok")
+        day, night = loadtest.recommend(steps, base)
+        self.assertEqual(day.key, "1x8")
+        self.assertEqual(night.key, "2x8")
+
+    def test_busy_and_cut_steps_are_never_picked(self):
+        steps = [step_result("1x2", 2000, 14), step_result("1x8", 9000, 50, night="busy"),
+                 step_result("1x4", 8000, 30, cut=True)]
+        day, night = loadtest.recommend(steps, None)
+        self.assertEqual((day.key, night.key), ("1x2", "1x2"))
+        self.assertEqual(loadtest.recommend([], None), (None, None))
+
+    def test_a_watch_baseline_lets_daytime_stay_at_watch(self):
+        steps = [step_result("1x4", 4000, 30, night="watch")]
+        base = loadtest.StepResult(key="base", lanes=0, workers=0, night="watch")
+        self.assertEqual(loadtest.recommend(steps, base)[0].key, "1x4")
+        self.assertIsNone(loadtest.recommend(steps, None)[0])
+
+
+class World:
+    """가짜 서버 - 거는 세기에 따라 재는 값이 바뀐다."""
+
+    def __init__(self, busy_at=None, rate_cap=8):
+        self.now = 0.0
+        self.lanes = 0
+        self.workers = 0
+        self.busy_at = busy_at
+        self.rate_cap = rate_cap
+        self.scan = False
+
+    def clock(self):
+        return self.now
+
+    def wait(self, seconds):
+        self.now += seconds
+
+
+class FakeMeter:
+    def __init__(self, world):
+        self.world = world
+
+    def prime(self):
+        pass
+
+    def sample(self):
+        world = self.world
+        requests = world.lanes * world.workers
+        rtt = 1.0 + requests * 0.4
+        if world.busy_at and requests >= world.busy_at:
+            rtt = 25.0
+        return sample(ours=2.0 + requests * 7, rank=1 if requests >= 16 else 4,
+                      share=60.0 if requests >= 16 else 20.0, rtt=rtt)
+
+
+class FakeLanes:
+    def __init__(self, world):
+        self.world = world
+        self.started = None
+        self.stopped = False
+        self.closed = False
+        self.warmed = 0
+        self.jobs = []
+
+    def warm(self, count):
+        self.warmed = count
+
+    def start(self, jobs):
+        self.jobs = jobs
+        self.started = self.world.now
+        self.world.lanes, self.world.workers = len(jobs), jobs[0].workers
+
+    def done(self):
+        return self.stopped or self.world.now - self.started >= self.jobs[0].seconds
+
+    def results(self, timeout):
+        seconds = self.world.now - self.started
+        per_lane = min(self.world.workers, self.world.rate_cap) * 1000
+        out = [loadtest.LaneResult(items=int(per_lane * seconds), roots_used=2, seconds=seconds)
+               for _ in self.jobs]
+        self.world.lanes = self.world.workers = 0
+        return out
+
+    def stop(self):
+        self.stopped = True
+
+    def close(self):
+        self.closed = True
+
+
+def run_test(world, data_dir, on_event=None, groups=None, **kwargs):
+    config = config_module.AppConfig(settings=settings(), accounts=[])
+    made = []
+
+    def lanes_factory(count):
+        lanes = FakeLanes(world)
+        made.append(lanes)
+        return lanes
+
+    test = loadtest.LoadTest(
+        data_dir, config, step_seconds=20, on_event=on_event, meter=FakeMeter(world),
+        lanes_factory=lanes_factory, scan_running=lambda: world.scan,
+        lister=lambda path: [f"{path}/{n}" for n in range(20)] if path.count("/") < 2 else [],
+        clock=world.clock, wait=world.wait,
+        groups=[["/a", "/b"], ["/c"]] if groups is None else groups, **kwargs)
+    return test, test.run(), made
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.data_dir = Path(folder.name)
+
+    def test_every_strength_weakest_first_then_picks_code_and_a_file(self):
+        world = World()
+        events = []
+        test, result, made = run_test(world, self.data_dir, on_event=lambda kind, payload: events.append(
+            (kind, payload.get("key") or getattr(payload.get("step"), "key", None))))
+        self.assertEqual(result.end, loadtest.END_DONE)
+        self.assertEqual([step.key for step in result.steps], ["1x2", "1x4", "1x8", "1x16", "2x8", "1x32"])
+        self.assertIsNotNone(result.baseline)
+        self.assertEqual(result.baseline.lanes, 0)
+        self.assertEqual(made[0].warmed, 2)
+        self.assertTrue(made[0].closed)
+        self.assertEqual((result.day, result.night), ("1x8", "2x8"))
+        by_key = {step.key: step for step in result.steps}
+        self.assertIn("s", by_key["1x16"].problems)    # 8 보다 15% 안 빨라짐
+        self.assertIn("c", by_key["1x16"].problems)    # 한 코어 넘음
+        self.assertIn("t", by_key["1x16"].problems)    # top 1위, 절반 넘게
+        self.assertEqual(events[0][0], "plan")
+        self.assertEqual(events[-1][0], "done")
+        self.assertIn(("step", "base"), events)
+        saved = loadtest.load_last(self.data_dir)
+        self.assertEqual(saved.night, "2x8")
+        self.assertIsNotNone(saved.server())                 # 이 장비 사양도 함께 남는다
+        self.assertEqual(saved.code_lines(version_code="1209.9"), result.code_lines(version_code="1209.9"))
+
+    def test_the_servers_spec_is_read_once_for_the_accounts_walked(self):
+        asked = []
+
+        def reader(paths):
+            asked.append(list(paths))
+            return big_server()
+
+        _test, result, _made = run_test(World(), self.data_dir, spec_reader=reader)
+        self.assertEqual(asked, [["/a", "/b", "/c"]])
+        self.assertEqual(result.server().threads, 80)
+        self.assertEqual(len(result.code_lines(version_code="1209.9")), 3)
+
+        def broken(paths):
+            raise OSError("no /proc")
+
+        _test, result, _made = run_test(World(), self.data_dir, spec_reader=broken)
+        self.assertEqual(result.end, loadtest.END_DONE)       # 사양을 못 읽어도 시험은 건다
+        self.assertIsNone(result.spec)
+
+    def test_an_overload_skips_the_stronger_steps(self):
+        world = World(busy_at=16)
+        _test, result, _made = run_test(world, self.data_dir)
+        self.assertEqual(result.end, loadtest.END_BUSY)
+        self.assertEqual(result.steps[-1].key, "1x16")
+        self.assertEqual(result.steps[-1].night, "busy")
+        self.assertEqual(result.skipped, ["2x8", "1x32"])
+        self.assertEqual(result.night, "1x8")
+
+    def test_stop_ends_after_the_step_and_closes_the_lanes(self):
+        world = World()
+        holder = {}
+
+        def on_event(kind, payload):
+            if kind == "step" and payload["step"].key == "1x4":
+                holder["test"].request_stop()
+
+        config = config_module.AppConfig(settings=settings(), accounts=[])
+        lanes = FakeLanes(world)
+        test = loadtest.LoadTest(self.data_dir, config, step_seconds=20, on_event=on_event,
+                                 meter=FakeMeter(world), lanes_factory=lambda count: lanes,
+                                 scan_running=lambda: False, lister=lambda path: [], clock=world.clock,
+                                 wait=world.wait, groups=[["/a"]], save_result=False)
+        holder["test"] = test
+        result = test.run()
+        self.assertEqual(result.end, loadtest.END_STOPPED)
+        self.assertEqual([step.key for step in result.steps], ["1x2", "1x4"])
+        self.assertIn("1x8", result.skipped)
+        self.assertTrue(lanes.closed)
+
+    def test_a_detail_scan_starting_stops_the_test(self):
+        world = World()
+
+        def on_event(kind, payload):
+            if kind == "sample" and payload["key"] == "1x4":
+                world.scan = True
+
+        _test, result, made = run_test(world, self.data_dir, on_event=on_event)
+        self.assertEqual(result.end, loadtest.END_SCAN)
+        self.assertEqual(result.steps[-1].key, "1x4")
+        self.assertTrue(result.steps[-1].cut)
+        self.assertTrue(made[0].stopped)
+
+    def test_nothing_runs_while_a_scan_holds_the_lock_or_without_accounts(self):
+        world = World()
+        world.scan = True
+        _test, result, made = run_test(world, self.data_dir)
+        self.assertEqual(result.end, loadtest.END_SCAN)
+        self.assertEqual((result.steps, made), ([], []))
+        _test, result, made = run_test(World(), self.data_dir, groups=[])
+        self.assertEqual(result.end, loadtest.END_NO_ACCOUNTS)
+        self.assertEqual(made, [])
+
+
+def finished_result():
+    """끝난 시험 하나 - 낮 1x8, 밤 2x16, 1x32 는 과부하라 건너뜀."""
+
+    base = loadtest.StepResult(key="base", lanes=0, workers=0, others=3.2, rtt=1.24, blocked=0.0, ours=1.0)
+    day = loadtest.StepResult(key="1x8", lanes=1, workers=8, rate=2345.0, ours=85.4, rank=2, share=40.2,
+                              rtt=3.14, blocked=0.0, day="ok", night="ok", problems="r")
+    night = loadtest.StepResult(key="2x16", lanes=2, workers=16, rate=12500.0, ours=230.0, rank=1,
+                                share=71.0, rtt=12.0, blocked=1.5, day="watch", night="watch",
+                                problems="rct")
+    return loadtest.TestResult(cores=32, volumes=3, step_seconds=40, engine="python", processes=True,
+                               planned=["1x8", "2x16", "1x32"], baseline=base, steps=[day, night],
+                               end=loadtest.END_BUSY, day="1x8", night="2x16", skipped=["1x32"])
+
+
+def big_server():
+    return server_spec.ServerSpec(
+        model="Intel(R) Xeon(R) Gold 6248R CPU @ 3.00GHz", sockets=2, cores=40, threads=80, ghz=3.0,
+        memory_gb=384.0, swap_gb=16.0, os_name="rhel8.1", kernel="4.18.0-147.el8.x86_64", virtual=False,
+        nfs_mounts=3, nfs_versions=["3"], nfs_protos=["tcp"], rsize_kb=1024, nconnect=1, links=2,
+        link_mbps=10000)
+
+
+class CodeTests(unittest.TestCase):
+    def result(self):
+        return finished_result()
+
+    def test_two_lines_summary_first(self):
+        first, second = self.result().code_lines(version_code="1209.9")
+        self.assertEqual(first, "SM T1209.9 A32-3-40-p1 B3-1.2-0-1 D1x8-2.3-85-2-40-3.1-0 "
+                                "N2x16-12.5-230-1-71-12-1.5 Rb-2-3")
+        self.assertEqual(second, "SM T1209.9 1x8-2.3-85-2-40-3.1-0-oor 2x16-12.5-230-1-71-12-1.5-wwrct")
+
+    def test_fb_reads_the_code_back(self):
+        lines = self.result().code_lines(version_code="1209.9")
+        said = "\n".join(feedback.decode(" ".join(lines), {}))
+        for words in ("부하 시험 코드", "코어 32", "볼륨 3", "단계마다 40초", "낮 추천: 1갈래 x 8스레드",
+                      "밤 추천: 2갈래 x 16스레드", "우리 CPU 230%", "top 1위", "과부하라 더 센 단계는 건너뜀 (2/3",
+                      "낮 주의 · 밤 주의", "우리 CPU 가 코어 하나", "NFS 왕복 1.2ms"):
+            self.assertIn(words, said)
+        self.assertNotIn(": ?", said)
+
+    def test_this_servers_spec_is_the_middle_line(self):
+        result = self.result()
+        result.spec = big_server().to_dict()
+        lines = result.code_lines(version_code="1209.9")
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[1], "SM T1209.9 H2-40-80-Xeon_Gold_6248R-3-384-16-rhel8.1-4.18.0_147-m "
+                                   "F3-3-tcp-1024-1-10-2")
+        self.assertEqual(lines[2], "SM T1209.9 1x8-2.3-85-2-40-3.1-0-oor 2x16-12.5-230-1-71-12-1.5-wwrct")
+        # 옛 결과 파일(사양 없음)은 예전 두 줄 그대로
+        self.assertEqual(len(finished_result().code_lines(version_code="1209.9")), 2)
+
+    def test_fb_tells_our_cpu_as_a_share_of_the_whole_server(self):
+        result = self.result()
+        result.spec = big_server().to_dict()
+        lines = result.code_lines(version_code="1209.9")
+        said = "\n".join(feedback.decode("\n".join(lines), {}))
+        for words in ("H 서버: CPU Xeon Gold 6248R · 2소켓 · 물리 40코어 · 논리 80개", "메모리 384GB",
+                      "실 장비", "NFS 마운트 3개 · vers 3", "가장 빠른 링크 10Gb",
+                      # 단계 줄(셋째)도 둘째 줄의 논리 80 으로 - 230% 는 2.3코어, 서버의 2.9%
+                      "우리 CPU 230% (= 2.3코어, 서버 논리 CPU 80개의 2.9%)"):
+            self.assertIn(words, said)
+        self.assertNotIn(": ?", said)
+        # 단계 줄 하나만 와도 코어 수를 알면
+        alone = "\n".join(loadtest.decode_code(lines[2], cpus=80))
+        self.assertIn("우리 CPU 85% (= 0.8코어, 서버 논리 CPU 80개의 1.1%)", alone)
+
+    def test_lowercase_typing_still_reads(self):
+        said = "\n".join(loadtest.decode_code("sm t1209.9 a32-3-40-p1 d0 n1x4-0.5-20-3-10-1-0 rc-5-5"))
+        self.assertIn("낮 추천: 없음", said)
+        self.assertIn("밤 추천: 1갈래 x 4스레드", said)
+        self.assertIn("다 걸었음 (5/5", said)
+
+    def test_a_diagnosis_code_is_not_taken_for_a_load_test(self):
+        self.assertFalse(loadtest.is_code("SM D1206.6 S0 C3.2-15-1"))
+        self.assertTrue(loadtest.is_code("[SM T1209.9 A32-3-40-p1]"))
+
+
+def make_tree(root: Path, dirs=6, files=5):
+    for index in range(dirs):
+        folder = root / f"d{index}" / "inner"
+        folder.mkdir(parents=True)
+        for number in range(files):
+            (folder / f"f{number}.txt").write_text("x" * 10, encoding="utf-8")
+    (root / ".snapshot").mkdir()
+    (root / ".snapshot" / "skip.txt").write_text("x", encoding="utf-8")
+
+
+class WalkTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        make_tree(self.root)
+
+    def test_a_stopped_walker_reads_nothing_more(self):
+        walk = walker.ParallelWalker(str(self.root), max_depth=0, workers=2)
+        walk.stop()
+        outcome = walk.run()
+        self.assertEqual(outcome.dir_count + outcome.file_count, 0)
+
+    def test_a_lane_walks_the_folders_given_and_skips_snapshots(self):
+        roots = loadtest.account_roots(str(self.root))
+        self.assertNotIn(".snapshot", " ".join(roots))
+        result = loadtest.walk_lane(loadtest.LaneJob(roots, 2, 30.0))
+        self.assertEqual(result.roots_used, len(roots))
+        self.assertGreaterEqual(result.items, 6 * 5)
+        self.assertEqual(result.error, "")
+
+    def test_a_set_stop_event_ends_the_lane_at_once(self):
+        stop = loadtest.threading.Event()
+        stop.set()
+        result = loadtest.walk_lane(loadtest.LaneJob([str(self.root)], 2, 30.0), stop)
+        self.assertEqual((result.roots_used, result.items), (0, 0))
+
+    def test_thread_lanes_return_each_lane(self):
+        lanes = loadtest.ThreadLanes(2)
+        roots = loadtest.account_roots(str(self.root))
+        lanes.start([loadtest.LaneJob(roots, 2, 30.0), loadtest.LaneJob(roots[:1], 1, 30.0)])
+        results = lanes.results(30)
+        self.assertTrue(lanes.done())
+        self.assertEqual([item.roots_used for item in results], [len(roots), 1])
+
+    def test_process_lanes_walk_in_a_child(self):
+        """spawn 으로 띄운 자식이 모듈 맨 위 함수(`_lane_entry`)를 찾아 걷는다 - 창이 굳지 않게."""
+
+        lanes = loadtest.ProcessLanes(1)
+        try:
+            lanes.warm(1)
+            roots = loadtest.account_roots(str(self.root))
+            lanes.start([loadtest.LaneJob(roots, 2, 30.0)])
+            results = lanes.results(60)
+        finally:
+            lanes.close()
+        self.assertEqual(results[0].roots_used, len(roots))
+        self.assertGreaterEqual(results[0].items, 30)
+
+    def test_a_real_short_run_with_thread_lanes(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        config = config_module.AppConfig(settings=settings(), accounts=[
+            config_module.Account(name="a", path=str(self.root))])
+        steps = [loadtest.BASE_STEP, loadtest.Step("1x2", 1, 2, ("day",))]
+        meter = SimpleNamespace(prime=lambda: None, sample=lambda: sample(ours=20.0))
+        with patch.object(loadtest, "plan_steps", lambda *a, **k: steps):
+            test = loadtest.LoadTest(Path(folder.name), config, step_seconds=1, meter=meter,
+                                     lanes_factory=loadtest.ThreadLanes, scan_running=lambda: False,
+                                     rest_seconds=0, sample_seconds=0.2)
+            result = test.run()
+        self.assertEqual(result.end, loadtest.END_DONE)
+        self.assertEqual(result.steps[0].key, "1x2")
+        self.assertGreater(result.steps[0].items, 0)
+        self.assertTrue(loadtest.result_path(Path(folder.name)).is_file())
+
+
+class FeedbackBandTests(unittest.TestCase):
+    def setUp(self):
+        feedback.uninstall()
+        feedback.forget_noted()
+        self.addCleanup(feedback.uninstall)
+        self.addCleanup(feedback.forget_noted)
+
+    def test_the_code_is_a_band_now_again_at_the_end_and_in_the_report_file(self):
+        stream = io.StringIO()
+        feedback.install(stream=stream, tty=True, env={})
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        log = feedback.attach_log(Path(folder.name) / "feedback.log")
+        self.addCleanup(feedback.detach_log)
+        feedback.note_codes("★ 부하 시험 코드 ★", ["SM T1209.9 A32-3-40-p1", "SM T1209.9 1x8-2-3-4-5-6-7-oo"])
+        self.assertIn("▶▶  SM T1209.9 A32-3-40-p1  ◀◀", stream.getvalue())
+        feedback._goodbye()
+        self.assertEqual(stream.getvalue().count("▶▶  SM T1209.9 A32-3-40-p1  ◀◀"), 2)
+        log.close()
+        self.assertIn("SM T1209.9 1x8", (Path(folder.name) / "feedback.log").read_text(encoding="utf-8"))
+
+
+class CommandTests(unittest.TestCase):
+    def test_only_the_admin_runs_a_load_test(self):
+        import smvwp_cli
+
+        args = SimpleNamespace(command="loadtest")
+        self.assertEqual(smvwp_cli._admin_only_what(args), "부하 시험을 걸")
+
+    def test_the_terminal_command_prints_picks_and_the_band(self):
+        import smvwp_cli
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        data_dir = Path(folder.name)
+        config_module.save_config(data_dir, config_module.AppConfig(settings=settings(), accounts=[]))
+        result = finished_result()
+        result.spec = big_server().to_dict()
+
+        class Fake:
+            def __init__(self, *args, on_event=None, **kwargs):
+                self.on_event = on_event
+
+            def run(self):
+                self.on_event("plan", {"steps": loadtest.plan_steps(settings(), 1), "seconds": 300,
+                                       "result": result})
+                return result
+
+            def request_stop(self):
+                pass
+
+        out = io.StringIO()
+        with patch.object(loadtest, "LoadTest", Fake), patch.object(feedback, "active", lambda: False), \
+                contextlib.redirect_stdout(out):
+            code = smvwp_cli.command_loadtest(SimpleNamespace(data_dir=str(data_dir), seconds=40))
+        said = out.getvalue()
+        self.assertEqual(code, 0, said)
+        self.assertIn("낮 추천: 1x8", said)
+        self.assertIn("밤 추천: 2x16", said)
+        self.assertIn("▶▶  SM T", said)
+        self.assertIn("과부하라 더 센 단계는 건너뜀", said)
+        self.assertIn("이 장비: CPU Xeon Gold 6248R 2소켓 · 물리 40코어 · 논리 80", said)
+        self.assertIn("H2-40-80-Xeon_Gold_6248R", said)
+
+
+if __name__ == "__main__":
+    unittest.main()

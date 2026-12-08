@@ -1,4 +1,4 @@
-"""cron 걸기 · 내리기 · 보기 - 바꾸기 전에 지금 상태, 돌고 있는 것, 바꿀 것을 보여 주고 묻는다.
+"""cron 걸기 · 내리기 · 보기 - 지금 상태, 돌고 있는 것, 바꿀 것을 보여 주고 바로 바꾼다.
 
 `setup_cron.csh` 가 부른다 (`smvwp_cli.py cron`). 예전에는 csh 가 줄을 만들어 말없이 갈아
 끼웠다 - 무엇이 걸려 있었고, 지금 무엇이 돌고 있고, 무엇이 무엇으로 바뀌는지 알 수 없었다
@@ -8,8 +8,12 @@
 2. 지금 돌고 있는 수집 · 상세 스캔 - 상세 스캔은 잠금 파일로(어느 장비든), 나머지는 이 장비의
    `ps` 로. 옛 판인지도 (잠금의 판, 프로세스가 뜬 때와 지금 파일의 시각, 앱 폴더)
 3. 줄마다 그대로 / 바꿈(지금 -> 새로) / 새로 등록 / 지움
-4. 돌고 있는 것을 어떻게 하나 - 옛 판으로 도는 상세 스캔은 **안전 중지 요청** (kill 하지
-   않는다 - `scan_lock`), 수집은 곧 끝나므로 그대로
+4. 돌고 있는 것을 어떻게 하나 - 옛 판으로 도는 상세 스캔, 그리고 줄을 바꿀 때 cron 이 띄워
+   돌고 있던 상세 스캔은 **안전 중지 요청** (kill 하지 않는다 - `scan_lock`). 사람이 창 ·
+   터미널에서 연 이 판의 스캔과 곧 끝나는 수집은 그대로
+
+묻지 않는다 (2026-12-09 사용자 요청 - "걸려 있던 job 들은 안전 중지를 요청하면서 새 cron 을
+얹게, yes/no 고를 필요도 없이"). 걸기는 관리자만이라 그 사람이 돌린 것이 곧 뜻이다.
 
 우리 줄은 줄 끝의 표식 주석(`cron_status` 의 `*_MARKER`)으로 찾는다. 줄의 꼴은 예전 csh 와
 글자까지 같다 - 같은 자리에 다시 걸면 '그대로' 로 나온다.
@@ -39,6 +43,10 @@ LOGS = {"collector": "collector_cron.log", "nightly": "nightly_scan_cron.log",
 # 줄마다의 바뀜.
 SAME, CHANGE, ADD, REMOVE, NONE = "same", "change", "add", "remove", "none"
 KIND_TEXT = {SAME: "그대로", CHANGE: "바꿈", ADD: "새로 등록", REMOVE: "지움", NONE: "없음 (그대로)"}
+
+# cron 줄이 띄운 상세 스캔 (`scan_lock` 의 triggered_by) - 밤 줄 `scan` 은 cron, 낮 줄은 daytime.
+# 창(gui) · 터미널(terminal)에서 사람이 연 것은 cron 을 바꿔도 그대로 둔다.
+CRON_TRIGGERS = ("cron", "daytime")
 
 TIMEOUT_SECONDS = 10.0
 NAME_WIDTH = 14
@@ -241,6 +249,7 @@ class Plan:
     processes: List[Process] = field(default_factory=list)
     scan_lock: object = None          # `scan_lock.LockInfo` - 살아 있는 잠금일 때만
     scan_old: str = ""                # 잠금을 쥔 스캔이 옛 판인 까닭
+    scan_from_cron: bool = False      # 잠금을 쥔 스캔이 cron 줄이 띄운 것인가
     stop_scan: bool = False           # 안전 중지를 요청할 것인가
     can_stop: bool = True             # 관리자가 아니면 못 한다
     keep_running: bool = False
@@ -270,7 +279,11 @@ def make_plan(action: str, crontab: Crontab, desired: Dict[str, str], processes:
                       if (why := process_is_old(proc, app_dir, code_mtime, now))}
     if lock_info is not None:
         plan.scan_old = lock_is_old(lock_info, version, app_dir)
-        wanted = action == "remove" or (action == "install" and bool(plan.scan_old))
+        plan.scan_from_cron = getattr(lock_info, "triggered_by", "") in CRON_TRIGGERS
+        # 걸기: 옛 판이면, 그리고 줄을 바꾸는데 cron 이 띄운 것이면 - 새 줄이 이어서 잰다. 줄이
+        # 그대로면 cron 스캔도 그대로 (보러 왔다가 밤 스캔을 멈추게 하지 않게).
+        replaced = plan.scan_from_cron and plan.changes_crontab
+        wanted = action == "remove" or (action == "install" and (bool(plan.scan_old) or replaced))
         plan.stop_scan = wanted and not keep_running and can_stop
     return plan
 
@@ -384,12 +397,16 @@ def render(plan: Plan, head: List[str], scan_age=None, scan_started: str = "") -
             out.append(f"  {pad('')}(kill 하지 않음 - 몇 분 걸릴 수 있음). 잰 것은 남고, 남은 계정은")
             out.append(f"  {pad('')}다음 실행이 이어서 잽니다"
                        + (" (새 판의 밤 줄 22:00 또는 낮 줄)" if plan.action == "install" else ""))
+            if plan.action == "install" and not plan.scan_old:
+                out.append(f"  {pad('')}까닭: cron 이 띄운 것 - 새 줄로 갈아 얹습니다")
         elif not plan.can_stop:
             out.append(f"  {pad('상세 스캔')}그대로 - 멈추는 것은 관리자만 합니다")
         elif plan.keep_running:
             out.append(f"  {pad('상세 스캔')}그대로 둡니다 (--keep-running)")
+        elif plan.scan_from_cron:
+            out.append(f"  {pad('상세 스캔')}그대로 둡니다 - 이 판, 그리고 cron 줄이 그대로입니다")
         else:
-            out.append(f"  {pad('상세 스캔')}그대로 둡니다 - 이 판으로 돌고 있습니다")
+            out.append(f"  {pad('상세 스캔')}그대로 둡니다 - 사람이 창 · 터미널에서 연 이 판의 스캔")
     if any(proc.what == "collect" for proc in plan.processes):
         out.append(f"  {pad('수집')}그대로 둡니다 - 보통 1분 안에 끝나고, 다음 15분부터 새 줄로 돕니다")
     waiting = [proc for proc in plan.processes if proc.what == "scan"

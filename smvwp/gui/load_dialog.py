@@ -278,6 +278,12 @@ class LoadDialog(QDialog):
         self.speed_btn.setToolTip(i18n.t("load.speed_tip"))
         self.speed_btn.clicked.connect(self._open_speed)
         speed.addWidget(self.speed_btn)
+        # 부하 시험 - 세기마다 잠깐씩 걸어 보고 낮 · 밤 추천 (2026-12-09, `loadtest_dialog`).
+        self.loadtest_btn = QPushButton(i18n.t("load.loadtest_btn"))
+        self.loadtest_btn.setIcon(icons.icon("gauge", theme.TEXT_MUTED))
+        self.loadtest_btn.setToolTip(i18n.t("load.loadtest_tip"))
+        self.loadtest_btn.clicked.connect(self._open_loadtest)
+        speed.addWidget(self.loadtest_btn)
         root.addLayout(speed)
         self._show_speed()
 
@@ -386,6 +392,16 @@ class LoadDialog(QDialog):
 
         dialog = SpeedDialog(self._data_dir, view_only=self._view_only, parent=self)
         if dialog.exec_():
+            self.speed_changed = True
+            self._config = config_module.load_config(self._data_dir)
+            self._show_speed()
+
+    def _open_loadtest(self) -> None:
+        from .loadtest_dialog import LoadTestDialog
+
+        dialog = LoadTestDialog(self._data_dir, self._config, view_only=self._view_only, parent=self)
+        dialog.exec_()
+        if dialog.speed_changed:
             self.speed_changed = True
             self._config = config_module.load_config(self._data_dir)
             self._show_speed()

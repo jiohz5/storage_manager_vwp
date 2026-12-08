@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
@@ -48,7 +48,8 @@ REACH_PARTS = {
 
 
 class SpeedDialog(QDialog):
-    def __init__(self, data_dir: Path, view_only: bool = False, parent=None):
+    def __init__(self, data_dir: Path, view_only: bool = False, parent=None,
+                 suggested: Optional[Dict[str, int]] = None):
         super().__init__(parent)
         self._data_dir = Path(data_dir)
         self._view_only = view_only
@@ -160,6 +161,16 @@ class SpeedDialog(QDialog):
         self.save_btn.clicked.connect(self._save_and_close)
         buttons.addWidget(self.save_btn)
         root.addLayout(buttons)
+
+        # 부하 시험의 추천 (`loadtest_dialog.open_speed`) - 칸에 채우기만, 저장은 사람이.
+        filled = False
+        for name, value in (suggested or {}).items():
+            spin = self.spins.get(name)
+            if spin is not None:
+                spin.setValue(int(value))
+                filled = True
+        if filled and not view_only:
+            self.note.setText(i18n.t("speed.suggested"))
 
         self._show_reach()
 

@@ -8,6 +8,7 @@
     ./smvwp_cli.py scan --stop             # 실행 중인 스캔에 안전 중지 요청
     ./smvwp_cli.py scan --now --parallel 4 # 볼륨 4개 동시 - 부하 실측용
     ./smvwp_cli.py scan --now --engine du # 예전 du 방식으로 한 번만
+    ./smvwp_cli.py loadtest                # 부하 시험 - 세기마다 잠깐씩 걸어 보고 낮 · 밤 추천
     ./smvwp_cli.py notify                  # 트레이 알림기 실행
     ./smvwp_cli.py notify --install-autostart
 
@@ -308,8 +309,9 @@ def command_collect(args) -> int:
 def command_cron(args) -> int:
     """cron 걸기 · 내리기 · 보기 (`setup_cron.csh` 가 부른다, `smvwp.cron_setup`).
 
-    바꾸기 전에 지금 crontab 의 우리 줄, 지금 돌고 있는 수집 · 상세 스캔, 줄마다 무엇이 무엇으로
-    바뀌는지, 돌고 있는 것을 어떻게 하는지를 보이고 묻는다. 걸기는 관리자만 (`admin_gate`)."""
+    지금 crontab 의 우리 줄, 지금 돌고 있는 수집 · 상세 스캔, 줄마다 무엇이 무엇으로 바뀌는지,
+    돌고 있는 것을 어떻게 하는지를 보이고 **묻지 않고** 바꾼다 - cron 이 띄워 돌던 상세 스캔과
+    옛 판 스캔에는 안전 중지를 요청한다 (2026-12-09). 걸기는 관리자만 (`admin_gate`)."""
 
     import os
     import socket
@@ -373,18 +375,9 @@ def command_cron(args) -> int:
     if not plan.has_work:
         print("바꿀 것이 없습니다 - 이미 이대로 걸려 있습니다.")
         return 0
-    if not args.yes:
-        if not sys.stdin.isatty():
-            print("확인 없이 바꾸지 않습니다 - 위 내용대로 바꾸려면 --yes 를 붙이세요.")
-            return 1
-        try:
-            answer = input("위 내용대로 진행할까요? [y/N] ").strip().lower()
-        except EOFError:
-            answer = ""
-        if answer not in ("y", "yes", "ㅛ", "네", "예"):
-            print("아무것도 바꾸지 않았습니다.")
-            return 1
-
+    # 묻지 않는다 (2026-12-09) - 걸려 있던 cron 스캔은 안전 중지를 요청하고 새 줄을 바로 얹는다.
+    # 걸기는 관리자만 하므로(`admin_gate`) 그 사람이 돌린 것이 곧 뜻이다. `--yes` 는 예전
+    # 스크립트가 붙여 부르므로 받기만 한다.
     if plan.changes_crontab:
         if action == "install":
             (Path(data_dir) / "logs").mkdir(parents=True, exist_ok=True)
@@ -703,6 +696,77 @@ def command_diagnose(args) -> int:
     for line in field_check.code_band(field_check.code_lines_in(text),
                                       color=feedback.color_wanted(sys.stdout)):
         print(line)
+    return 0
+
+
+# -- loadtest ----------------------------------------------------------------
+
+
+def command_loadtest(args) -> int:
+    """부하 시험 - 우리가 내놓은 세기를 약한 것부터 잠깐씩 걸어 보고 잰다 (`smvwp.loadtest`).
+
+    창의 '서버 부하 · 세기 > 부하 시험' 과 같은 것. 읽기만 한다. 3초마다 한 줄, 단계마다 한 줄,
+    끝에 낮 · 밤 추천과 피드백 코드 세 줄(SM T… - 둘째 줄은 이 장비 사양). Ctrl+C 한 번이면 읽던
+    폴더를 마치고 멈춘다."""
+
+    import signal
+
+    from smvwp import feedback, loadtest, server_spec
+
+    data_dir = _resolve_or_fail(args.data_dir)
+    try:
+        config = config_module.load_config(data_dir)
+    except config_module.ConfigError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    seconds = max(5, int(args.seconds))
+
+    def say(kind, payload):
+        if kind == "plan":
+            steps = payload["steps"]
+            print(f"부하 시험 - {len(steps) - 1}단계 · 단계마다 {seconds}초 · 약 "
+                  f"{payload['seconds'] // 60 + 1}분 (읽기만 합니다. Ctrl+C 로 멈춤)", flush=True)
+            result = payload.get("result")
+            spec = result.server() if result is not None else None
+            if spec is not None:
+                print(f"  이 장비: {server_spec.text(spec)}", flush=True)
+            for step in steps:
+                if step.lanes:
+                    print(f"  {step.label:>6}  {loadtest.step_name(step.names)} - 볼륨 {step.lanes}갈래 x "
+                          f"{step.workers}스레드 = 동시 {step.requests}", flush=True)
+        elif kind == "phase" and payload["phase"] == "measure":
+            key = payload["key"]
+            print(f"[{payload['index']}] {'바탕 (안 걸음)' if key == 'base' else key + ' 거는 중'} "
+                  f"- {payload['seconds']:.0f}초", flush=True)
+        elif kind == "sample":
+            print(f"    {payload['elapsed']:4.0f}초  {loadtest.sample_text(payload['sample'])}", flush=True)
+        elif kind == "step":
+            print(f"  -> {loadtest.step_text(payload['step'])}", flush=True)
+
+    test = loadtest.LoadTest(data_dir, config, step_seconds=seconds, on_event=say)
+
+    def stop(_signum, _frame):
+        print("\n멈춤 요청 - 읽던 폴더를 마치고 멈춥니다", flush=True)
+        test.request_stop()
+
+    previous = signal.signal(signal.SIGINT, stop)
+    try:
+        result = test.run()
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    print("")
+    print(f"끝: {loadtest.END_NAMES.get(loadtest.END_CHARS.get(result.end, 'e'), result.end)}"
+          + (f" - {result.error}" if result.error else ""))
+    for which, name in (("day", "낮 추천"), ("night", "밤 추천")):
+        chosen = result.pick(which)
+        print(f"  {name}: " + (f"{chosen.label} ({loadtest.step_name(chosen.names)})" if chosen else "없음"))
+    lines = result.code_lines()
+    title = "★ 부하 시험 코드 ★  아래 두 줄(SM T…)을 Claude 에게 넘겨 주세요 - 어려우면 첫 줄만"
+    if feedback.active():
+        feedback.note_codes(title, lines)
+    else:
+        for line in feedback.band(title, lines, color=feedback.color_wanted(sys.stdout)):
+            print(line)
     return 0
 
 
@@ -1114,7 +1178,7 @@ def build_parser() -> argparse.ArgumentParser:
     collect.set_defaults(func=command_collect)
 
     cron = sub.add_parser(
-        "cron", help="cron 걸기 · 내리기 · 보기 - 지금 상태와 바꿀 것을 보이고 묻는다 (setup_cron.csh)"
+        "cron", help="cron 걸기 · 내리기 · 보기 - 지금 상태와 바꿀 것을 보이고 바로 바꾼다 (setup_cron.csh)"
     )
     _add_data_dir(cron)
     cron.add_argument("--collector-only", action="store_true",
@@ -1122,9 +1186,9 @@ def build_parser() -> argparse.ArgumentParser:
     cron.add_argument("--remove", action="store_true",
                       help="이 도구의 줄 셋을 내린다 (업데이트 전에) - 다른 줄은 그대로")
     cron.add_argument("--show", action="store_true", help="보기만 한다")
-    cron.add_argument("--yes", action="store_true", help="묻지 않고 바꾼다")
+    cron.add_argument("--yes", action="store_true", help="예전 호환 - 이제 묻지 않으므로 붙여도 같다")
     cron.add_argument("--keep-running", action="store_true",
-                      help="돌고 있는 상세 스캔은 멈추지 않는다 (옛 판이어도)")
+                      help="돌고 있는 상세 스캔은 멈추지 않는다 (옛 판 · cron 이 띄운 것이어도)")
     cron.set_defaults(func=command_cron)
 
     prepare = sub.add_parser(
@@ -1159,6 +1223,14 @@ def build_parser() -> argparse.ArgumentParser:
     _add_data_dir(diagnose)
     diagnose.add_argument("--out", help="보고서 파일 (기본: 지금 폴더의 smvwp_check_<호스트>_<시각>.txt)")
     diagnose.set_defaults(func=command_diagnose)
+
+    loadtest_parser = sub.add_parser(
+        "loadtest", help="부하 시험 - 우리 세기를 약한 것부터 잠깐씩 걸어 보고 낮 · 밤 추천 (읽기만)"
+    )
+    _add_data_dir(loadtest_parser)
+    loadtest_parser.add_argument("--seconds", type=int, default=40,
+                                 help="단계마다 몇 초 걸까 (기본 40 - 바탕은 그 절반)")
+    loadtest_parser.set_defaults(func=command_loadtest)
 
     usage = sub.add_parser("usage", help="누가 이 도구를 얼마나 쓰는지")
     _add_data_dir(usage)
@@ -1286,6 +1358,7 @@ ADMIN_ONLY = {
     "prepare": "업데이트 준비(prepare)를 할",
     "scan": "상세 스캔을 돌리거나 멈출",
     "cron": "cron 을 등록할",
+    "loadtest": "부하 시험을 걸",
 }
 # 관리자가 아니라 멈췄을 때의 끝 코드 - cron 로그에서 다른 실패와 갈라 보이게.
 NOT_ADMIN_EXIT = 3

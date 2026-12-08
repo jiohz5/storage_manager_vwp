@@ -44,7 +44,7 @@ import time
 import zlib
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Dict, List, Mapping, Optional, TextIO, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, TextIO, Tuple
 
 from . import __version__
 
@@ -504,9 +504,66 @@ def _goodbye() -> None:
     if handler is None:
         return
     try:
-        _write(handler.stream(), "\n".join(hand_over_lines(handler, handler.is_colored())) + "\n")
+        lines = hand_over_lines(handler, handler.is_colored())
+        for title, codes in noted_codes():
+            lines += band(title, codes, handler.is_colored())
+        _write(handler.stream(), "\n".join(lines) + "\n")
     except Exception:  # pragma: no cover - 끝나는 길
         pass
+
+
+# ---------------------------------------------------------------------------
+# 몇 줄짜리 코드 - 부하 시험 `SM T…` (2026-12-09 "이걸 피드백 코드로도 남겨 줘")
+# ---------------------------------------------------------------------------
+
+# 경고 한 줄의 꼬리표와 달리 칸이 많아 따로 띠로 찍는다. 끝날 때 한 번 더 (최근 몇 개).
+NOTED_KEEP = 4
+_NOTED: List[Tuple[str, List[str]]] = []
+_NOTED_LOCK = threading.Lock()
+
+
+def band(title: str, lines: Sequence[str], color: bool = False) -> List[str]:
+    """`▶▶ … ◀◀` 띠 - 끝 줄의 '넘겨 주세요' 와 같은 모양."""
+
+    out = [RULE, title]
+    for line in lines:
+        middle = f"  ▶▶  {line}  ◀◀"
+        out.append(f"{COLORS['W']}{middle}{RESET}" if color else middle)
+    out.append(RULE)
+    return out
+
+
+def note_codes(title: str, lines: Sequence[str]) -> None:
+    """터미널에 띠로 찍고 오류 보고 파일(`feedback-<호스트>.log`)에도 남긴다. 끝날 때 다시 보인다."""
+
+    lines = [line for line in lines if line]
+    if not lines:
+        return
+    with _NOTED_LOCK:
+        _NOTED.append((title, list(lines)))
+        del _NOTED[:-NOTED_KEEP]
+    handler = _INSTALLED
+    if handler is not None and handler in logging.getLogger().handlers:
+        try:
+            _write(handler.stream(), "\n".join(band(title, lines, handler.is_colored())) + "\n")
+        except Exception:  # pragma: no cover - 찍다 실패해도 계속
+            pass
+    log = attached_log()
+    if log is not None:
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        log._write_lines([f"{stamp} {MARKS['I']} {title}"] + [f"{stamp}   {line}" for line in lines])
+
+
+def noted_codes() -> List[Tuple[str, List[str]]]:
+    with _NOTED_LOCK:
+        return [(title, list(lines)) for title, lines in _NOTED]
+
+
+def forget_noted() -> None:
+    """시험용."""
+
+    with _NOTED_LOCK:
+        _NOTED.clear()
 
 
 def install(command: str = "", env: Optional[Mapping[str, str]] = None,
@@ -660,16 +717,20 @@ def _places(token: str, index: Mapping[str, List[Tuple[str, int, str]]]) -> List
 
 def decode(text: str, sources: Mapping[str, List[str]]) -> List[str]:
     """사람이 쳐 보낸 글을 한 줄씩 풀어 말한다. `SM` 마다 나눠 - 진단 코드(`SM D…`,
-    `field_check.decode_code`)와 경고 코드를 한 번에 보내도 된다."""
+    `field_check.decode_code`) · 부하 시험 코드(`SM T…`, `loadtest.decode_code`)와 경고 코드를
+    한 번에 보내도 된다."""
 
-    from . import field_check
+    from . import field_check, loadtest
 
     index = _site_index(sources)
     out: List[str] = []
     for segment in re.split(r"(?<![A-Za-z0-9])(?=\[?SM(?![A-Za-z0-9]))", text, flags=re.IGNORECASE):
         if not segment.strip():
             continue
-        if field_check.is_code(segment):
+        if loadtest.is_code(segment):
+            # 단계 줄만 따로 와도 다른 줄의 사양(H) · 코어(A)로 '서버 전체의 몇 %' 를 말하게
+            out += loadtest.decode_code(segment, cpus=loadtest.cpus_in(text))
+        elif field_check.is_code(segment):
             out += field_check.decode_code(segment, lambda token: _places(token, index))
         else:
             out += _decode_feedback(segment, index)

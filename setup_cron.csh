@@ -1,13 +1,14 @@
 #!/bin/csh -f
 # cron 에 이 도구의 세 줄(15분 수집 · 밤 상세 스캔 · 낮 상세 스캔)을 걸고 내리는 도우미.
 #
-# 돌리면 **바꾸기 전에** 다음을 보여 주고 묻는다 (`smvwp_cli.py cron`, smvwp/cron_setup.py):
+# 돌리면 다음을 보여 주고 **묻지 않고 바로** 바꾼다 (`smvwp_cli.py cron`, smvwp/cron_setup.py):
 #
 #   [1] 지금 이 계정의 crontab 에 걸린 우리 줄 셋 - 다른 사람이 넣은 줄은 건드리지 않는다
 #   [2] 지금 돌고 있는 수집 · 상세 스캔 - 어느 장비, PID, 언제부터, 옛 판인지
 #   [3] 줄마다 그대로 / 바꿈(지금 -> 새로) / 새로 등록 / 지움
-#   [4] 돌고 있는 것을 어떻게 하나 - 옛 판으로 도는 상세 스캔은 안전 중지 요청
-#       (kill 하지 않는다 - 재던 디렉터리를 마저 끝내고 스스로 멈춘다), 수집은 그대로
+#   [4] 돌고 있는 것을 어떻게 하나 - 옛 판으로 도는 상세 스캔, 그리고 줄을 바꿀 때 cron 이
+#       띄워 돌던 상세 스캔은 안전 중지 요청 (kill 하지 않는다 - 재던 디렉터리를 마저 끝내고
+#       스스로 멈춘다). 사람이 창 · 터미널에서 연 이 판의 스캔과 수집은 그대로
 #
 # 걸기는 관리자(설정의 admin_users, 처음 값 jioh)만 한다. 보기와 내리기는 누구나 - 자기
 # crontab 의 우리 줄만 다룬다.
@@ -21,12 +22,11 @@
 # 사용법:
 #   setenv STORAGE_MANAGER_PYTHON_BIN /installed/python/3.12.x/bin/python3
 #   setenv STORAGE_MANAGER_DATA_DIR /path/to/data      (없으면 창이 기억한 곳)
-#   ./setup_cron.csh                    # 세 줄 걸기 - 보여 주고 묻는다
+#   ./setup_cron.csh                    # 세 줄 걸기 - 걸려 있던 cron 스캔은 안전 중지 요청 후 바로 얹는다
 #   ./setup_cron.csh --show             # 보기만
 #   ./setup_cron.csh --collector-only   # 15분 수집만 (밤은 창이 지킬 때, gui_auto_nightly_scan)
 #   ./setup_cron.csh --remove           # 업데이트 전에 우리 줄 셋 내리기 (돌던 상세 스캔은 안전 중지)
-#   ./setup_cron.csh --yes              # 묻지 않고 (다른 스크립트에서 부를 때)
-#   ./setup_cron.csh --keep-running     # 돌고 있는 상세 스캔은 멈추지 않는다
+#   ./setup_cron.csh --keep-running     # 돌고 있는 상세 스캔은 멈추지 않는다 (--yes 는 예전 호환, 붙여도 같다)
 #
 # 파일을 갈아끼우는 동안 cron 이 뜨면 반쯤 쓰인 코드를 읽게 되므로, 교체 전에 --remove 로
 # 내려 두고 끝난 뒤 `./setup_cron.csh` 로 다시 거는 편이 안전하다. --remove 는 파이썬 경로
