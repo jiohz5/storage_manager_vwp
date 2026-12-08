@@ -6,7 +6,8 @@
 위: 이 장비 알약(코어 · 볼륨 · 엔진 · 단계와 걸리는 시간), 단계마다 몇 초, 시작 · 멈춤, 전체 진행.
 가운데: 단계마다 한 줄 - 세기 알약, 서버 CPU 막대(우리 · 남 · 여유), 처리량 · 우리 CPU · top 순위 ·
 몫 · NFS 왕복 · 남 대기 알약, 낮 · 밤 판정, 문제 알약. 도는 단계는 3초마다 채워진다.
-아래: 낮 · 밤 추천과 '세기 창에 채워 열기', 피드백 코드 두 줄(SM T…)과 복사.
+아래: 낮 · 평일 밤 · 주말 베스트 수치(세기 창 칸과 값, 지금 설정의 몇 배, 서버의 몇 %)와 '세기 창에
+채워 열기', 피드백 코드 세 줄(SM T…)과 복사. 볼륨 늘리기 단계는 시험이 정하는 대로 줄이 늘어난다.
 글은 알약에, 설명은 툴팁에 (글자 벽을 만들지 않는다).
 """
 
@@ -222,6 +223,85 @@ class _ChipRow(QWidget):
         return [chip.text() for chip in self.chips]
 
 
+BEST_NAME_WIDTH = 110
+
+
+def best_chips(best, cpus=None) -> List[tuple]:
+    """(글, 알약 종류, 툴팁) - 설정 칸과 값, 빠르기, 지금 설정과 견줌, 우리 몫, NFS."""
+
+    step = best.step
+    now = best.current_key.replace("x", "×") if best.current_key else "?"
+    chips = [(i18n.t("loadtest.best.setting", name=i18n.t(f"speed.field.{key}"), value=value), "done",
+              i18n.t(f"speed.field.{key}.tip")) for key, value in best.values().items()]
+    if step.rate is not None:
+        chips.append((i18n.t("loadtest.chip.rate", rate=_count(step.rate)), "soft", i18n.t("loadtest.chip.rate_tip")))
+    if best.same:
+        chips.append((i18n.t("loadtest.best.same"), "soft", ""))
+    elif best.gain is not None:
+        busy = best.current is not None and best.current.night == "busy"
+        text = i18n.t("loadtest.best.gain", now=now, gain=f"{best.gain:.1f}")
+        if busy:
+            text += " · " + i18n.t("loadtest.best.now_busy")
+        chips.append((text, "tier_warn" if busy else ("change_up" if best.gain >= loadtest.SCALING_GAIN else "soft"),
+                      i18n.t("loadtest.best.gain_tip", now=now, now_rate=_count(best.current.rate),
+                             rate=_count(step.rate))))
+    elif best.current_skipped:
+        chips.append((i18n.t("loadtest.best.now_skipped", now=now), "stale", ""))
+    if step.ours is not None:
+        if cpus:
+            text = i18n.t("loadtest.best.ours", cores=f"{step.ours / 100:.1f}", pct=f"{step.ours / cpus:.1f}")
+        else:
+            text = i18n.t("loadtest.chip.ours", pct=_pct(step.ours))
+        chips.append((text, "tier_warn" if step.ours > loadtest.DAY_MAX_OURS_PERCENT else "change_up",
+                      i18n.t("loadtest.best.ours_tip", ours=_pct(step.ours), cpus=cpus or "?")))
+    if step.rtt is not None:
+        chips.append((i18n.t("loadtest.chip.rtt", ms=_ms(step.rtt)), "soft", ""))
+    return chips
+
+
+class BestRow(QWidget):
+    """한 기간 - 이름 알약, 고른 세기, 설정 칸 · 값과 잰 것."""
+
+    def __init__(self, period: str, parent=None):
+        super().__init__(parent)
+        self.period = period
+        self.setObjectName("loadtestBest")
+        self.setStyleSheet("QWidget#loadtestBest { background: transparent; }")
+        box = QHBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(8)
+        self.name_chip = Chip(i18n.t(f"loadtest.best.{period}"), "soft")
+        self.name_chip.setToolTip(i18n.t(f"loadtest.best.{period}_tip"))
+        self.name_chip.setFixedWidth(BEST_NAME_WIDTH)
+        box.addWidget(self.name_chip)
+        self.key_chip = Chip("", "unseen")
+        box.addWidget(self.key_chip)
+        self.values = _ChipRow()
+        box.addWidget(self.values)
+        box.addStretch(1)
+
+    def set_best(self, best, cpus=None) -> None:
+        if best is None:
+            self.key_chip.setText(i18n.t("loadtest.best.waiting"))
+            self.key_chip.set_kind("unseen")
+            self.key_chip.setToolTip("")
+            self.values.set_chips([])
+        elif best.step is None:
+            self.key_chip.setText(i18n.t("loadtest.best.none"))
+            self.key_chip.set_kind("unseen")
+            self.key_chip.setToolTip(i18n.t("loadtest.best.none_tip"))
+            self.values.set_chips([])
+        else:
+            self.key_chip.setText(f"{best.step.lanes}×{best.step.workers}")
+            self.key_chip.set_kind("tier_normal")
+            self.key_chip.setToolTip(step_tip(best.step))
+            self.values.set_chips(best_chips(best, cpus))
+        self.updateGeometry()
+
+    def texts(self) -> List[str]:
+        return [self.key_chip.text()] + self.values.texts()
+
+
 class StepRow(QWidget):
     """단계 하나 - 세기 알약, 서버 CPU 막대, 값 알약, 판정, 문제, 상태."""
 
@@ -360,7 +440,7 @@ class LoadTestDialog(QDialog):
         # 이 장비의 사양 - /proc · /sys 몇 개 (볼륨 묶기가 이미 계정 경로를 풀었다)
         self.spec = server_spec.read([path for items in groups for path in items])
         self.setWindowTitle(i18n.t("loadtest.title"))
-        self.resize(1080, 560)
+        self.resize(1080, 720)
 
         self._runner = _TestRunner(self._data_dir, lambda: self._config, self)
         self._runner.event.connect(self._on_event)
@@ -424,25 +504,37 @@ class LoadTestDialog(QDialog):
         rows = QVBoxLayout(card)
         rows.setContentsMargins(14, 12, 14, 12)
         rows.setSpacing(7)
+        self._rows_box = rows
         self.rows: Dict[str, StepRow] = {}
         for step in self._steps:
-            row = StepRow(step)
-            self.rows[step.key] = row
-            rows.addWidget(row)
+            self._add_row(step)
         root.addWidget(card)
 
-        picks = QHBoxLayout()
-        picks.setSpacing(6)
-        self.day_chip = Chip("", "soft")
-        self.night_chip = Chip("", "soft")
-        picks.addWidget(self.day_chip)
-        picks.addWidget(self.night_chip)
-        picks.addStretch(1)
+        best_head = QHBoxLayout()
+        best_head.setSpacing(6)
+        best_title = QLabel(i18n.t("loadtest.best.title"))
+        best_title.setObjectName("statLabel")
+        best_title.setToolTip(i18n.t("loadtest.best.title_tip"))
+        best_head.addWidget(best_title)
+        best_head.addStretch(1)
         self.apply_btn = QPushButton(i18n.t("loadtest.pick.apply"))
         self.apply_btn.setToolTip(i18n.t("loadtest.pick.apply_tip"))
         self.apply_btn.clicked.connect(self.open_speed)
-        picks.addWidget(self.apply_btn)
-        root.addLayout(picks)
+        best_head.addWidget(self.apply_btn)
+        root.addLayout(best_head)
+        best_card = QFrame()
+        best_card.setObjectName("card")
+        best_box = QVBoxLayout(best_card)
+        best_box.setContentsMargins(14, 10, 14, 10)
+        best_box.setSpacing(6)
+        self.best_rows: Dict[str, BestRow] = {}
+        for period in loadtest.PERIODS:
+            self.best_rows[period] = BestRow(period)
+            best_box.addWidget(self.best_rows[period])
+        root.addWidget(best_card)
+        self.day_chip = self.best_rows["day"].key_chip
+        self.night_chip = self.best_rows["night"].key_chip
+        self.weekend_chip = self.best_rows["weekend"].key_chip
 
         code_head = QLabel(i18n.t("loadtest.code"))
         code_head.setObjectName("statLabel")
@@ -486,29 +578,45 @@ class LoadTestDialog(QDialog):
         self._show_plan()
         self._show_picks(None)
 
+    def _add_row(self, step) -> "StepRow":
+        row = StepRow(step)
+        self.rows[step.key] = row
+        self._rows_box.addWidget(row)
+        return row
+
+    def _drop_added_rows(self) -> None:
+        """지난 시험이 보탠 볼륨 늘리기 줄을 걷어 낸다 (다시 걸 때)."""
+
+        planned = {step.key for step in self._steps}
+        for key in [key for key in self.rows if key not in planned]:
+            row = self.rows.pop(key)
+            self._rows_box.removeWidget(row)
+            row.hide()
+            row.setParent(None)
+            row.deleteLater()
+
     def _show_plan(self) -> None:
         seconds = int(self.seconds_combo.currentData() or loadtest.DEFAULT_STEP_SECONDS)
         total = loadtest.estimate_seconds(self._steps, seconds)
-        self.plan_chip.setText(i18n.t("loadtest.chip.plan", count=len(self._steps) - 1,
-                                      minutes=max(1, round(total / 60))))
+        extra = len(loadtest.lane_counts(self._volumes))
+        if extra:
+            longest = loadtest.estimate_seconds(self._steps, seconds, extra)
+            self.plan_chip.setText(i18n.t("loadtest.chip.plan_range", count=len(self._steps) - 1, extra=extra,
+                                          low=max(1, round(total / 60)), high=max(1, round(longest / 60))))
+        else:
+            self.plan_chip.setText(i18n.t("loadtest.chip.plan", count=len(self._steps) - 1,
+                                          minutes=max(1, round(total / 60))))
         self.plan_chip.setToolTip(i18n.t("loadtest.chip.plan_tip", base=loadtest.base_seconds(seconds),
                                          seconds=seconds, rest=loadtest.REST_SECONDS))
 
     def _show_picks(self, result) -> None:
-        settings = self._config.settings
-        now_day = f"{settings.daytime_parallel_volumes}×{settings.daytime_walk_workers}"
-        now_night = f"{settings.nightly_parallel_accounts}×{settings.checkpoint_workers}"
-        for chip, which, now in ((self.day_chip, "day", now_day), (self.night_chip, "night", now_night)):
-            chosen = result.pick(which) if result is not None else None
-            if chosen is None:
-                chip.setText(i18n.t(f"loadtest.pick.{which}_none"))
-                chip.set_kind("unseen")
-            else:
-                chip.setText(i18n.t(f"loadtest.pick.{which}", label=f"{chosen.lanes}×{chosen.workers}"))
-                chip.set_kind("tier_normal")
-            chip.setToolTip(i18n.t(f"loadtest.pick.{which}_tip", now=now))
-        self.apply_btn.setEnabled(result is not None and (result.day or result.night) is not None
-                                  and not self._view_only)
+        """낮 · 평일 밤 · 주말 베스트 수치 (`loadtest.best_values`)."""
+
+        bests = {best.period: best for best in loadtest.best_values(result)} if result is not None else {}
+        cpus = loadtest.result_cpus(result)
+        for period, row in self.best_rows.items():
+            row.set_best(bests.get(period), cpus)
+        self.apply_btn.setEnabled(bool(loadtest.setting_values(result)) and not self._view_only)
 
     def show_result(self, result, last_run: bool = False) -> None:
         """끝난 시험 (방금 것이든 파일에 남은 지난 것이든) 을 줄마다."""
@@ -518,7 +626,10 @@ class LoadTestDialog(QDialog):
         if result.baseline is not None and "base" in self.rows:
             self.rows["base"].set_result(result.baseline)
         done = {step.key for step in result.steps}
+        self._drop_added_rows()
         for step in result.steps:
+            if step.key not in self.rows:
+                self._add_row(step)
             if step.key in self.rows:
                 self.rows[step.key].set_result(step, self._baseline_rtt)
         for key, row in self.rows.items():
@@ -548,6 +659,7 @@ class LoadTestDialog(QDialog):
         if locked:
             self.note.setText(i18n.t("loadtest.scan_running"))
             return
+        self._drop_added_rows()
         for row in self.rows.values():
             row.reset()
         for edit in self.code_lines:
@@ -556,7 +668,8 @@ class LoadTestDialog(QDialog):
         self._baseline_rtt = None
         self._show_picks(None)
         seconds = int(self.seconds_combo.currentData() or loadtest.DEFAULT_STEP_SECONDS)
-        self.progress.setRange(0, max(1, loadtest.estimate_seconds(self._steps, seconds)))
+        self.progress.setRange(0, max(1, loadtest.estimate_seconds(
+            self._steps, seconds, len(loadtest.lane_counts(self._volumes)))))
         self.progress.setValue(0)
         self.progress.setVisible(True)
         self._elapsed_done = 0.0
@@ -575,6 +688,11 @@ class LoadTestDialog(QDialog):
         payload = payload or {}
         key = payload.get("key")
         row = self.rows.get(key) if key else None
+        if kind == "added":
+            step = payload.get("step")
+            if step is not None and step.key not in self.rows:
+                self._add_row(step)
+            return
         if kind == "phase" and row is not None:
             row.set_phase(payload.get("phase", ""), payload.get("seconds") or 0)
             if payload.get("phase") == "rest":
@@ -624,18 +742,7 @@ class LoadTestDialog(QDialog):
     def suggested_values(self) -> Dict[str, int]:
         """추천을 세기 창 칸으로 - 밤 추천은 주말 밤에도 (계정 안 동시가 밤 · 주말이 같은 칸이라)."""
 
-        values: Dict[str, int] = {}
-        if self.result is None:
-            return values
-        day, night = self.result.pick("day"), self.result.pick("night")
-        if day is not None:
-            values["daytime_parallel_volumes"] = day.lanes
-            values["daytime_walk_workers"] = day.workers
-        if night is not None:
-            values["nightly_parallel_accounts"] = night.lanes
-            values["weekend_parallel_accounts"] = night.lanes
-            values["checkpoint_workers"] = night.workers
-        return values
+        return loadtest.setting_values(self.result)
 
     def open_speed(self) -> None:
         from .speed_dialog import SpeedDialog

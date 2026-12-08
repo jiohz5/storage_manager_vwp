@@ -757,11 +757,11 @@ def command_loadtest(args) -> int:
     print("")
     print(f"끝: {loadtest.END_NAMES.get(loadtest.END_CHARS.get(result.end, 'e'), result.end)}"
           + (f" - {result.error}" if result.error else ""))
-    for which, name in (("day", "낮 추천"), ("night", "밤 추천")):
-        chosen = result.pick(which)
-        print(f"  {name}: " + (f"{chosen.label} ({loadtest.step_name(chosen.names)})" if chosen else "없음"))
+    print("베스트 수치 - 세기 창(또는 config.json settings)에 넣을 값")
+    for best in loadtest.best_values(result):
+        print("  " + loadtest.best_text(best, loadtest.result_cpus(result)))
     lines = result.code_lines()
-    title = "★ 부하 시험 코드 ★  아래 두 줄(SM T…)을 Claude 에게 넘겨 주세요 - 어려우면 첫 줄만"
+    title = "★ 부하 시험 코드 ★  아래 줄(SM T…)을 모두 Claude 에게 넘겨 주세요 - 어려우면 첫 줄과 둘째 줄만"
     if feedback.active():
         feedback.note_codes(title, lines)
     else:

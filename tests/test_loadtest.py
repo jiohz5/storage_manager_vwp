@@ -275,6 +275,57 @@ class RunTests(unittest.TestCase):
         self.assertEqual(result.skipped, ["2x8", "1x32"])
         self.assertEqual(result.night, "1x8")
 
+    def test_volumes_are_raised_with_the_best_threads_for_night_and_weekend(self):
+        # 2026-12-09 "낮과 밤(주말 포함)에 어느 것이 적절한지 베스트 수치도"
+        world = World(busy_at=40)
+        events = []
+        config_settings = settings(checkpoint_workers=16, nightly_parallel_accounts=4,
+                                   weekend_parallel_accounts=4)
+        config = config_module.AppConfig(settings=config_settings, accounts=[])
+        made = []
+
+        def lanes_factory(count):
+            made.append(FakeLanes(world))
+            return made[-1]
+
+        test = loadtest.LoadTest(
+            self.data_dir, config, step_seconds=20,
+            on_event=lambda kind, payload: events.append((kind, getattr(payload.get("step"), "key", None))),
+            meter=FakeMeter(world), lanes_factory=lanes_factory, scan_running=lambda: False,
+            lister=lambda path: [f"{path}/{n}" for n in range(20)] if path.count("/") < 2 else [],
+            clock=world.clock, wait=world.wait, groups=[["/a"], ["/b"], ["/c"], ["/d"]])
+        result = test.run()
+        # 밤 설정 4x16 은 과부하 - 한 갈래에서 알맞은 8 스레드로 갈래를 2 · 4 로 늘려 본다
+        self.assertEqual([step.key for step in result.steps],
+                         ["1x2", "1x4", "1x8", "1x16", "1x32", "4x16", "2x8", "4x8"])
+        self.assertEqual(result.steps[-1].names, ["lanes"])
+        self.assertIn(("added", "2x8"), events)
+        self.assertEqual(result.planned[-2:], ["2x8", "4x8"])
+        self.assertEqual(made[0].warmed, 4)
+        self.assertEqual(result.end, loadtest.END_BUSY)
+        self.assertEqual(result.current, {"day": "1x2", "night": "4x16", "weekend": "4x16"})
+        self.assertEqual((result.day, result.night), ("1x8", "4x8"))
+        day, night, weekend = loadtest.best_values(result)
+        self.assertEqual((day.step.key, day.current_key, day.gain), ("1x8", "1x2", 4.0))
+        self.assertEqual((night.step.key, night.current_key, round(night.gain, 2)), ("4x8", "4x16", 1.0))
+        self.assertEqual(weekend.step.key, "4x8")
+        self.assertEqual(loadtest.setting_values(result), {
+            "daytime_parallel_volumes": 1, "daytime_walk_workers": 8, "nightly_parallel_accounts": 4,
+            "weekend_parallel_accounts": 4, "checkpoint_workers": 8})
+        first = result.code_lines(version_code="1209.9")[0]
+        self.assertIn(" S1x2-4x16-4x16-4-1-1 ", first)
+        said = "\n".join(loadtest.decode_code(first))
+        self.assertIn("S 지금 설정: 낮 1x2 (베스트 속도는 이것의 4배) · 밤 4x16 (베스트 속도는 이것의 1배)", said)
+        self.assertIn("주말 · 공휴일 베스트는 밤 베스트와 같은 세기", said)
+
+    def test_one_volume_has_nothing_to_raise(self):
+        _test, result, _made = run_test(World(), self.data_dir, groups=[["/a", "/b"]])
+        self.assertFalse(any("lanes" in step.names for step in result.steps))
+        self.assertEqual(loadtest.lane_counts(1), [])
+        self.assertEqual(loadtest.lane_counts(3), [2, 3])
+        self.assertEqual(loadtest.lane_counts(12), [2, 4, 8, 12])
+        self.assertEqual(loadtest.lane_counts(40), [2, 4, 8, 16])
+
     def test_stop_ends_after_the_step_and_closes_the_lanes(self):
         world = World()
         holder = {}
@@ -355,8 +406,8 @@ class CodeTests(unittest.TestCase):
     def test_fb_reads_the_code_back(self):
         lines = self.result().code_lines(version_code="1209.9")
         said = "\n".join(feedback.decode(" ".join(lines), {}))
-        for words in ("부하 시험 코드", "코어 32", "볼륨 3", "단계마다 40초", "낮 추천: 1갈래 x 8스레드",
-                      "밤 추천: 2갈래 x 16스레드", "우리 CPU 230%", "top 1위", "과부하라 더 센 단계는 건너뜀 (2/3",
+        for words in ("부하 시험 코드", "코어 32", "볼륨 3", "단계마다 40초", "낮 베스트: 1갈래 x 8스레드",
+                      "밤 · 주말 베스트: 2갈래 x 16스레드", "우리 CPU 230%", "top 1위", "과부하라 더 센 단계는 건너뜀 (2/3",
                       "낮 주의 · 밤 주의", "우리 CPU 가 코어 하나", "NFS 왕복 1.2ms"):
             self.assertIn(words, said)
         self.assertNotIn(": ?", said)
@@ -389,8 +440,8 @@ class CodeTests(unittest.TestCase):
 
     def test_lowercase_typing_still_reads(self):
         said = "\n".join(loadtest.decode_code("sm t1209.9 a32-3-40-p1 d0 n1x4-0.5-20-3-10-1-0 rc-5-5"))
-        self.assertIn("낮 추천: 없음", said)
-        self.assertIn("밤 추천: 1갈래 x 4스레드", said)
+        self.assertIn("낮 베스트: 없음", said)
+        self.assertIn("밤 · 주말 베스트: 1갈래 x 4스레드", said)
         self.assertIn("다 걸었음 (5/5", said)
 
     def test_a_diagnosis_code_is_not_taken_for_a_load_test(self):
@@ -532,8 +583,10 @@ class CommandTests(unittest.TestCase):
             code = smvwp_cli.command_loadtest(SimpleNamespace(data_dir=str(data_dir), seconds=40))
         said = out.getvalue()
         self.assertEqual(code, 0, said)
-        self.assertIn("낮 추천: 1x8", said)
-        self.assertIn("밤 추천: 2x16", said)
+        self.assertIn("낮: 1x8 - 낮 동시 볼륨 1 · 낮 계정 안 스레드 8 · 초당 2.3천 항목", said)
+        self.assertIn("밤: 2x16 - 평일 밤 동시 볼륨 2 · 계정 안 동시 작업 16", said)
+        self.assertIn("주말 · 공휴일: 2x16 (밤과 같은 기준) - 주말 밤 동시 볼륨 2 · 계정 안 동시 작업 16", said)
+        self.assertIn("우리 CPU 230% (서버 논리 CPU 80개의 2.9%)", said)
         self.assertIn("▶▶  SM T", said)
         self.assertIn("과부하라 더 센 단계는 건너뜀", said)
         self.assertIn("이 장비: CPU Xeon Gold 6248R 2소켓 · 물리 40코어 · 논리 80", said)

@@ -176,6 +176,44 @@ class LoadTestDialogTests(unittest.TestCase):
         self.assertTrue(dialog.code_lines[2].isHidden())
         self.assertEqual(dialog.code_lines[1].text(), finished_result().code_lines()[1])
 
+    def test_best_values_for_day_weeknight_and_weekend(self):
+        # 2026-12-09 "낮과 밤(주말 포함)에 어느 것이 적절한지 베스트 수치도"
+        dialog = self.dialog()
+        self.assertEqual(dialog.best_rows["day"].texts(), ["시험 뒤에"])
+        result = finished_result()
+        result.spec = big_server().to_dict()
+        result.current = {"day": "1x2", "night": "2x16", "weekend": "1x32"}
+        result.steps.insert(0, loadtest.StepResult(key="1x2", lanes=1, workers=2, names=["day"], rate=1000.0,
+                                                   ours=20.0, day="ok", night="ok"))
+        result.steps.append(loadtest.StepResult(key="2x4", lanes=2, workers=4, names=["lanes"], rate=4000.0,
+                                                ours=60.0, day="ok", night="ok"))
+        dialog.show_result(result)
+        day = dialog.best_rows["day"].texts()
+        self.assertEqual(day[0], "1×8")
+        for words in ("낮 동시 볼륨 1", "낮 계정 안 스레드 8", "2.3k/초", "지금 1×2의 2.3배", "우리 0.9코어 · 서버의 1.1%"):
+            self.assertIn(words, day)
+        night = dialog.best_rows["night"].texts()
+        self.assertEqual(night[0], "2×16")
+        for words in ("평일 밤 동시 볼륨 2", "계정 안 동시 작업 (밤) 16", "지금 설정 그대로"):
+            self.assertIn(words, night)
+        weekend = dialog.best_rows["weekend"].texts()
+        self.assertEqual(weekend[0], "2×16")
+        for words in ("주말 밤 동시 볼륨 2", "계정 안 동시 작업 (밤) 16", "지금 1×32: 과부하 뒤라 안 걸음"):
+            self.assertIn(words, weekend)
+        self.assertIn("2x4", dialog.rows)            # 볼륨 늘리기 줄도 보인다
+        self.assertTrue(dialog.apply_btn.isEnabled())
+
+    def test_more_volume_steps_get_rows_as_the_test_adds_them(self):
+        dialog = self.dialog()
+        self.assertIn("+볼륨 늘리기 1", dialog.plan_chip.text())
+        dialog._on_event("added", {"index": 7, "step": loadtest.Step("2x4", 2, 4, ("lanes",))})
+        self.assertIn("2x4", dialog.rows)
+        self.assertIn("볼륨 늘리기", dialog.rows["2x4"].label_chip.text())
+        with patch.object(scan_lock, "is_locked", return_value=False), patch.object(dialog._runner, "start"):
+            dialog.start()
+        self.assertNotIn("2x4", dialog.rows)         # 다시 걸면 지난 시험이 보탠 줄은 걷는다
+        self.assertEqual(dialog.best_rows["night"].texts(), ["시험 뒤에"])
+
     def test_the_load_window_has_the_button(self):
         from smvwp.gui.load_dialog import LoadDialog
 
