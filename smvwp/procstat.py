@@ -326,6 +326,24 @@ def snapshot() -> Dict[int, ProcInfo]:
     return result
 
 
+def read_pids(pids) -> Dict[int, ProcInfo]:
+    """이 pid 들만의 누적값 - 몇 초마다 우리 몫만 잴 때 (`scan_now.LiveMeter`).
+
+    `snapshot` 은 모든 프로세스를 읽는다 (서버 표본 2분마다라 괜찮다). 몇 초마다는 우리
+    그룹 몇 개만."""
+
+    result: Dict[int, ProcInfo] = {}
+    for pid in pids:
+        try:
+            raw = (PROC / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            continue
+        info = parse_proc_stat(int(pid), raw)
+        if info is not None:
+            result[int(pid)] = info
+    return result
+
+
 @dataclass
 class ProcessLoad:
     """두 표본 사이에 이 프로세스가 만든 부하."""

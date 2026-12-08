@@ -73,6 +73,16 @@ def others_cpu_percent(row) -> Optional[float]:
     return max(0.0, busy - ours / cpu_count)
 
 
+def ours_cpu_percent(row) -> Optional[float]:
+    """우리 스캔이 쓴 CPU (머신 전체 용량 대비 %) - `others_cpu_percent` 가 빼는 그 몫."""
+
+    ours = _value(row, "scan_cpu_percent")
+    cpu_count = _value(row, "cpu_count")
+    if ours is None or not cpu_count:
+        return None
+    return ours / cpu_count
+
+
 def scan_was_running(row) -> bool:
     """이 표본을 뜰 때 우리 스캔이 돌고 있었나."""
 
@@ -122,6 +132,10 @@ class Bucket:
     # 이 묶음의 표본 중 우리 스캔이 돌고 있던 것의 수. 낮 시간대 프로파일을
     # 읽을 때 "이 숫자에 우리가 섞여 있나"를 먼저 알아야 한다.
     scan_samples: int = 0
+    # 우리 스캔이 얹은 CPU (머신 대비 %) - **스캔이 돌던 표본만**. 시간대 평균에 안 돌던
+    # 표본까지 섞으면 "돌 때 얼마나 얹나" 가 묽어진다.
+    ours_cpu: Stat = field(default_factory=Stat)
+    blocked_ours: Stat = field(default_factory=Stat)
 
     @property
     def scan_free(self) -> bool:
@@ -155,7 +169,10 @@ def summarize(rows: Sequence, label: str = "") -> Bucket:
     bucket.blocked_others = Stat.of([_value(row, "blocked_others") for row in rows])
     bucket.memory_used = Stat.of([_value(row, "memory_used_percent") for row in rows])
     bucket.nfs_ops = Stat.of([_value(row, "nfs_ops_per_second") for row in rows])
-    bucket.scan_samples = sum(1 for row in rows if scan_was_running(row))
+    scanning = [row for row in rows if scan_was_running(row)]
+    bucket.scan_samples = len(scanning)
+    bucket.ours_cpu = Stat.of([ours_cpu_percent(row) for row in scanning])
+    bucket.blocked_ours = Stat.of([_value(row, "blocked_ours") for row in scanning])
     return bucket
 
 

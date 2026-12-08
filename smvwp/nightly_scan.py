@@ -60,6 +60,7 @@ from . import (
     loadstat,
     servermon,
     scan_lock,
+    scan_now,
     scan_order,
     scan_store,
     scan_window,
@@ -285,6 +286,8 @@ def _drain_checkpoints(
                     scan_store.set_current_target(
                         conn, run_id, account.account_id, kind, checkpoint["path"]
                     )
+                # 여럿이어도 '지금 어디' 는 메모리 판에 (`scan_now` - 몇 초마다 작은 파일로).
+                scan_now.BOARD.working(account.account_id, account.name, checkpoint["path"])
                 try:
                     handle(conn, checkpoint)
                 except Exception:
@@ -297,6 +300,7 @@ def _drain_checkpoints(
                     failed.set()
                     return
                 finally:
+                    scan_now.BOARD.idle()
                     dispatcher.release(checkpoint["id"])
                 if load is not None:
                     load.sample()
@@ -1055,6 +1059,12 @@ def _run_group_job(job: _GroupJob) -> List[AccountOutcome]:
     ask = _gated(gate, should_stop)
     produced: List[AccountOutcome] = []
     load = loadstat.Accumulator()
+    # 이 묶음이 지금 재는 곳 - 몇 초마다 `view/now/` 의 작은 파일로 (`scan_now`). 부모와 같은
+    # 프로세스에서 불렸으면(시험) 부모의 판에 그대로 적는다 - 열면 부모 판을 닫는다.
+    own_board = not scan_now.BOARD.active
+    if own_board:
+        scan_now.BOARD.begin(data_dir, job.run_id, role=scan_now.ROLE_GROUP,
+                             group=_group_name(job.accounts))
     try:
         with scan_store.session(data_dir) as conn:
             for account in job.accounts:
@@ -1067,6 +1077,8 @@ def _run_group_job(job: _GroupJob) -> List[AccountOutcome]:
     finally:
         if gate is not None:
             gate.release()
+        if own_board:
+            scan_now.BOARD.end()
     return produced
 
 
@@ -1609,7 +1621,12 @@ def _scan_under_lock(
     governor: Optional[loadwatch.NightGovernor] = None
     if not daytime and getattr(settings, "night_load_guard", True):
         throttle = _Throttle(effective_parallel, processes=run_parallel and in_processes)
-        governor = loadwatch.NightGovernor(effective_parallel, on_change=throttle.set_allowed)
+
+        def allow(level: int, throttle=throttle) -> None:
+            throttle.set_allowed(level)
+            scan_now.BOARD.update(allowed=int(level))   # 진행 보기의 '지금 허용'
+
+        governor = loadwatch.NightGovernor(effective_parallel, on_change=allow)
 
     outcomes: List[AccountOutcome] = list(skipped)
     status = STATUS_COMPLETED
@@ -1631,6 +1648,7 @@ def _scan_under_lock(
         watch(sample)
         if governor is not None:
             governor.observe(watch.verdict())
+        scan_now.BOARD.server_sample(sample, watch.verdict())
         saver.maybe()
 
     recorder = _new_recorder(settings, load, active, on_server_sample)
@@ -1639,6 +1657,15 @@ def _scan_under_lock(
         try:
             scan_store.start_run(conn, run_id, triggered_by)
             scan_store.record_parallelism(conn, run_id, effective_parallel, weekend_night)
+            # 진행 보기가 '무슨 스캔이 몇으로 어디를' 읽는 판 - 우리 몫도 몇 초마다 잰다.
+            scan_now.BOARD.begin(
+                data_dir, run_id, role=scan_now.ROLE_RUN, live=True, triggered_by=triggered_by,
+                daytime=bool(daytime), weekend=bool(weekend_night), started_at=_utc_iso(local_now),
+                mode=mode_of(bool(daytime), bool(weekend_night)),
+                volumes=int(effective_parallel), allowed=int(effective_parallel),
+                workers=max(1, int(settings.checkpoint_workers)), engine=str(settings.scan_engine),
+                processes=bool(run_parallel and in_processes), accounts=int(total),
+                skipped=len(skipped))
             # 기준값은 반드시 **스캔을 시작하기 전에** 잡는다. 이 표본이 없으면
             # 나중에 "스캔 때문에 튄 것"과 "원래 그랬던 것"을 구분할 수 없다.
             recorder.baseline(warmup_seconds=baseline_warmup_seconds)
@@ -1717,6 +1744,7 @@ def _scan_under_lock(
             # 기록기를 먼저 세운다. 스캔이 끝난 뒤의 표본은 "스캔 중"이 아니므로
             # 시계열에 섞이면 평균과 최고치를 함께 흐린다.
             recorder.stop()
+            scan_now.BOARD.end()
             scan_store.set_current_target(conn, run_id, None, None, None)
             scan_store.finish_run(conn, run_id, status, load=load.summary())
             _save_run_load(conn, run_id, recorder, settings)
@@ -1742,6 +1770,26 @@ def day_settings(settings):
         checkpoint_workers=max(1, int(getattr(settings, "daytime_walk_workers", 2))),
         detail_task_timeout_seconds=min(settings.detail_task_timeout_seconds, DAY_TASK_SECONDS),
     )
+
+
+# 세기 묶음 - 스캔 세기 창의 세 줄 (평일 밤 · 주말 밤 · 낮).
+MODE_NIGHT = "night"
+MODE_WEEKEND = "weekend"
+MODE_DAY = "day"
+
+
+def mode_of(daytime: bool, weekend_night: bool) -> str:
+    return MODE_DAY if daytime else (MODE_WEEKEND if weekend_night else MODE_NIGHT)
+
+
+def planned_mode(settings, local_now: datetime, bypass_window: bool = True) -> str:
+    """지금 실행하면 어느 세기로 도나 - 창의 '지금 실행' (`bypass_window`) 이 고르는 그대로.
+
+    상세 스캔 머리가 세기 알약 셋 가운데 이것을 칠한다 (2026-12-08 "세팅하고 바로 실행")."""
+
+    daytime = _is_daytime(settings, local_now, bypass_window)
+    _count, weekend_night = resolve_parallel_accounts(local_now, settings)
+    return mode_of(daytime, weekend_night and not daytime)
 
 
 def _is_daytime(settings, local_now: datetime, bypass_window: bool) -> bool:

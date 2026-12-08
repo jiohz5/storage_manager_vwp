@@ -197,8 +197,13 @@ def busiest_processes(
     by: str = BUSIEST_BY_CPU,
     limit: int = 20,
     run_id: Optional[str] = None,
+    ours: Optional[bool] = None,
 ) -> List[sqlite3.Row]:
     """이 시간대에 서버를 쓴 작업들 - 사용자와 이름으로 묶어서.
+
+    `ours` 를 주면 우리 스캔 작업만(True) 또는 남의 것만(False). 부하 창은 우리 것을 먼저
+    보인다 (2026-12-08 "우리 스토리지 작업이 주는 영향을 - 다른 작업은 가리고") - 전체 상위
+    목록에서 고르면 남의 큰 작업에 밀려 우리 것이 빠질 수 있다.
 
     pid 로 묶지 않는 이유: 같은 작업이 죽었다 살아나면 pid 가 바뀌어 따로
     세어진다. 사람이 알고 싶은 것은 "누구의 무슨 작업"이지 번호가 아니다.
@@ -209,6 +214,9 @@ def busiest_processes(
     들었나)를 같이 주는 것도 그래서다."""
 
     where, params = _time_clauses(since, until, run_id=run_id, prefix="s.")
+    if ours is not None:
+        where += (" AND " if where else "WHERE ") + "p.is_ours = ?"
+        params.append(1 if ours else 0)
     order = "rss_peak DESC" if by == BUSIEST_BY_MEMORY else "cpu_peak DESC"
     params.append(limit)
     return conn.execute(

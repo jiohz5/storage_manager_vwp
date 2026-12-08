@@ -1,19 +1,23 @@
-"""계정 하나의 상세 스캔 진행 상황 (읽기 전용).
+"""상세 스캔 진행 상황 (읽기 전용).
 
-대시보드의 상태 줄은 "지금 어디를 보고 있나" 한 줄이면 충분하지만, 밤새 돈
-결과가 이상할 때는 **어디까지 했고 무엇이 실패했는지**를 경로 단위로 봐야 한다.
-그 용도의 화면이라 목록을 그대로 보여 주고 아무것도 실행하지 않는다.
+맨 위는 **지금 도는 스캔** - 무슨 스캔(밤·낮·창·터미널)이 몇으로(동시 볼륨 · 계정 안 동시)
+어디를 재고 있고, 우리가 서버에 얼마나 얹었나 (`scan_now`, 5초마다). 2026-12-08 "진행을
+누르면 몇으로 지금 어딜 하는지 보였으면".
+
+그 아래는 계정 하나의 체크포인트 - 밤새 돈 결과가 이상할 때 **어디까지 했고 무엇이
+실패했는지**를 경로 단위로. 아무것도 실행하지 않는다.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QComboBox,
     QDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -25,7 +29,7 @@ from .. import config as config_module
 from .. import formatting
 from .. import i18n, scan_store
 from ..scheduler import ThreadWorker
-from . import theme, widgets
+from . import now_strip, theme, widgets
 
 COLUMN_KEYS = [
     "progress.col.path",
@@ -34,6 +38,12 @@ COLUMN_KEYS = [
     "progress.col.scanned_at",
 ]
 COL_PATH, COL_STATUS, COL_RESULT, COL_TIME = range(4)
+
+# 지금 재는 곳 표 - 계정 · 폴더 · 얼마째.
+NOW_COLUMN_KEYS = ["now.col.account", "now.col.path", "now.col.since"]
+NOW_ACCOUNT, NOW_PATH, NOW_SINCE = range(3)
+# 지금 도는 스캔을 다시 읽는 간격 - 스캔이 몇 초마다 남긴다 (`scan_now.FLUSH_SECONDS`).
+NOW_REFRESH_MS = 5000
 
 # 상태별 표시. 색은 등급 색을 재사용하지 않는다 - 여기 상태는 '심각도'가 아니라
 # '진행 단계'라서, 같은 색 체계를 쓰면 경고로 오해된다.
@@ -75,7 +85,14 @@ class ScanProgressDialog(QDialog):
         self._data_dir = data_dir
         self._config = config
         self.setWindowTitle(i18n.t("progress.title"))
-        self.resize(900, 620)
+        self.resize(960, 700)
+        # 지금 도는 스캔 - 열려 있는 동안 5초마다 (`view/now/` 의 작은 파일 몇 개).
+        self.now = None
+        self._now_reader = now_strip.NowReader(data_dir, self)
+        self._now_reader.finished.connect(self.show_now)
+        self._now_timer = QTimer(self)
+        self._now_timer.setInterval(NOW_REFRESH_MS)
+        self._now_timer.timeout.connect(self.refresh_now)
         self._reader = _ProgressReader(data_dir, self)
         self._reader.finished.connect(self._show)
         self._reader.failed.connect(
@@ -86,11 +103,34 @@ class ScanProgressDialog(QDialog):
             if index >= 0:
                 self.account_combo.setCurrentIndex(index)
         self._reload()
+        self.refresh_now()
+        self._now_timer.start()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(10)
+
+        # -- 지금 도는 스캔 - 무슨 스캔 · 몇으로 · 우리 몫, 그리고 지금 재는 곳 --
+        now_card = QFrame()
+        now_card.setObjectName("card")
+        now_card.setProperty("hue", "scan")
+        now_box = QVBoxLayout(now_card)
+        now_box.setContentsMargins(14, 12, 14, 12)
+        now_box.setSpacing(7)
+        self.now_title = QLabel(i18n.t("now.heading"))
+        self.now_title.setObjectName("sectionTitle")
+        now_box.addWidget(self.now_title)
+        self.now_strip = now_strip.NowStrip()
+        now_box.addWidget(self.now_strip)
+        self.working_caption = QLabel()
+        self.working_caption.setObjectName("muted")
+        now_box.addWidget(self.working_caption)
+        self.working_table = widgets.read_only_table(
+            headers=[i18n.t(key) for key in NOW_COLUMN_KEYS], row_height=30, stretch_column=NOW_PATH)
+        self.working_table.setMaximumHeight(200)
+        now_box.addWidget(self.working_table)
+        root.addWidget(now_card)
 
         top = QHBoxLayout()
         top.setSpacing(8)
@@ -126,6 +166,36 @@ class ScanProgressDialog(QDialog):
         bottom.addStretch(1)
         bottom.addWidget(close_btn)
         root.addLayout(bottom)
+
+    # -- 지금 도는 스캔 --
+    def refresh_now(self) -> None:
+        self._now_reader.start()
+
+    def show_now(self, now) -> None:
+        """`scan_now.read` 결과 - None 이면 '지금 도는 스캔 없음' 하나."""
+
+        self.now = now
+        self.now_strip.show_now(now)
+        working = list(now.working) if now is not None else []
+        self.working_caption.setVisible(now is not None)
+        self.working_table.setVisible(bool(working))
+        if now is not None:
+            self.working_caption.setText(
+                i18n.t("now.working_heading", count=len(working)) if working else i18n.t("now.working_none"))
+        table = self.working_table
+        table.setRowCount(len(working))
+        for row, item in enumerate(working):
+            table.setItem(row, NOW_ACCOUNT, QTableWidgetItem(item.account))
+            path = QTableWidgetItem(item.path)
+            path.setToolTip(" · ".join(part for part in (item.path, item.group) if part))
+            table.setItem(row, NOW_PATH, path)
+            since = widgets.NumericItem(now_strip.elapsed_text(item.seconds()), item.seconds() or 0)
+            since.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            table.setItem(row, NOW_SINCE, since)
+
+    def done(self, result) -> None:  # noqa: D401 - Qt 이름
+        self._now_timer.stop()
+        super().done(result)
 
     def _reload(self) -> None:
         account_id = self.account_combo.currentData()

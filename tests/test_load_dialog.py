@@ -96,7 +96,9 @@ class LoadDialogTests(unittest.TestCase):
             run_id="night-1" if scanning else None,
         )
 
-    def dialog(self):
+    def dialog(self, everything=False):
+        """`everything` - '다른 작업도 보기' 를 켠다 (기본은 우리 스캔 작업만)."""
+
         from smvwp.gui import load_dialog
 
         # 읽기는 작업 스레드로 도는데, 시험에서 스레드를 기다리면 장비가 바쁠 때
@@ -114,8 +116,15 @@ class LoadDialogTests(unittest.TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
+        # 지금 도는 스캔은 시험이 `show_now` 로 직접 넣는다 - 스레드를 띄우지 않는다.
+        quiet = patch("smvwp.gui.now_strip.NowReader.start", return_value=True)
+        quiet.start()
+        self.addCleanup(quiet.stop)
         dialog = load_dialog.LoadDialog(self.data_dir, self.config)
         self.addCleanup(dialog.close)
+        self.addCleanup(dialog._now_timer.stop)
+        if everything:
+            dialog.others_check.setChecked(True)
         return dialog
 
     def column(self, table, index):
@@ -343,8 +352,10 @@ class LoadDialogTests(unittest.TestCase):
         self.save(sample(hours_ago=1, busy=10.0))
         self.save(sample(hours_ago=2, busy=60.0))
         dialog = self.dialog()
+        from smvwp.gui.load_dialog import HOUR_OTHERS
+
         fractions = sorted(
-            dialog.hours_table.item(row, 1).data(CellDelegate.BAR_ROLE)[0]
+            dialog.hours_table.item(row, HOUR_OTHERS).data(CellDelegate.BAR_ROLE)[0]
             for row in range(dialog.hours_table.rowCount())
         )
         self.assertAlmostEqual(fractions[0], 0.10, places=2)
@@ -355,7 +366,7 @@ class LoadDialogTests(unittest.TestCase):
 
         self.save(sample(processes=[process(1, "virtuoso", "alice", 180.0),
                                     process(2, "calibre", "bob", 45.0)]))
-        dialog = self.dialog()
+        dialog = self.dialog(everything=True)
         bars = {dialog.jobs_table.item(row, 1).text(): dialog.jobs_table.item(row, 2).data(
             CellDelegate.BAR_ROLE)[0] for row in range(dialog.jobs_table.rowCount())}
         self.assertAlmostEqual(bars["virtuoso"], 1.0)
@@ -364,7 +375,7 @@ class LoadDialogTests(unittest.TestCase):
     # -- 작업 -----------------------------------------------------------
     def test_jobs_are_listed_with_their_owner(self):
         self.save(sample(processes=[process(1, "virtuoso", "alice", 180.0)]))
-        dialog = self.dialog()
+        dialog = self.dialog(everything=True)
         self.assertIn("alice", self.column(dialog.jobs_table, 0))
         self.assertIn("virtuoso", " ".join(self.column(dialog.jobs_table, 1)))
 
@@ -389,7 +400,7 @@ class LoadDialogTests(unittest.TestCase):
             process(1, "busy", "alice", 300.0, rss_kb=1000),
             process(2, "hog", "bob", 1.0, rss_kb=90_000_000),
         ]))
-        dialog = self.dialog()
+        dialog = self.dialog(everything=True)
         self.assertEqual(self.column(dialog.jobs_table, 1)[0].strip(), "busy")
 
         dialog.sort_combo.setCurrentIndex(1)   # 메모리 기준
@@ -399,8 +410,126 @@ class LoadDialogTests(unittest.TestCase):
         """열을 하나 더 만들면 표가 안 읽힌다. 필요할 때만 보이게 둔다."""
 
         self.save(sample(processes=[process(1, "virtuoso", "alice", 10.0)]))
-        dialog = self.dialog()
+        dialog = self.dialog(everything=True)
         self.assertIn("virtuoso", dialog.jobs_table.item(0, 1).toolTip())
+
+    # -- 우리 스캔이 얹은 것 (2026-12-08 "다른 작업은 기본으로 가리고") ----------
+    def test_other_jobs_are_hidden_until_asked(self):
+        from smvwp import i18n
+
+        self.save(sample(processes=[
+            process(1, "virtuoso", "alice", 180.0),
+            process(999, "du", "svc", 26.0, ours=True),
+        ]))
+        dialog = self.dialog()
+        self.assertFalse(dialog.others_check.isChecked())
+        jobs = " ".join(self.column(dialog.jobs_table, 1))
+        self.assertIn("du", jobs)
+        self.assertNotIn("virtuoso", jobs)
+        self.assertEqual(dialog.jobs_caption.text(), i18n.t("load.jobs_heading_ours"))
+
+        dialog.others_check.setChecked(True)
+        jobs = " ".join(self.column(dialog.jobs_table, 1))
+        self.assertIn("virtuoso", jobs)
+        self.assertIn("du", jobs)
+        self.assertEqual(dialog.jobs_caption.text(), i18n.t("load.jobs_heading"))
+
+    def test_our_jobs_are_not_pushed_out_by_bigger_ones(self):
+        """전체 상위 30 에서 고르면 남의 큰 작업에 밀려 우리 것이 빠진다 - 따로 읽는다."""
+
+        others = [process(index, f"sim{index:02d}", "alice", 100.0 + index) for index in range(1, 40)]
+        self.save(sample(processes=others + [process(999, "du", "svc", 5.0, ours=True)]))
+        dialog = self.dialog()
+        jobs = self.column(dialog.jobs_table, 1)
+        self.assertEqual(len(jobs), 1)
+        self.assertTrue(jobs[0].startswith("du"))
+
+    def test_no_jobs_of_ours_says_so(self):
+        from smvwp import i18n
+
+        self.save(sample(processes=[process(1, "virtuoso", "alice", 180.0)]))
+        dialog = self.dialog()
+        self.assertEqual(dialog.jobs_table.rowCount(), 0)
+        self.assertEqual(dialog.jobs_caption.text(), i18n.t("load.jobs_none_ours"))
+
+    def test_the_hours_lead_with_our_scan_cpu(self):
+        """시간대 표 첫 칸은 우리 스캔 CPU (서버 전체 대비) - 안 돈 시간대는 '-'."""
+
+        from smvwp.gui.load_dialog import HOUR_OURS
+        from smvwp.gui.widgets import CellDelegate
+
+        self.save(sample(hours_ago=1, busy=10.0))
+        self.save(sample(hours_ago=3, busy=60.0, scanning=True), scanning=True)
+        dialog = self.dialog()
+        cells = [dialog.hours_table.item(row, HOUR_OURS) for row in range(dialog.hours_table.rowCount())]
+        bars = [cell.data(CellDelegate.BAR_ROLE) for cell in cells]
+        self.assertEqual(sorted(cell.text() for cell in cells), sorted(["-", "0.8%"]))
+        fraction = [bar for bar in bars if bar][0][0]
+        self.assertAlmostEqual(fraction, 26.0 / 32 / 100, places=4)
+
+    def test_the_impact_chips_put_with_and_without_side_by_side(self):
+        from smvwp import i18n
+
+        self.save(sample(hours_ago=1, busy=10.0))
+        self.save(sample(hours_ago=2, busy=60.0, scanning=True), scanning=True)
+        dialog = self.dialog()
+        self.assertFalse(dialog.impact_row.isHidden())
+        texts = [chip.text() for chip in dialog.impact_chips]
+        self.assertEqual(texts[0], i18n.t("load.impact.ours", avg="0.8%", peak="0.8%"))
+        self.assertEqual(texts[1], i18n.t("load.impact.busy", scan="60.0%", idle="10.0%"))
+        self.assertIn("59.2%", texts[2])
+        self.assertNotIn("load.", " ".join(texts))
+
+    def test_no_scan_samples_say_so_in_one_chip(self):
+        from smvwp import i18n
+
+        self.save(sample(hours_ago=1, busy=10.0))
+        dialog = self.dialog()
+        self.assertEqual(dialog.impact_chips[0].text(), i18n.t("load.impact.no_scan"))
+        self.assertTrue(all(chip.isHidden() for chip in dialog.impact_chips[1:]))
+
+    def test_the_running_scan_shows_on_top_and_paints_its_strength(self):
+        from datetime import datetime as _dt
+
+        from smvwp import i18n, scan_now
+
+        self.save(sample(hours_ago=1, busy=10.0))
+        dialog = self.dialog()
+        self.assertTrue(dialog.now_card.isHidden())
+        moment = _dt.now(timezone.utc).isoformat()
+        dialog.show_now(scan_now.Now(
+            run_id="r", host="vm1", info={"triggered_by": "cron", "mode": "weekend", "volumes": 3,
+                                          "workers": 8},
+            live={"at": moment, "cpu_count": 32, "busy": 40.0, "ours": 160.0, "others": 35.0,
+                  "processes": 4, "nfs_ops": 900.0}))
+        self.assertFalse(dialog.now_card.isHidden())
+        self.assertIn(i18n.t("now.chip.ours", cores="1.6"), dialog.now_strip.chip_texts())
+        settings = self.config.settings
+        weekend = i18n.t("load.speed.weekend", volumes=settings.weekend_parallel_accounts,
+                         workers=settings.checkpoint_workers)
+        doing = [chip.text() for chip in dialog.speed_chips if chip.kind == "doing"]
+        self.assertEqual(doing, [i18n.t("now.speed.planned", text=weekend)])
+        dialog.show_now(None)
+        self.assertTrue(dialog.now_card.isHidden())
+
+    def test_it_fits_a_1080_screen_even_while_a_scan_runs(self):
+        """1080 화면에서 쓸 수 있는 세로는 1000 남짓 - 지금 도는 스캔 카드가 서도 그 안."""
+
+        from datetime import datetime as _dt
+
+        from smvwp import scan_now
+
+        self.save(sample(hours_ago=1, busy=10.0))
+        self.save(sample(hours_ago=2, busy=60.0, scanning=True), scanning=True)
+        dialog = self.dialog()
+        moment = _dt.now(timezone.utc).isoformat()
+        dialog.show_now(scan_now.Now(
+            run_id="r", info={"triggered_by": "cron", "mode": "night", "volumes": 3, "workers": 8},
+            live={"at": moment, "cpu_count": 32, "busy": 40.0, "ours": 160.0, "others": 35.0,
+                  "processes": 4, "nfs_ops": 900.0},
+            sample={"at": moment, "verdict": "ok", "verdict_text": "ok"}))
+        self.assertLess(dialog.minimumSizeHint().height(), 900)
+        self.assertLessEqual(dialog.minimumSizeHint().height(), dialog.height())
 
     # -- 마운트 ---------------------------------------------------------
     def test_mounts_are_listed(self):

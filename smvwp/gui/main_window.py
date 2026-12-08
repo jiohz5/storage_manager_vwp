@@ -374,6 +374,7 @@ class MainWindow(QMainWindow):
         self._scan_tab.new_runs_changed.connect(self._show_new_runs)
         self._scan_tab.page_changed.connect(lambda _index: self._show_page_header())
         self._scan_tab.tree_requested.connect(self._open_tree_page)
+        self._scan_tab.speed_saved.connect(self._on_speed_saved)
 
         self.retranslate()
 
@@ -2488,9 +2489,15 @@ class MainWindow(QMainWindow):
         dialog = LoadDialog(self._data_dir, self._config, parent=self, view_only=self._view_only)
         dialog.exec_()
         if dialog.speed_changed:
-            # 스캔 세기를 저장했다 - 창이 쥔 설정도 새로 (상세 스캔·창이 띄우는 스캔이 쓴다).
-            self._config = config_module.load_config(self._data_dir)
-            self._scan_tab.refresh()
+            self._on_speed_saved()
+
+    def _on_speed_saved(self) -> None:
+        """스캔 세기를 저장했다 (부하 창이든 상세 스캔 머리든) - 창이 쥔 설정도 새로
+        (상세 스캔·창이 띄우는 스캔이 쓴다)."""
+
+        self._config = config_module.load_config(self._data_dir)
+        self._scan_tab.show_speed()
+        self._scan_tab.refresh()
 
     def _open_diagnostics(self) -> None:
         result = diagnostics.run_diagnostics(self._data_dir)

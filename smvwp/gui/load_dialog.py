@@ -13,6 +13,13 @@
 2. **그때 누가 서버를 썼나** - 우리 것과 남의 것을 갈라서.
 3. **NFS 쪽은 어땠나** - 느렸다면 파일서버 탓인가 우리 슬롯 탓인가.
 
+## 우리 스캔이 얹은 것을 먼저 (2026-12-08)
+
+"부하 모니터링에도 우리 스토리지 작업이 주는 영향을 보고 싶다 - 다른 작업은 기본으로
+가리고". 맨 위는 지금 도는 스캔의 우리 몫(5초마다, `scan_now`), 요약 아래는 스캔 중과
+없을 때를 나란히 놓은 알약, 시간대 표 첫 칸은 우리 스캔 CPU, 작업 표는 우리 것만
+(체크하면 다른 작업도).
+
 ## 우리를 뺀 나머지로 본다
 
 돌려도 되는지 판단할 때 필요한 것은 우리가 쓴 양이 아니라 **남은 여유**다.
@@ -25,11 +32,14 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from PyQt5.QtCore import QTimer
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QHeaderView,
+    QCheckBox,
     QComboBox,
     QDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -40,13 +50,15 @@ from PyQt5.QtWidgets import (
 )
 
 from .. import config as config_module
-from .. import cycle, formatting, freshness, i18n, loadreport, scan_store, store, tiers, usage_log
+from .. import cycle, formatting, freshness, i18n, loadreport, nightly_scan, scan_store, store, tiers
+from .. import usage_log
 from ..scheduler import ThreadWorker
-from . import icons, theme, widgets
+from . import icons, now_strip, theme, widgets
 from .overview_widgets import Chip
 
 HOUR_COLUMNS = (
     "load.col.hour",
+    "load.col.ours_cpu",
     "load.col.others_cpu",
     "load.col.load",
     "load.col.waiting",
@@ -66,6 +78,10 @@ MOUNT_COLUMNS = (
     "load.col.rtt",
     "load.col.queue",
 )
+
+HOUR_OURS, HOUR_OTHERS, HOUR_LOAD, HOUR_WAITING, HOUR_SAMPLES = range(1, 6)
+# 지금 도는 스캔을 다시 읽는 간격 (`scan_now.FLUSH_SECONDS`).
+NOW_REFRESH_MS = 5000
 
 # 고를 수 있는 기간. 90일은 상시 표본의 보존 기간과 맞춘다.
 RANGE_DAYS = (7, 30, 90)
@@ -123,6 +139,9 @@ class _LoadReader(ThreadWorker):
                     "split": loadreport.split_by_scan(samples),
                     "hours": loadreport.hourly_profile(samples),
                     "jobs": scan_store.busiest_processes(conn, since=since, by=by, limit=30),
+                    # 우리 것은 따로 - 전체 상위 30 에서 고르면 남의 큰 작업에 밀려 빠진다.
+                    "jobs_ours": scan_store.busiest_processes(conn, since=since, by=by, limit=30,
+                                                              ours=True),
                     "mounts": scan_store.mount_activity(conn, since=since),
                 }
         # 비었다 - 왜인가 (`loadreport.why_empty`). 마지막 수집의 기록과 df 표본 시각.
@@ -157,7 +176,17 @@ class LoadDialog(QDialog):
         # 스캔 세기 창에서 저장했나 - 닫힌 뒤 창이 설정을 다시 읽는다 (`MainWindow._open_load_dialog`).
         self.speed_changed = False
         self.setWindowTitle(i18n.t("load.title"))
-        self.resize(1000, 720)
+        # 1080 화면(쓸 수 있는 세로 1000 남짓)에 맞춘다 - 지금 도는 스캔 카드가 서도 넘지 않게.
+        self.resize(1040, 860)
+        # 마지막으로 읽은 것 - '다른 작업도 보기' 를 켜고 끌 때 다시 읽지 않고 그린다.
+        self._payload = None
+        # 지금 도는 스캔 (`scan_now.read`) - 열려 있는 동안 5초마다.
+        self.now = None
+        self._now_reader = now_strip.NowReader(data_dir, self)
+        self._now_reader.finished.connect(self.show_now)
+        self._now_timer = QTimer(self)
+        self._now_timer.setInterval(NOW_REFRESH_MS)
+        self._now_timer.timeout.connect(self._now_reader.start)
 
         # 비었을 때의 까닭 (`loadreport.EmptyReason`) - 표본이 있으면 None.
         self.empty_reason = None
@@ -168,12 +197,30 @@ class LoadDialog(QDialog):
         self._build_ui()
         usage_log.record_soon(data_dir, usage_log.LOAD_VIEWED)
         self._reload()
+        self._now_reader.start()
+        self._now_timer.start()
 
     # -- 화면 ---------------------------------------------------------
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(9)
+
+        # 지금 도는 스캔 - 우리가 지금 얼마나 얹었나 (한 줄). 무슨 세기로 도는지는 아래 세기
+        # 알약에 칠해진다. 돌 때만 보인다.
+        self.now_card = QFrame()
+        self.now_card.setObjectName("card")
+        self.now_card.setProperty("hue", "scan")
+        now_box = QHBoxLayout(self.now_card)
+        now_box.setContentsMargins(14, 8, 14, 8)
+        now_box.setSpacing(10)
+        self.now_title = QLabel(i18n.t("now.heading"))
+        self.now_title.setObjectName("sectionTitle")
+        now_box.addWidget(self.now_title)
+        self.now_strip = now_strip.NowStrip(strength=False)
+        now_box.addWidget(self.now_strip, 1)
+        self.now_card.setVisible(False)
+        root.addWidget(self.now_card)
 
         top = QHBoxLayout()
         top.setSpacing(8)
@@ -220,6 +267,20 @@ class LoadDialog(QDialog):
         self.summary.setWordWrap(True)
         root.addWidget(self.summary)
 
+        # 우리 스캔이 얹은 것 - 스캔 중과 없을 때를 나란히 (`loadreport.split_by_scan`).
+        self.impact_row = QWidget()
+        self.impact_row.setObjectName("impactRow")
+        self.impact_row.setStyleSheet("QWidget#impactRow { background: transparent; }")
+        impact = QHBoxLayout(self.impact_row)
+        impact.setContentsMargins(0, 0, 0, 0)
+        impact.setSpacing(6)
+        self.impact_chips = [Chip("", "change_up"), Chip("", "soft"), Chip("", "soft"), Chip("", "soft")]
+        for chip in self.impact_chips:
+            impact.addWidget(chip)
+        impact.addStretch(1)
+        self.impact_row.setVisible(False)
+        root.addWidget(self.impact_row)
+
         # 비었을 때 왜인가 - 마지막 수집 · 그 수집이 표본을 어떻게 했나 · 쌓인 표본.
         self.why_row = QWidget()
         why = QHBoxLayout(self.why_row)
@@ -237,13 +298,22 @@ class LoadDialog(QDialog):
         self.hours_caption = QLabel(i18n.t("load.hours_heading"))
         self.hours_caption.setObjectName("muted")
         root.addWidget(self.hours_caption)
-        self.hours_table = _table(HOUR_COLUMNS, 150, bar_columns=(1,))
+        self.hours_table = _table(HOUR_COLUMNS, 130, bar_columns=(HOUR_OURS, HOUR_OTHERS))
         root.addWidget(self.hours_table)
 
-        self.jobs_caption = QLabel(i18n.t("load.jobs_heading"))
+        jobs_head = QHBoxLayout()
+        jobs_head.setSpacing(8)
+        self.jobs_caption = QLabel(i18n.t("load.jobs_heading_ours"))
         self.jobs_caption.setObjectName("muted")
-        root.addWidget(self.jobs_caption)
-        self.jobs_table = _table(JOB_COLUMNS, 150, bar_columns=(2,))
+        jobs_head.addWidget(self.jobs_caption)
+        jobs_head.addStretch(1)
+        # 다른 작업은 기본으로 가린다 - 켜면 그 시간에 서버를 쓴 작업 전부 (우리 것은 '(우리)').
+        self.others_check = QCheckBox(i18n.t("load.show_others"))
+        self.others_check.setToolTip(i18n.t("load.show_others_tip"))
+        self.others_check.toggled.connect(lambda _on: self._fill_jobs_shown())
+        jobs_head.addWidget(self.others_check)
+        root.addLayout(jobs_head)
+        self.jobs_table = _table(JOB_COLUMNS, 120, bar_columns=(2,))
         root.addWidget(self.jobs_table)
         self.jobs_note = QLabel(i18n.t("load.jobs_note"))
         self.jobs_note.setObjectName("caption")
@@ -268,14 +338,30 @@ class LoadDialog(QDialog):
         bottom.addWidget(close_btn)
         root.addLayout(bottom)
 
-    def _show_speed(self) -> None:
+    def _show_speed(self, clock=None) -> None:
+        """세기 알약 셋 - 도는 스캔이 쓰는 것(없으면 지금 실행하면 쓸 것)을 칠한다."""
+
         settings = self._config.settings
-        self.speed_chips[0].setText(i18n.t("load.speed.night", volumes=settings.nightly_parallel_accounts,
-                                           workers=settings.checkpoint_workers))
-        self.speed_chips[1].setText(i18n.t("load.speed.weekend", volumes=settings.weekend_parallel_accounts,
-                                           workers=settings.checkpoint_workers))
-        self.speed_chips[2].setText(i18n.t("load.speed.day", volumes=settings.daytime_parallel_volumes,
-                                           workers=settings.daytime_walk_workers))
+        mode = now_strip.running_mode(self.now)
+        running = bool(mode)
+        if not mode:
+            mode = nightly_scan.planned_mode(settings, (clock or datetime.now)())
+        for chip, (text, kind, tip) in zip(self.speed_chips, now_strip.speed_chips(settings, mode, running)):
+            chip.setText(text)
+            chip.set_kind(kind)
+            chip.setToolTip(tip)
+
+    # -- 지금 도는 스캔 --
+    def show_now(self, now) -> None:
+        self.now = now
+        self.now_card.setVisible(now is not None)
+        if now is not None:
+            self.now_strip.show_now(now)
+        self._show_speed()
+
+    def done(self, result) -> None:  # noqa: D401 - Qt 이름
+        self._now_timer.stop()
+        super().done(result)
 
     def _open_speed(self) -> None:
         from .speed_dialog import SpeedDialog
@@ -301,15 +387,19 @@ class LoadDialog(QDialog):
             # 빈 표를 그냥 두면 "서버가 한가하다"로 읽힌다. 사실은 아직 안 쌓인
             # 것이라, 그 둘을 반드시 갈라 말해야 한다 - 그리고 왜 안 쌓였는지도.
             self._show_why(payload.get("why"))
+            self._payload = None
+            self.impact_row.setVisible(False)
             for table in (self.hours_table, self.jobs_table, self.mounts_table):
                 table.setRowCount(0)
             return
 
         self.empty_reason = None
+        self._payload = payload
         self.why_row.setVisible(False)
         self._fill_summary(payload)
+        self._fill_impact(payload["split"])
         self._fill_hours(payload["hours"])
-        self._fill_jobs(payload["jobs"])
+        self._fill_jobs_shown()
         self._fill_mounts(payload["mounts"])
 
     def _show_why(self, reason) -> None:
@@ -379,6 +469,37 @@ class LoadDialog(QDialog):
             )
         )
 
+    def _fill_impact(self, split) -> None:
+        """우리 스캔이 얹은 것 - 우리 CPU, 그리고 서버 바쁨 · 다른 작업 · I/O 대기를 스캔 중과
+        없을 때로. 스캔이 돈 표본이 없으면 그 사실 하나."""
+
+        with_scan, without = split["with_scan"], split["without_scan"]
+        first, busy, others, waiting = self.impact_chips
+        self.impact_row.setVisible(True)
+        if not with_scan.samples:
+            first.setText(i18n.t("load.impact.no_scan"))
+            first.set_kind("stale")
+            first.setToolTip(i18n.t("load.impact.no_scan_tip"))
+            for chip in (busy, others, waiting):
+                chip.setVisible(False)
+            return
+        first.setText(i18n.t("load.impact.ours", avg=_pct(with_scan.ours_cpu.average),
+                             peak=_pct(with_scan.ours_cpu.peak)))
+        first.set_kind("change_up")
+        first.setToolTip(i18n.t("load.impact.ours_tip", samples=with_scan.samples))
+        busy.setText(i18n.t("load.impact.busy", scan=_pct(with_scan.cpu_busy.average),
+                            idle=_pct(without.cpu_busy.average)))
+        busy.setToolTip(i18n.t("load.impact.busy_tip"))
+        others.setText(i18n.t("load.impact.others", scan=_pct(with_scan.others_cpu.average),
+                              idle=_pct(without.others_cpu.average)))
+        others.setToolTip(i18n.t("load.impact.others_tip"))
+        waiting.setText(i18n.t("load.impact.waiting", ours=_avg(with_scan.blocked_ours.average),
+                               others=_avg(with_scan.blocked_others.average),
+                               idle=_avg(without.blocked_others.average)))
+        waiting.setToolTip(i18n.t("load.impact.waiting_tip"))
+        for chip in (busy, others, waiting):
+            chip.setVisible(True)
+
     def _fill_hours(self, buckets) -> None:
         table = self.hours_table
         table.setRowCount(len(buckets))
@@ -389,16 +510,23 @@ class LoadDialog(QDialog):
                 # 사실 그 한가함 안에 우리 스캔이 들어 있다.
                 label += i18n.t("load.mixed_suffix")
             table.setItem(row, 0, QTableWidgetItem(label))
+            # 우리 스캔 CPU - 스캔이 돌던 표본만의 평균. 안 돈 시간대는 '-'.
+            ours = _num(bucket.ours_cpu.average, "%")
+            if bucket.ours_cpu.average is not None:
+                ours.setData(widgets.CellDelegate.BAR_ROLE, (min(1.0, bucket.ours_cpu.average / 100), "accent"))
+                ours.setToolTip(i18n.t("load.ours_cell_tip", samples=bucket.scan_samples,
+                                       peak=_pct(bucket.ours_cpu.peak)))
+            table.setItem(row, HOUR_OURS, ours)
             busy = _num(bucket.others_cpu.average, "%")
             if bucket.others_cpu.average is not None:
                 busy.setData(widgets.CellDelegate.BAR_ROLE, (
                     min(1.0, bucket.others_cpu.average / 100),
                     "attention" if bucket.crowded else "accent",
                 ))
-            table.setItem(row, 1, busy)
-            table.setItem(row, 2, _num(bucket.load_avg.average))
-            table.setItem(row, 3, _num(bucket.blocked_others.average))
-            table.setItem(row, 4, _num(bucket.samples, digits=0))
+            table.setItem(row, HOUR_OTHERS, busy)
+            table.setItem(row, HOUR_LOAD, _num(bucket.load_avg.average))
+            table.setItem(row, HOUR_WAITING, _num(bucket.blocked_others.average))
+            table.setItem(row, HOUR_SAMPLES, _num(bucket.samples, digits=0))
             if bucket.crowded:
                 for column in range(table.columnCount()):
                     item = table.item(row, column)
@@ -409,6 +537,20 @@ class LoadDialog(QDialog):
                     item = table.item(row, column)
                     if item is not None:
                         item.setForeground(QColor(theme.TEXT_MUTED))
+
+    def _fill_jobs_shown(self) -> None:
+        """우리 스캔 작업만(기본), 또는 '다른 작업도 보기' 면 그 시간에 서버를 쓴 작업 전부."""
+
+        payload = self._payload or {}
+        everything = self.others_check.isChecked()
+        rows = list(payload.get("jobs" if everything else "jobs_ours") or [])
+        if everything:
+            self.jobs_caption.setText(i18n.t("load.jobs_heading"))
+        elif rows or not payload:
+            self.jobs_caption.setText(i18n.t("load.jobs_heading_ours"))
+        else:
+            self.jobs_caption.setText(i18n.t("load.jobs_none_ours"))
+        self._fill_jobs(rows)
 
     def _fill_jobs(self, rows) -> None:
         table = self.jobs_table
@@ -436,11 +578,6 @@ class LoadDialog(QDialog):
                 ),
             )
             table.setItem(row, 5, _num(entry["samples"], digits=0))
-            if entry["is_ours"]:
-                for column in range(table.columnCount()):
-                    item = table.item(row, column)
-                    if item is not None:
-                        item.setForeground(QColor(theme.TEXT_MUTED))
 
     def _fill_mounts(self, rows) -> None:
         table = self.mounts_table
@@ -465,6 +602,10 @@ class LoadDialog(QDialog):
 
 def _pct(value) -> str:
     return f"{value:.1f}%" if value is not None else i18n.t("common.unknown_value")
+
+
+def _avg(value) -> str:
+    return f"{value:.1f}" if value is not None else i18n.t("common.unknown_value")
 
 
 def _num(value, suffix: str = "", digits: int = 1) -> widgets.NumericItem:

@@ -660,7 +660,10 @@ class ScanStatusCard(QFrame):
         self._running = running
         self.mark.set_solid(running)
         if running:
-            self.title.setText(i18n.t("shell.status.running"))
+            from .now_strip import kind_text
+
+            # 무슨 스캔인가 - 낮에 '밤 스캔 도는 중' 이 떠서 등록만 된 것인지 헷갈렸다 (2026-12-08).
+            self.title.setText(i18n.t("shell.status.running", kind=kind_text(getattr(banner, "kind", ""))))
             done, total = getattr(banner, "done", 0), getattr(banner, "total", 0)
             if overview is not None and not total:
                 total = len([item for item in overview.accounts if item.state != scan_overview.UNSEEN])
