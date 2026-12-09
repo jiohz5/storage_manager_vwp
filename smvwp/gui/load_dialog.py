@@ -33,6 +33,7 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import List, Optional
 
 from PyQt5.QtCore import QTimer
 from PyQt5.QtGui import QColor
@@ -125,10 +126,28 @@ class _LoadReader(ThreadWorker):
 
     THREAD_NAME = "smvwp-load"
 
-    def __init__(self, data_dir: Path, interval_seconds: int = 900, parent=None):
+    def __init__(self, data_dir: Path, interval_seconds: int = 900, parent=None,
+                 account_paths: Optional[List[str]] = None):
         super().__init__(parent)
         self._data_dir = data_dir
         self._interval = interval_seconds
+        # 켠 계정 - NFS 마운트 표는 이 계정들이 올라탄 마운트만 (2026-12-10, `server_days.mounts`)
+        self._account_paths = account_paths
+
+    def _account_mounts(self):
+        """(심링크를 푼 계정 경로, 계정 아래에 걸린 마운트) - 작업 스레드에서 (NFS 위 realpath)."""
+
+        if self._account_paths is None:
+            return None, ()
+        from .. import paths
+
+        resolved = [paths._mount_comparable(Path(path)) for path in self._account_paths]
+        try:
+            nested = paths.account_mount_points(self._account_paths)
+        except Exception:  # 마운트 표를 못 읽어도 조상 후보만으로 고른다
+            logger.debug("계정 마운트 고르기 실패", exc_info=True)
+            nested = set()
+        return resolved, nested
 
     def run_async(self, days: int, by: str) -> bool:
         return self.start(days, by)
@@ -136,6 +155,7 @@ class _LoadReader(ThreadWorker):
     def _work(self, days: int, by: str):
         since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
         started = time.monotonic()
+        accounts, nested = self._account_mounts()
         with scan_store.session(self._data_dir) as conn:
             samples = scan_store.server_samples(conn, since=since, limit=200000)
             if not samples:
@@ -147,7 +167,7 @@ class _LoadReader(ThreadWorker):
                 # 전체 상위 30 에서 고르면 남의 큰 작업에 밀려 빠진다.
                 jobs, jobs_ours = scan_store.server_days.jobs(conn, since, by=by, limit=30)
                 read_jobs = time.monotonic()
-                mounts = scan_store.server_days.mounts(conn, since)
+                mounts = scan_store.server_days.mounts(conn, since, accounts=accounts, nested=nested)
                 done = time.monotonic()
                 if done - started >= SLOW_READ_SECONDS:
                     logger.warning(
@@ -208,7 +228,8 @@ class LoadDialog(QDialog):
 
         # 비었을 때의 까닭 (`loadreport.EmptyReason`) - 표본이 있으면 None.
         self.empty_reason = None
-        self._reader = _LoadReader(data_dir, config.settings.collector_interval_seconds, self)
+        self._reader = _LoadReader(data_dir, config.settings.collector_interval_seconds, self,
+                                   account_paths=[account.path for account in config_module.enabled_accounts(config)])
         self._reader.finished.connect(self._on_loaded)
         self._reader.failed.connect(self._on_failed)
 

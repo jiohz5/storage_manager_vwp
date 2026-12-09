@@ -153,6 +153,45 @@ class WriteLockTests(_Days):
         self.assertFalse(self.conn.in_transaction)
 
 
+class AccountMountReadTests(unittest.TestCase):
+    """2026-12-10 "nfs 전 계정 마운트를 체크할 필요가 있나 - 53초 중 48초가 마운트". 창은 계정이
+    올라탄 마운트만 - 계정 경로의 조상과 계정 아래 마운트를 IN 으로 골라 기본 키로 찾는다."""
+
+    POINTS = ("/proj", "/proj/abc", "/proj/abc/u1/sub", "/home/bob", "/home/carol")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.conn = scan_store.connect(Path(tmp.name) / "data")
+        self.addCleanup(self.conn.close)
+        for days_ago in range(4, -1, -1):
+            scan_store.save_server_sample(self.conn, sample(
+                sampled_at=at(days_ago, 2),
+                mounts=[mount(point, ops=100 * (index + 1) + days_ago) for index, point in enumerate(self.POINTS)],
+            ), source=scan_store.SOURCE_COLLECTOR)
+        server_days.roll_days(self.conn, now=NOW, max_days=2)   # 둘은 묶음, 나머지는 원래 표
+
+    def test_only_the_mounts_the_accounts_sit_on_with_the_same_numbers(self):
+        since = (NOW - timedelta(days=10)).isoformat()
+        everyone = {row["mount_point"]: row for row in server_days.mounts(self.conn, since, now=NOW)}
+        ours = server_days.mounts(self.conn, since, now=NOW, accounts=["/proj/abc/u1"],
+                                  nested=["/proj/abc/u1/sub"])
+        self.assertEqual({row["mount_point"] for row in ours}, {"/proj/abc", "/proj/abc/u1/sub"})
+        for row in ours:
+            self.assertEqual(row, everyone[row["mount_point"]])
+        self.assertEqual(server_days.mounts(self.conn, since, now=NOW, accounts=[]), [])
+
+    def test_the_raw_samples_are_found_by_key_not_scanned(self):
+        statements = []
+        self.conn.set_trace_callback(statements.append)
+        server_days.mounts(self.conn, (NOW - timedelta(days=10)).isoformat(), now=NOW,
+                           accounts=["/proj/abc/u1"])
+        self.conn.set_trace_callback(None)
+        raw = next(text for text in statements if "FROM server_samples s JOIN server_sample_mounts" in text)
+        plan = " ".join(str(tuple(row)) for row in self.conn.execute("EXPLAIN QUERY PLAN " + raw))
+        self.assertIn("mount_point=?", plan, plan)
+
+
 class WiringTests(_Days):
     def test_the_load_window_reads_the_rollup_once_not_every_sample_twice(self):
         from smvwp.gui import load_dialog
@@ -169,6 +208,30 @@ class WiringTests(_Days):
         self.assertIn("matlab", [row["comm"] for row in payload["jobs"]])
         self.assertEqual({row["comm"] for row in payload["jobs_ours"]}, {"python3", "du"})
         self.assertEqual([row["mount_point"] for row in payload["mounts"]], ["/mnt/a", "/mnt/b"])
+
+    def test_the_load_window_shows_only_the_enabled_accounts_mounts(self):
+        from smvwp.gui import load_dialog
+        from tests.test_gui_smoke import _app
+
+        _app()
+        reader = load_dialog._LoadReader(self.data_dir, account_paths=["/mnt/a/u1"])
+        payload = reader._work(30, scan_store.BUSIEST_BY_CPU)
+        self.assertEqual([row["mount_point"] for row in payload["mounts"]], ["/mnt/a"])
+
+    def test_the_window_passes_its_enabled_accounts(self):
+        from smvwp import config as config_module
+        from smvwp.gui import load_dialog
+        from tests.test_gui_smoke import _app
+
+        _app()
+        config = config_module.AppConfig(settings=config_module.Settings(), accounts=[
+            config_module.Account(name="a", path="/mnt/a/u1"),
+            config_module.Account(name="off", path="/mnt/b/u2", enabled=False)])
+        with patch("smvwp.gui.load_dialog.LoadDialog._reload"), patch("smvwp.gui.now_strip.NowReader.start"):
+            dialog = load_dialog.LoadDialog(self.data_dir, config)
+        self.addCleanup(dialog.close)
+        self.addCleanup(dialog._now_timer.stop)
+        self.assertEqual(dialog._reader._account_paths, ["/mnt/a/u1"])
 
     def test_a_slow_read_says_which_part_was_slow(self):
         from smvwp.gui import load_dialog
@@ -206,7 +269,7 @@ class WiringTests(_Days):
         case = CollectorWiringTests("test_a_sample_lands_in_the_scan_database")
         case.data_dir = self.data_dir
         with patch("smvwp.cycle._roll_server_days") as roll:
-            case.run_cycle(lambda work, with_cmdline: (work(), sample())[1])
+            case.run_cycle(lambda work, with_cmdline, **_kw: (work(), sample())[1])
         self.assertEqual(roll.call_count, 1)
 
     def test_prepare_rolls_every_day_left(self):

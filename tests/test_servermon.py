@@ -184,6 +184,40 @@ class MountTests(unittest.TestCase):
             sample = monitor.sample()
         self.assertEqual([item.mount_point for item in sample.mounts], ["/busy"])
 
+    def test_only_the_mounts_our_accounts_sit_on_are_carried(self):
+        """남의 automount 까지 담으면 표가 수십 배가 되고 서버 부하 창이 그것을 읽느라 48초 (2026-12-10)."""
+
+        monitor = servermon.ServerMonitor(with_processes=False, account_paths=["/proj/abc/u1"])
+        ours = nfsstat.MountDelta(device="f:/abc", mount_point="/proj/abc", total_ops=500)
+        theirs = nfsstat.MountDelta(device="f:/home/bob", mount_point="/home/bob", total_ops=9000)
+        with patch.object(procstat, "read_system_counters", return_value=counters(1, 1)), \
+             patch.object(procstat, "read_memory", return_value=procstat.Memory()), \
+             patch.object(procstat, "read_loadavg", return_value=procstat.LoadAverage()), \
+             patch.object(procstat, "our_pids", return_value=[]), \
+             patch.object(nfsstat, "available", return_value=True), \
+             patch.object(nfsstat, "read_mountstats", return_value={}), \
+             patch.object(nfsstat, "delta", return_value={"/proj/abc": ours, "/home/bob": theirs}), \
+             patch("smvwp.paths.account_mount_points", return_value={"/proj/abc"}) as picked:
+            monitor.prime()
+            first = monitor.sample()
+            second = monitor.sample()
+        self.assertEqual([item.mount_point for item in first.mounts], ["/proj/abc"])
+        self.assertEqual([item.mount_point for item in second.mounts], ["/proj/abc"])
+        self.assertEqual(picked.call_count, 1, "1분 안에는 다시 고르지 않는다")
+
+    def test_take_one_samples_for_the_accounts_given(self):
+        made = []
+        real = servermon.ServerMonitor
+
+        def monitor(**kwargs):
+            made.append(kwargs)
+            return real(**kwargs)
+
+        with patch.object(servermon, "ServerMonitor", side_effect=monitor), \
+             patch.object(procstat, "available", return_value=False):
+            servermon.take_one(account_paths=["/proj/abc/u1"])
+        self.assertEqual(made[0]["account_paths"], ["/proj/abc/u1"])
+
     def test_totals_add_up_across_mounts(self):
         sample = servermon.ServerSample(
             sampled_at="x", interval_seconds=1,

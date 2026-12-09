@@ -223,9 +223,12 @@ class NightRunTests(_ScanHarness, unittest.TestCase):
         hooks = []
         real_recorder = nightly_scan._new_recorder
 
-        def recorder(settings, load, active, on_server_sample=None):
+        given = []
+
+        def recorder(settings, load, active, on_server_sample=None, **kwargs):
             hooks.append(on_server_sample)
-            return real_recorder(settings, load, active, on_server_sample)
+            given.append(kwargs)
+            return real_recorder(settings, load, active, on_server_sample, **kwargs)
 
         real = nightly_scan._process_account
         fed = {"done": False}
@@ -244,6 +247,9 @@ class NightRunTests(_ScanHarness, unittest.TestCase):
         self.assertEqual(summary.status, nightly_scan.STATUS_COMPLETED)
         self.assertEqual((summary.night_steps_down, summary.night_lowest), (1, 1))   # 3 -> 1
         self.assertIn("동시 볼륨 3 -> 1", "\n".join(logs.output))
+        # 밤 판정의 NFS 왕복은 켠 계정이 올라탄 마운트에서만 (2026-12-10 - 남의 automount 는 싣지 않음)
+        self.assertEqual(given[0]["account_paths"],
+                         [account.path for account in self.config.accounts if account.enabled])
 
     def test_turned_off_or_daytime_there_is_no_guard(self):
         refuse = patch.object(nightly_scan, "_Throttle",

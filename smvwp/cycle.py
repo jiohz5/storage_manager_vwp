@@ -295,7 +295,8 @@ def run_collection_cycle(data_dir: Path, config: config_module.AppConfig,
     with watch.stage("df"):
         try:
             server_sample = servermon.take_one(
-                work=collect, with_cmdline=settings.record_process_cmdline
+                work=collect, with_cmdline=settings.record_process_cmdline,
+                account_paths=[account.path for account in accounts],
             )
             if server_sample is None:
                 watch.server_sample = "잴 수 없음 (/proc 없음)"

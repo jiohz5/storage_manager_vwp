@@ -26,7 +26,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Mapping, Optional
+from typing import Iterable, List, Mapping, Optional, Set
 
 
 class DataDirError(Exception):
@@ -423,6 +423,36 @@ def volume_key(path: Path, source: Optional[Path] = None) -> str:
             if len(mount_point) >= len(best_point):
                 best_point, best_origin = mount_point, origin
     return best_origin or best_point or str(path)
+
+
+def _holds(outer: str, inner: str) -> bool:
+    """`inner` 가 `outer` 이거나 그 아래인가 (문자열로 - 마운트 지점끼리)."""
+
+    return inner == outer or inner.startswith(outer.rstrip("/") + "/")
+
+
+def account_mount_points(account_paths: Iterable, source: Optional[Path] = None) -> Set[str]:
+    """계정들이 올라탄 NFS 마운트 지점 - 계정을 품은 가장 깊은 마운트, 그리고 계정 아래에 따로 걸린 마운트.
+
+    서버 부하 표본은 이것만 남기고 서버 부하 창도 이것만 읽는다 (2026-12-10 사용자 "서버 부하 이력에
+    nfs 전 계정 마운트를 체크할 필요가 있나 - 53초 중 48초가 마운트 쪽, 해당 안 되는 계정까지 읽느라").
+    서버에는 다른 사람 · 다른 과제의 automount 가 수십 · 수백 개 걸려 있다. 계정을 품은 마운트가 NFS 가
+    아니면(로컬 · 아직 안 붙은 autofs) 그 계정 몫은 없다."""
+
+    entries = _mount_entries(source)
+    chosen: Set[str] = set()
+    for path in account_paths:
+        target = _mount_comparable(Path(str(path)))
+        best = None
+        for _origin, mount_point, fs_type in entries:
+            if _holds(mount_point, target):
+                if best is None or len(mount_point) >= len(best[0]):
+                    best = (mount_point, fs_type)
+            elif fs_type.startswith("nfs") and _holds(target, mount_point):
+                chosen.add(mount_point)
+        if best is not None and best[1].startswith("nfs"):
+            chosen.add(best[0])
+    return chosen
 
 
 def group_by_volume(paths_by_key, source: Optional[Path] = None) -> "dict":

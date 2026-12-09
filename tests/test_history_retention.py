@@ -148,7 +148,7 @@ class CycleTests(_Case):
     """수집 한 바퀴가 둘 다 정리한다 (df 와 재는 쪽만 가짜)."""
 
     def collect(self, config):
-        def take_one(work, with_cmdline):
+        def take_one(work, with_cmdline, **_kw):
             work()
             return servermon.ServerSample(
                 sampled_at=datetime.now(timezone.utc).isoformat(), interval_seconds=15.0,

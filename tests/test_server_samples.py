@@ -325,7 +325,7 @@ class CollectorWiringTests(unittest.TestCase):
             cycle.run_collection_cycle(self.data_dir, self.config())
 
     def test_a_sample_lands_in_the_scan_database(self):
-        self.run_cycle(lambda work, with_cmdline: (work(), sample())[1])
+        self.run_cycle(lambda work, with_cmdline, **_kw: (work(), sample())[1])
         conn = scan_store.connect(self.data_dir)
         self.addCleanup(conn.close)
         rows = scan_store.server_samples(conn)
@@ -337,7 +337,7 @@ class CollectorWiringTests(unittest.TestCase):
 
         done = []
 
-        def explode(work, with_cmdline):
+        def explode(work, with_cmdline, **_kw):
             raise OSError("no /proc")
 
         from smvwp import cycle
@@ -359,21 +359,21 @@ class CollectorWiringTests(unittest.TestCase):
         """실기에서 표본이 한 번도 안 쌓였는데 로그에 아무 말이 없었다 - 잴 수 없음과
         빈 표본은 말없이 버려졌다. 이제 바퀴마다 결과 한 마디가 남는다 (diagnose 요약)."""
 
-        self.run_cycle(lambda work, with_cmdline: (work(), sample())[1])
+        self.run_cycle(lambda work, with_cmdline, **_kw: (work(), sample())[1])
         self.assertTrue(self.outcome().startswith("저장 (id "), self.outcome())
 
         with self.assertLogs("smvwp.cycle", "WARNING") as logs:
-            self.run_cycle(lambda work, with_cmdline: (work(), None)[1])
+            self.run_cycle(lambda work, with_cmdline, **_kw: (work(), None)[1])
         self.assertIn("잴 수 없음", self.outcome())
         self.assertIn("서버 부하 표본", logs.output[0])
 
         empty = sample(busy=None)
         empty.load_avg_1m = None
         with self.assertLogs("smvwp.cycle", "WARNING"):
-            self.run_cycle(lambda work, with_cmdline: (work(), empty)[1])
+            self.run_cycle(lambda work, with_cmdline, **_kw: (work(), empty)[1])
         self.assertIn("빈 표본", self.outcome())
 
-        def explode(work, with_cmdline):
+        def explode(work, with_cmdline, **_kw):
             raise OSError("no /proc")
 
         with self.assertLogs("smvwp.cycle", "ERROR"):
@@ -388,7 +388,7 @@ class CollectorWiringTests(unittest.TestCase):
         with patch.object(cycle.scan_store, "save_server_sample",
                           side_effect=sqlite3.OperationalError("database is locked")), \
                 self.assertLogs("smvwp.cycle", "WARNING"):
-            self.run_cycle(lambda work, with_cmdline: (work(), sample())[1])
+            self.run_cycle(lambda work, with_cmdline, **_kw: (work(), sample())[1])
         self.assertIn("스캔 DB 잠김", self.outcome())
 
     # -- 스캔 DB 가 잠겼을 때 -------------------------------------------------
@@ -427,7 +427,7 @@ class CollectorWiringTests(unittest.TestCase):
         return cycle.read_pending_samples(self.data_dir)
 
     def stamped(self, hours_ago):
-        return lambda work, with_cmdline: (work(), sample(sampled_at=iso(hours=hours_ago)))[1]
+        return lambda work, with_cmdline, **_kw: (work(), sample(sampled_at=iso(hours=hours_ago)))[1]
 
     def test_a_locked_scan_database_keeps_the_sample_for_next_time(self):
         with self.locked(), self.assertLogs("smvwp.cycle", "WARNING") as logs:
@@ -448,7 +448,7 @@ class CollectorWiringTests(unittest.TestCase):
     def test_the_processes_and_mounts_wait_with_the_sample(self):
         full = sample(processes=[process(7, "calibre", "bob", 80.0)], mounts=[mount()])
         with self.locked(), self.assertLogs("smvwp.cycle", "WARNING"):
-            self.run_cycle(lambda work, with_cmdline: (work(), full)[1])
+            self.run_cycle(lambda work, with_cmdline, **_kw: (work(), full)[1])
         self.run_cycle(self.stamped(0))
         conn = scan_store.connect(self.data_dir)
         self.addCleanup(conn.close)
@@ -568,14 +568,17 @@ class CollectorWiringTests(unittest.TestCase):
 
         seen = {}
 
-        def remember(work, with_cmdline):
+        def remember(work, with_cmdline, **_kw):
             seen["cmdline"] = with_cmdline
+            seen["accounts"] = _kw.get("account_paths")
             work()
             return None
 
         settings = config_module.Settings()
         settings.record_process_cmdline = False
-        config = config_module.AppConfig(settings=settings, accounts=[])
+        config = config_module.AppConfig(settings=settings, accounts=[
+            config_module.Account(name="a", path="/proj/abc/u1"),
+            config_module.Account(name="off", path="/home/bob", enabled=False)])
         with patch.object(cycle.servermon, "take_one", side_effect=remember), \
              patch.object(cycle.collector, "collect_all", return_value=[]), \
              patch.object(cycle.reports, "ensure_scheduled"), \
@@ -583,6 +586,8 @@ class CollectorWiringTests(unittest.TestCase):
              patch.object(cycle.forecast_notify, "notify_forecasts"):
             cycle.run_collection_cycle(self.data_dir, config)
         self.assertFalse(seen["cmdline"])
+        # NFS 마운트는 켠 계정이 올라탄 것만 남긴다 (2026-12-10 - 남의 automount 로 표가 불어 창이 48초)
+        self.assertEqual(seen["accounts"], ["/proj/abc/u1"])
 
 
 if __name__ == "__main__":  # pragma: no cover

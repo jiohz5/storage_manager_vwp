@@ -26,10 +26,11 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 from . import nfsstat, procstat
 
@@ -38,6 +39,10 @@ from . import nfsstat, procstat
 # CPU 는 두 시점의 차이로만 구할 수 있어서 간격이 0 이면 아무것도 못 잰다.
 # `top` 도 첫 화면은 버리고 두 번째부터 보여 준다 - 같은 이유다.
 MIN_INTERVAL_SECONDS = 2.0
+# 계정이 올라탄 마운트를 다시 고르는 사이 (automount 가 붙고 떨어지는 것을 따라가게)
+KEEP_TTL_SECONDS = 60.0
+
+logger = logging.getLogger(__name__)
 
 
 def _utc_now_iso() -> str:
@@ -121,11 +126,16 @@ class ServerMonitor:
         with_cmdline: bool = True,
         with_nfs: bool = True,
         top_processes: int = procstat.TOP_PROCESSES_KEPT,
+        account_paths: Optional[Sequence[str]] = None,
     ):
         self.with_processes = with_processes
         self.with_cmdline = with_cmdline
         self.with_nfs = with_nfs
         self.top_processes = top_processes
+        # 주면 이 계정들이 올라탄 마운트만 싣는다 (`paths.account_mount_points`, 1분마다 다시 고름)
+        self.account_paths = list(account_paths) if account_paths is not None else None
+        self._keep: Optional[set] = None
+        self._keep_at: Optional[float] = None
         self._cpu_before = procstat.SystemCounters()
         self._procs_before: Dict[int, procstat.ProcInfo] = {}
         self._mounts_before: Dict[str, nfsstat.MountCounters] = {}
@@ -226,8 +236,26 @@ class ServerMonitor:
         self._mounts_before = after
         # 이 구간에 아무 일도 없던 마운트는 싣지 않는다 - 서버에 NFS 마운트가
         # 수십 개면 대부분이 그렇고, 0 만 담은 행으로 표를 채우면 정작 움직인
-        # 마운트가 묻힌다.
-        sample.mounts = [item for item in deltas.values() if item.total_ops > 0]
+        # 마운트가 묻힌다. 계정을 주었으면 그 계정이 올라탄 마운트만 (2026-12-10) -
+        # 남의 automount 까지 담으면 표가 수십 배로 불어 서버 부하 창이 그것을 읽느라 늦었다.
+        keep = self._account_mounts()
+        sample.mounts = [item for item in deltas.values()
+                         if item.total_ops > 0 and (keep is None or item.mount_point in keep)]
+
+    def _account_mounts(self) -> Optional[set]:
+        if self.account_paths is None:
+            return None
+        now = time.monotonic()
+        if self._keep is None or self._keep_at is None or not 0 <= now - self._keep_at < KEEP_TTL_SECONDS:
+            from . import paths
+
+            try:
+                self._keep = paths.account_mount_points(self.account_paths)
+            except Exception:  # 고르지 못하면 이번에는 다 싣는다 - 표본을 잃는 것보다 낫다
+                logger.debug("계정 마운트 고르기 실패", exc_info=True)
+                return None
+            self._keep_at = now
+        return self._keep
 
 
 def sample_to_dict(sample: ServerSample) -> dict:
@@ -258,6 +286,7 @@ def take_one(
     work=None,
     minimum_seconds: float = MIN_INTERVAL_SECONDS,
     with_cmdline: bool = True,
+    account_paths: Optional[Sequence[str]] = None,
 ) -> Optional[ServerSample]:
     """한 벌만 뜬다 (수집기처럼 잠깐 떴다 사라지는 프로세스용).
 
@@ -269,7 +298,7 @@ def take_one(
     `/proc` 이 없는 환경(개발 PC)에서는 None. 잴 수 없는 값을 위해 일을
     늦추지는 않는다."""
 
-    monitor = ServerMonitor(with_cmdline=with_cmdline)
+    monitor = ServerMonitor(with_cmdline=with_cmdline, account_paths=account_paths)
     if not monitor.available():
         if work is not None:
             work()

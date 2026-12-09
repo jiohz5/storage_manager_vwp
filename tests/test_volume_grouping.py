@@ -174,5 +174,38 @@ class MountsReadOnceTests(unittest.TestCase):
         self.assertEqual(len(self.reads), 2)
 
 
+ACCOUNT_MOUNTS = """\
+/dev/sda2 / xfs rw,relatime 0 0
+filer1:/vol/proj /proj nfs rw,vers=3 0 0
+filer1:/vol/abc /proj/abc nfs rw,vers=3 0 0
+filer1:/vol/sub /proj/abc/u1/sub nfs4 rw 0 0
+filer2:/vol/home/alice /home/alice nfs rw 0 0
+filer2:/vol/home/bob /home/bob nfs rw 0 0
+auto.def /proj/def autofs rw 0 0
+/dev/sdb1 /local xfs rw 0 0
+"""
+
+
+class AccountMountTests(unittest.TestCase):
+    """2026-12-10 "서버 부하 이력에 nfs 전 계정 마운트를 체크할 필요가 있나 - 53초 중 48초가 마운트,
+    해당 안 되는 계정까지 읽느라" - 표본도 창도 우리 계정이 올라탄 마운트만."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.mounts = Path(tmp.name) / "mounts"
+        self.mounts.write_text(ACCOUNT_MOUNTS, encoding="utf-8")
+
+    def test_the_deepest_mount_holding_each_account_and_mounts_under_it(self):
+        chosen = paths.account_mount_points(["/proj/abc/u1"], source=self.mounts)
+        self.assertEqual(chosen, {"/proj/abc", "/proj/abc/u1/sub"})   # /proj 는 남의 것
+
+    def test_other_peoples_mounts_local_disks_and_unmounted_autofs_are_left_out(self):
+        chosen = paths.account_mount_points(["/proj/def/u2", "/local/u3", "/home/alice"],
+                                            source=self.mounts)
+        self.assertEqual(chosen, {"/home/alice"})
+        self.assertEqual(paths.account_mount_points([], source=self.mounts), set())
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

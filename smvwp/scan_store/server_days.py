@@ -22,9 +22,10 @@ GROUP BY 로 두 번(전부 · 우리 것) 훑느라 창이 한참 걸려 떴다
 
 from __future__ import annotations
 
+import posixpath
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .db import utc_now_iso
 
@@ -242,26 +243,86 @@ def jobs(conn: sqlite3.Connection, since: str, by: str = "cpu", limit: int = 20,
     return rows[:limit], [row for row in rows if row["is_ours"]][:limit]
 
 
-def mounts(conn: sqlite3.Connection, since: str, now: Optional[datetime] = None) -> List[dict]:
-    """마운트별 요약 - `mount_activity` 와 같은 칸, 오간 양이 큰 것부터."""
+def _norm(path: str) -> str:
+    return posixpath.normpath(str(path).replace("\\", "/"))
 
+
+def _ancestors(path: str) -> List[str]:
+    """`/a/b/c` -> `/a/b/c`, `/a/b`, `/a`, `/` - 계정을 품을 수 있는 마운트 지점 후보."""
+
+    path = _norm(path)
+    out = [path]
+    while True:
+        parent = posixpath.dirname(path)
+        if not parent or parent == path:
+            return out
+        out.append(parent)
+        path = parent
+
+
+def _holds(outer: str, inner: str) -> bool:
+    return inner == outer or inner.startswith(outer.rstrip("/") + "/")
+
+
+def account_mounts(found: Iterable[str], accounts: Sequence[str], nested: Iterable[str] = ()) -> Set[str]:
+    """찾은 마운트 지점 가운데 계정 몫 - 계정마다 품은 가장 깊은 것, 그리고 계정 아래에 걸린 것.
+
+    `/proj` 와 `/proj/abc` 가 둘 다 NFS 로 걸려 있으면 `/proj/abc/u1` 계정은 `/proj/abc` 만이다."""
+
+    found = set(found)
+    targets = [_norm(path) for path in accounts]
+    keep = {point for point in found if point in set(nested)
+            or any(point != target and _holds(target, point) for target in targets)}
+    for target in targets:
+        holders = [point for point in found if _holds(point, target)]
+        if holders:
+            keep.add(max(holders, key=len))
+    return keep
+
+
+def mounts(conn: sqlite3.Connection, since: str, now: Optional[datetime] = None,
+           accounts: Optional[Sequence[str]] = None, nested: Iterable[str] = ()) -> List[dict]:
+    """마운트별 요약 - `mount_activity` 와 같은 칸, 오간 양이 큰 것부터.
+
+    `accounts` (계정 경로 - 심링크는 풀어서) 를 주면 **그 계정이 올라탄 마운트만** 읽는다 (2026-12-10
+    사용자 "nfs 전 계정 마운트를 체크할 필요가 있나 - 53초 중 48초가 마운트"). 계정 경로의 조상들과
+    `nested` (계정 아래에 걸린 마운트, `paths.account_mount_points`) 만 `IN` 으로 고르므로 표본마다
+    기본 키로 몇 줄만 찾아 읽는다 - 남의 automount 수백 줄을 GROUP BY 로 훑지 않는다."""
+
+    names: Optional[List[str]] = None
+    if accounts is not None:
+        nested = sorted({_norm(point) for point in nested})
+        names = sorted({point for path in accounts for point in _ancestors(path)} | set(nested))
+        if not names:
+            return []
     rolled, spans = _plan(conn, since, now)
     groups: Dict[tuple, dict] = {}
+    pick, pick_params = "", []
+    if names is not None:
+        pick_params = list(names)
     if rolled:
         marks = ", ".join("?" for _ in rolled)
+        if names is not None:
+            pick = " AND mount_point IN (" + ", ".join("?" for _ in names) + ")"
         for row in conn.execute(
                 "SELECT mount_point, device, " + ", ".join(
                     f"MAX({f})" if f in _PEAKS else f"SUM({f})" for f in _MOUNT_FIELDS) + " "
-                "FROM server_daily_mounts WHERE day IN (" + marks + ") "
-                "GROUP BY mount_point, device", rolled):
+                "FROM server_daily_mounts WHERE day IN (" + marks + ")" + pick + " "
+                "GROUP BY mount_point, device", rolled + pick_params):
             _merge(groups, (row[0], row[1]), tuple(row)[2:], _MOUNT_FIELDS)
+    if names is not None:
+        pick = " AND m.mount_point IN (" + ", ".join("?" for _ in names) + ")"
     for span in spans:
         where, params = _where(span)
         for row in conn.execute(
                 "SELECT m.mount_point, COALESCE(m.device, ''), " + _MOUNT_SUMS + " "
-                "FROM server_sample_mounts m JOIN server_samples s ON s.id = m.sample_id "
-                "WHERE " + where + " GROUP BY m.mount_point, COALESCE(m.device, '')", params):
+                "FROM server_samples s JOIN server_sample_mounts m ON m.sample_id = s.id "
+                "WHERE " + where + pick + " GROUP BY m.mount_point, COALESCE(m.device, '')",
+                params + pick_params):
             _merge(groups, (row[0], row[1]), tuple(row)[2:], _MOUNT_FIELDS)
+    if names is not None:
+        keep = account_mounts({mount for mount, _device in groups}, list(accounts), nested)
+        groups = {key: group for key, group in groups.items() if key[0] in keep}
 
     def average(group, total, count):
         n = group.get(count) or 0

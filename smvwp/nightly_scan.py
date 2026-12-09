@@ -1532,7 +1532,8 @@ def _save_samples(conn, run_id: str, recorder) -> None:
         raise
 
 
-def _new_recorder(settings, load, active, on_server_sample=None) -> "loadstat.Recorder":
+def _new_recorder(settings, load, active, on_server_sample=None,
+                  account_paths: Optional[List[str]] = None) -> "loadstat.Recorder":
     """체크포인트 주기와 별개로 **일정 시간마다** 시스템 전체 리소스를 찍는 기록기.
 
     체크포인트 하나가 15분까지 갈 수 있어, 그 안에서 부하가 어떻게 움직였는지는
@@ -1541,7 +1542,7 @@ def _new_recorder(settings, load, active, on_server_sample=None) -> "loadstat.Re
     """
 
     server_monitor = (
-        servermon.ServerMonitor(with_cmdline=settings.record_process_cmdline)
+        servermon.ServerMonitor(with_cmdline=settings.record_process_cmdline, account_paths=account_paths)
         if servermon.procstat.available()
         else None
     )
@@ -1676,7 +1677,8 @@ def _scan_under_lock(
         scan_now.BOARD.server_sample(sample, watch.verdict())
         saver.maybe()
 
-    recorder = _new_recorder(settings, load, active, on_server_sample)
+    recorder = _new_recorder(settings, load, active, on_server_sample,
+                             account_paths=[account.path for account in config_module.enabled_accounts(config)])
     saver.recorder = recorder
     with scan_store.session(data_dir) as conn:
         try:

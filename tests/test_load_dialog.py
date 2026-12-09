@@ -159,7 +159,7 @@ class LoadDialogTests(unittest.TestCase):
         from smvwp import cycle
 
         if take_one is None:
-            take_one = lambda work, with_cmdline: (work(), sample(hours_ago=0))[1]  # noqa: E731
+            take_one = lambda work, with_cmdline, **_kw: (work(), sample(hours_ago=0))[1]  # noqa: E731
         patches = [
             patch.object(cycle.servermon, "take_one", side_effect=take_one),
             patch.object(cycle.collector, "collect_all", return_value=[]),
@@ -190,7 +190,7 @@ class LoadDialogTests(unittest.TestCase):
     def test_a_failed_measurement_is_named_with_its_error(self):
         from smvwp import i18n, loadreport
 
-        def explode(work, with_cmdline):
+        def explode(work, with_cmdline, **_kw):
             raise OSError("mountstats 를 못 읽음")
 
         with self.assertLogs("smvwp.cycle", "ERROR"):
@@ -218,7 +218,7 @@ class LoadDialogTests(unittest.TestCase):
         from smvwp import loadreport
 
         with self.assertLogs("smvwp.cycle", "WARNING"):
-            self.collect(lambda work, with_cmdline: (work(), None)[1])
+            self.collect(lambda work, with_cmdline, **_kw: (work(), None)[1])
         self.assertEqual(self.dialog().empty_reason.kind, loadreport.OUTCOME_NO_PROC)
 
     def test_a_collector_that_leaves_no_word_is_an_old_version(self):
@@ -240,7 +240,7 @@ class LoadDialogTests(unittest.TestCase):
         from smvwp import cycle, loadreport
 
         with self.assertLogs("smvwp.cycle", "WARNING"):
-            self.collect(lambda work, with_cmdline: (work(), None)[1])
+            self.collect(lambda work, with_cmdline, **_kw: (work(), None)[1])
         path = cycle.timing_path(self.data_dir)
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload["finished_at"] = (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat()
@@ -532,22 +532,39 @@ class LoadDialogTests(unittest.TestCase):
         self.assertLessEqual(dialog.minimumSizeHint().height(), dialog.height())
 
     # -- 마운트 ---------------------------------------------------------
+    def on_accounts(self, *account_paths):
+        """마운트 표는 켠 계정이 올라탄 마운트만 보인다 (2026-12-10) - 시험 계정을 그 위에 둔다."""
+
+        self.config.accounts = [config_module.Account(name=f"acct{index}", path=path)
+                                for index, path in enumerate(account_paths)]
+
     def test_mounts_are_listed(self):
+        self.on_accounts("/mnt/caef1201/u1")
         self.save(sample(mounts=[mount("/mnt/caef1201")]))
         dialog = self.dialog()
         self.assertIn("/mnt/caef1201", self.column(dialog.mounts_table, 0))
+
+    def test_other_peoples_mounts_are_not_read(self):
+        """2026-12-10 "nfs 전 계정 마운트를 체크할 필요가 있나 - 53초 중 48초가 마운트"."""
+
+        self.on_accounts("/mnt/a/u1")
+        self.save(sample(mounts=[mount("/mnt/a"), mount("/home/bob", ops=90000)]))
+        dialog = self.dialog()
+        self.assertEqual(self.column(dialog.mounts_table, 0), ["/mnt/a"])
 
     def test_a_queue_bigger_than_the_round_trip_is_flagged(self):
         """그때 병렬을 줄이면 정확히 반대 처방이다 - 눈에 띄어야 한다."""
 
         from smvwp import i18n
 
+        self.on_accounts("/mnt/a/u1")
         self.save(sample(mounts=[mount(rtt=0.1, queue=0.9)]))
         dialog = self.dialog()
         item = dialog.mounts_table.item(0, 3)
         self.assertEqual(item.toolTip(), i18n.t("load.queue_tip"))
 
     def test_a_healthy_mount_is_not_flagged(self):
+        self.on_accounts("/mnt/a/u1")
         self.save(sample(mounts=[mount(rtt=0.9, queue=0.02)]))
         dialog = self.dialog()
         self.assertEqual(dialog.mounts_table.item(0, 3).toolTip(), "")
