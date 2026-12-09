@@ -50,6 +50,43 @@ class PrepareTests(unittest.TestCase):
             code = smvwp_cli.command_prepare(types.SimpleNamespace(data_dir=str(self.data_dir)))
         return code, out.getvalue(), err.getvalue()
 
+    def test_a_locked_db_is_waited_out_then_only_that_step_is_skipped(self):
+        """2026-12-09 실기 `[SM E-J8MG2-DXHK6-01J2N-OE]` - '스캔 탭 요약 남기기' 의 commit 이 "database
+        is locked" 로 터져 `prepare` 가 통째로 끝났다 (setup_cron 안이면 다시 띄우기도 못 했다)."""
+
+        import sqlite3
+
+        real = nightly_scan.save_summaries
+        calls = []
+
+        def locked_twice(*args, **kwargs):
+            calls.append(1)
+            if len(calls) <= 2:
+                raise sqlite3.OperationalError("database is locked")
+            return real(*args, **kwargs)
+
+        with patch.object(smvwp_cli, "PREPARE_BUSY_WAIT_SECONDS", 0), \
+                patch("smvwp.nightly_scan.save_summaries", locked_twice):
+            code, out, _ = self.prepare()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(calls), 3)
+        self.assertIn("개 계정 새로", out)
+
+        def always_locked(*args, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        with patch.object(smvwp_cli, "PREPARE_BUSY_WAIT_SECONDS", 0), \
+                patch("smvwp.nightly_scan.save_summaries", always_locked), \
+                patch("smvwp.health.save_results", side_effect=ValueError("망가진 줄")):
+            code, out, _ = self.prepare()
+        self.assertEqual(code, 1)
+        self.assertIn("스캔 탭 요약 남기기", out)
+        self.assertIn("건너뜀 - 스캔 DB 가 잠겨 있습니다", out)
+        self.assertIn("건너뜀 - 오류 ValueError: 망가진 줄", out)
+        # 뒤의 단계는 그대로 돈다.
+        self.assertIn("상세 스캔 결과 파일 쓰기", out)
+        self.assertIn("건너뛴 단계 2개", out)
+
     def test_afterwards_the_window_reads_neither_trees_nor_results(self):
         code, out, _ = self.prepare()
         self.assertEqual(code, 0)

@@ -334,6 +334,18 @@ class PlanTests(unittest.TestCase):
         # 보기만은 그대로.
         self.assertFalse(self.plan(list(lines().values()), action="show", lock_info=lock()).stop_scan)
 
+    def test_a_scan_an_earlier_setup_cron_stopped_and_never_restarted_is_resumed(self):
+        """2026-12-09 실기 - 준비가 터져 다시 띄우기까지 못 갔다. 우리가 건 중지 요청이 남아 있고
+        아무것도 안 돌면 이번에 다시 띄운다. 사람이 건 중지(`scan --stop`, 창)는 그대로 둔다."""
+
+        ours = {"run_id": "e" * 32, "by": cron_setup.SETUP_CRON_BY}
+        self.assertEqual(self.plan([], stopped_earlier=ours).resume_run, "e" * 32)
+        self.assertTrue(self.plan(list(lines().values()), stopped_earlier=ours).has_work)
+        self.assertEqual(self.plan([], stopped_earlier={"run_id": "e" * 32}).resume_run, "")
+        self.assertEqual(self.plan([], stopped_earlier=ours, can_stop=False).resume_run, "")
+        self.assertEqual(self.plan([], action="show", stopped_earlier=ours).resume_run, "")
+        self.assertEqual(self.plan([], lock_info=lock(), stopped_earlier=ours).resume_run, "")
+
     def test_not_admin_never_stops_and_there_is_no_keep_running(self):
         self.assertFalse(self.plan([], lock_info=lock(version=""), can_stop=False).stop_scan)
         with self.assertRaises(TypeError):
@@ -418,11 +430,13 @@ class FakeProc:
         return self.code
 
 
-def write_lock(data_dir, run_id, version=smvwp.__version__, triggered_by="cron", app_dir=str(ROOT)):
+def write_lock(data_dir, run_id, version=smvwp.__version__, triggered_by="cron", app_dir=str(ROOT),
+               pid=None):
     scan_lock.lock_file(data_dir).write_text(json.dumps({
-        "run_id": run_id, "pid": os.getpid(), "triggered_by": triggered_by,
+        "run_id": run_id, "pid": os.getpid() if pid is None else pid, "triggered_by": triggered_by,
         "started_at": "2026-12-09T13:00:00+00:00", "host": scan_lock.this_host(),
         "version": version, "app_dir": app_dir}), encoding="utf-8")
+    return scan_lock.read_lock(data_dir)
 
 
 class WaitAndRestartTests(unittest.TestCase):
@@ -434,12 +448,21 @@ class WaitAndRestartTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.data_dir = Path(tmp.name)
-        # 윈도에서 `os.kill(pid, 0)` 은 그 프로세스를 끝낸다 - 살아 있는지는 가짜로.
-        patcher = patch.object(scan_lock, "_pid_alive", lambda pid: True)
+        # 윈도에서 `os.kill(pid, 0)` 은 그 프로세스를 끝낸다 - 살아 있는지는 가짜로 (pid 마다).
+        self.alive = {}
+        patcher = patch.object(scan_lock, "_pid_alive", lambda pid: self.alive.get(pid, False))
         patcher.start()
         self.addCleanup(patcher.stop)
         self.t = 0.0
         self.told = []
+
+    def held(self, run_id, pid, **kwargs):
+        self.alive[pid] = True
+        return write_lock(self.data_dir, run_id, pid=pid, **kwargs)
+
+    def wait(self, holder, sleep, **kwargs):
+        return cron_setup.wait_for_stop(self.data_dir, holder, smvwp.__version__, str(ROOT),
+                                        tell=self.told.append, sleep=sleep, clock=self.clock, **kwargs)
 
     def clock(self):
         return self.t
@@ -466,49 +489,65 @@ class WaitAndRestartTests(unittest.TestCase):
         self.assertFalse(cron_setup.in_night_window(settings, datetime(2026, 12, 9, 12, 0)))
 
     def test_it_waits_until_the_lock_is_let_go_and_says_how_long(self):
-        write_lock(self.data_dir, "a" * 32)
+        holder = self.held("a" * 32, 101)
 
         def sleep(seconds):
             self.t += seconds
             if self.t >= 40:
-                scan_lock.lock_file(self.data_dir).unlink()
+                scan_lock.lock_file(self.data_dir).unlink(missing_ok=True)
+                self.alive[101] = False
 
-        outcome = cron_setup.wait_for_stop(self.data_dir, "a" * 32, smvwp.__version__, str(ROOT),
-                                           tell=self.told.append, sleep=sleep, clock=self.clock)
-        self.assertEqual(outcome, cron_setup.FREE)
+        self.assertEqual(self.wait(holder, sleep), cron_setup.FREE)
         self.assertTrue(any("멈추기를 기다리는 중 - 30초째" in line for line in self.told), self.told)
 
+    def test_it_also_waits_for_the_wrap_up_after_the_lock_is_let_go(self):
+        """2026-12-09 실기 `[SM E-J8MG2-DXHK6-01J2N-OE]` - 스캔은 잠금을 놓은 뒤 요약 · 헬스체크 ·
+        보고서를 쓴다. 잠금만 보고 준비를 시작해 그 쓰기와 부딪쳤다 ("database is locked")."""
+
+        holder = self.held("a" * 32, 101)
+
+        def sleep(seconds):
+            self.t += seconds
+            if self.t >= 10:
+                scan_lock.lock_file(self.data_dir).unlink(missing_ok=True)   # 잠금은 놓고
+            if self.t >= 60:
+                self.alive[101] = False                                      # 마무리 끝
+
+        self.assertEqual(self.wait(holder, sleep), cron_setup.FREE)
+        self.assertGreaterEqual(self.t, 60)
+        self.assertEqual(sum("마무리(요약 · 헬스체크 · 보고서)" in line for line in self.told), 1, self.told)
+
+        # 창에서 돈 스캔은 창이 떠 있는 한 프로세스가 살아 있다 - 기다리지 않는다.
+        self.t, gui = 0.0, self.held("g" * 32, 202, triggered_by="gui", version="")
+        scan_lock.lock_file(self.data_dir).unlink()
+        self.assertEqual(self.wait(gui, lambda s: None), cron_setup.FREE)
+
     def test_an_old_waiter_that_grabs_the_lock_is_stopped_too_and_a_new_one_is_left(self):
-        write_lock(self.data_dir, "a" * 32)
-        steps = iter([lambda: write_lock(self.data_dir, "b" * 32, version=""),
-                      lambda: write_lock(self.data_dir, "c" * 32, triggered_by="daytime")])
+        holder = self.held("a" * 32, 101)
+        steps = iter([lambda: self.held("b" * 32, 102, version=""),
+                      lambda: self.held("c" * 32, 103, triggered_by="daytime")])
 
         def sleep(seconds):
             self.t += seconds
             next(steps)()
 
-        outcome = cron_setup.wait_for_stop(self.data_dir, "a" * 32, smvwp.__version__, str(ROOT),
-                                           tell=self.told.append, sleep=sleep, clock=self.clock)
-        self.assertEqual(outcome, cron_setup.TAKEN)
+        self.assertEqual(self.wait(holder, sleep), cron_setup.TAKEN)
         self.assertTrue(scan_lock.is_stop_requested(self.data_dir, "b" * 32))
+        self.assertEqual(scan_lock.read_stop_request(self.data_dir)["by"], cron_setup.SETUP_CRON_BY)
         self.assertTrue(any("옛 판 스캔이 이어 잠금을 쥐었습니다" in line for line in self.told))
 
     def test_it_gives_up_after_the_limit_or_on_ctrl_c(self):
-        write_lock(self.data_dir, "a" * 32)
+        holder = self.held("a" * 32, 101)
 
         def sleep(seconds):
             self.t += seconds
 
-        self.assertEqual(cron_setup.wait_for_stop(self.data_dir, "a" * 32, smvwp.__version__, str(ROOT),
-                                                  tell=self.told.append, timeout=20, sleep=sleep,
-                                                  clock=self.clock), cron_setup.TIMEOUT)
+        self.assertEqual(self.wait(holder, sleep, timeout=20), cron_setup.TIMEOUT)
 
         def ctrl_c(seconds):
             raise KeyboardInterrupt
 
-        self.assertEqual(cron_setup.wait_for_stop(self.data_dir, "a" * 32, smvwp.__version__, str(ROOT),
-                                                  tell=self.told.append, sleep=ctrl_c, clock=self.clock),
-                         cron_setup.INTERRUPTED)
+        self.assertEqual(self.wait(holder, ctrl_c), cron_setup.INTERRUPTED)
 
     def test_it_is_launched_like_cron_in_its_own_session(self):
         seen = {}
@@ -523,7 +562,7 @@ class WaitAndRestartTests(unittest.TestCase):
         self.assertEqual(seen["stdin"], subprocess.DEVNULL)
 
     def test_it_watches_whether_the_new_run_took_the_lock(self):
-        write_lock(self.data_dir, "d" * 32)
+        self.held("d" * 32, 104)
         state, info = cron_setup.confirm_start(self.data_dir, FakeProc(), "a" * 32, smvwp.__version__,
                                                timeout=0)
         self.assertEqual((state, info.run_id), (cron_setup.STARTED, "d" * 32))
@@ -544,14 +583,18 @@ class CronCommandTests(_Folder):
         self.wait_outcome = cron_setup.FREE
         self.current = cron_setup.Crontab(lines=["0 1 * * * /usr/bin/backup.sh"])
 
-        def fake_wait(data_dir, run_id, *a, **k):
-            self.steps.append(("wait", run_id))
+        def fake_wait(data_dir, holder, *a, **k):
+            self.steps.append(("wait", holder.run_id))
             if self.wait_outcome == cron_setup.FREE:
                 scan_lock.lock_file(data_dir).unlink()
             return self.wait_outcome
 
+        self.prepare_error = None
+
         def fake_prepare(args):
             self.steps.append(("prepare", Path(args.data_dir), args.inside_cron))
+            if self.prepare_error is not None:
+                raise self.prepare_error
             return 0
 
         def fake_launch(command, *a, **k):
@@ -624,6 +667,7 @@ class CronCommandTests(_Folder):
         self.assertEqual(code, 0, said)
         self.assertEqual(len(self.written), 1)
         self.assertTrue(scan_lock.is_stop_requested(self.data_dir, "c" * 32))
+        self.assertEqual(scan_lock.read_stop_request(self.data_dir)["by"], cron_setup.SETUP_CRON_BY)
         self.assertIn("cron 이 띄운 것", said)
         self.assertIn("안전 중지를 요청했습니다", said)
         data = str(self.data_dir.resolve())
@@ -689,6 +733,37 @@ class CronCommandTests(_Folder):
         self.assertEqual(code, 0, said)
         self.assertEqual(self.launched, [])
         self.assertIn("낮 스캔이 꺼져 있습니다", said)
+
+    def test_a_prepare_that_blows_up_does_not_stop_the_restart(self):
+        """2026-12-09 실기 - 준비의 "database is locked" 가 명령을 끝내 멈춘 스캔이 다시 뜨지 않았다."""
+
+        import sqlite3
+
+        self.hold()
+        self.prepare_error = sqlite3.OperationalError("database is locked")
+        with self.assertLogs("smvwp_cli", level="ERROR"):
+            code, said = self.run_cron()
+        self.assertEqual(code, 0, said)
+        self.assertEqual([step[0] for step in self.steps], ["wait", "prepare", "launch"])
+        self.assertIn("준비 중 오류 (OperationalError: database is locked) - 이어서 갑니다", said)
+        self.assertIn("== 끝 ==", said)
+
+    def test_the_next_run_brings_back_a_scan_an_earlier_one_stopped(self):
+        scan_lock.request_stop(self.data_dir, "e" * 32, by=cron_setup.SETUP_CRON_BY)
+        self.current = self.same_lines()
+        code, said = self.run_cron()
+        self.assertEqual(code, 0, said)
+        self.assertEqual([step[0] for step in self.steps], ["prepare", "launch"])
+        self.assertIn("지난 setup_cron 이 멈춘 스캔(run eeeeeeee)이 다시 뜨지 않았습니다", said)
+        self.assertIn("/smvwp_cli.py scan --wait-lock ", self.launched[0])
+
+        # 사람이 건 중지(`scan --stop`, 창의 멈춤)는 그대로 둔다.
+        self.steps.clear()
+        self.launched.clear()
+        scan_lock.request_stop(self.data_dir, "f" * 32)
+        code, said = self.run_cron()
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.launched, [])
 
     def test_there_is_no_keep_running_choice_any_more(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

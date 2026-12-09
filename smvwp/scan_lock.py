@@ -259,11 +259,24 @@ def release_lock(data_dir: Path, run_id: str) -> None:
             time.sleep(RELEASE_RETRY_SECONDS)
 
 
-def request_stop(data_dir: Path, run_id: str) -> None:
-    atomic.write_json(
-        stop_request_file(data_dir),
-        {"run_id": run_id, "requested_at": datetime.now(timezone.utc).isoformat()},
-    )
+def request_stop(data_dir: Path, run_id: str, by: str = "") -> None:
+    """안전 중지 요청. `by` 는 누가 했나 (`setup_cron` 이 다음 번에 '내가 멈춘 것이 다시 안
+    떴다' 를 알아보게 - 파일은 다음 실행이 시작할 때 지운다)."""
+
+    body = {"run_id": run_id, "requested_at": datetime.now(timezone.utc).isoformat()}
+    if by:
+        body["by"] = by
+    atomic.write_json(stop_request_file(data_dir), body)
+
+
+def read_stop_request(data_dir: Path) -> Optional[dict]:
+    """남아 있는 안전 중지 요청 - 다음 실행이 아직 시작하지 않았다는 뜻이다. 없으면 None."""
+
+    try:
+        raw = json.loads(stop_request_file(data_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return raw if isinstance(raw, dict) and raw.get("run_id") else None
 
 
 def is_stop_requested(data_dir: Path, run_id: str) -> bool:

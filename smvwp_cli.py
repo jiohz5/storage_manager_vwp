@@ -336,13 +336,16 @@ def command_cron(args) -> int:
     crontab = cron_setup.read_crontab()
     desired = (cron_setup.desired_lines(python_bin, app_dir, str(data_dir), args.collector_only)
                if action == "install" else {})
-    lock = None
+    lock = earlier = None
     if data_dir is not None and scan_lock.is_locked(data_dir):
         lock = scan_lock.read_lock(data_dir)
+    elif data_dir is not None:
+        # 아무것도 안 도는데 지난 setup_cron 의 중지 요청이 남았으면 그 스캔은 다시 뜨지 못했다.
+        earlier = scan_lock.read_stop_request(data_dir)
     plan = cron_setup.make_plan(
         action, crontab, desired, cron_setup.running_processes(), lock_info=lock,
         version=smvwp.__version__, app_dir=app_dir, code_mtime=cron_setup.code_time(Path(app_dir)),
-        can_stop=admin and data_dir is not None)
+        can_stop=admin and data_dir is not None, stopped_earlier=earlier)
 
     title = {"install": "cron 걸기", "remove": "cron 내리기", "show": "cron 보기"}[action]
     if action == "install" and args.collector_only:
@@ -393,7 +396,7 @@ def command_cron(args) -> int:
     else:
         print(f"  {pad('crontab')}그대로 - 이미 이대로 걸려 있습니다")
     if plan.stop_scan:
-        scan_lock.request_stop(data_dir, lock.run_id)
+        scan_lock.request_stop(data_dir, lock.run_id, by=cron_setup.SETUP_CRON_BY)
         print(f"  {pad('상세 스캔')}안전 중지를 요청했습니다 (run {lock.run_id[:8]})")
 
     restarted = None
@@ -420,6 +423,7 @@ def _cron_stop_prepare_restart(args, plan, lock, data_dir, desired, python_bin, 
 
     끝 줄에 보탤 말 (다시 띄웠으면 무엇을, 아니면 빈 글)."""
 
+    import logging
     from types import SimpleNamespace
 
     import smvwp
@@ -430,7 +434,7 @@ def _cron_stop_prepare_restart(args, plan, lock, data_dir, desired, python_bin, 
     if plan.stop_scan:
         print(f"  {pad('')}재던 디렉터리를 마저 끝내고 멈추기를 기다립니다 "
               f"(최대 {cron_setup.STOP_WAIT_SECONDS // 60}분 - Ctrl+C 는 기다림만 그만)")
-        outcome = cron_setup.wait_for_stop(data_dir, lock.run_id, smvwp.__version__, app_dir)
+        outcome = cron_setup.wait_for_stop(data_dir, lock, smvwp.__version__, app_dir)
         print(f"  {pad('')}" + {
             cron_setup.FREE: "멈췄습니다",
             cron_setup.TAKEN: "멈췄고, 이 판의 다른 실행이 이어 돌고 있습니다 - 다시 띄우지 않습니다",
@@ -440,16 +444,24 @@ def _cron_stop_prepare_restart(args, plan, lock, data_dir, desired, python_bin, 
         }[outcome])
 
     # 업데이트 뒤 준비 - 잠금이 비어 있을 때만 (돌고 있는 스캔과 겹치지 않게). 못 하면 다음
-    # 스캔 · 수집이 DB 를 맞추므로 넘어간다.
+    # 스캔 · 수집이 DB 를 맞추므로 넘어간다. **무엇이 터져도 다시 띄우기까지 간다** (2026-12-09
+    # 실기: 준비의 "database is locked" 가 명령을 끝내 멈춘 스캔이 다시 뜨지 않았다).
     if scan_lock.is_locked(data_dir):
         print(f"  {pad('준비')}건너뜀 - 상세 스캔이 돌고 있습니다 (DB 는 다음 스캔 · 수집이 맞춥니다)")
     else:
         print(f"  {pad('준비')}prepare")
-        code = command_prepare(SimpleNamespace(data_dir=str(data_dir), inside_cron=True))
-        if code != 0:
-            print(f"  {pad('')}준비가 끝 코드 {code} 로 끝났습니다 - 위 줄을 보세요. 이어서 갑니다")
+        try:
+            code = command_prepare(SimpleNamespace(data_dir=str(data_dir), inside_cron=True))
+        except Exception as exc:  # noqa: BLE001 - 준비는 덤이다, 다시 띄우기가 먼저
+            logging.getLogger("smvwp_cli").exception("setup_cron 의 준비가 끝까지 못 감")
+            print(f"  {pad('')}준비 중 오류 ({type(exc).__name__}: {exc}) - 이어서 갑니다")
+        else:
+            if code != 0:
+                print(f"  {pad('')}준비가 끝 코드 {code} 로 끝났습니다 - 위 줄을 보세요. 이어서 갑니다")
 
-    if not plan.stop_scan or outcome == cron_setup.TAKEN:
+    if plan.resume_run:
+        print(f"  {pad('다시 띄우기')}지난 setup_cron 이 멈춘 스캔(run {plan.resume_run[:8]})을 이어서")
+    elif not plan.stop_scan or outcome == cron_setup.TAKEN:
         return ""
     try:
         settings = config_module.load_config(data_dir).settings
@@ -474,7 +486,8 @@ def _cron_stop_prepare_restart(args, plan, lock, data_dir, desired, python_bin, 
         return ""
     print(f"  {pad('다시 띄우기')}{cron_setup.NAMES[key]} - PID {proc.pid}, 새 세션 (창을 닫아도 돕니다)")
     print(f"  {pad('')}로그 {log}")
-    state, detail = cron_setup.confirm_start(data_dir, proc, lock.run_id, smvwp.__version__)
+    old_run = lock.run_id if lock is not None else plan.resume_run
+    state, detail = cron_setup.confirm_start(data_dir, proc, old_run, smvwp.__version__)
     if state == cron_setup.STARTED:
         said = f"돌기 시작했습니다 (run {detail.run_id[:8]}, 판 {detail.version})"
     elif state == cron_setup.ENDED:
@@ -560,15 +573,57 @@ def command_prepare(args) -> int:
         print("(cron 을 내리고 창을 모두 닫은 채 돌립니다. 처음 한 번은 표가 크면 오래 걸립니다.)")
     lead = "    " if inside else "  "
     total = time.monotonic()
+    budget = {"tries": PREPARE_BUSY_RETRIES}
+    skipped = 0
     for label, work in steps:
         started = time.monotonic()
-        note = work()
-        print(f"{lead}{label:<14} {time.monotonic() - started:7.1f}초" + (f"  {note}" if note else ""))
+        note, problem = _prepare_step(label, work, budget)
+        took = f"{lead}{label:<14} {time.monotonic() - started:7.1f}초"
+        if problem:
+            skipped += 1
+            print(f"{took}  건너뜀 - {problem}")
+        else:
+            print(took + (f"  {note}" if note else ""))
+    left = f" - 건너뛴 단계 {skipped}개 (다음 스캔 · 수집이 채웁니다, 다시 돌려도 됩니다)" if skipped else ""
     if inside:
-        print(f"{lead}준비 끝 ({time.monotonic() - total:.1f}초)")
+        print(f"{lead}준비 끝 ({time.monotonic() - total:.1f}초){left}")
     else:
-        print(f"끝 ({time.monotonic() - total:.1f}초). 이제 cron 을 다시 올립니다: ./setup_cron.csh")
-    return 0
+        print(f"끝 ({time.monotonic() - total:.1f}초){left}. 이제 cron 을 다시 올립니다: ./setup_cron.csh")
+    return 1 if skipped else 0
+
+
+# 준비 단계가 스캔 DB 잠김을 만나면 쉬었다 다시 하는 횟수 (모든 단계를 합쳐서 - 잠김이 이어지면
+# 단계마다 오래 기다리지 않게) 와 쉬는 시간. 연결 자체도 `sqlite_db.CONNECT_TIMEOUT_SECONDS` 기다린다.
+PREPARE_BUSY_RETRIES = 3
+PREPARE_BUSY_WAIT_SECONDS = 15.0
+
+
+def _prepare_step(label, work, budget):
+    """준비 한 단계 - `(알릴 말, 건너뛴 까닭)`. 건너뛰지 않았으면 까닭은 빈 글.
+
+    2026-12-09 실기 `[SM E-J8MG2-DXHK6-01J2N-OE]` - '스캔 탭 요약 남기기' 의 commit 이 "database is
+    locked" 로 터져 `prepare`(와 그것을 부른 setup_cron)가 통째로 끝났다. 이제 잠김은 쉬었다 다시
+    하고, 그래도면 그 단계만 건너뛴다. 다른 오류도 로그에 남기고 그 단계만 건너뛴다 - 단계마다
+    다음 스캔 · 수집이 다시 하는 일이다."""
+
+    import logging
+
+    from smvwp import sqlite_db
+
+    log = logging.getLogger("smvwp_cli")
+    while True:
+        try:
+            return work(), ""
+        except Exception as exc:  # noqa: BLE001 - 단계 하나 때문에 나머지를 버리지 않는다
+            if sqlite_db.is_busy(exc):
+                if budget["tries"] > 0:
+                    budget["tries"] -= 1
+                    time.sleep(PREPARE_BUSY_WAIT_SECONDS)
+                    continue
+                log.warning("준비 '%s' 건너뜀 - 스캔 DB 가 잠겨 있음 (%s)", label, exc)
+                return "", "스캔 DB 가 잠겨 있습니다 (다른 프로세스가 쓰는 중)"
+            log.exception("준비 '%s' 실패", label)
+            return "", f"오류 {type(exc).__name__}: {exc}"
 
 
 def _roll_server_days(data_dir) -> int:

@@ -64,6 +64,14 @@ RESTART_WAIT_SECONDS = 10 * 60
 RESTART_LONG_WAIT_SECONDS = 2 * 60 * 60
 # 다시 띄운 스캔이 잠금을 쥐었는지 지켜보는 시간.
 START_CHECK_SECONDS = 20.0
+# 우리가 건 안전 중지의 표시 (`scan_lock.request_stop(by=)`) - 다음 실행이 시작하면 지워진다.
+# 남아 있으면 지난 setup_cron 이 멈춘 스캔이 다시 뜨지 않은 것 (2026-12-09 실기: 준비가 터져
+# 다시 띄우기까지 못 갔다) - 이번에 다시 띄운다.
+SETUP_CRON_BY = "setup_cron"
+# 잠금을 놓은 뒤에도 마무리(요약 · 헬스체크 · 보고서 - 스캔 DB 에 쓴다)를 하고 끝나는 프로세스.
+# 이것이 끝날 때까지 기다려야 준비가 그 쓰기와 부딪치지 않는다. 창(gui)에서 돈 스캔은 창이
+# 떠 있는 한 프로세스가 살아 있으므로 기다리지 않는다.
+EXITING_TRIGGERS = ("cron", "daytime", "terminal")
 
 
 class CronSetupError(Exception):
@@ -276,6 +284,7 @@ class Plan:
     scan_old: str = ""                # 잠금을 쥔 스캔이 옛 판인 까닭
     scan_from_cron: bool = False      # 잠금을 쥔 스캔이 cron 줄이 띄운 것인가
     stop_scan: bool = False           # 안전 중지를 요청할 것인가
+    resume_run: str = ""              # 지난 setup_cron 이 멈추고 다시 띄우지 못한 실행
     can_stop: bool = True             # 관리자가 아니면 못 한다
     old_procs: Dict[int, str] = field(default_factory=dict)
 
@@ -285,13 +294,13 @@ class Plan:
 
     @property
     def has_work(self) -> bool:
-        return self.changes_crontab or self.stop_scan
+        return self.changes_crontab or self.stop_scan or bool(self.resume_run)
 
 
 def make_plan(action: str, crontab: Crontab, desired: Dict[str, str], processes: List[Process],
               lock_info=None, version: str = "", app_dir: str = "",
               code_mtime: Optional[float] = None, can_stop: bool = True,
-              now: Optional[float] = None) -> Plan:
+              now: Optional[float] = None, stopped_earlier: Optional[dict] = None) -> Plan:
     if action == "remove":
         desired = {key: "" for key in KEYS}
     changes = [Change(key, crontab.ours(key), desired.get(key, "")) for key in KEYS]
@@ -308,6 +317,10 @@ def make_plan(action: str, crontab: Crontab, desired: Dict[str, str], processes:
         # (2026-12-09 "멈추게 하고 재기동까지 한 번에, 선택권 없이"). 보기만은 `--show`.
         wanted = action == "remove" or (action == "install" and (bool(plan.scan_old) or plan.scan_from_cron))
         plan.stop_scan = wanted and can_stop
+    elif (action == "install" and can_stop and stopped_earlier
+          and stopped_earlier.get("by") == SETUP_CRON_BY):
+        # 아무것도 안 도는데 우리가 건 중지 요청이 남아 있다 - 멈춘 뒤 다시 뜨지 못했다.
+        plan.resume_run = str(stopped_earlier.get("run_id") or "")
     return plan
 
 
@@ -316,15 +329,28 @@ def make_plan(action: str, crontab: Crontab, desired: Dict[str, str], processes:
 FREE, TAKEN, TIMEOUT, INTERRUPTED = "free", "taken", "timeout", "interrupted"
 
 
-def wait_for_stop(data_dir: Path, run_id: str, version: str, app_dir: str,
+def _finishing(holder) -> bool:
+    """잠금을 놓은 실행의 프로세스가 아직 마무리 중인가 (이 장비에서 cron · 터미널로 뜬 것만 안다)."""
+
+    from . import scan_lock
+
+    return (getattr(holder, "triggered_by", "") in EXITING_TRIGGERS and holder.on_this_host
+            and scan_lock._pid_alive(holder.pid))
+
+
+def wait_for_stop(data_dir: Path, holder, version: str, app_dir: str,
                   tell: Callable[[str], None] = print, timeout: Optional[float] = None,
                   sleep: Optional[Callable[[float], None]] = None,
                   clock: Optional[Callable[[], float]] = None) -> str:
-    """안전 중지를 건 스캔이 잠금을 놓기를 기다린다.
+    """안전 중지를 건 스캔(`holder` - `scan_lock.LockInfo`)이 멈추고 마무리까지 끝내기를 기다린다.
 
-    `FREE` 잠금이 빔 / `TAKEN` 이 판의 다른 실행이 쥠 (사람이 열었거나 새 줄이 먼저 띄움 - 다시
-    띄울 것 없음) / `TIMEOUT` / `INTERRUPTED` (Ctrl+C - 기다림만 그만). 기다리는 사이 **옛 판**
-    실행이 이어 잠금을 쥐면 (잠금을 기다리던 옛 밤 스캔) 그것에도 안전 중지를 건다."""
+    `FREE` 잠금이 비고 프로세스도 끝남 / `TAKEN` 이 판의 다른 실행이 쥠 (사람이 열었거나 새 줄이
+    먼저 띄움 - 다시 띄울 것 없음) / `TIMEOUT` / `INTERRUPTED` (Ctrl+C - 기다림만 그만).
+
+    스캔은 잠금을 놓은 **뒤에** 요약 · 헬스체크 · 보고서를 남기며 스캔 DB 에 쓴다 - 잠금만 보고
+    준비(`prepare`)를 시작하면 그 쓰기와 부딪쳐 "database is locked" 가 난다 (2026-12-09 실기
+    `[SM E-J8MG2-DXHK6-01J2N-OE]`). 그래서 이 장비의 프로세스면 끝날 때까지 기다린다. 기다리는
+    사이 **옛 판** 실행이 이어 잠금을 쥐면 (잠금을 기다리던 옛 밤 스캔) 그것에도 안전 중지를 건다."""
 
     from . import scan_lock
 
@@ -332,17 +358,23 @@ def wait_for_stop(data_dir: Path, run_id: str, version: str, app_dir: str,
     sleep = sleep or time.sleep
     clock = clock or time.monotonic
     started = told = clock()
+    said_finishing = False
     try:
         while True:
             info = scan_lock.read_lock(data_dir) if scan_lock.is_locked(data_dir) else None
             if info is None:
-                return FREE
-            if info.run_id != run_id:
+                if not _finishing(holder):
+                    return FREE
+                if not said_finishing:
+                    said_finishing = True
+                    tell(f"  {pad('')}잠금을 놓았습니다 - 마무리(요약 · 헬스체크 · 보고서)가 끝나기를 "
+                         f"기다립니다 (PID {holder.pid})")
+            elif info.run_id != holder.run_id:
                 if not lock_is_old(info, version, app_dir):
                     return TAKEN
-                scan_lock.request_stop(data_dir, info.run_id)
-                run_id = info.run_id
-                tell(f"  {pad('')}옛 판 스캔이 이어 잠금을 쥐었습니다 (run {run_id[:8]}, "
+                scan_lock.request_stop(data_dir, info.run_id, by=SETUP_CRON_BY)
+                holder, said_finishing = info, False
+                tell(f"  {pad('')}옛 판 스캔이 이어 잠금을 쥐었습니다 (run {info.run_id[:8]}, "
                      f"{info.triggered_by}) - 그것에도 안전 중지를 요청했습니다")
             now = clock()
             if now - started >= timeout:
@@ -518,6 +550,10 @@ def render(plan: Plan, head: List[str], scan_age=None, scan_started: str = "") -
     out.append("[4] 돌고 있는 것은")
     if plan.scan_lock is None and not plan.processes:
         out.append("  돌고 있는 것 없음")
+    if plan.resume_run:
+        out.append(f"  {pad('상세 스캔')}지난 setup_cron 이 멈춘 스캔(run {plan.resume_run[:8]})이 다시 뜨지 "
+                   "않았습니다")
+        out.append(f"  {pad('')}-> 준비 뒤 새 판으로 다시 띄웁니다 (지금 시각의 줄)")
     if plan.scan_lock is not None:
         if plan.stop_scan:
             out.append(f"  {pad('상세 스캔')}안전 중지 요청 -> 재던 디렉터리를 마저 끝내고 스스로 멈춥니다")
