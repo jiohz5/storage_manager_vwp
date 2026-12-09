@@ -120,6 +120,88 @@ class SummaryTests(unittest.TestCase):
         self.assertTrue(any("NFS" in reason for reason in result.reasons))
 
 
+class SlowOpTests(unittest.TestCase):
+    """2026-12-10 실기 `1x16-17.1-118-1-36-1032-0.9` - 1x8 에서 1.7ms 이던 NFS 왕복이 1032ms. 초당 1만 7천
+    항목을 16 스레드로 읽으면서 op 하나당 1초일 수는 없다 (리틀의 법칙). 서버의 아무 마운트에서나
+    '가장 느린 것' 을 3초마다 골라 표본마다 같은 무게로 평균했다 - op 몇 개뿐인 3초에 하나가 30초면
+    90초 단계가 1초가 되고, 과부하로 판정해 센 단계 셋을 건너뛰었다."""
+
+    def test_one_slow_op_among_many_does_not_make_the_step_overloaded(self):
+        base = loadtest.summarize_step(loadtest.BASE_STEP, [sample(rtt=2.4, rtt_ops=300)] * 6, [], settings())
+        step = loadtest.Step("1x16", 1, 16, ("preset",))
+        quiet = [sample(rtt=1.7, rtt_ops=40000)] * 29 + [sample(rtt=31000.0, rtt_ops=2)]
+        result = loadtest.summarize_step(step, quiet, [loadtest.LaneResult(items=9000, seconds=90.0)],
+                                         settings(), baseline=base)
+        self.assertLess(result.rtt, 3.0)
+        self.assertEqual(result.rtt_peak, 31000.0, "가장 높을 때는 그대로 보인다")
+        self.assertNotIn("r", result.problems)
+        self.assertEqual((result.day, result.night), ("ok", "ok"))
+
+    def test_slow_ops_that_are_most_of_the_work_still_count(self):
+        step = loadtest.Step("1x16", 1, 16, ("preset",))
+        busy = [sample(rtt=45.0, rtt_ops=30000)] * 20 + [sample(rtt=1.5, rtt_ops=30000)] * 10
+        result = loadtest.summarize_step(step, busy, [loadtest.LaneResult(items=9000, seconds=90.0)], settings())
+        self.assertGreater(result.rtt, 25.0)
+        self.assertEqual(result.night, "busy")
+
+    def test_old_samples_without_a_weight_are_averaged_as_before(self):
+        step = loadtest.Step("1x8", 1, 8, ("preset",))
+        result = loadtest.summarize_step(step, [sample(rtt=3.0), sample(rtt=5.0)],
+                                         [loadtest.LaneResult(items=10, seconds=1.0)], settings())
+        self.assertEqual(result.rtt, 4.0)
+
+    def meter_sample(self, deltas, accounts):
+        from smvwp import nfsstat, paths, procstat, scan_now
+
+        meter = loadtest.Meter(account_paths=accounts)
+        counters = SimpleNamespace(cpu_count=32)
+        with patch.object(procstat, "available", return_value=True), \
+                patch.object(meter, "_read", return_value=(0.0, counters, [], {"x": 1})), \
+                patch.object(procstat, "cpu_usage",
+                             return_value=SimpleNamespace(busy_percent=10.0, iowait_percent=0.0)), \
+                patch.object(procstat, "diff", return_value=[]), \
+                patch.object(procstat, "our_pids", return_value=[]), \
+                patch.object(procstat, "read_loadavg", return_value=procstat.LoadAverage()), \
+                patch.object(procstat, "read_memory", return_value=procstat.Memory()), \
+                patch.object(scan_now, "rank_loads",
+                             return_value={"ours": 30.0, "rank": 1, "share": 20.0, "used": 1.0, "top": []}), \
+                patch.object(nfsstat, "available", return_value=True), \
+                patch.object(nfsstat, "delta", return_value=deltas), \
+                patch.object(paths, "account_mount_points", return_value={"/proj/abc"}) as picked:
+            meter.prime()
+            meter._before = (-3.0,) + meter._before[1:]
+            return meter.sample(), picked
+
+    def test_the_meter_only_times_the_mounts_our_accounts_sit_on(self):
+        from tests.test_server_samples import mount
+
+        deltas = {"/proj/abc": mount("/proj/abc", ops=40000, rtt=1.7),
+                  "/home/bob": mount("/home/bob", ops=1, rtt=31000.0)}
+        found, picked = self.meter_sample(deltas, ["/proj/abc/u1"])
+        self.assertAlmostEqual(found["rtt"], 1.7)
+        self.assertEqual(found["rtt_ops"], 40000)
+        self.assertAlmostEqual(found["nfs_ops"], 4000.0)          # 남 마운트의 op 는 빼고
+        self.assertEqual(picked.call_args.args[0], ["/proj/abc/u1"])
+
+    def test_without_accounts_every_mount_is_timed_as_before(self):
+        from tests.test_server_samples import mount
+
+        deltas = {"/proj/abc": mount("/proj/abc", ops=40000, rtt=1.7),
+                  "/home/bob": mount("/home/bob", ops=1, rtt=31000.0)}
+        found, picked = self.meter_sample(deltas, None)
+        self.assertAlmostEqual(found["rtt"], 31000.0)
+        picked.assert_not_called()
+
+    def test_the_run_gives_the_meter_its_accounts(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        world = World()
+        told = []
+        with patch.object(FakeMeter, "use_accounts", create=True, side_effect=told.append):
+            run_test(world, Path(folder.name))
+        self.assertEqual(told, [["/a", "/b", "/c"]])
+
+
 def step_result(key, rate, ours, night="ok", cut=False):
     lanes, workers = (int(part) for part in key.split("x"))
     return loadtest.StepResult(key=key, lanes=lanes, workers=workers, rate=rate, ours=ours, night=night, cut=cut)

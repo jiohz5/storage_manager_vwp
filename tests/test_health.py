@@ -343,6 +343,46 @@ class ItemMatchingTests(unittest.TestCase):
         self.assertFalse(items[0].coarse)
 
 
+class ManyRunsTests(unittest.TestCase):
+    """2026-12-10 실기 화면 멈춤 - 화면은 `addWidget`, 다른 스레드는 `workflow.normalize`.
+
+    대조가 run 마다 계정 경로 전부를 훑어 `BACKUP` 바로 아래를 골랐다 (run 수 x 경로 수). 창의 작업
+    스레드에서 돌아 그동안 GIL 을 쥐고, 화면의 Qt 호출마다 GIL 을 기다리느라 멈췄다."""
+
+    def sizes(self, runs, items=3):
+        sizes = {"/proj/과제A": 9 * GB, "/proj/과제A/LAYOUT": 8 * GB}
+        for run in range(runs):
+            base = f"/proj/과제A/LAYOUT/{run:03d}_run_0908"
+            sizes[base] = GB
+            sizes[f"{base}/BACKUP"] = items * GB
+            for item in range(items):
+                sizes[f"{base}/BACKUP/design{run}_{item}"] = GB
+        return sizes
+
+    def test_the_account_is_walked_once_not_once_per_run(self):
+        from unittest.mock import patch
+
+        from smvwp import workflow
+
+        sizes = self.sizes(runs=200)
+        backup = {f"/bak/design{run}_{item}": GB for run in range(200) for item in range(3)}
+        real = workflow.normalize
+        calls = []
+        with patch.object(workflow, "normalize", side_effect=lambda path: calls.append(1) or real(path)):
+            items = check(sizes, backup)
+        self.assertEqual(len(items), 200)
+        self.assertTrue(all(item.status == health.BACKED_UP for item in items))
+        self.assertLess(len(calls), 20 * len(sizes), "run 마다 계정 경로 전부를 훑었다")
+
+    def test_the_items_under_backup_are_the_same_as_before(self):
+        sizes = self.sizes(runs=3, items=2)
+        sizes["/proj/과제A/LAYOUT/000_run_0908/BACKUP/design0_0/deeper"] = GB   # 한 단계만
+        sizes["/proj/과제A/LAYOUT/000_run_0908/BACKUPS/other"] = GB             # 이름이 비슷한 이웃
+        self.assertEqual(health._backup_items(sizes, "/proj/과제A/LAYOUT/000_run_0908/BACKUP/"),
+                         {"design0_0": GB, "design0_1": GB})
+        self.assertEqual(health._backup_items(sizes, "/proj/과제A/LAYOUT/000_run_0908/없음"), {})
+
+
 class CoarseTests(unittest.TestCase):
     """깊이 제한 때문에 `BACKUP` 아래가 기록에 없을 때."""
 

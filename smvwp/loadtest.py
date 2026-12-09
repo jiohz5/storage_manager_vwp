@@ -70,6 +70,8 @@ LANE_STEPS = (2, 4, 8, 16)
 MIN_ROOTS_PER_ACCOUNT = 16
 # 시간이 다 된 뒤에도 갈래가 안 돌아오면 이만큼 더 기다리고 버린다 (NFS 가 멈춘 경우).
 LANE_GRACE_SECONDS = 30.0
+# 계정이 올라탄 마운트를 다시 고르는 간격 (`servermon.KEEP_TTL_SECONDS` 와 같은 1분)
+MOUNTS_TTL_SECONDS = 60.0
 # 갈래가 지금까지 읽은 것(파일 · 폴더 · KB)을 창에 알리는 사이 - '지금' 카드가 바로바로 움직이게.
 SEEN_SECONDS = 1.0
 SEEN_SLOTS = 3
@@ -522,8 +524,37 @@ def default_lanes(count: int):
 # ---------------------------------------------------------------------------
 
 class Meter:
-    def __init__(self):
+    """NFS 는 **계정이 올라탄 마운트만** 본다 (`use_accounts`, 1분마다 다시 고름 - automount 가 걷는 중에
+    붙을 수 있다). 서버의 남 automount 에서 op 하나가 30초 걸린 것이 한 표본의 '가장 느린 마운트' 가
+    되어 단계 평균을 1초로 올리고, 과부하로 판정해 센 단계를 다 건너뛰었다 (2026-12-10 실기 1x16
+    'NFS 왕복 1032ms')."""
+
+    def __init__(self, account_paths: Optional[Sequence[str]] = None):
         self._before = None
+        self._accounts: Optional[List[str]] = list(account_paths) if account_paths is not None else None
+        self._keep: Optional[set] = None
+        self._keep_at: Optional[float] = None
+
+    def use_accounts(self, account_paths: Sequence[str]) -> None:
+        self._accounts = list(account_paths)
+        self._keep_at = None
+
+    def _account_mounts(self) -> Optional[set]:
+        """계정이 올라탄 NFS 마운트 - 모르면 None (그때는 전부)."""
+
+        if self._accounts is None:
+            return None
+        now = time.monotonic()
+        if self._keep_at is None or now - self._keep_at >= MOUNTS_TTL_SECONDS:
+            from . import paths
+
+            try:
+                self._keep = paths.account_mount_points(self._accounts)
+            except Exception:  # 마운트 표를 못 읽으면 그 번은 전부
+                logger.debug("계정 마운트 고르기 실패", exc_info=True)
+                self._keep = None
+            self._keep_at = now
+        return self._keep
 
     def available(self) -> bool:
         from . import procstat
@@ -555,8 +586,11 @@ class Meter:
         loads = procstat.diff(before[2], after[2], seconds, our_pids=procstat.our_pids())
         ranking = scan_now.rank_loads(loads)
         deltas = nfsstat.delta(before[3], after[3], seconds) if after[3] else {}
-        active = [item for item in deltas.values() if item.total_ops > 0]
-        rtts = [item.avg_rtt_ms for item in active if item.avg_rtt_ms is not None]
+        keep = self._account_mounts()
+        active = [item for item in deltas.values()
+                  if item.total_ops > 0 and (keep is None or item.mount_point in keep)]
+        timed = [item for item in active if item.avg_rtt_ms is not None]
+        slowest = max(timed, key=lambda item: item.avg_rtt_ms) if timed else None
         cpus = after[1].cpu_count or 0
         ours = ranking["ours"]
         busy = usage.busy_percent
@@ -570,7 +604,8 @@ class Meter:
             "top": ranking["top"],
             "blocked_others": sum(1 for item in loads if item.state == "D" and not item.is_ours),
             "blocked_ours": sum(1 for item in loads if item.state == "D" and item.is_ours),
-            "rtt": max(rtts) if rtts else None,
+            "rtt": slowest.avg_rtt_ms if slowest is not None else None,
+            "rtt_ops": slowest.total_ops if slowest is not None else None,   # 단계 평균의 무게
             "nfs_ops": sum(item.ops_per_second for item in active),
             "memory": procstat.read_memory().used_percent,
         }
@@ -639,6 +674,21 @@ def _average(values: Sequence[float]) -> Optional[float]:
     return sum(values) / len(values) if values else None
 
 
+def _rtt_per_op(samples: Sequence[dict]) -> Optional[float]:
+    """단계의 NFS 왕복 - 표본마다 같은 무게가 아니라 **op 수만큼** (op 하나당 평균).
+
+    op 두 개가 지나간 3초에 하나가 30초 걸렸으면 그 표본은 1만 5천ms 다. 표본 평균이면 90초 단계가
+    1초가 되고, op 무게면 그 3초의 op 두 개만큼만 센다. 무게(`rtt_ops`)가 없는 옛 표본은 표본 평균."""
+
+    pairs = [(float(item["rtt"]), item.get("rtt_ops")) for item in samples if item.get("rtt") is not None]
+    if not pairs:
+        return None
+    if all(ops for _rtt, ops in pairs):
+        total = sum(ops for _rtt, ops in pairs)
+        return sum(rtt * ops for rtt, ops in pairs) / total
+    return _average([rtt for rtt, _ops in pairs])
+
+
 def _median(values: Sequence[float]) -> Optional[int]:
     if not values:
         return None
@@ -680,7 +730,7 @@ def summarize_step(step: Step, samples: Sequence[dict], lanes: Sequence[LaneResu
         ours=_average(ours), ours_peak=max(ours) if ours else None,
         rank=_median(_values(samples, "rank")), share=_average(_values(samples, "share")),
         others=_average(_values(samples, "others")), busy=_average(_values(samples, "busy")),
-        rtt=_average(rtts), rtt_peak=max(rtts) if rtts else None,
+        rtt=_rtt_per_op(samples), rtt_peak=max(rtts) if rtts else None,
         blocked=_average(blocked), blocked_peak=int(max(blocked)) if blocked else None,
         memory=max(memory) if memory else None,
         cpu_count=int(max(_values(samples, "cpu_count"), default=0)),
@@ -1079,6 +1129,9 @@ class LoadTest:
             processes=bool(getattr(settings, "scan_in_processes", True)),
             planned=[step.key for step in steps[1:]])
         result.spec = self._read_spec([path for items in groups for path in items])
+        use_accounts = getattr(self._meter, "use_accounts", None)
+        if use_accounts is not None:
+            use_accounts([path for items in groups for path in items])
         for step in steps[1:]:
             for name in step.names:
                 if name in PERIODS:

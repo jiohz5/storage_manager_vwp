@@ -159,23 +159,31 @@ def _index_by_name(paths: Sequence[str]) -> Dict[str, List[str]]:
     return index
 
 
-def _backup_items(project_sizes: Dict[str, int], backup_dir: str) -> Dict[str, int]:
+def _children(project_sizes: Dict[str, int]) -> Dict[str, Dict[str, int]]:
+    """폴더마다 **바로 아래** 항목들 `{폴더: {이름: KB}}` - 계정을 한 번만 훑는다.
+
+    예전에는 run 마다 계정 경로 전부를 훑어 `BACKUP` 아래를 골랐다 (run 수 x 경로 수). run 이
+    수천, 경로가 수십만이면 수억 번이고, 창의 작업 스레드가 그동안 GIL 을 쥐어 화면이 멈췄다
+    (2026-12-10 실기 멈춤 코드 - 화면은 `addWidget`, 다른 스레드는 `workflow.normalize`)."""
+
+    children: Dict[str, Dict[str, int]] = {}
+    for path, size_kb in project_sizes.items():
+        parent, _, name = workflow.normalize(path).rpartition("/")
+        if name and parent:
+            children.setdefault(parent, {})[name] = size_kb
+    return children
+
+
+def _backup_items(project_sizes: Dict[str, int], backup_dir: str,
+                  children: Optional[Dict[str, Dict[str, int]]] = None) -> Dict[str, int]:
     """`BACKUP` **바로 아래** 항목들 `{이름: KB}`.
 
     백업 계정에 그대로 남는 것이 이 이름들이다. 한 단계만 본다 - 더 내려가면
-    백업 계정 쪽 구조와 맞물리지 않는다."""
+    백업 계정 쪽 구조와 맞물리지 않는다. `children` (`_children`) 을 주면 훑지 않고 찾는다."""
 
-    prefix = workflow.normalize(backup_dir) + "/"
-    items: Dict[str, int] = {}
-    for path, size_kb in project_sizes.items():
-        normalized = workflow.normalize(path)
-        if not normalized.startswith(prefix):
-            continue
-        remainder = normalized[len(prefix):]
-        if not remainder or "/" in remainder:
-            continue
-        items[remainder] = size_kb
-    return items
+    if children is None:
+        children = _children(project_sizes)
+    return dict(children.get(workflow.normalize(backup_dir), {}))
 
 
 def _pick_mirror(candidates: Sequence[str], near) -> str:
@@ -222,6 +230,7 @@ def check_account(
     # 자식 줄이 하나라도 기록된 폴더들 - run 아래를 봤는지 (없으면 BACKUP 이 없다고 말할
     # 수 없다). 경로마다 run 을 훑지 않게 한 번에 모은다.
     has_inside = {workflow.normalize(path).rsplit("/", 1)[0] for path in project_sizes}
+    children = _children(project_sizes)
 
     for path, size_kb in project_sizes.items():
         if not workflow.is_run_path(path):
@@ -247,7 +256,7 @@ def check_account(
         else:
             # 이쪽 run 까지의 폴더 이름들 (과제명이 그중 어딘가에 있다).
             task = workflow.relative_parts(path, account_path)[:-1]
-            items = _backup_items(project_sizes, backup_dir)
+            items = _backup_items(project_sizes, backup_dir, children)
             if items:
                 _match_items(item, items, mirror_index, backup_sizes, task)
             else:
