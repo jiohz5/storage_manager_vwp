@@ -70,6 +70,9 @@ LANE_STEPS = (2, 4, 8, 16)
 MIN_ROOTS_PER_ACCOUNT = 16
 # 시간이 다 된 뒤에도 갈래가 안 돌아오면 이만큼 더 기다리고 버린다 (NFS 가 멈춘 경우).
 LANE_GRACE_SECONDS = 30.0
+# 갈래가 지금까지 읽은 것(파일 · 폴더 · KB)을 창에 알리는 사이 - '지금' 카드가 바로바로 움직이게.
+SEEN_SECONDS = 1.0
+SEEN_SLOTS = 3
 SCALING_GAIN = 1.15
 DAY_MAX_OURS_PERCENT = 100.0
 TOP_SHARE_PERCENT = 50.0
@@ -270,6 +273,8 @@ class LaneJob:
     roots: List[str]
     workers: int
     seconds: float
+    # 몇째 갈래 - 지금까지 읽은 것을 알리는 칸 (`seen_board` 의 `index * SEEN_SLOTS` 부터 셋)
+    index: int = 0
 
 
 @dataclass
@@ -280,21 +285,61 @@ class LaneResult:
     unreadable: int = 0
     error: str = ""
     hung: bool = False
+    files: int = 0
+    kb: int = 0
 
 
-def _watch_stop(stop, walk, done: threading.Event) -> None:
+def seen_board(count: int) -> list:
+    """갈래마다 `(파일, 폴더, KB)` 칸 셋 - 스레드 갈래가 쓰는 판 (프로세스 갈래는 공유 배열)."""
+
+    return [0.0] * (max(1, count) * SEEN_SLOTS)
+
+
+def board_sums(board) -> Tuple[int, int, int]:
+    """판의 모든 갈래 합 `(파일, 폴더, KB)`."""
+
+    if board is None:
+        return 0, 0, 0
+    values = list(board)
+    return tuple(int(sum(values[slot::SEEN_SLOTS])) for slot in range(SEEN_SLOTS))
+
+
+def _post(board, index: int, values: Sequence[float]) -> None:
+    if board is None:
+        return
+    base = index * SEEN_SLOTS
+    try:
+        for slot, value in enumerate(values):
+            board[base + slot] = float(value)
+    except (IndexError, TypeError):  # 판보다 갈래가 많다 - 알리기만 못 한다
+        pass
+
+
+def _watch_stop(stop, walk, done: threading.Event, post: Optional[Callable[[], None]] = None) -> None:
+    """도는 폴더 하나를 지켜본다 - 멈춤이 서면 순회를 멈추고, 1초마다 읽은 것을 알린다."""
+
+    last = time.monotonic()
     while not done.is_set():
-        if stop.wait(0.3):
-            walk.stop()
+        if stop is not None:
+            if stop.wait(0.3):
+                walk.stop()
+                return
+        elif done.wait(0.3):
             return
+        if post is not None and time.monotonic() - last >= SEEN_SECONDS:
+            last = time.monotonic()
+            post()
 
 
-def walk_lane(job: LaneJob, stop=None) -> LaneResult:
-    """폴더를 차례로, 시간이 다 될 때까지. `stop` (Event) 이 서면 읽던 폴더를 마치고 나온다."""
+def walk_lane(job: LaneJob, stop=None, board=None) -> LaneResult:
+    """폴더를 차례로, 시간이 다 될 때까지. `stop` (Event) 이 서면 읽던 폴더를 마치고 나온다.
+    `board` 가 있으면 지금까지 읽은 것(파일 · 폴더 · KB)을 1초마다 제 칸(`job.index`)에 적는다."""
 
     from . import snapshots, walker
 
     result = LaneResult()
+    dirs = 0
+    _post(board, job.index, (0, 0, 0))
     started = time.perf_counter()
     for root in job.roots:
         remaining = job.seconds - (time.perf_counter() - started)
@@ -303,9 +348,16 @@ def walk_lane(job: LaneJob, stop=None) -> LaneResult:
         walk = walker.ParallelWalker(root, max_depth=0, workers=job.workers, timeout_seconds=remaining,
                                      exclude=snapshots.is_snapshot_dir)
         done = threading.Event()
-        if stop is not None:
-            threading.Thread(target=_watch_stop, args=(stop, walk, done), name="smvwp-loadtest-stop",
-                             daemon=True).start()
+
+        def post(walk=walk, done=done) -> None:
+            if done.is_set():   # 이 폴더는 끝나 합에 들어갔다 - 두 번 세지 않게
+                return
+            files, folders, kb = walk.seen()
+            _post(board, job.index, (result.files + files, dirs + folders, result.kb + kb))
+
+        if stop is not None or board is not None:
+            threading.Thread(target=_watch_stop, args=(stop, walk, done, post if board is not None else None),
+                             name="smvwp-loadtest-stop", daemon=True).start()
         try:
             outcome = walk.run()
         except Exception as exc:  # 한 폴더가 이상해도 갈래는 다음 폴더로 - 까닭만 남긴다
@@ -314,6 +366,11 @@ def walk_lane(job: LaneJob, stop=None) -> LaneResult:
             continue
         finally:
             done.set()
+        files, folders, kb = walk.seen()
+        result.files += files
+        result.kb += kb
+        dirs += folders
+        _post(board, job.index, (result.files, dirs, result.kb))
         result.roots_used += 1
         result.items += outcome.file_count + outcome.dir_count
         result.unreadable += outcome.unreadable
@@ -324,17 +381,19 @@ def walk_lane(job: LaneJob, stop=None) -> LaneResult:
 
 
 _LANE_STOP = None
+_LANE_BOARD = None
 
 
-def _lane_init(stop) -> None:
-    global _LANE_STOP
+def _lane_init(stop, board=None) -> None:
+    global _LANE_STOP, _LANE_BOARD
     _LANE_STOP = stop
+    _LANE_BOARD = board
 
 
 def _lane_entry(job: LaneJob) -> LaneResult:
     """자식 프로세스에서 - 모듈 맨 위 함수여야 한다 (spawn 이 이름으로 찾는다)."""
 
-    return walk_lane(job, _LANE_STOP)
+    return walk_lane(job, _LANE_STOP, _LANE_BOARD)
 
 
 def _lane_ping(seconds: float) -> int:
@@ -347,17 +406,24 @@ class ThreadLanes:
 
     def __init__(self, count: int = 1):
         self.stop_event = threading.Event()
+        self.board = seen_board(count)
         self._threads: List[threading.Thread] = []
         self._results: List[Optional[LaneResult]] = []
 
     def warm(self, count: int) -> None:
         return None
 
+    def seen(self) -> Tuple[int, int, int]:
+        """이 단계에서 지금까지 읽은 것 `(파일, 폴더, KB)` - 갈래 합."""
+
+        return board_sums(self.board)
+
     def start(self, jobs: Sequence[LaneJob]) -> None:
         self._results = [None] * len(jobs)
+        self.board = seen_board(max(len(self.board) // SEEN_SLOTS, len(jobs)))
 
         def run(index: int, job: LaneJob) -> None:
-            self._results[index] = walk_lane(job, self.stop_event)
+            self._results[index] = walk_lane(job, self.stop_event, self.board)
 
         self._threads = [threading.Thread(target=run, args=(index, job), name=f"smvwp-loadtest-{index}",
                                           daemon=True) for index, job in enumerate(jobs)]
@@ -394,10 +460,17 @@ class ProcessLanes:
         self._futures_module = concurrent.futures
         context = multiprocessing.get_context("spawn")
         self.stop_event = context.Event()
+        # 갈래마다 지금까지 읽은 것 - 자식이 제 칸에 적고 창이 3초마다 더해 본다 (잠금 없이: 칸마다 쓰는 이가 하나)
+        self.board = context.Array("d", max(1, count) * SEEN_SLOTS, lock=False)
         self._pool = concurrent.futures.ProcessPoolExecutor(
             max_workers=max(1, count), mp_context=context, initializer=_lane_init,
-            initargs=(self.stop_event,))
+            initargs=(self.stop_event, self.board))
         self._futures: list = []
+
+    def seen(self) -> Tuple[int, int, int]:
+        """이 단계에서 지금까지 읽은 것 `(파일, 폴더, KB)` - 갈래 합."""
+
+        return board_sums(self.board)
 
     def warm(self, count: int) -> None:
         """미리 띄워 둔다 - 파이썬을 띄우는 CPU 가 첫 단계 숫자에 섞이지 않게."""
@@ -406,6 +479,8 @@ class ProcessLanes:
         self._futures_module.wait(futures, timeout=120)
 
     def start(self, jobs: Sequence[LaneJob]) -> None:
+        for slot in range(len(self.board)):
+            self.board[slot] = 0.0
         self._futures = [self._pool.submit(_lane_entry, job) for job in jobs]
 
     def done(self) -> bool:
@@ -486,7 +561,9 @@ class Meter:
         ours = ranking["ours"]
         busy = usage.busy_percent
         others = None if busy is None else max(0.0, busy - (ours / cpus if cpus else 0.0))
+        load = procstat.read_loadavg()
         return {
+            "load1": load.one, "load5": load.five, "load15": load.fifteen,
             "seconds": round(seconds, 2), "cpu_count": cpus,
             "busy": busy, "iowait": usage.iowait_percent, "others": others,
             "ours": ours, "rank": ranking["rank"], "share": ranking["share"], "used": ranking["used"],
@@ -533,6 +610,8 @@ class StepResult:
     unreadable: int = 0
     cut: bool = False
     error: str = ""
+    files: int = 0                        # 읽은 파일 수 (갈래 합)
+    kb: int = 0                           # 읽은 파일 · 폴더의 점유 KB
 
     @property
     def requests(self) -> int:
@@ -579,6 +658,15 @@ def _judge(settings, others, blocked, rtt, memory, night: bool):
     return loadwatch.judge(view, settings, night=night)
 
 
+def judge_sample(settings, sample: dict) -> Tuple[str, str, List[str]]:
+    """몇 초마다 잰 한 벌을 낮 · 밤 판정으로 - `(낮, 밤, 까닭들)`. '지금' 카드가 단계 끝을 기다리지 않게."""
+
+    values = (sample.get("others"), sample.get("blocked_others"), sample.get("rtt"), sample.get("memory"))
+    day = _judge(settings, *values, night=False)
+    night = _judge(settings, *values, night=True)
+    return day.level, night.level, list(dict.fromkeys(day.reasons + night.reasons))
+
+
 def summarize_step(step: Step, samples: Sequence[dict], lanes: Sequence[LaneResult], settings,
                    baseline: Optional[StepResult] = None, best_rate: Optional[float] = None,
                    rewalked: bool = False, cut: bool = False) -> StepResult:
@@ -600,6 +688,8 @@ def summarize_step(step: Step, samples: Sequence[dict], lanes: Sequence[LaneResu
     )
     if step.lanes:
         result.items = sum(lane.items for lane in lanes)
+        result.files = sum(lane.files for lane in lanes)
+        result.kb = sum(lane.kb for lane in lanes)
         result.unreadable = sum(lane.unreadable for lane in lanes)
         lane_seconds = max((lane.seconds for lane in lanes), default=0.0)
         result.rate = result.items / lane_seconds if lane_seconds > 0 else None
@@ -1062,7 +1152,7 @@ class LoadTest:
         self._wait_for(self._rest_seconds)
         if self._stop.is_set():
             return END_STOPPED, None
-        jobs = [LaneJob(queues[lane % len(queues)].batch(), step.workers, float(self.step_seconds))
+        jobs = [LaneJob(queues[lane % len(queues)].batch(), step.workers, float(self.step_seconds), lane)
                 for lane in range(step.lanes)]
         best_rate = self._best_rate
         measured = self._measure(index, step, jobs, self.step_seconds, settings,
@@ -1119,6 +1209,8 @@ class LoadTest:
         started = self._clock()
         if jobs:
             self._lanes.start(jobs)
+        # 갈래가 지금까지 읽은 것 (`ThreadLanes.seen` · `ProcessLanes.seen`) - 없는 갈래(시험용)는 빼고
+        seen = getattr(self._lanes, "seen", None) if jobs else None
         self._emit("phase", index=index, key=step.key, phase="measure", seconds=seconds)
         cut = False
         while True:
@@ -1142,7 +1234,14 @@ class LoadTest:
             sample = self._meter.sample()
             if sample:
                 samples.append(sample)
-                self._emit("sample", index=index, key=step.key, sample=sample,
+            progress = None
+            if seen is not None:
+                try:
+                    progress = seen()
+                except Exception:  # 판을 못 읽어도 시험은 간다
+                    logger.debug("갈래 판 읽기 실패", exc_info=True)
+            if sample or progress is not None:
+                self._emit("sample", index=index, key=step.key, sample=sample or {}, seen=progress,
                            elapsed=self._clock() - started, seconds=seconds)
             if self._scan_running():
                 self.scan_started = True
@@ -1320,6 +1419,20 @@ def sample_text(sample: dict) -> str:
     if sample.get("rtt") is not None:
         parts.append(f"NFS 왕복 {sample['rtt']:.1f}ms")
     parts.append(f"남 대기 {sample.get('blocked_others') or 0}")
+    if sample.get("load1") is not None:
+        parts.append(f"load {sample['load1']:.1f}")
+    return " · ".join(parts)
+
+
+def seen_text(seen, elapsed: float) -> str:
+    """갈래가 이 단계에서 지금까지 읽은 것 - `파일 12,345 · 폴더 1,234 · 340.0 GB · 초당 1,140`."""
+
+    from . import formatting
+
+    files, dirs, kb = seen
+    parts = [f"파일 {int(files):,}", f"폴더 {int(dirs):,}", formatting.format_kb(int(kb))]
+    if elapsed > 0:
+        parts.append(f"초당 {(files + dirs) / elapsed:,.0f}")
     return " · ".join(parts)
 
 

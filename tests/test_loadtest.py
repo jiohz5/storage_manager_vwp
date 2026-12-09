@@ -87,6 +87,26 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("r", result.problems)          # 바탕 1ms 의 2배 넘게
         self.assertNotIn("c", result.problems)       # 평균이 꼭 한 코어
 
+    def test_files_and_size_read_are_summed_over_the_lanes(self):
+        step = loadtest.Step("2x8", 2, 8, ("night",))
+        lanes = [loadtest.LaneResult(items=90, seconds=3.0, files=70, kb=4096),
+                 loadtest.LaneResult(items=30, seconds=3.0, files=20, kb=1024)]
+        result = loadtest.summarize_step(step, [sample()], lanes, settings())
+        self.assertEqual((result.items, result.files, result.kb), (120, 90, 5120))
+        again = loadtest.StepResult.from_dict(result.__dict__)
+        self.assertEqual((again.files, again.kb), (90, 5120))
+
+    def test_one_sample_is_judged_for_day_and_night_without_waiting_for_the_step(self):
+        day, night, reasons = loadtest.judge_sample(settings(), sample(rtt=30.0))
+        self.assertEqual(night, "busy")
+        self.assertTrue(any("NFS" in reason for reason in reasons))
+        self.assertEqual(loadtest.judge_sample(settings(), sample())[:2], ("ok", "ok"))
+
+    def test_the_terminal_line_tells_files_folders_size_and_speed(self):
+        self.assertEqual(loadtest.seen_text((12345, 1234, 1024 * 1024), 10.0),
+                         "파일 12,345 · 폴더 1,234 · 1.0 GB · 초당 1,358")
+        self.assertIn("load 7.5", loadtest.sample_text(sample(load1=7.5)))
+
     def test_problem_letters(self):
         base = loadtest.summarize_step(loadtest.BASE_STEP, [sample(rtt=2.0, blocked_others=0)], [], settings())
         step = loadtest.Step("1x32", 1, 32, ("preset",))
@@ -246,6 +266,22 @@ class RunTests(unittest.TestCase):
         self.assertEqual(saved.night, "2x8")
         self.assertIsNotNone(saved.server())                 # 이 장비 사양도 함께 남는다
         self.assertEqual(saved.code_lines(version_code="1209.9"), result.code_lines(version_code="1209.9"))
+
+    def test_samples_carry_what_the_lanes_have_read_so_far(self):
+        """'지금' 카드가 3초마다 파일 · 폴더 · 용량을 그린다 - 걸 때만 (바탕은 갈래가 없다)."""
+
+        world = World()
+        seen_by_key = {}
+
+        def note(kind, payload):
+            if kind == "sample":
+                seen_by_key.setdefault(payload["key"], payload.get("seen"))
+
+        with patch.object(FakeLanes, "seen", lambda self: (100, 10, 2048), create=True):
+            _test, result, _made = run_test(world, self.data_dir, on_event=note)
+        self.assertEqual(result.end, loadtest.END_DONE)
+        self.assertIsNone(seen_by_key["base"])
+        self.assertEqual(seen_by_key["1x8"], (100, 10, 2048))
 
     def test_the_servers_spec_is_read_once_for_the_accounts_walked(self):
         asked = []
@@ -486,6 +522,38 @@ class WalkTests(unittest.TestCase):
         result = loadtest.walk_lane(loadtest.LaneJob([str(self.root)], 2, 30.0), stop)
         self.assertEqual((result.roots_used, result.items), (0, 0))
 
+    def test_the_walker_counts_what_it_has_read_while_it_runs(self):
+        walk = walker.ParallelWalker(str(self.root), max_depth=0, workers=2)
+        self.assertEqual(walk.seen(), (0, 0, 0))
+        outcome = walk.run()
+        files, dirs, kb = walk.seen()
+        self.assertEqual((files, dirs), (outcome.file_count, outcome.dir_count))
+        self.assertGreaterEqual(files, 6 * 5)
+        self.assertGreater(kb, 0)
+
+    def test_a_lane_posts_what_it_has_read_on_its_own_slots(self):
+        board = loadtest.seen_board(2)
+        roots = loadtest.account_roots(str(self.root))
+        result = loadtest.walk_lane(loadtest.LaneJob(roots, 2, 30.0, index=1), board=board)
+        self.assertEqual(board[:3], [0.0, 0.0, 0.0])
+        files, dirs, kb = loadtest.board_sums(board)
+        self.assertEqual((files, kb), (result.files, result.kb))
+        self.assertEqual(files + dirs, result.items)
+        self.assertGreaterEqual(result.files, 6 * 5)
+        self.assertGreater(result.kb, 0)
+
+    def test_thread_lanes_add_up_what_their_lanes_have_read(self):
+        lanes = loadtest.ThreadLanes(2)
+        roots = loadtest.account_roots(str(self.root))
+        lanes.start([loadtest.LaneJob(roots, 2, 30.0, 0), loadtest.LaneJob(roots[:1], 1, 30.0, 1)])
+        results = lanes.results(30)
+        files, _dirs, kb = lanes.seen()
+        self.assertEqual(files, sum(item.files for item in results))
+        self.assertEqual(kb, sum(item.kb for item in results))
+        lanes.start([loadtest.LaneJob([], 1, 30.0, 0)])
+        lanes.results(30)
+        self.assertEqual(lanes.seen(), (0, 0, 0), "단계마다 새로 센다")
+
     def test_thread_lanes_return_each_lane(self):
         lanes = loadtest.ThreadLanes(2)
         roots = loadtest.account_roots(str(self.root))
@@ -503,10 +571,13 @@ class WalkTests(unittest.TestCase):
             roots = loadtest.account_roots(str(self.root))
             lanes.start([loadtest.LaneJob(roots, 2, 30.0)])
             results = lanes.results(60)
+            seen = lanes.seen()
         finally:
             lanes.close()
         self.assertEqual(results[0].roots_used, len(roots))
         self.assertGreaterEqual(results[0].items, 30)
+        # 자식이 공유 판에 적은 것을 창 프로세스가 읽는다
+        self.assertEqual((seen[0], seen[2]), (results[0].files, results[0].kb))
 
     def test_a_real_short_run_with_thread_lanes(self):
         folder = tempfile.TemporaryDirectory()

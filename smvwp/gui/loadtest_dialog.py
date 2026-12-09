@@ -3,7 +3,10 @@
 2026-12-09 "우리가 제공하는 부하 세기를 실기에서 걸어 보고, 얼마나 부하가 가는지, 낮과 밤을
 어느 세기로 해야 하는지, 실제 점유율에 어떤 문제가 생기는지 보는 모드 - 피드백 코드로도".
 
-위: 이 장비 알약(코어 · 볼륨 · 엔진 · 단계와 걸리는 시간), 단계마다 몇 초, 시작 · 멈춤, 전체 진행.
+위: 이 장비 알약(코어 · 볼륨 · 엔진 · 단계와 걸리는 시간), 단계마다 몇 초, 시작.
+그 아래 '지금' 카드 (도는 동안 - `LiveCard`, 2026-12-10 "시작한 창에서 멈추고 현황을 바로바로"):
+지금 단계 · 동시 요청 · 몇 초째 · 단계 n/N · 남은 시간 · 멈춤, 서버 CPU % · load(평소의 몇 배) ·
+낮 · 밤 판정, 이 단계에서 읽은 파일 · 폴더 · 용량 · 초당과 시험 전체 합, 진행 막대. 1초마다 움직인다.
 가운데: 단계마다 한 줄 - 세기 알약, 서버 CPU 막대(우리 · 남 · 여유), 처리량 · 우리 CPU · top 순위 ·
 몫 · NFS 왕복 · 남 대기 알약, 낮 · 밤 판정, 문제 알약. 도는 단계는 3초마다 채워진다.
 아래: 낮 · 평일 밤 · 주말 베스트 수치(세기 창 칸과 값, 지금 설정의 몇 배, 서버의 몇 %)와 '세기 창에
@@ -14,10 +17,11 @@
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from PyQt5.QtCore import pyqtSignal
+from PyQt5.QtCore import QTimer, pyqtSignal
 from PyQt5.QtGui import QFontDatabase
 from PyQt5.QtWidgets import (
     QApplication,
@@ -106,8 +110,12 @@ def value_chips(values: dict, baseline_rtt=None) -> List[tuple]:
 
     chips = []
     if values.get("rate") is not None:
-        chips.append((i18n.t("loadtest.chip.rate", rate=_count(values["rate"])), "done",
-                      i18n.t("loadtest.chip.rate_tip")))
+        tip = i18n.t("loadtest.chip.rate_tip")
+        if values.get("files"):
+            tip += "\n" + i18n.t("loadtest.chip.read", files=f"{int(values['files']):,}",
+                                   size=formatting.format_kb(int(values.get("kb") or 0)),
+                                   seconds=f"{float(values.get('seconds') or 0):.0f}")
+        chips.append((i18n.t("loadtest.chip.rate", rate=_count(values["rate"])), "done", tip))
     ours = values.get("ours")
     if ours is not None:
         tip = i18n.t("loadtest.chip.ours_tip", peak=_pct(values.get("ours_peak", ours)))
@@ -147,7 +155,9 @@ def result_values(step) -> dict:
     return {"rate": step.rate if step.lanes else None, "ours": step.ours, "ours_peak": step.ours_peak,
             "rank": step.rank if step.lanes else None, "share": step.share if step.lanes else None,
             "others": step.others, "rtt": step.rtt, "rtt_peak": step.rtt_peak,
-            "blocked": step.blocked, "blocked_peak": step.blocked_peak, "cpu_count": step.cpu_count}
+            "blocked": step.blocked, "blocked_peak": step.blocked_peak, "cpu_count": step.cpu_count,
+            "files": getattr(step, "files", 0) if step.lanes else None,
+            "kb": getattr(step, "kb", 0) if step.lanes else None, "seconds": step.seconds}
 
 
 def spec_chips(spec) -> List[tuple]:
@@ -210,6 +220,8 @@ class _ChipRow(QWidget):
     def set_chips(self, specs: List[tuple]) -> None:
         for chip in self.chips:
             self._box.removeWidget(chip)
+            # 지워질 때까지(다음 이벤트 고리) 옛 자리에 남아 새 알약 밑에 비치지 않게
+            chip.hide()
             chip.deleteLater()
         self.chips = []
         for text, kind, tip in specs:
@@ -387,6 +399,296 @@ class StepRow(QWidget):
                         i18n.t("loadtest.state.skipped_tip"))
 
 
+LEVEL_ORDER = ("ok", "watch", "busy")
+# load average 를 논리 CPU 하나당으로 - 이보다 낮으면 여유, 1 을 넘으면 CPU 보다 일이 많다.
+LOAD_WATCH_PER_CPU = 0.7
+LOAD_BUSY_PER_CPU = 1.0
+LIVE_TICK_MS = 1000
+
+
+def duration_text(seconds: float) -> str:
+    """'45초' · '6분 12초' · '1시간 3분' - 걸린 시간."""
+
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return i18n.t("loadtest.live.secs", s=seconds)
+    minutes, rest = divmod(seconds, 60)
+    if minutes < 60:
+        return i18n.t("loadtest.live.mins", m=minutes, s=rest)
+    return i18n.t("loadtest.live.hours", h=minutes // 60, m=minutes % 60)
+
+
+def left_text(seconds: float) -> str:
+    seconds = max(0, int(round(seconds)))
+    if seconds >= 60:
+        return i18n.t("loadtest.live.left", minutes=max(1, round(seconds / 60)))
+    return i18n.t("loadtest.live.left_seconds", seconds=seconds)
+
+
+def threads_text(step) -> str:
+    if not step.lanes:
+        return i18n.t("loadtest.live.threads_base")
+    return i18n.t("loadtest.live.threads", requests=step.lanes * step.workers, lanes=step.lanes,
+                  workers=step.workers)
+
+
+def load_chip(sample: dict, usual: Optional[float]) -> Optional[tuple]:
+    """load average - 지금(1분)과 평소(시험 걸기 전 15분 평균)의 몇 배, 논리 CPU 하나당으로 색."""
+
+    now = sample.get("load1")
+    if now is None:
+        return None
+    cpus = sample.get("cpu_count") or 0
+    per = now / cpus if cpus else None
+    kind = ("tier_normal" if per is None or per < LOAD_WATCH_PER_CPU
+            else "tier_warn" if per < LOAD_BUSY_PER_CPU else "tier_alert")
+    if usual is not None and usual >= 0.05:
+        text = i18n.t("loadtest.live.load", now=f"{now:.1f}", ratio=f"{now / usual:.1f}")
+    else:
+        text = i18n.t("loadtest.live.load_plain", now=f"{now:.1f}")
+
+    def num(value):
+        return "?" if value is None else f"{value:.2f}"
+
+    tip = i18n.t("loadtest.live.load_tip", one=num(now), five=num(sample.get("load5")),
+                 fifteen=num(sample.get("load15")), per=num(per), cpus=cpus or "?", usual=num(usual))
+    return text, kind, tip
+
+
+def live_level(settings, sample: dict) -> Optional[tuple]:
+    """(글, 알약 종류, 툴팁) - 지금 잰 한 벌의 낮 · 밤 판정 (`loadtest.judge_sample`)."""
+
+    if not sample:
+        return None
+    day, night, reasons = loadtest.judge_sample(settings, sample)
+    worst = max(day, night, key=lambda level: LEVEL_ORDER.index(level) if level in LEVEL_ORDER else 0)
+    tip = i18n.t("loadtest.chip.level_tip") + ("\n" + "\n".join(reasons) if reasons else "")
+    return (i18n.t("loadtest.chip.level", day=i18n.t(f"loadtest.level.{day}"),
+                   night=i18n.t(f"loadtest.level.{night}")), LEVEL_CHIPS.get(worst, "soft"), tip)
+
+
+def seen_chips(seen, elapsed: float) -> List[tuple]:
+    """이 단계에서 갈래가 지금까지 읽은 것 - 파일 · 폴더 · 용량 · 초당."""
+
+    files, dirs, kb = seen
+    tip = i18n.t("loadtest.live.seen_tip")
+    chips = [(i18n.t("loadtest.live.files", n=f"{int(files):,}"), "done", tip),
+             (i18n.t("loadtest.live.dirs", n=f"{int(dirs):,}"), "soft", tip),
+             (formatting.format_kb(int(kb)), "change_up", i18n.t("loadtest.live.size_tip"))]
+    if elapsed > 0:
+        chips.append((i18n.t("loadtest.chip.rate", rate=_count((files + dirs) / elapsed)), "soft",
+                      i18n.t("loadtest.chip.rate_tip")))
+    return chips
+
+
+def nfs_chips(sample: dict, baseline_rtt=None) -> List[tuple]:
+    chips = []
+    if sample.get("rtt") is not None:
+        text = i18n.t("loadtest.chip.rtt", ms=_ms(sample["rtt"]))
+        if baseline_rtt is not None:
+            text += " · " + i18n.t("loadtest.live.base_rtt", ms=_ms(baseline_rtt))
+        chips.append((text, "soft", i18n.t("loadtest.live.rtt_tip")))
+    if sample.get("blocked_others") is not None:
+        chips.append((i18n.t("loadtest.chip.blocked", count=sample["blocked_others"]), "soft",
+                      i18n.t("loadtest.live.blocked_tip")))
+    return chips
+
+
+class LiveCard(QFrame):
+    """도는 시험을 한눈에 - 2026-12-10 사용자 "바로바로 몇 프로 얼마의 부하, 지금 몇 코어 · 스레드
+    테스트 중, 앞으로 몇 분 남음, 평균 부하치를 고려한 지금 부하의 수준, 몇 개의 파일 얼마의 용량을
+    보는 데 얼마나 걸렸는지". 시작한 창에서 바로 멈춘다.
+
+    윗줄: 상태 · 세기 · 동시 요청 · 몇 초째 · 단계 n/N · 남은 시간 · 멈춤
+    둘째: 서버 CPU %(큰 글) · 막대(우리 · 남 · 여유) · 우리 코어 · load(평소의 몇 배) · 낮 · 밤 판정
+    셋째: 이 단계에서 읽은 파일 · 폴더 · 용량 · 초당, 시험 전체 합, NFS 왕복 · 남 대기
+    넷째: 전체 진행 막대와 %."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("card")
+        self.setProperty("hue", "scan")
+        box = QVBoxLayout(self)
+        box.setContentsMargins(14, 10, 14, 10)
+        box.setSpacing(6)
+
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        title = QLabel(i18n.t("loadtest.live.title"))
+        title.setObjectName("sectionTitle")
+        head.addWidget(title)
+        self.state_chip = Chip("", "doing")
+        self.step_chip = Chip("", "done")
+        self.threads_chip = Chip("", "soft")
+        self.time_chip = Chip("", "doing")
+        self.count_chip = Chip("", "soft")
+        self.count_chip.setToolTip(i18n.t("loadtest.live.count_tip"))
+        self.left_chip = Chip("", "soft")
+        self.left_chip.setToolTip(i18n.t("loadtest.live.left_tip"))
+        for chip in (self.state_chip, self.step_chip, self.threads_chip, self.time_chip, self.count_chip,
+                     self.left_chip):
+            head.addWidget(chip)
+        head.addStretch(1)
+        self.stop_btn = QPushButton(i18n.t("loadtest.stop"))
+        self.stop_btn.setObjectName("danger")
+        self.stop_btn.setIcon(icons.icon("stop", theme.DANGER))
+        self.stop_btn.setToolTip(i18n.t("loadtest.live.stop_tip"))
+        head.addWidget(self.stop_btn)
+        box.addLayout(head)
+
+        load = QHBoxLayout()
+        load.setSpacing(8)
+        cpu_caption = QLabel(i18n.t("loadtest.live.cpu_label"))
+        cpu_caption.setObjectName("statLabel")
+        load.addWidget(cpu_caption)
+        self.cpu_value = QLabel("-")
+        self.cpu_value.setObjectName("statValue")
+        load.addWidget(self.cpu_value)
+        self.bar = visuals.ShareStack()
+        self.bar.setMinimumWidth(BAR_WIDTH)
+        load.addWidget(self.bar, 1)
+        self.waiting_chip = Chip(i18n.t("loadtest.live.first_values"), "unseen")
+        load.addWidget(self.waiting_chip)
+        self.ours_chip = Chip("", "change_up")
+        self.load_chip = Chip("", "soft")
+        self.level_chip = Chip("", "soft")
+        for chip in (self.ours_chip, self.load_chip, self.level_chip):
+            chip.setVisible(False)
+            load.addWidget(chip)
+        box.addLayout(load)
+
+        read = QHBoxLayout()
+        read.setSpacing(6)
+        step_caption = QLabel(i18n.t("loadtest.live.step_heading"))
+        step_caption.setObjectName("statLabel")
+        read.addWidget(step_caption)
+        self.seen = _ChipRow()
+        read.addWidget(self.seen)
+        total_caption = QLabel(i18n.t("loadtest.live.total_heading"))
+        total_caption.setObjectName("statLabel")
+        read.addWidget(total_caption)
+        self.total_chip = Chip("", "soft")
+        self.total_chip.setToolTip(i18n.t("loadtest.live.total_tip"))
+        read.addWidget(self.total_chip)
+        self.nfs = _ChipRow()
+        read.addWidget(self.nfs)
+        read.addStretch(1)
+        box.addLayout(read)
+
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(8)
+        bottom.addWidget(self.progress, 1)
+        self.pct_label = QLabel("0%")
+        self.pct_label.setObjectName("muted")
+        bottom.addWidget(self.pct_label)
+        box.addLayout(bottom)
+        self.setVisible(False)
+
+    def set_state(self, text: str, kind: str, tip: str = "") -> None:
+        self.state_chip.setText(text)
+        self.state_chip.set_kind(kind)
+        self.state_chip.setToolTip(tip)
+
+    def show_step(self, step, index: int, total: int) -> None:
+        self.step_chip.setText(step_label(step))
+        self.step_chip.setToolTip(step_tip(step))
+        self.threads_chip.setText(threads_text(step))
+        self.threads_chip.setToolTip(i18n.t("loadtest.live.threads_tip", requests=step.lanes * step.workers,
+                                            workers=step.workers) if step.lanes else step_tip(step))
+        self.show_count(index, total)
+
+    def show_count(self, index: int, total: int) -> None:
+        self.count_chip.setText(i18n.t("loadtest.live.count", index=index, total=total))
+
+    def show_sample(self, sample: dict, settings, usual_load=None, baseline_rtt=None) -> None:
+        if not sample:
+            return
+        busy, cpus = sample.get("busy"), sample.get("cpu_count")
+        parts = bar_parts(sample.get("ours"), sample.get("others"), cpus)
+        self.bar.set_parts(parts, 1000)
+        tip = ""
+        if busy is not None:
+            self.cpu_value.setText(f"{busy:.0f}%")
+            ours = (sample.get("ours") or 0) / cpus if cpus else 0.0
+            others = sample.get("others") or 0.0
+            tip = i18n.t("loadtest.live.cpu_tip", cpus=cpus or "?", ours=f"{ours:.0f}", others=f"{others:.0f}",
+                         idle=f"{max(0.0, 100.0 - busy):.0f}")
+        self.cpu_value.setToolTip(tip)
+        self.bar.setToolTip(tip)
+        self.waiting_chip.setVisible(False)
+        ours = sample.get("ours")
+        if ours is not None:
+            share = server_spec.machine_share(ours, cpus)
+            self.ours_chip.setText(i18n.t("loadtest.live.ours", cores=f"{ours / 100:.1f}",
+                                          pct=f"{share:.1f}" if share is not None else "?"))
+            self.ours_chip.set_kind("tier_warn" if ours > loadtest.DAY_MAX_OURS_PERCENT else "change_up")
+            self.ours_chip.setToolTip(i18n.t("loadtest.live.ours_tip", top=f"{ours:.0f}",
+                                             rank=sample.get("rank") or "?"))
+        self.ours_chip.setVisible(ours is not None)
+        for chip, spec in ((self.load_chip, load_chip(sample, usual_load)),
+                           (self.level_chip, live_level(settings, sample))):
+            if spec is not None:
+                chip.setText(spec[0])
+                chip.set_kind(spec[1])
+                chip.setToolTip(spec[2])
+            chip.setVisible(spec is not None)
+        self.nfs.set_chips(nfs_chips(sample, baseline_rtt))
+        self.updateGeometry()
+
+    def show_seen(self, seen, elapsed: float) -> None:
+        self.seen.set_chips(seen_chips(seen, elapsed) if seen is not None else [])
+
+    def show_total(self, files: int, kb: int, elapsed: float) -> None:
+        self.total_chip.setText(i18n.t("loadtest.live.total", files=f"{int(files):,}",
+                                       size=formatting.format_kb(int(kb)), elapsed=duration_text(elapsed)))
+
+    def show_progress(self, value: float, maximum: int) -> None:
+        maximum = max(1, int(maximum))
+        value = max(0, min(int(value), maximum))
+        self.progress.setRange(0, maximum)
+        self.progress.setValue(value)
+        self.pct_label.setText(f"{value * 100 // maximum}%")
+        self.left_chip.setText(left_text(maximum - value))
+
+    def begin(self, total: int, maximum: int) -> None:
+        """시작 - 갈래를 띄우는 동안부터 보인다."""
+
+        self.set_state(i18n.t("loadtest.live.prepare"), "stale", i18n.t("loadtest.live.prepare_tip"))
+        self.step_chip.setText(i18n.t("loadtest.step.base_label"))
+        self.threads_chip.setText(i18n.t("loadtest.live.threads_base"))
+        self.time_chip.setText(i18n.t("loadtest.live.since", seconds=0))
+        self.show_count(0, total)
+        self.cpu_value.setText("-")
+        self.bar.set_parts([], 0)
+        self.waiting_chip.setVisible(True)
+        for chip in (self.ours_chip, self.load_chip, self.level_chip):
+            chip.setVisible(False)
+        self.seen.set_chips([])
+        self.nfs.set_chips([])
+        self.show_total(0, 0, 0)
+        self.show_progress(0, maximum)
+        for widget in (self.time_chip, self.left_chip, self.stop_btn):
+            widget.setVisible(True)
+        self.stop_btn.setEnabled(True)
+        self.setVisible(True)
+        self.updateGeometry()
+
+    def finish(self, text: str, kind: str, done: bool) -> None:
+        self.set_state(text, kind, text)
+        for widget in (self.time_chip, self.left_chip, self.stop_btn):
+            widget.setVisible(False)
+        if done:
+            self.progress.setValue(self.progress.maximum())
+            self.pct_label.setText("100%")
+        self.updateGeometry()
+
+
+END_KINDS = {loadtest.END_DONE: "done", loadtest.END_BUSY: "tier_warn", loadtest.END_ERROR: "tier_alert"}
+
+
 class _TestRunner(ThreadWorker):
     """시험 한 번을 작업 스레드에서 - 지나가는 것은 `event` 로, 끝은 `finished` 로."""
 
@@ -433,6 +735,16 @@ class LoadTestDialog(QDialog):
         self.result = None
         self._baseline_rtt = None
         self._elapsed_done = 0.0
+        # '지금' 카드 - 지금 단계(`_phase`: kind · key · seconds · started · index), 평소 load(시험 전
+        # 15분 평균), 끝난 단계들이 읽은 합과 지금 단계가 읽은 것
+        self._clock = time.monotonic
+        self._phase: Optional[dict] = None
+        self._run_started = 0.0
+        self._stop_asked_at: Optional[float] = None
+        self._usual_load: Optional[float] = None
+        self._done_files = 0
+        self._done_kb = 0
+        self._seen = (0, 0, 0)
         groups = loadtest.volume_groups(config)
         self._volumes = len(groups)
         self._accounts = sum(len(items) for items in groups)
@@ -446,6 +758,9 @@ class LoadTestDialog(QDialog):
         self._runner.event.connect(self._on_event)
         self._runner.finished.connect(self._on_done)
         self._runner.failed.connect(self._on_failed)
+        self._tick_timer = QTimer(self)
+        self._tick_timer.setInterval(LIVE_TICK_MS)
+        self._tick_timer.timeout.connect(self._tick)
 
         self._build_ui()
         last = loadtest.load_last(self._data_dir)
@@ -487,17 +802,14 @@ class LoadTestDialog(QDialog):
         self.start_btn.setEnabled(not self._view_only and bool(self._volumes))
         self.start_btn.clicked.connect(self.start)
         facts.addWidget(self.start_btn)
-        self.stop_btn = QPushButton(i18n.t("loadtest.stop"))
-        self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(self.stop)
-        facts.addWidget(self.stop_btn)
         root.addLayout(facts)
 
-        self.progress = QProgressBar()
-        self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(6)
-        self.progress.setVisible(False)
-        root.addWidget(self.progress)
+        # 지금 - 도는 동안 맨 위에서 바로바로 (멈춤도 여기)
+        self.live = LiveCard()
+        self.stop_btn = self.live.stop_btn
+        self.stop_btn.clicked.connect(self.stop)
+        self.progress = self.live.progress
+        root.addWidget(self.live)
 
         card = QFrame()
         card.setObjectName("card")
@@ -539,6 +851,7 @@ class LoadTestDialog(QDialog):
         code_head = QLabel(i18n.t("loadtest.code"))
         code_head.setObjectName("statLabel")
         code_head.setToolTip(i18n.t("loadtest.code_tip"))
+        self.code_head = code_head
         root.addWidget(code_head)
         code_row = QHBoxLayout()
         code_row.setSpacing(8)
@@ -640,6 +953,8 @@ class LoadTestDialog(QDialog):
             edit.setText(lines[index] if index < len(lines) else "")
             edit.setCursorPosition(0)
             edit.setVisible(index < len(lines))
+        self.code_head.setVisible(True)
+        self.copy_btn.setVisible(True)
         self._show_picks(result)
         if last_run:
             when = formatting.local_minute_text(result.finished_at or result.started_at)
@@ -662,27 +977,95 @@ class LoadTestDialog(QDialog):
         self._drop_added_rows()
         for row in self.rows.values():
             row.reset()
+        # 코드 칸은 끝난 뒤에 - 도는 동안 비워 접어 두고 그 자리를 '지금' 카드에 준다 (1080 화면)
         for edit in self.code_lines:
             edit.clear()
+            edit.setVisible(False)
+        self.code_head.setVisible(False)
+        self.copy_btn.setVisible(False)
         self.result = None
         self._baseline_rtt = None
         self._show_picks(None)
         seconds = int(self.seconds_combo.currentData() or loadtest.DEFAULT_STEP_SECONDS)
-        self.progress.setRange(0, max(1, loadtest.estimate_seconds(
-            self._steps, seconds, len(loadtest.lane_counts(self._volumes)))))
-        self.progress.setValue(0)
-        self.progress.setVisible(True)
         self._elapsed_done = 0.0
+        self._run_started = self._clock()
+        self._phase = {"kind": "prepare", "key": "base", "seconds": 0.0, "started": self._run_started,
+                       "index": 0}
+        self._stop_asked_at = None
+        self._usual_load = None
+        self._done_files = self._done_kb = 0
+        self._seen = (0, 0, 0)
+        self.live.begin(self._total_steps(), loadtest.estimate_seconds(
+            self._steps, seconds, len(loadtest.lane_counts(self._volumes))))
         self.start_btn.setEnabled(False)
         self.seconds_combo.setEnabled(False)
-        self.stop_btn.setEnabled(True)
         self.note.setText(i18n.t("loadtest.running"))
         self._runner.start(seconds)
+        self._tick_timer.start()
 
     def stop(self) -> None:
         self._runner.request_stop()
         self.stop_btn.setEnabled(False)
+        self._stop_asked_at = self._clock()
+        self.live.set_state(i18n.t("loadtest.live.stopping"), "stale", i18n.t("loadtest.live.stopping_tip"))
         self.note.setText(i18n.t("loadtest.stopping"))
+        self._tick()
+
+    def _total_steps(self) -> int:
+        return max(0, len(self.rows) - 1)
+
+    # -- 지금 카드 ------------------------------------------------------
+    def _close_phase(self) -> None:
+        """지금 단계(쉼 · 걸기)를 닫는다 - 진행에 정해진 초까지만 더한다 (어림한 전체와 맞게)."""
+
+        phase, self._phase = self._phase, None
+        if phase is not None and phase["kind"] in ("rest", "measure"):
+            self._elapsed_done += min(phase["seconds"], max(0.0, self._clock() - phase["started"]))
+
+    def _open_phase(self, payload: dict) -> None:
+        self._close_phase()
+        kind, key = payload.get("phase", ""), payload.get("key")
+        self._phase = {"kind": kind, "key": key, "seconds": float(payload.get("seconds") or 0),
+                       "started": self._clock(), "index": int(payload.get("index") or 0)}
+        row = self.rows.get(key)
+        if row is not None:
+            self.live.show_step(row.step, self._phase["index"], self._total_steps())
+        if self._stop_asked_at is not None:
+            return
+        if kind == "rest":
+            self.live.set_state(i18n.t("loadtest.live.rest"), "stale", i18n.t("loadtest.live.rest_tip"))
+        elif kind == "prepare":
+            self.live.set_state(i18n.t("loadtest.live.prepare"), "stale", i18n.t("loadtest.live.prepare_tip"))
+        elif key == "base":
+            self.live.set_state(i18n.t("loadtest.live.base"), "doing", i18n.t("loadtest.live.base_tip"))
+        else:
+            self.live.set_state(i18n.t("loadtest.live.measure"), "doing", "")
+        if kind == "measure":
+            self._seen = (0, 0, 0)
+            self.live.show_seen(None, 0)
+
+    def _tick(self) -> None:
+        """1초마다 - 몇 초째 · 남은 시간 · 진행 · 시험 전체 합이 움직이게 (3초마다 오는 값을 기다리지 않고)."""
+
+        now = self._clock()
+        value = self._elapsed_done
+        phase = self._phase
+        if phase is not None:
+            since = max(0.0, now - phase["started"])
+            if phase["kind"] in ("rest", "measure"):
+                value += min(phase["seconds"], since)
+            if self._stop_asked_at is not None:
+                text = i18n.t("loadtest.live.since", seconds=int(now - self._stop_asked_at))
+            elif phase["kind"] == "rest":
+                text = i18n.t("loadtest.live.rest_time", left=max(0, int(round(phase["seconds"] - since))))
+            elif phase["kind"] == "measure":
+                text = i18n.t("loadtest.state.running", elapsed=int(since), seconds=int(phase["seconds"]))
+            else:
+                text = i18n.t("loadtest.live.since", seconds=int(since))
+            self.live.time_chip.setText(text)
+        self.live.show_progress(value, self.live.progress.maximum())
+        self.live.show_total(self._done_files + self._seen[0], self._done_kb + self._seen[2],
+                             now - self._run_started)
 
     def _on_event(self, kind: str, payload) -> None:
         payload = payload or {}
@@ -692,16 +1075,27 @@ class LoadTestDialog(QDialog):
             step = payload.get("step")
             if step is not None and step.key not in self.rows:
                 self._add_row(step)
+            self.live.show_count(int(payload.get("index") or 0), self._total_steps())
             return
-        if kind == "phase" and row is not None:
-            row.set_phase(payload.get("phase", ""), payload.get("seconds") or 0)
-            if payload.get("phase") == "rest":
-                self._elapsed_done += float(payload.get("seconds") or 0)
-                self.progress.setValue(int(self._elapsed_done))
-        elif kind == "sample" and row is not None:
-            row.set_live(payload.get("sample") or {}, payload.get("elapsed") or 0,
-                         payload.get("seconds") or 0, self._baseline_rtt)
-            self.progress.setValue(int(self._elapsed_done + float(payload.get("elapsed") or 0)))
+        if kind == "phase":
+            if row is not None:
+                row.set_phase(payload.get("phase", ""), payload.get("seconds") or 0)
+            self._open_phase(payload)
+        elif kind == "sample":
+            sample = payload.get("sample") or {}
+            if row is not None:
+                row.set_live(sample, payload.get("elapsed") or 0, payload.get("seconds") or 0, self._baseline_rtt)
+            phase = self._phase
+            if phase is not None and phase["kind"] == "measure" and phase["key"] == key:
+                # 시험의 시계에 맞춘다 - 창의 1초 시계가 밀려도 3초마다 바로잡힌다
+                phase["started"] = self._clock() - float(payload.get("elapsed") or 0)
+            if self._usual_load is None and sample.get("load15") is not None:
+                self._usual_load = sample["load15"]
+            self.live.show_sample(sample, self._config.settings, self._usual_load, self._baseline_rtt)
+            if payload.get("seen") is not None:
+                self._seen = tuple(int(value) for value in payload["seen"])
+                self.live.show_seen(self._seen, float(payload.get("elapsed") or 0))
+            self._tick()
         elif kind == "step":
             step = payload.get("step")
             if step is None:
@@ -711,26 +1105,40 @@ class LoadTestDialog(QDialog):
             target = self.rows.get(step.key)
             if target is not None:
                 target.set_result(step, self._baseline_rtt)
-            self._elapsed_done += float(step.seconds or 0)
-            self.progress.setValue(int(self._elapsed_done))
+            if self._phase is not None and self._phase.get("key") == step.key:
+                self._close_phase()
+            self._done_files += int(getattr(step, "files", 0) or 0)
+            self._done_kb += int(getattr(step, "kb", 0) or 0)
+            self._seen = (0, 0, 0)
+            self._tick()
 
     def _finish_run(self) -> None:
+        self._tick_timer.stop()
+        self._close_phase()
         self.start_btn.setEnabled(not self._view_only and bool(self._volumes))
         self.seconds_combo.setEnabled(True)
         self.stop_btn.setEnabled(False)
-        self.progress.setVisible(False)
 
     def _on_done(self, result) -> None:
         self._finish_run()
         if result is None:
+            self.live.finish(i18n.t("loadtest.end.stopped", count=0), "stale", done=False)
             return
         self.show_result(result)
+        self.live.finish(end_text(result), END_KINDS.get(result.end, "stale"),
+                         done=result.end in (loadtest.END_DONE, loadtest.END_BUSY))
+        self._tick_total_only()
         # 피드백 코드로도 - 터미널에 띠, 오류 보고 파일에 한 줄, 창을 닫을 때 다시 (2026-12-09).
         feedback.note_codes(i18n.t("loadtest.band_title"), result.code_lines())
 
+    def _tick_total_only(self) -> None:
+        self.live.show_total(self._done_files, self._done_kb, self._clock() - self._run_started)
+
     def _on_failed(self, message: str) -> None:
         self._finish_run()
-        self.note.setText(i18n.t("loadtest.end.error", message=message))
+        text = i18n.t("loadtest.end.error", message=message)
+        self.live.finish(text, "tier_alert", done=False)
+        self.note.setText(text)
 
     def copy_code(self) -> None:
         text = "\n".join(edit.text() for edit in self.code_lines if edit.text())

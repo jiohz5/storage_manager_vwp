@@ -269,6 +269,11 @@ class ParallelWalker:
         self._fail_samples: List[tuple] = []
         self.hardlink_files = 0
         self.logical_bytes = 0
+        # 지금까지 읽은 것 - 도는 동안 밖에서 들여다본다 (부하 시험의 '지금' 카드, `seen`).
+        # 트리 잠금 안에서 디렉터리마다 더한다 - 끝에 합치는 `file_count` 와 따로.
+        self._seen_files = 0
+        self._seen_dirs = 0
+        self._seen_blocks = 0
         # 가장 큰 파일 후보. **최소 힙**이라 [0]이 가장 작은 것이고, 상한을
         # 넘으면 그것을 밀어낸다. 전체를 모아 정렬하면 파일 수만큼 메모리를
         # 쓰는데, 우리가 필요한 것은 상위 몇 개뿐이다.
@@ -281,6 +286,12 @@ class ParallelWalker:
         """지금 쥐고 있는 노드 수 (결과로 낼 깊이까지만이어야 한다)."""
 
         return len(self._kept)
+
+    def seen(self) -> tuple:
+        """`(파일 수, 디렉터리 수, KB)` - 지금까지 읽은 것. 도는 중에 다른 스레드가 불러도 된다."""
+
+        with self._tree_lock:
+            return self._seen_files, self._seen_dirs, self._seen_blocks * 512 // 1024
 
     # -- 큐 -----------------------------------------------------------
     def _next(self) -> Optional[_Node]:
@@ -502,6 +513,9 @@ class ParallelWalker:
                 tally[1] += 1
             self.hardlink_files += len(hardlinks)
             self.logical_bytes += logical
+            self._seen_files += files
+            self._seen_dirs += 1
+            self._seen_blocks += blocks
             for candidate in big:
                 self._offer_large(candidate)
             # 바로 든 파일의 합 (폴더 자신의 블록은 뺀다 - 비어 있는 폴더가 들면 안 된다).

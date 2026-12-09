@@ -883,7 +883,10 @@ def command_loadtest(args) -> int:
             print(f"[{payload['index']}] {'바탕 (안 걸음)' if key == 'base' else key + ' 거는 중'} "
                   f"- {payload['seconds']:.0f}초", flush=True)
         elif kind == "sample":
-            print(f"    {payload['elapsed']:4.0f}초  {loadtest.sample_text(payload['sample'])}", flush=True)
+            line = loadtest.sample_text(payload.get("sample") or {})
+            if payload.get("seen") is not None:
+                line += "  |  " + loadtest.seen_text(payload["seen"], payload.get("elapsed") or 0)
+            print(f"    {payload['elapsed']:4.0f}초  {line}", flush=True)
         elif kind == "step":
             print(f"  -> {loadtest.step_text(payload['step'])}", flush=True)
 

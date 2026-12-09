@@ -19,6 +19,12 @@ except ImportError:  # pragma: no cover - PyQt5 없는 환경
 from smvwp import config as config_module, feedback, loadtest, scan_lock
 from tests.test_loadtest import big_server, finished_result
 
+
+def end_text_of(result):
+    from smvwp.gui.loadtest_dialog import end_text
+
+    return end_text(result)
+
 _APP = None
 
 
@@ -213,6 +219,97 @@ class LoadTestDialogTests(unittest.TestCase):
             dialog.start()
         self.assertNotIn("2x4", dialog.rows)         # 다시 걸면 지난 시험이 보탠 줄은 걷는다
         self.assertEqual(dialog.best_rows["night"].texts(), ["시험 뒤에"])
+
+    def started(self, clock):
+        """시작을 누른 창 - 시계는 가짜 (`clock[0]` 을 밀면 1초 시계가 따라간다)."""
+
+        dialog = self.dialog()
+        dialog._clock = lambda: clock[0]
+        with patch.object(scan_lock, "is_locked", return_value=False), patch.object(dialog._runner, "start"):
+            dialog.start()
+        self.addCleanup(dialog._tick_timer.stop)
+        return dialog
+
+    def test_the_live_card_shows_at_once_what_runs_and_how_much_it_loads(self):
+        """2026-12-10 "바로바로 몇 프로 얼마의 부하, 지금 몇 코어 스레드 테스트 중, 앞으로 몇 분 남음,
+        평균 부하치를 고려한 지금 부하의 수준, 몇 개의 파일 얼마의 용량을 보는 데 얼마나 걸린지"."""
+
+        clock = [100.0]
+        dialog = self.started(clock)
+        live = dialog.live
+        self.assertFalse(live.isHidden())
+        self.assertEqual(live.state_chip.text(), "준비 중")
+        self.assertEqual(live.count_chip.text(), "단계 0/6")
+        self.assertTrue(live.left_chip.text().startswith("남은 약"))
+        self.assertTrue(dialog.code_head.isHidden(), "코드 칸은 끝난 뒤에 - 그 자리를 지금 카드에")
+
+        dialog._on_event("phase", {"index": 0, "key": "base", "phase": "measure", "seconds": 20})
+        self.assertEqual(live.state_chip.text(), "바탕 재는 중")
+        dialog._on_event("sample", {"key": "base", "elapsed": 3, "seconds": 20, "sample": {
+            "busy": 12.0, "cpu_count": 32, "ours": 0.0, "others": 12.0, "load1": 4.0, "load5": 4.0,
+            "load15": 4.0, "rtt": 1.0, "blocked_others": 0}})
+        self.assertEqual(live.cpu_value.text(), "12%")
+        dialog._on_event("step", {"step": loadtest.StepResult(key="base", lanes=0, workers=0, rtt=1.0,
+                                                               seconds=20.0)})
+
+        index = list(dialog.rows).index("1x8")
+        dialog._on_event("phase", {"index": index, "key": "1x8", "phase": "rest", "seconds": 10})
+        self.assertEqual(live.state_chip.text(), "쉬는 중")
+        clock[0] += 4
+        dialog._tick()
+        self.assertEqual(live.time_chip.text(), "6초 뒤 시작")
+
+        clock[0] += 6
+        dialog._on_event("phase", {"index": index, "key": "1x8", "phase": "measure", "seconds": 40})
+        self.assertEqual(live.state_chip.text(), "거는 중")
+        self.assertIn("1×8", live.step_chip.text())
+        self.assertEqual(live.threads_chip.text(), "동시 8 = 볼륨 1 × 스레드 8")
+        self.assertEqual(live.count_chip.text(), f"단계 {index}/6")
+
+        clock[0] += 12
+        dialog._on_event("sample", {"key": "1x8", "elapsed": 12, "seconds": 40,
+                                    "seen": (12345, 1234, 340 * 1024 * 1024), "sample": {
+                                        "busy": 42.0, "cpu_count": 32, "ours": 380.0, "others": 30.0, "rank": 2,
+                                        "share": 40.0, "load1": 8.0, "load5": 6.0, "load15": 5.0, "rtt": 3.2,
+                                        "blocked_others": 1, "memory": 40.0}})
+        self.assertEqual(live.cpu_value.text(), "42%")                       # 몇 프로
+        self.assertTrue(live.bar.parts())                                     # 우리 · 남 · 여유
+        self.assertEqual(live.ours_chip.text(), "우리 3.8코어 · 서버의 11.9%")
+        self.assertEqual(live.load_chip.text(), "load 8.0 · 평소의 2.0배")     # 평소 = 바탕 때 15분 평균
+        self.assertIn("낮", live.level_chip.text())
+        self.assertEqual(live.seen.texts(), ["파일 12,345", "폴더 1,234", "340.0 GB", "1.1k/초"])
+        self.assertIn("NFS 3.2ms · 바탕 1.0", live.nfs.texts())
+        self.assertEqual(live.time_chip.text(), "12/40초")
+        self.assertTrue(live.total_chip.text().startswith("파일 12,345 · 340.0 GB · "))
+
+        clock[0] += 1
+        dialog._tick()                                                         # 3초를 기다리지 않고
+        self.assertEqual(live.time_chip.text(), "13/40초")
+        self.assertGreater(live.progress.value(), 0)
+        self.assertTrue(live.pct_label.text().endswith("%"))
+
+    def test_the_test_stops_from_the_card_where_it_started(self):
+        clock = [0.0]
+        dialog = self.started(clock)
+        self.assertTrue(dialog.live.isAncestorOf(dialog.stop_btn))
+        self.assertTrue(dialog.stop_btn.isEnabled())
+        with patch.object(dialog._runner, "request_stop") as asked:
+            dialog.stop_btn.click()
+        asked.assert_called_once()
+        self.assertFalse(dialog.stop_btn.isEnabled())
+        self.assertEqual(dialog.live.state_chip.text(), "멈추는 중")
+        clock[0] += 5
+        dialog._tick()
+        self.assertEqual(dialog.live.time_chip.text(), "5초째")
+
+        result = finished_result()
+        with patch.object(feedback, "note_codes"):
+            dialog._on_done(result)
+        self.assertEqual(dialog.live.state_chip.text(), end_text_of(result))
+        self.assertTrue(dialog.stop_btn.isHidden())
+        self.assertFalse(dialog.code_head.isHidden())
+        self.assertFalse(dialog.code_lines[0].isHidden())
+        self.assertFalse(dialog._tick_timer.isActive())
 
     def test_the_load_window_has_the_button(self):
         from smvwp.gui.load_dialog import LoadDialog
