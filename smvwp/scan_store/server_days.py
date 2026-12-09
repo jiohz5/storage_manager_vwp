@@ -67,28 +67,40 @@ def _count(conn, day: str) -> int:
 
 
 def _roll(conn, day: str, samples: int) -> None:
-    """그날 하나를 (다시) 묶는다 - 한 트랜잭션."""
+    """그날 하나를 (다시) 묶는다 - 묶음은 먼저 읽고, 쓰기는 짧은 트랜잭션 하나.
+
+    예전에는 지운 뒤 `INSERT … SELECT … GROUP BY` 로 묶어, 하루치 표본을 NFS 에서 읽는 내내 쓰기
+    잠금을 쥐었다 - 그사이 수집 · `prepare` 의 쓰기가 기다리다 "database is locked" 가 났다
+    (2026-12-09 실기 `[SM W-E1X23-VEJHJ E-J8MG2-DXHK6-5K8X5-OE]`). 이제 GROUP BY 는 트랜잭션 밖에서
+    (읽기만) 하고, 잠금은 지우고 넣는 동안만 쥔다."""
 
     end = _next(day)
-    conn.execute("DELETE FROM server_daily_jobs WHERE day = ?", (day,))
-    conn.execute("DELETE FROM server_daily_mounts WHERE day = ?", (day,))
-    conn.execute(
-        "INSERT INTO server_daily_jobs (day, source, user_name, comm, is_ours, "
-        + ", ".join(_JOB_FIELDS) + ") "
-        "SELECT ?, s.source, COALESCE(p.user_name, ''), p.comm, p.is_ours, " + _JOB_SUMS + " "
+    jobs = conn.execute(
+        "SELECT s.source, COALESCE(p.user_name, ''), p.comm, p.is_ours, " + _JOB_SUMS + " "
         "FROM server_sample_processes p JOIN server_samples s ON s.id = p.sample_id "
         "WHERE s.sampled_at >= ? AND s.sampled_at < ? "
         "GROUP BY s.source, COALESCE(p.user_name, ''), p.comm, p.is_ours",
-        (day, day, end),
-    )
-    conn.execute(
-        "INSERT INTO server_daily_mounts (day, source, mount_point, device, "
-        + ", ".join(_MOUNT_FIELDS) + ") "
-        "SELECT ?, s.source, m.mount_point, COALESCE(m.device, ''), " + _MOUNT_SUMS + " "
+        (day, end),
+    ).fetchall()
+    mounts = conn.execute(
+        "SELECT s.source, m.mount_point, COALESCE(m.device, ''), " + _MOUNT_SUMS + " "
         "FROM server_sample_mounts m JOIN server_samples s ON s.id = m.sample_id "
         "WHERE s.sampled_at >= ? AND s.sampled_at < ? "
         "GROUP BY s.source, m.mount_point, COALESCE(m.device, '')",
-        (day, day, end),
+        (day, end),
+    ).fetchall()
+    job_cols = ("day", "source", "user_name", "comm", "is_ours") + _JOB_FIELDS
+    mount_cols = ("day", "source", "mount_point", "device") + _MOUNT_FIELDS
+    conn.execute("DELETE FROM server_daily_jobs WHERE day = ?", (day,))
+    conn.execute("DELETE FROM server_daily_mounts WHERE day = ?", (day,))
+    conn.executemany(
+        f"INSERT INTO server_daily_jobs ({', '.join(job_cols)}) VALUES ({', '.join('?' * len(job_cols))})",
+        [(day, *tuple(row)) for row in jobs],
+    )
+    conn.executemany(
+        f"INSERT INTO server_daily_mounts ({', '.join(mount_cols)}) "
+        f"VALUES ({', '.join('?' * len(mount_cols))})",
+        [(day, *tuple(row)) for row in mounts],
     )
     conn.execute(
         "INSERT OR REPLACE INTO server_daily_done (day, samples, rolled_at) VALUES (?, ?, ?)",

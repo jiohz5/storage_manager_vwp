@@ -137,6 +137,22 @@ class RollTests(_Days):
         self.assertEqual(len(kept), 10, "다른 출처의 묶음은 그대로")
 
 
+class WriteLockTests(_Days):
+    def test_the_day_is_summed_before_the_write_lock_is_taken(self):
+        """2026-12-09 실기 `[SM W-E1X23-VEJHJ E-J8MG2-DXHK6-5K8X5-OE]` - 지운 뒤 INSERT … SELECT GROUP BY
+        로 묶어 하루치 표본을 읽는 내내 쓰기 잠금을 쥐었고, 그사이 남의 쓰기가 기다리다 터졌다."""
+
+        seen = []
+        self.conn.set_trace_callback(
+            lambda sql: seen.append(self.conn.in_transaction) if "GROUP BY" in sql else None)
+        self.addCleanup(self.conn.set_trace_callback, None)
+        rolled = server_days.roll_days(self.conn, now=NOW)
+        self.assertGreater(rolled, 0)
+        self.assertEqual(len(seen), 2 * rolled)
+        self.assertFalse(any(seen), "GROUP BY 가 쓰기 트랜잭션 안에서 돌았다")
+        self.assertFalse(self.conn.in_transaction)
+
+
 class WiringTests(_Days):
     def test_the_load_window_reads_the_rollup_once_not_every_sample_twice(self):
         from smvwp.gui import load_dialog
