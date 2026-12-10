@@ -1,4 +1,4 @@
-"""최소 진단: Python 버전, 필요 표준 모듈, PyQt5, 데이터 디렉터리 쓰기 권한.
+"""최소 진단: Python 버전, 필요 표준 모듈, 화면 라이브러리(PyQt5 · PySide6), 데이터 디렉터리 쓰기 권한.
 
 기존 구현의 `run.csh --diagnose` / `runtime_check.py` / `verify_environment.py`
 역할을 개념만 이어받아 훨씬 단순하게 하나로 합쳤다 (DESIGN.md 2부 3절
@@ -55,17 +55,28 @@ def check_modules(module_names: Sequence[str] = REQUIRED_MODULES) -> dict:
 
 
 def check_pyqt5() -> dict:
-    try:
-        import importlib
+    """고른 화면 라이브러리(`smvwp.qt` - PyQt5 또는 PySide6)를 불러 본다. 이름은 예전 그대로 둔다."""
 
+    from . import qt
+
+    binding = qt.choose()
+    if binding is None:
+        return {"available": False, "binding": None,
+                "error": "PyQt5 · PySide6 둘 다 없습니다"}
+    try:
         # 모듈 전체를 불러 봐야 빠진 조각(.so)까지 드러난다 - 쓰지는 않는다.
-        importlib.import_module("PyQt5.Qt")
-        from PyQt5.QtCore import PYQT_VERSION_STR, QT_VERSION_STR  # type: ignore
+        if binding == qt.PYQT5:
+            importlib.import_module("PyQt5.Qt")
+        else:
+            for name in ("QtCore", "QtGui", "QtWidgets"):
+                importlib.import_module(f"{binding}.{name}")
+        binding_version, qt_version = qt.versions(binding)
     except ImportError as exc:
-        return {"available": False, "error": str(exc)}
+        return {"available": False, "binding": binding, "error": str(exc)}
     except Exception as exc:  # pragma: no cover - 방어적 처리
-        return {"available": False, "error": f"PyQt5 import 중 오류: {exc}"}
-    return {"available": True, "pyqt_version": PYQT_VERSION_STR, "qt_version": QT_VERSION_STR}
+        return {"available": False, "binding": binding, "error": f"{binding} import 중 오류: {exc}"}
+    return {"available": True, "binding": binding, "pyqt_version": binding_version,
+            "qt_version": qt_version}
 
 
 def check_display_platform() -> dict:
@@ -95,9 +106,12 @@ def check_display_platform() -> dict:
             "missing": [],
         }
 
+    from . import qt
+
+    binding = qt.choose() or qt.PYQT5
     probe = (
         "import sys;"
-        "from PyQt5.QtWidgets import QApplication;"
+        f"from {binding}.QtWidgets import QApplication;"
         "app = QApplication(['probe']);"
         "sys.exit(0)"
     )
@@ -115,24 +129,39 @@ def check_display_platform() -> dict:
     return {
         "checked": True,
         "ok": False,
-        "reason": stderr.splitlines()[0] if stderr else f"exit={completed.returncode}",
-        "missing": _missing_platform_libraries(),
+        "reason": _plugin_reason(stderr) if stderr else f"exit={completed.returncode}",
+        "missing": _missing_platform_libraries(binding),
+        "binding": binding,
     }
 
 
-def _missing_platform_libraries() -> list:
+def _plugin_reason(stderr: str) -> str:
+    """Qt 가 남긴 첫 줄 - 다만 `xcb-cursor` 를 말한 줄이 있으면 그 줄 (Qt 6.5 부터 첫 줄은 경고일 때가 많다)."""
+
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    return next((line for line in lines if "xcb-cursor" in line), lines[0] if lines else "")
+
+
+def _missing_platform_libraries(binding: Optional[str] = None) -> list:
     """xcb 플러그인이 못 찾는 공유 라이브러리 목록 (`ldd` 사용).
 
     `ldd`가 없거나 플러그인 경로를 못 찾으면 빈 목록을 돌려준다 - 추측한
     이름을 지어내지 않는다."""
 
-    try:
-        import PyQt5  # type: ignore
-    except ImportError:
-        return []
+    import importlib.util
 
-    plugin = Path(PyQt5.__file__).parent / "Qt5" / "plugins" / "platforms" / "libqxcb.so"
-    if not plugin.exists():
+    binding = binding or "PyQt5"
+    try:
+        spec = importlib.util.find_spec(binding)
+    except (ImportError, ValueError):
+        return []
+    if spec is None or not spec.submodule_search_locations:
+        return []
+    package = Path(list(spec.submodule_search_locations)[0])
+    # PyQt5 휠은 Qt5/ 아래, PySide6 는 Qt/ 아래
+    candidates = [package / folder / "plugins" / "platforms" / "libqxcb.so" for folder in ("Qt5", "Qt")]
+    plugin = next((path for path in candidates if path.exists()), None)
+    if plugin is None:
         return []
     try:
         completed = subprocess.run(
@@ -255,12 +284,13 @@ def format_report(result: dict) -> str:
         status = "OK" if info["ok"] else f"FAIL ({info['error']})"
         lines.append(f"모듈 {name}: {status}")
     pyqt5 = result["pyqt5"]
+    label = pyqt5.get("binding") or "PyQt5"
     if pyqt5.get("skipped"):
         lines.append("PyQt5: 점검 생략")
     elif pyqt5.get("available"):
-        lines.append(f"PyQt5: {pyqt5['pyqt_version']} / Qt {pyqt5['qt_version']} - OK")
+        lines.append(f"{label}: {pyqt5['pyqt_version']} / Qt {pyqt5['qt_version']} - OK")
     else:
-        lines.append(f"PyQt5: 사용 불가 ({pyqt5.get('error')})")
+        lines.append(f"{label}: 사용 불가 ({pyqt5.get('error')})")
     display = result.get("display") or {}
     if display.get("checked"):
         if display.get("ok"):
@@ -271,6 +301,8 @@ def format_report(result: dict) -> str:
                 lines.append(f"    없는 라이브러리: {name}")
             if "DISPLAY" in (display.get("reason") or ""):
                 lines.append("    원격 데스크톱(DCV 등) 세션 안에서 실행하세요.")
+            elif _needs_xcb_cursor(display):
+                lines.extend(XCB_CURSOR_HELP)
             else:
                 lines.append("    자세한 원인: QT_DEBUG_PLUGINS=1 로 다시 실행")
 
@@ -321,10 +353,25 @@ def format_report(result: dict) -> str:
     # 모순처럼 보이므로, 무엇이 되고 무엇이 안 되는지 한 줄로 못박는다.
     if not pyqt5.get("skipped") and not pyqt5.get("available"):
         lines.append(
-            "  └ 단, PyQt5가 없어 GUI는 실행할 수 없습니다. "
+            f"  └ 단, {label}가 없어 GUI는 실행할 수 없습니다. "
             "수집 전용 CLI(smvwp_cli.py collect / scan)는 사용 가능합니다."
         )
     return "\n".join(lines)
+
+
+# PySide6 (Qt 6.5 부터) 의 xcb 플러그인은 libxcb-cursor.so.0 이 있어야 뜬다 - pip 으로는 못 넣는다.
+XCB_CURSOR_HELP = (
+    "    PySide6(Qt 6.5 이상)는 시스템 라이브러리 libxcb-cursor.so.0 이 있어야 창을 띄웁니다.",
+    "    - 관리자에게 설치를 부탁하거나 (RHEL 8: xcb-util-cursor 패키지),",
+    "    - 그 파일을 ~/.storage_manager_vwp/lib/ (또는 앱 폴더 lib/) 에 두면 run.csh 가 먼저 찾습니다.",
+    "    - 그동안은 PyQt5 로: setenv STORAGE_MANAGER_QT pyqt5",
+)
+
+
+def _needs_xcb_cursor(display: dict) -> bool:
+    if any("xcb-cursor" in str(name) for name in display.get("missing") or []):
+        return True
+    return "xcb-cursor" in (display.get("reason") or "")
 
 
 def _main() -> int:

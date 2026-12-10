@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from smvwp import applog
+from smvwp import applog, qt
 
 
 class _Case(unittest.TestCase):
@@ -102,17 +102,14 @@ class KeepRunningTests(_Case):
 
 ROOT = Path(__file__).resolve().parent.parent
 
-try:
-    import PyQt5  # noqa: F401 - 있는지만 본다
-except ImportError:  # pragma: no cover - PyQt5 없는 환경
-    PyQt5 = None
+QT = qt.BINDING   # 고른 화면 라이브러리 (PyQt5 · PySide6), 없으면 None
 
 SLOT_PROBE = """
 import os, sys
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, {root!r})
-from PyQt5.QtCore import QTimer
-from PyQt5.QtWidgets import QApplication
+from smvwp.qt.QtCore import QTimer
+from smvwp.qt.QtWidgets import QApplication
 app = QApplication([])
 if {hook!r}:
     from smvwp import applog
@@ -124,11 +121,11 @@ def alive():
     app.quit()
 QTimer.singleShot(0, broken)
 QTimer.singleShot(50, alive)
-app.exec_()
+app.exec()
 """
 
 
-@unittest.skipIf(PyQt5 is None, "PyQt5 없음")
+@unittest.skipIf(QT is None, "화면 라이브러리 없음")
 class SlotErrorTests(unittest.TestCase):
     """슬롯 하나의 예외에 창 전체가 꺼지지 않는다. 따로 띄운 프로세스에서 본다."""
 
@@ -144,9 +141,13 @@ class SlotErrorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
 
     def test_without_the_hook_pyqt_ends_the_app(self):
-        """위 시험이 뜻을 갖는 근거. PyQt5 의 기본 동작이 바뀌면 여기서 드러난다."""
+        """위 시험이 뜻을 갖는 근거. PyQt5 의 기본 동작이 바뀌면 여기서 드러난다.
+        PySide6 는 걸지 않아도 traceback 만 찍고 이어 간다 - 그래도 훅은 걸어 기록을 남긴다."""
 
         result = self.run_probe(False)
+        if QT == qt.PYSIDE6:
+            self.assertIn("ALIVE", result.stdout)
+            return
         self.assertNotIn("ALIVE", result.stdout)
         self.assertNotEqual(result.returncode, 0)
 

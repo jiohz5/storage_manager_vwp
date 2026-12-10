@@ -21,9 +21,9 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from PyQt5.QtCore import QTimer, pyqtSignal
-from PyQt5.QtGui import QFontDatabase
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import QTimer, pyqtSignal
+from ..qt.QtGui import QFontDatabase
+from ..qt.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
@@ -55,8 +55,15 @@ CODE_FONTS = ("DejaVu Sans Mono", "Liberation Mono", "D2Coding", "NanumGothicCod
               "Courier New")
 
 
+def _families() -> List[str]:
+    try:
+        return list(QFontDatabase.families())     # Qt 6 (PySide6) - 정적
+    except TypeError:
+        return list(QFontDatabase().families())   # Qt 5 (PyQt5) - 인스턴스에서
+
+
 def code_family(families: Optional[List[str]] = None) -> str:
-    available = set(QFontDatabase().families() if families is None else families)
+    available = set(_families() if families is None else families)
     return next((name for name in CODE_FONTS if name in available), "monospace")
 
 
@@ -1157,7 +1164,7 @@ class LoadTestDialog(QDialog):
 
         dialog = SpeedDialog(self._data_dir, view_only=self._view_only, parent=self,
                              suggested=self.suggested_values())
-        if dialog.exec_():
+        if dialog.exec():
             self.speed_changed = True
             self._config = config_module.load_config(self._data_dir)
             self._show_picks(self.result)

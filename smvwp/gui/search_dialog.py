@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections import deque
 from pathlib import Path
 
-from PyQt5.QtWidgets import (
+from ..qt.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
@@ -68,12 +68,12 @@ class SearchDialog(QDialog):
         self._queue = deque()
         self._build_ui()
 
-    def exec_(self):  # noqa: N802 (Qt 이름 규칙)
+    def exec(self):  # noqa: N802 (Qt 이름 - PyQt5 · PySide6 둘 다 `exec`)
         if not self._prompt_for_pin():
             return QDialog.Rejected
         self._stopping = False
         self._refresh_state()
-        return super().exec_()
+        return super().exec()
 
     # -- PIN ---------------------------------------------------------
     def _prompt_for_pin(self) -> bool:
@@ -384,7 +384,7 @@ class SearchDialog(QDialog):
 
     def _change_pin(self) -> None:
         dialog = PinChangeDialog(self._data_dir, self._config, parent=self)
-        if dialog.exec_():
+        if dialog.exec():
             self.pin_warning.setVisible(
                 admin_auth.is_using_default(self._config.settings.admin_pin_hash))
 

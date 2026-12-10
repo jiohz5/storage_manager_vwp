@@ -10,8 +10,8 @@ from smvwp import i18n
 from tests import test_cleanup_guide
 
 try:
-    import PyQt5.QtWidgets
-    HAVE_QT = bool(PyQt5.QtWidgets)
+    from smvwp.qt.QtWidgets import QApplication as _probe   # PyQt5 또는 PySide6
+    HAVE_QT = _probe is not None
 except ImportError:  # pragma: no cover
     HAVE_QT = False
 

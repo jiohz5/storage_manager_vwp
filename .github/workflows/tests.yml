@@ -56,3 +56,34 @@ jobs:
       - name: Tests (reverse)
         if: ${{ !cancelled() }}
         run: python -m pytest $(ls tests/test_*.py | sort -r) -q -p no:cacheprovider
+
+  # 같은 시험을 PySide6 로 (`STORAGE_MANAGER_QT=pyside6`). 실기에 PyQt5 없이 PySide6 만 있어도
+  # 화면이 뜨는지를 본다. libxcb-cursor0 은 Qt 6.5 부터 xcb 플러그인이 찾는 시스템 라이브러리.
+  tests-pyside6:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONDONTWRITEBYTECODE: "1"
+      STORAGE_MANAGER_QT: pyside6
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: System libraries for Qt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 fonts-noto-cjk tcsh libxcb-cursor0
+
+      - name: Python packages
+        run: python -m pip install --upgrade pip && python -m pip install PySide6 pytest
+
+      - name: Which binding
+        run: python -c "from smvwp import qt; print(qt.describe())"
+
+      - name: Tests (forward)
+        run: python -m pytest tests -q -p no:cacheprovider

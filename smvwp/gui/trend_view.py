@@ -20,9 +20,9 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PyQt5.QtCore import QPointF, QRectF, QSize, Qt
-from PyQt5.QtGui import QColor, QPainter, QPen, QPolygonF
-from PyQt5.QtWidgets import QWidget
+from ..qt.QtCore import QPointF, QRectF, QSize, Qt
+from ..qt.QtGui import QColor, QPainter, QPen, QPolygonF
+from ..qt.QtWidgets import QWidget
 
 from .. import formatting, i18n, tiers, trend
 from . import theme

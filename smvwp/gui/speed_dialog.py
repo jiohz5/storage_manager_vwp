@@ -11,8 +11,8 @@ import os
 from pathlib import Path
 from typing import Dict, Optional
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import Qt
+from ..qt.QtWidgets import (
     QApplication,
     QCheckBox,
     QDialog,

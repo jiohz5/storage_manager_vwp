@@ -108,8 +108,8 @@ def _arc_center(x1, y1, rx, ry, large, sweep, x2, y2):
 def path_from_d(d: str):
     """SVG `d` 글을 `QPainterPath` 로."""
 
-    from PyQt5.QtCore import QPointF, QRectF
-    from PyQt5.QtGui import QPainterPath
+    from ..qt.QtCore import QPointF, QRectF
+    from ..qt.QtGui import QPainterPath
 
     path = QPainterPath()
     tokens = _TOKEN.findall(d)
@@ -207,8 +207,8 @@ def shape(name: str):
 
     if name in _CACHE:
         return _CACHE[name]
-    from PyQt5.QtCore import QRectF
-    from PyQt5.QtGui import QPainterPath
+    from ..qt.QtCore import QRectF
+    from ..qt.QtGui import QPainterPath
 
     whole = QPainterPath()
     for tag, attrs in parse(ICONS[name]):
@@ -232,8 +232,8 @@ def shape(name: str):
 def paint(painter, name: str, rect, color, width: float = 1.9) -> None:
     """`rect`(QRectF) 안에 아이콘을 선으로 그린다. 그리는 쪽의 펜·변환은 되돌려 둔다."""
 
-    from PyQt5.QtCore import Qt
-    from PyQt5.QtGui import QColor, QPainter, QPen
+    from ..qt.QtCore import Qt
+    from ..qt.QtGui import QColor, QPainter, QPen
 
     if name not in ICONS:
         return
@@ -254,8 +254,8 @@ def paint(painter, name: str, rect, color, width: float = 1.9) -> None:
 def pixmap(name: str, size: int, color, width: float = 1.9, ratio: float = 1.0):
     """아이콘 그림 (`QPixmap`) - 화면 배율(`ratio`)만큼 촘촘하게."""
 
-    from PyQt5.QtCore import QRectF, Qt
-    from PyQt5.QtGui import QPainter, QPixmap
+    from ..qt.QtCore import QRectF, Qt
+    from ..qt.QtGui import QPainter, QPixmap
 
     image = QPixmap(int(size * ratio), int(size * ratio))
     image.setDevicePixelRatio(ratio)
@@ -269,7 +269,7 @@ def pixmap(name: str, size: int, color, width: float = 1.9, ratio: float = 1.0):
 def icon(name: str, color, size: int = 16):
     """단추에 붙일 `QIcon`. 색은 그릴 때의 테마 색이다 - 화면을 바꾸면 다시 만든다."""
 
-    from PyQt5.QtGui import QGuiApplication, QIcon
+    from ..qt.QtGui import QGuiApplication, QIcon
 
     app = QGuiApplication.instance()
     ratio = app.devicePixelRatio() if app is not None else 1.0

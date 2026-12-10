@@ -92,9 +92,9 @@ def is_autostart_installed() -> bool:
 def run_tray(data_dir: Path, config: config_module.AppConfig, poll_seconds: int = DEFAULT_POLL_SECONDS) -> int:
     """트레이 아이콘을 띄우고 outbox를 폴링한다. PyQt5가 필요하다."""
 
-    from PyQt5.QtCore import QTimer
-    from PyQt5.QtGui import QColor, QIcon, QPixmap
-    from PyQt5.QtWidgets import QAction, QApplication, QMenu, QSystemTrayIcon
+    from .qt.QtCore import QTimer
+    from .qt.QtGui import QColor, QIcon, QPixmap
+    from .qt.QtWidgets import QAction, QApplication, QMenu, QSystemTrayIcon
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
@@ -184,7 +184,7 @@ def run_tray(data_dir: Path, config: config_module.AppConfig, poll_seconds: int 
     timer.start(max(5, poll_seconds) * 1000)
     refresh()
 
-    return app.exec_()
+    return app.exec()
 
 
 def main_with_args(args) -> int:

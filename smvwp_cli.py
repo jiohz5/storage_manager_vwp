@@ -17,8 +17,8 @@ nightly_scan_cli.py, notifier_cli.py)를 뒀는데, 넷 다 "sys.path를 잡고 
 호출한다"는 같은 껍데기였다. 폐쇄망에는 파일 하나하나가 반입 대상이므로 굳이
 넷으로 나눠 둘 이유가 없어 하나로 합쳤다.
 
-**PyQt5는 GUI/트레이 경로에서만 import한다.** cron이 부르는 `collect`와
-`scan`은 화면이 없는 환경에서 돌아야 하므로, 모듈 최상단에서 PyQt5를 건드리면
+**화면 라이브러리(PyQt5 · PySide6, `smvwp.qt`)는 GUI/트레이 경로에서만 import한다.** cron이 부르는
+`collect`와 `scan`은 화면이 없는 환경에서 돌아야 하므로, 모듈 최상단에서 Qt 를 건드리면
 안 된다 (각 핸들러 안에서 늦게 import한다).
 """
 
@@ -42,14 +42,15 @@ from smvwp import paths  # noqa: E402
 MIN_RECOMMENDED_FREE_BYTES = 500 * 1024 * 1024  # 500MB
 
 PYQT5_MISSING_MESSAGE = """\
-ERROR: PyQt5를 불러올 수 없습니다 ({error}).
+ERROR: 화면 라이브러리({binding})를 불러올 수 없습니다 ({error}).
 
 지금 쓰고 있는 Python은 다음입니다:
 
   {python}
 
-이 앱의 화면은 PyQt5만 씁니다 (추가 테마 패키지 없이 자체 QSS를 입힙니다).
-사내에 PyQt5가 들어 있는 Python이 따로 있다면 STORAGE_MANAGER_PYTHON_BIN을
+이 앱의 화면은 PyQt5 또는 PySide6 를 씁니다 (추가 테마 패키지 없이 자체 QSS를 입힙니다).
+고르는 값: STORAGE_MANAGER_QT={wanted} (auto 면 PyQt5 먼저, 없으면 PySide6).
+사내에 PyQt5나 PySide6가 들어 있는 Python이 따로 있다면 STORAGE_MANAGER_PYTHON_BIN을
 그쪽 실행 파일로 다시 지정하세요.
 
 전체 진단은 다음으로 볼 수 있습니다 (GUI 없이 동작합니다):
@@ -104,7 +105,7 @@ def _suggestion_text() -> str:
 
 
 def _prompt_for_data_dir_gui() -> Path:
-    from PyQt5.QtWidgets import QApplication, QFileDialog, QMessageBox
+    from smvwp.qt.QtWidgets import QApplication, QFileDialog, QMessageBox
 
     QApplication.instance() or QApplication(sys.argv)
     QMessageBox.information(
@@ -208,14 +209,17 @@ def gui_start(args, data_dir: Path, home: Optional[Path] = None) -> GuiStart:
 def command_gui(args) -> int:
     """관리 GUI를 띄운다.
 
-    PyQt5가 없을 때 파이썬 스택트레이스만 뜨면 반입된 장비에서 원인을 짚기
+    화면 라이브러리가 없을 때 파이썬 스택트레이스만 뜨면 반입된 장비에서 원인을 짚기
     어렵다. GUI가 실제로 필요해지는 이 지점에서 친절히 안내한다."""
 
     try:
-        from PyQt5.QtWidgets import QApplication, QMessageBox
+        from smvwp.qt.QtWidgets import QApplication, QMessageBox
     except ImportError as exc:
+        from smvwp import qt
+
         print(
-            PYQT5_MISSING_MESSAGE.format(error=exc, python=sys.executable),
+            PYQT5_MISSING_MESSAGE.format(error=exc, python=sys.executable,
+                                         binding=qt.BINDING or "PyQt5 · PySide6", wanted=qt.wanted()),
             file=sys.stderr,
         )
         return 2
@@ -264,7 +268,7 @@ def command_gui(args) -> int:
     # 창이 뜬 뒤에 안내를 띄운다 - 부모 창 없이 모달이 먼저 뜨는 것을 피한다.
     window.show_first_run_if_needed()
     try:
-        return app.exec_()
+        return app.exec()
     finally:
         watch.stop()
 

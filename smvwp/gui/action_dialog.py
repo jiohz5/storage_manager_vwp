@@ -25,9 +25,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt5.QtCore import QRectF, QSize, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QPainter
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import QRectF, QSize, Qt, pyqtSignal
+from ..qt.QtGui import QColor, QFont, QPainter
+from ..qt.QtWidgets import (
     QApplication,
     QDialog,
     QFrame,

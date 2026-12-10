@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from PyQt5.QtCore import QObject, QTimer, pyqtSignal
+from .qt.QtCore import QObject, QTimer, pyqtSignal
 
 from . import collector, nightly_scan, sqlite_db, store
 from . import config as config_module

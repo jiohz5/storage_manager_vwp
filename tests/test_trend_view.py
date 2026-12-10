@@ -14,8 +14,8 @@ from typing import Optional
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from PyQt5.QtGui import QPixmap
-    from PyQt5.QtWidgets import QApplication
+    from smvwp.qt.QtGui import QPixmap
+    from smvwp.qt.QtWidgets import QApplication
     HAVE_QT = True
 except ImportError:  # pragma: no cover - PyQt5 없는 환경
     HAVE_QT = False
@@ -136,7 +136,7 @@ class SparklineTests(unittest.TestCase):
     def painted_rows(self, series, tier=tiers.NORMAL):
         """칸 크기로 늘인 추세선을 그려, 무언가 칠해진 줄 번호들을 준다."""
 
-        from PyQt5.QtCore import Qt
+        from smvwp.qt.QtCore import Qt
 
         self.view.set_series(series, tier)
         self.view.resize(*self.CELL)

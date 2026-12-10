@@ -143,7 +143,7 @@ class SpeedDialogTests(_gui_case()):
         self.assertEqual((saved.checkpoint_workers, saved.daytime_walk_workers), (16, 4))
 
     def test_the_probe_line_uses_an_account_path_and_copies(self):
-        from PyQt5.QtWidgets import QApplication
+        from smvwp.qt.QtWidgets import QApplication
 
         dialog = self.dialog()
         account = config_module.load_config(self.data_dir).accounts[0]
@@ -167,7 +167,7 @@ class LoadWindowTests(_gui_case()):
         workers = self.config.settings.checkpoint_workers
         self.assertTrue(any(str(workers) in chip.text() for chip in dialog.speed_chips))
         opened = []
-        with patch.object(SpeedDialog, "exec_", lambda self: opened.append(self) or 0):
+        with patch.object(SpeedDialog, "exec", lambda self: opened.append(self) or 0):
             dialog.speed_btn.click()
         self.assertEqual(len(opened), 1)
 
@@ -189,8 +189,8 @@ class LoadWindowTests(_gui_case()):
             dialog.speed_btn.click()
             return 0
 
-        with patch.object(SpeedDialog, "exec_", save_and_accept), \
-                patch.object(LoadDialog, "exec_", open_speed):
+        with patch.object(SpeedDialog, "exec", save_and_accept), \
+                patch.object(LoadDialog, "exec", open_speed):
             window._open_load_dialog()
         self.assertEqual(window._config.settings.checkpoint_workers, 16)
 

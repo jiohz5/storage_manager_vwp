@@ -63,7 +63,7 @@ class AccessCardTests(_DialogCase):
         self.assertEqual(admin_user.admins_in(self.data_dir), ["jioh", "kim"])
 
     def test_leaving_yourself_out_asks_and_no_keeps_everything(self):
-        from PyQt5.QtWidgets import QMessageBox
+        from smvwp.qt.QtWidgets import QMessageBox
 
         self.dialog.admin_edit.setText("kim")
         with patch("smvwp.gui.account_dialog.QMessageBox.question", return_value=QMessageBox.No) as ask:

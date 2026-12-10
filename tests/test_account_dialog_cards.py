@@ -15,8 +15,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QComboBox, QPushButton, QSpinBox
+from smvwp.qt.QtCore import Qt
+from smvwp.qt.QtWidgets import QComboBox, QPushButton, QSpinBox
 
 from smvwp import config as config_module
 from smvwp import i18n
@@ -62,7 +62,7 @@ class RemoveFromListTests(_DialogCase):
         self.assertIn(i18n.t("accounts.menu.remove_keeps"), remove.toolTip() + remove.text())
 
     def test_removing_asks_then_takes_it_off_the_list_only(self):
-        from PyQt5.QtWidgets import QMessageBox
+        from smvwp.qt.QtWidgets import QMessageBox
 
         account = self.config.accounts[0]
         menu = self.dialog.row_menu(account.account_id)
@@ -209,7 +209,7 @@ class ChangedCountTests(_DialogCase):
 
 class EnglishTests(_DialogCase):
     def test_no_key_leaks_in_english(self):
-        from PyQt5.QtWidgets import QLabel
+        from smvwp.qt.QtWidgets import QLabel
 
         i18n.set_language("en")
         try:

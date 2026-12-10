@@ -9,9 +9,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import List, Optional, Sequence, Tuple
 
-from PyQt5.QtCore import QPointF, QRectF, QSize, Qt
-from PyQt5.QtGui import QColor, QPainter, QPen
-from PyQt5.QtWidgets import QLabel, QSizePolicy, QToolTip, QWidget
+from ..qt.QtCore import QPointF, QRectF, QSize, Qt
+from ..qt.QtGui import QColor, QPainter, QPen
+from ..qt.QtWidgets import QLabel, QSizePolicy, QToolTip, QWidget
 
 from . import theme
 

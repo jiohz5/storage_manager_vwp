@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import Qt, pyqtSignal
+from ..qt.QtWidgets import (
     QApplication,
     QDialog,
     QHBoxLayout,

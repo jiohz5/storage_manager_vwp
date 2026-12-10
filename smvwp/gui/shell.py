@@ -21,11 +21,11 @@ import os
 import socket
 from typing import Dict, List, Optional, Tuple
 
-from PyQt5.QtCore import (
+from ..qt.QtCore import (
     QEvent, QLineF, QObject, QPropertyAnimation, QRectF, QSize, Qt, QTimer, pyqtSignal,
 )
-from PyQt5.QtGui import QColor, QLinearGradient, QPainter, QPen
-from PyQt5.QtWidgets import (
+from ..qt.QtGui import QColor, QLinearGradient, QPainter, QPen
+from ..qt.QtWidgets import (
     QAbstractButton,
     QFrame,
     QGraphicsOpacityEffect,
@@ -882,7 +882,7 @@ class Sidebar(QFrame):
         self.language_btn.setIcon(icons.icon("globe", theme.TEXT_MUTED))
         self.theme_choice.set_mode(theme.mode())
         for widget in self.findChildren(QWidget):
-            widget.update()
+            QWidget.update(widget)   # PySide6 의 표 · 목록은 update(index) 만 받는다
 
 
 def _host() -> str:

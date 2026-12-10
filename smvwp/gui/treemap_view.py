@@ -23,9 +23,9 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from PyQt5.QtCore import QRectF, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QPainter, QPen
-from PyQt5.QtWidgets import QWidget
+from ..qt.QtCore import QRectF, Qt, pyqtSignal
+from ..qt.QtGui import QColor, QPainter, QPen
+from ..qt.QtWidgets import QWidget
 
 from .. import formatting, i18n, tree_view, treemap
 from . import theme

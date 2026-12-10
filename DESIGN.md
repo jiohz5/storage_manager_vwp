@@ -375,7 +375,7 @@ storage_manager_vwp/
     admin_auth.py                                 # 관리자 PIN (UI 노출 제한)
     scheduler.py                                   # GUI 내부 타이머 (cron 부재 대비)
     loadstat.py                                     # /proc 기반 CPU 점유 측정
-    gui/                                            # PyQt5 화면 (Qt 의존)
+    gui/                                            # 화면 (Qt 의존 - smvwp/qt 를 거쳐 PyQt5 또는 PySide6)
       fonts/                                         # 번들 폰트 (Pretendard, OFL 1.1)
       theme.py                                        # 폰트·팔레트·타이포·QSS
       main_window.py                                  # 창 - 홈 탭, 메뉴, 신호 배선
@@ -436,6 +436,21 @@ storage_manager_vwp/
   `widgets.TierRowDelegate`에서 직접 칠한다.
 - **그림자를 쓰지 않는다.** Qt QSS에 box-shadow가 없기도 하고, 경계는 1px 선과
   여백으로 충분하다.
+
+#### PySide6 로도 돈다 (2026-12-11)
+
+화면 코드는 `smvwp/qt` 를 거쳐 Qt 를 가져온다 (`from ..qt.QtWidgets import QLabel`). 이 패키지가
+PyQt5 와 PySide6 가운데 하나를 고르고(`STORAGE_MANAGER_QT`, 기본은 PyQt5 먼저) 다른 이름을
+맞춘다 - `pyqtSignal`/`pyqtSlot`/`pyqtProperty` 는 `Signal`/`Slot`/`Property` 로, Qt 6 에서
+QtGui 로 옮긴 `QAction`/`QActionGroup`/`QShortcut` 은 `QtWidgets` 에서 찾아도 된다, `sip` 는
+shiboken6 로. 화면 코드는 PyQt5 이름 그대로 쓰고, 두 바인딩에 다 있는 것만 쓴다 (`exec_`
+대신 `exec`, `setWeight(75)` 대신 `QFont.Bold`). PyQt5 를 직접 가져오는 줄이 하나라도 생기면
+시험(`test_qt_binding`)이 잡는다.
+
+아래 "Qt 5 안에서 더 올린 것"의 판단(위젯 화면에서 Qt 6 이 주는 것이 거의 없다)은 그대로다.
+옮긴 까닭은 화면이 나아져서가 아니라 **장비에 무엇이 깔려 있든 뜨게** 하려는 것이다. 걸림돌은
+3부의 그것 - Qt 6.5 의 xcb 플러그인이 시스템 `libxcb-cursor.so.0` 을 찾는 것 - 이고, `run.csh`
+가 `~/.storage_manager_vwp/lib/` 를 `LD_LIBRARY_PATH` 앞에 붙여 그 파일을 사람마다 둘 수 있게 했다.
 
 #### Qt 5 안에서 더 올린 것 (2026-11)
 

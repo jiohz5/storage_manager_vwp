@@ -14,9 +14,9 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional
 
-from PyQt5.QtCore import QRectF, QSize, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QLinearGradient, QPainter, QPen
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import QRectF, QSize, Qt, pyqtSignal
+from ..qt.QtGui import QColor, QLinearGradient, QPainter, QPen
+from ..qt.QtWidgets import (
     QAbstractButton,
     QApplication,
     QButtonGroup,

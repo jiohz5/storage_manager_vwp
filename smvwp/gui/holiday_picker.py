@@ -9,10 +9,10 @@ from __future__ import annotations
 from datetime import date
 from typing import Iterable, List, Optional
 
-from PyQt5 import sip
-from PyQt5.QtCore import QDate, QRectF, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QPainter, QTextCharFormat
-from PyQt5.QtWidgets import (
+from ..qt import sip
+from ..qt.QtCore import QDate, QRectF, Qt, pyqtSignal
+from ..qt.QtGui import QColor, QFont, QPainter, QTextCharFormat
+from ..qt.QtWidgets import (
     QCalendarWidget,
     QHBoxLayout,
     QMenu,
@@ -24,6 +24,12 @@ from PyQt5.QtWidgets import (
 
 from .. import i18n
 from . import icons, theme
+
+
+def _day(qdate) -> date:
+    """QDate -> date. PyQt5 의 `toPyDate()` 는 PySide6 에 없다 (`toPython()`) - 둘 다 되는 셋으로."""
+
+    return date(qdate.year(), qdate.month(), qdate.day())
 
 # 메뉴에 늘어놓는 다가오는 날 수 - 넘으면 '외 N일' (달력에서는 다 보인다).
 MENU_LIST_LIMIT = 12
@@ -60,7 +66,7 @@ class _Calendar(QCalendarWidget):
         # Qt 가 부르는 그리기 안에서 예외가 새면 프로세스가 통째로 죽는다 (종료 139) - 못
         # 물으면 보통 칸으로.
         try:
-            chosen = bool(self._is_chosen(qdate.toPyDate()))
+            chosen = bool(self._is_chosen(_day(qdate)))
         except Exception:  # pragma: no cover - 방어
             chosen = False
         if not chosen:
@@ -188,7 +194,7 @@ class HolidayPicker(QWidget):
                 button.setIcon(icons.icon(icon, theme.TEXT))
         self.calendar = calendar
         self._paint_calendar()
-        calendar.clicked.connect(lambda picked: self.toggle(picked.toPyDate()))
+        calendar.clicked.connect(lambda picked: self.toggle(_day(picked)))
         holder = QWidgetAction(menu)
         holder.setDefaultWidget(calendar)
         menu.addAction(holder)
@@ -208,5 +214,5 @@ class HolidayPicker(QWidget):
 
     def open_menu(self) -> None:
         menu = self.build_menu()
-        menu.exec_(self.button.mapToGlobal(self.button.rect().bottomLeft()))
+        menu.exec(self.button.mapToGlobal(self.button.rect().bottomLeft()))
         menu.deleteLater()

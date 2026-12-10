@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from PyQt5.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from ..qt.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from .. import formatting, freshness, i18n, scan_now
 from ..scheduler import ThreadWorker

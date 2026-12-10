@@ -31,7 +31,7 @@ def settle(condition, timeout=3.0):
 class ToastTests(unittest.TestCase):
     def setUp(self):
         _app()
-        from PyQt5.QtWidgets import QWidget
+        from smvwp.qt.QtWidgets import QWidget
 
         from smvwp.gui.shell import Toast
 

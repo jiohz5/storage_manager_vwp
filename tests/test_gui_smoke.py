@@ -30,7 +30,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from PyQt5.QtWidgets import QApplication
+    from smvwp.qt.QtWidgets import QApplication
     HAVE_QT = True
 except ImportError:  # pragma: no cover - PyQt5 없는 환경
     HAVE_QT = False
@@ -76,7 +76,7 @@ _BACKGROUND = (
 
 
 def _top_level_addresses():
-    from PyQt5 import sip
+    from smvwp.qt import sip
 
     return {sip.unwrapinstance(widget) for widget in QApplication.topLevelWidgets()}
 
@@ -89,8 +89,8 @@ def drop_new_windows(before) -> int:
     (어두운 화면 시험 하나가 4~5분). `before` 는 시험 앞의 맨 위 위젯 주소 - 그 전부터
     있던 것(클래스가 같이 쓰는 창)은 건드리지 않는다."""
 
-    from PyQt5 import sip
-    from PyQt5.QtCore import QEvent
+    from smvwp.qt import sip
+    from smvwp.qt.QtCore import QEvent
 
     dropped = 0
     for widget in QApplication.topLevelWidgets():
@@ -144,8 +144,8 @@ class GuiCaseCleanupTests(unittest.TestCase):
     def test_windows_a_test_made_are_deleted_and_older_ones_stay(self):
         """닫은 창이 프로세스 끝까지 남으면 테마 시험 하나가 4~5분 걸렸다 (`drop_new_windows`)."""
 
-        from PyQt5 import sip
-        from PyQt5.QtWidgets import QWidget
+        from smvwp.qt import sip
+        from smvwp.qt.QtWidgets import QWidget
 
         _app()
         older = QWidget()
@@ -191,8 +191,8 @@ class MainWindowSmokeTests(_GuiCase):
         self.assertGreaterEqual(index, 0)
 
     def test_the_scan_tile_switches_to_the_scan_tab(self):
-        from PyQt5.QtCore import Qt
-        from PyQt5.QtTest import QTest
+        from smvwp.qt.QtCore import Qt
+        from smvwp.qt.QtTest import QTest
 
         self.window.tabs.setCurrentIndex(0)
         QTest.mouseClick(self.window.tiles["scan"], Qt.LeftButton)
@@ -440,7 +440,7 @@ class MainWindowSmokeTests(_GuiCase):
         with patch("smvwp.gui.main_window.AccountDialog") as dialog, patch.object(
             usage_log, "record_soon", side_effect=lambda *a, **k: recorded.append((a, k))
         ):
-            dialog.return_value.exec_.return_value = True
+            dialog.return_value.exec.return_value = True
             self.window._open_account_dialog()
         actions = [args[1] for args, _ in recorded]
         self.assertIn(usage_log.ACCOUNT_CHANGED, actions)
@@ -483,7 +483,7 @@ class MainWindowSmokeTests(_GuiCase):
         """QWidget 으로 두었더니 카드 테두리가 조용히 사라졌던 사건. 2026-12 시안부터는
         카드 둘(지금 상태 - 상세 스캔 보라, 고른 쪽)이고 탭 자신은 비친다."""
 
-        from PyQt5.QtWidgets import QFrame
+        from smvwp.qt.QtWidgets import QFrame
 
         tab = self.window._scan_tab
         self.assertIsInstance(tab.status_card, QFrame)
@@ -744,7 +744,7 @@ class LargeFilesTableTests(_GuiCase):
         """계정의 절반을 차지하는 파일이 눈에 안 띄면 표의 뜻이 없다."""
 
         from smvwp import tiers
-        from PyQt5.QtGui import QColor
+        from smvwp.qt.QtGui import QColor
         from smvwp.gui import theme
         from smvwp.gui.scan_pages import LARGE_PATH
 
@@ -762,7 +762,7 @@ class LargeFilesTableTests(_GuiCase):
         from smvwp.gui.scan_pages import LARGE_PATH
 
         from smvwp import tiers
-        from PyQt5.QtGui import QColor
+        from smvwp.qt.QtGui import QColor
 
         self._snapshot_with([("/a/ok", 1_000, 1_000)], measured_kb=10_000_000)
         item = self.tab.large_page.table.item(0, LARGE_PATH)
@@ -774,7 +774,7 @@ class LargeFilesTableTests(_GuiCase):
         """줄 전체를 칠하면 무엇 때문인지 모른다. 계정을 혼자 먹지만 지난번과 같은 파일은
         비중 칸이 칠해지고 증감 칸은 그대로다."""
 
-        from PyQt5.QtGui import QColor
+        from smvwp.qt.QtGui import QColor
 
         from smvwp import tiers
         from smvwp.gui import theme
@@ -1228,7 +1228,7 @@ class ScanTabLayoutTests(_GuiCase):
         self.assertGreater(ratio, 0.65, f"탭 자리 {ratio:.0%}")
 
     def test_no_sideways_scrolling_even_at_the_minimum_window(self):
-        from PyQt5.QtWidgets import QAbstractScrollArea
+        from smvwp.qt.QtWidgets import QAbstractScrollArea
 
         minimum = self.window.minimumSize()
         self.show(minimum.width(), max(minimum.height(), 700))
@@ -1435,7 +1435,7 @@ class HomeLayoutTests(_GuiCase):
     def test_the_path_moved_to_the_name_tooltip(self):
         """경로 열을 뺐다고 경로를 못 보게 되면 안 된다."""
 
-        from PyQt5.QtCore import Qt
+        from smvwp.qt.QtCore import Qt
 
         from smvwp.gui.main_window import COL_NAME
 
@@ -1688,7 +1688,7 @@ class HomeToDetailTests(_GuiCase):
         """큰 창 안의 쪽으로 (`test_in_window_pages`)."""
 
         with patch(
-            "smvwp.gui.account_detail_dialog.AccountDetailDialog.exec_",
+            "smvwp.gui.account_detail_dialog.AccountDetailDialog.exec",
             side_effect=AssertionError("창 위에 창"),
         ), patch(
             "smvwp.gui.account_detail_dialog.DetailReader.run_async",
@@ -1749,7 +1749,7 @@ class PriorityClickTests(_GuiCase):
             opened.append(dialog)
             return 0
 
-        with patch("smvwp.gui.action_dialog.ActionDialog.exec_", fake_exec), patch(
+        with patch("smvwp.gui.action_dialog.ActionDialog.exec", fake_exec), patch(
             "smvwp.gui.account_detail_dialog.DetailReader.run_async",
             lambda self, account_id: True,
         ):
@@ -1973,7 +1973,7 @@ class ActionDialogTests(_GuiCase):
         self.assertIn("du -sh", dialog.commands.toPlainText())
 
     def test_copy_path_copies_the_selected_row(self):
-        from PyQt5.QtWidgets import QApplication
+        from smvwp.qt.QtWidgets import QApplication
 
         dialog = self.dialog(action=self.full())
         dialog._on_detail(self.detail())
@@ -1986,7 +1986,7 @@ class ActionDialogTests(_GuiCase):
         )
 
     def test_nothing_scrolls_sideways(self):
-        from PyQt5.QtWidgets import QAbstractScrollArea
+        from smvwp.qt.QtWidgets import QAbstractScrollArea
 
         dialog = self.dialog(action=self.full())
         dialog._on_detail(self.detail())
@@ -2084,7 +2084,7 @@ class ManyAccountsTests(_GuiCase):
         self.assertEqual(self.names_in_order()[0], "bak")
 
     def test_the_header_shows_which_column_it_is_sorted_by(self):
-        from PyQt5.QtCore import Qt
+        from smvwp.qt.QtCore import Qt
 
         from smvwp.gui.main_window import COL_BYTE
 
@@ -2147,9 +2147,9 @@ class ManyAccountsTests(_GuiCase):
     def test_enter_opens_the_selected_account(self):
         """화살표로 훑다가 Enter 로 여는 사람이 있다."""
 
-        from PyQt5.QtCore import Qt
-        from PyQt5.QtGui import QKeySequence
-        from PyQt5.QtWidgets import QShortcut
+        from smvwp.qt.QtCore import Qt
+        from smvwp.qt.QtGui import QKeySequence
+        from smvwp.qt.QtWidgets import QShortcut
 
         opened = []
         shortcut = next(
@@ -2221,7 +2221,7 @@ class GrowthPageSortTests(_GuiCase):
     def test_a_sort_the_person_chose_survives_a_refresh(self):
         """갱신할 때마다 기본값으로 되돌리면 헤더를 누른 의미가 없다."""
 
-        from PyQt5.QtCore import Qt
+        from smvwp.qt.QtCore import Qt
 
         from smvwp.gui.scan_pages import GROWTH_PATH
 
@@ -2262,7 +2262,7 @@ class GrowthPageSortTests(_GuiCase):
     def test_a_drop_reads_as_a_drop(self):
         """정리한 곳도 보여야 한다 - 늘어난 것과 다른 색으로."""
 
-        from PyQt5.QtGui import QColor
+        from smvwp.qt.QtGui import QColor
 
         from smvwp import tiers
         from smvwp.gui import theme
@@ -2533,7 +2533,7 @@ class HomeOverviewTests(_GuiCase):
         self.assertTrue(tiles["change"].detail.text())
 
     def test_each_account_row_says_where_its_detail_scan_is(self):
-        from PyQt5.QtCore import Qt
+        from smvwp.qt.QtCore import Qt
 
         from smvwp.gui.main_window import COL_NAME, COL_SCAN
         from smvwp.gui.overview_widgets import Chip
@@ -2557,8 +2557,8 @@ class HomeOverviewTests(_GuiCase):
 
         from datetime import datetime, timezone
 
-        from PyQt5.QtGui import QColor
-        from PyQt5.QtWidgets import QTableWidget, QWidget
+        from smvwp.qt.QtGui import QColor
+        from smvwp.qt.QtWidgets import QTableWidget, QWidget
 
         from smvwp import store
         from smvwp.gui import theme
@@ -2589,7 +2589,7 @@ class HomeOverviewTests(_GuiCase):
         _app().processEvents()
         # 바꿔 낀 표 칸 위젯은 Qt 가 `deleteLater` 로 지운다 - 리눅스 오프스크린의
         # `processEvents()` 는 그 지우기를 처리하지 않아 옛 알약이 남아 보였다 (CI).
-        from PyQt5.QtCore import QCoreApplication, QEvent
+        from smvwp.qt.QtCore import QCoreApplication, QEvent
 
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         saved.assert_called_once_with(theme.DARK)
@@ -2624,7 +2624,7 @@ class HomeOverviewTests(_GuiCase):
         self.assertNotEqual(QColor(theme.BG), QColor(theme.DARK_TOKENS["BG"]))
 
     def test_tonight_lists_the_half_done_account_first(self):
-        from PyQt5.QtWidgets import QLabel
+        from smvwp.qt.QtWidgets import QLabel
 
         rows = [self.window.tonight_rows.itemAt(i).widget() for i in range(self.window.tonight_rows.count())]
         self.assertTrue(rows)
@@ -2843,7 +2843,7 @@ class HomeV2Tests(_GuiCase):
         """점검 11 - 머리글은 모두 가운데, 값은 왼쪽·오른쪽이 섞여 있었다. 숫자 칸은 값도
         머리글도 오른쪽, 나머지는 왼쪽."""
 
-        from PyQt5.QtCore import Qt
+        from smvwp.qt.QtCore import Qt
 
         from smvwp.gui.main_window import (
             COL_BYTE, COL_FORECAST, COL_KIND, COL_NAME, COL_SCAN, COL_SIZE, COL_TIME, COL_TREND,
@@ -3046,7 +3046,7 @@ class StorageGroupTests(_GuiCase):
         return made
 
     def rows(self):
-        from PyQt5.QtCore import Qt
+        from smvwp.qt.QtCore import Qt
 
         from smvwp.gui.main_window import COL_NAME
 
@@ -3093,7 +3093,7 @@ class StorageGroupTests(_GuiCase):
             SimpleNamespace(account_id=proj.account_id, measured_kb=int(7.2 * self.TB)),
             SimpleNamespace(account_id=bak.account_id, measured_kb=None),
         ])
-        from PyQt5.QtWidgets import QWidget
+        from smvwp.qt.QtWidgets import QWidget
 
         self.window._scan_cell = lambda _account_id: QWidget()   # 상세 스캔 칸은 따로 본다
         self.window._render_table(self.samples())
@@ -3185,8 +3185,8 @@ class ClickableLooksTests(_GuiCase):
             self.assertTrue(Path(path.strip("'\"")).is_file(), path)
 
     def test_the_hand_cursor_shows_over_what_can_be_clicked(self):
-        from PyQt5.QtCore import Qt
-        from PyQt5.QtWidgets import QComboBox, QLabel, QPushButton, QWidget
+        from smvwp.qt.QtCore import Qt
+        from smvwp.qt.QtWidgets import QComboBox, QLabel, QPushButton, QWidget
 
         holder = QWidget()
         self.addCleanup(holder.close)
@@ -3225,7 +3225,7 @@ class ButtonRoleTests(_GuiCase):
     def test_read_only_text_looks_different_from_what_you_can_type_in(self):
         """보기만 하는 칸이 써 넣는 칸과 같아 보이면 고쳐 보려다 안 된다고 여긴다."""
 
-        from PyQt5.QtWidgets import QLineEdit, QWidget
+        from smvwp.qt.QtWidgets import QLineEdit, QWidget
 
         holder = QWidget()
         self.addCleanup(holder.close)
@@ -3506,7 +3506,7 @@ class HomeHeaderTests(_GuiCase):
         """화면 머리의 '마지막 수집' 은 처음에 빈 글이라 4px 로 놓인다. 글이 와도 줄인 글이
         그대로(빈 글)면 QLabel 이 다시 재지 않아 4px 에 갇혀 보이지 않았다."""
 
-        from PyQt5.QtWidgets import QHBoxLayout, QPushButton, QWidget
+        from smvwp.qt.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
         from smvwp.gui.widgets import ElidedLabel
 
@@ -3592,7 +3592,7 @@ class CountingLabelTests(unittest.TestCase):
 
 
 def QLabel_text(label):  # noqa: N802 - 화면에 실제로 그리는 글 (ElidedLabel.text 가 아니라)
-    from PyQt5.QtWidgets import QLabel
+    from smvwp.qt.QtWidgets import QLabel
 
     return QLabel.text(label)
 
@@ -3603,7 +3603,7 @@ class DefaultSizeTests(unittest.TestCase):
     def screen(self, width, height):
         from types import SimpleNamespace
 
-        from PyQt5.QtCore import QRect
+        from smvwp.qt.QtCore import QRect
 
         return SimpleNamespace(availableGeometry=lambda: QRect(0, 0, width, height))
 
@@ -3927,10 +3927,10 @@ class SearchPinTests(_GuiCase):
             self.assertTrue(self.dialog()._prompt_for_pin())
 
     def test_wrong_pin_warns_and_stays_shut(self):
-        from PyQt5.QtWidgets import QDialog
+        from smvwp.qt.QtWidgets import QDialog
 
         with patch(self.ASK, return_value=("0000", True)), patch(self.WARN) as warned:
-            self.assertEqual(self.dialog().exec_(), QDialog.Rejected)
+            self.assertEqual(self.dialog().exec(), QDialog.Rejected)
         warned.assert_called_once()
 
     def test_changed_pin_replaces_the_default(self):
@@ -4466,11 +4466,13 @@ class OneWindowAtATimeTests(_GuiCase):
         dialog = self.detail()
         asked = []
         dialog.open_requested.connect(lambda kind, account_id: asked.append((kind, account_id)))
-        with patch("smvwp.gui.tree_dialog.TreeDialog.exec_",
+        with patch("smvwp.gui.tree_dialog.TreeDialog.exec",
                    side_effect=AssertionError("창 위에 창")):
             dialog._open_tree()
         self.assertEqual(asked, [(module.OPEN_TREE, self.config.accounts[0].account_id)])
-        self.assertEqual(dialog.result(), dialog.Accepted)
+        from smvwp.qt.QtWidgets import QDialog
+
+        self.assertEqual(dialog.result(), QDialog.Accepted)   # 클래스에서 - PySide6 는 인스턴스로 못 꺼낸다
 
     def test_the_main_window_opens_what_was_asked(self):
         import time
@@ -4482,7 +4484,7 @@ class OneWindowAtATimeTests(_GuiCase):
         self.addCleanup(window.close)
         from smvwp.gui.tree_dialog import TreeDialog
 
-        with patch("smvwp.gui.tree_dialog.TreeDialog.exec_", side_effect=AssertionError("창 위에 창")), \
+        with patch("smvwp.gui.tree_dialog.TreeDialog.exec", side_effect=AssertionError("창 위에 창")), \
                 patch("smvwp.gui.tree_dialog._TreeLoader.run_async", return_value=True):
             window._open_requested(module.OPEN_TREE, self.config.accounts[0].account_id)
             deadline = time.monotonic() + 2
@@ -4748,7 +4750,7 @@ class PathTableTests(_GuiCase):
         """주인을 찾는 동안 표가 지워졌다 - 늦게 온 주인이 지워진 표를 만지면 PyQt 가
         qFatal 로 프로그램째 죽였다 (시험 전체를 돌리면 0xC0000409)."""
 
-        from PyQt5 import sip
+        from smvwp.qt import sip
 
         self.show()
         paths = self.page.paths
@@ -4770,7 +4772,7 @@ class PathTableTests(_GuiCase):
         self.assertEqual(path_actions.folder_for("/a/b", False), "/a/b")
 
     def test_no_terminal_copies_the_folder_and_says_so(self):
-        from PyQt5.QtWidgets import QApplication
+        from smvwp.qt.QtWidgets import QApplication
 
         self.show()
         with patch("shutil.which", return_value=None), \
@@ -4780,7 +4782,7 @@ class PathTableTests(_GuiCase):
         self.assertIn(str(self.file.parent), told.call_args[0][2])
 
     def test_the_list_carries_size_owner_and_full_path(self):
-        from PyQt5.QtWidgets import QApplication
+        from smvwp.qt.QtWidgets import QApplication
 
         self.show()
         owners = self.wait_owners()

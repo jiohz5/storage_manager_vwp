@@ -313,7 +313,7 @@ class ChipOnlyCellWidthTests(unittest.TestCase):
 
     def test_a_chip_only_cell_is_as_wide_as_its_chip(self):
         _app()
-        from PyQt5.QtWidgets import QStyleOptionViewItem, QTableWidgetItem
+        from smvwp.qt.QtWidgets import QStyleOptionViewItem, QTableWidgetItem
 
         from smvwp.gui.widgets import CellDelegate, read_only_table
 

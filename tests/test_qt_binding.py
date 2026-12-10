@@ -1,0 +1,304 @@
+"""화면 라이브러리를 한 곳(`smvwp.qt`)에서 고른다 - PyQt5 또는 PySide6 (2026-12-11 사용자 "pyside6 도 전환시켜").
+
+- 고르는 법: `STORAGE_MANAGER_QT` (환경변수 -> `~/.storage_manager_vwp/env`), 기본 auto = PyQt5 먼저.
+- PySide6 에서 이름이 다른 것(`pyqtSignal`, `QtWidgets.QAction`, `sip.isdeleted`)을 여기서 맞춘다.
+- 화면 코드와 시험은 PyQt5 를 직접 가져오지 않는다 - 한 곳이라도 남으면 PySide6 장비에서 그 창만 죽는다.
+"""
+
+import re
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from smvwp import diagnostics, qt
+from smvwp.qt import sip as qt_sip
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def fake_binding(name, **modules):
+    """sys.modules 에 넣을 가짜 바인딩 - {이름: 모듈}."""
+
+    made = {name: types.ModuleType(name)}
+    made[name].__version__ = "6.9.3"
+    for sub, attrs in modules.items():
+        module = types.ModuleType(f"{name}.{sub}")
+        for key, value in attrs.items():
+            setattr(module, key, value)
+        made[f"{name}.{sub}"] = module
+    return made
+
+
+NOWHERE = Path(tempfile.gettempdir()) / "smvwp 없는 집"     # env 파일이 없는 집 - 개발 PC 의 설정을 안 읽는다
+
+
+class ChooseTests(unittest.TestCase):
+    def test_auto_takes_pyqt5_first_then_pyside6(self):
+        both = {"PyQt5", "PySide6"}.__contains__
+        self.assertEqual(qt.choose({}, NOWHERE, present=both), qt.PYQT5)               # 지금까지와 같다
+        self.assertEqual(qt.choose({}, NOWHERE, present={"PySide6"}.__contains__), qt.PYSIDE6)
+        self.assertIsNone(qt.choose({}, NOWHERE, present=lambda name: False))
+
+    def test_a_named_choice_is_kept_even_when_missing(self):
+        """고른 것이 없으면 가져올 때 ImportError - 다른 것으로 몰래 넘어가지 않는다."""
+
+        nothing = (lambda name: False)
+        self.assertEqual(qt.choose({qt.ENV: "pyside6"}, NOWHERE, present=nothing), qt.PYSIDE6)
+        self.assertEqual(qt.choose({qt.ENV: " PyQt5 "}, NOWHERE, present=nothing), qt.PYQT5)
+        self.assertEqual(qt.wanted({qt.ENV: "qt7"}, home=NOWHERE), "auto")
+
+    def test_the_env_file_is_read_when_the_variable_is_not_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            env = home / ".storage_manager_vwp" / "env"
+            env.parent.mkdir()
+            env.write_text("# 내 설정\nSTORAGE_MANAGER_THEME=dark\nexport STORAGE_MANAGER_QT='pyside6'\n",
+                           encoding="utf-8")
+            self.assertEqual(qt.wanted({}, home=home), "pyside6")
+            self.assertEqual(qt.wanted({qt.ENV: "pyqt5"}, home=home), "pyqt5")   # 환경변수가 먼저
+            env.write_text("#STORAGE_MANAGER_QT=pyside6\n", encoding="utf-8")
+            self.assertEqual(qt.wanted({}, home=home), "auto")
+
+
+class PySide6NamesTests(unittest.TestCase):
+    """PySide6 장비에서 PyQt5 이름 그대로 쓴 화면 코드가 돈다."""
+
+    def setUp(self):
+        self.signal, self.action, self.label = object(), object(), object()
+        modules = fake_binding("PySide6", QtCore={"Signal": self.signal, "Qt": "qt"},
+                               QtGui={"QAction": self.action, "QShortcut": "shortcut"},
+                               QtWidgets={"QLabel": self.label})
+        patcher = patch.dict(sys.modules, modules)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        binding = patch.object(qt, "BINDING", qt.PYSIDE6)
+        binding.start()
+        self.addCleanup(binding.stop)
+
+    def test_renamed_and_moved_names(self):
+        self.assertIs(qt.attribute("QtCore", "pyqtSignal"), self.signal)
+        self.assertIs(qt.attribute("QtWidgets", "QAction"), self.action)     # Qt 6 은 QtGui 에
+        self.assertEqual(qt.attribute("QtWidgets", "QShortcut"), "shortcut")
+        self.assertIs(qt.attribute("QtWidgets", "QLabel"), self.label)
+
+    def test_from_import_goes_through_the_module(self):
+        from smvwp.qt.QtCore import pyqtSignal
+        from smvwp.qt.QtWidgets import QAction
+
+        self.assertIs(pyqtSignal, self.signal)
+        self.assertIs(QAction, self.action)
+
+    def test_missing_and_dunder_names_raise_attribute_error(self):
+        with self.assertRaises(AttributeError):
+            qt.attribute("QtCore", "pyqtNothing")
+        with self.assertRaises(AttributeError):
+            qt.attribute("QtCore", "__path__")      # import 가 하위 모듈인지 물을 때
+
+    def test_sip_goes_through_shiboken6(self):
+        valid = {"alive": True, "gone": False}
+        deleted = []
+        shiboken6 = types.ModuleType("shiboken6")
+        shiboken6.isValid = lambda obj: valid[obj]
+        shiboken6.delete = deleted.append
+        shiboken6.getCppPointer = lambda obj: (1234,)
+        with patch.dict(sys.modules, {"shiboken6": shiboken6}):
+            self.assertFalse(qt_sip.isdeleted("alive"))
+            self.assertTrue(qt_sip.isdeleted("gone"))
+            qt_sip.delete("alive")
+            self.assertEqual(qt_sip.unwrapinstance("alive"), 1234)
+        self.assertEqual(deleted, ["alive"])
+
+    def test_versions_read_pyside6_and_qt(self):
+        sys.modules["PySide6.QtCore"].qVersion = lambda: "6.9.3"
+        self.assertEqual(qt.versions(), ("6.9.3", "6.9.3"))
+        self.assertEqual(qt.describe(), "PySide6 6.9.3 (Qt 6.9.3)")
+
+
+class NoDirectImportTests(unittest.TestCase):
+    """PyQt5 를 직접 가져오는 줄이 남으면 PySide6 만 있는 장비에서 그 창이 ImportError 로 죽는다."""
+
+    ALLOWED = {"smvwp/qt/sip.py"}       # PyQt5 의 sip 를 꺼내는 곳
+
+    def test_nothing_imports_pyqt5_or_pyside6_directly(self):
+        pattern = re.compile(r"^\s*(from|import)\s+(PyQt5|PySide6|shiboken6)\b", re.M)
+        files = list((ROOT / "smvwp").rglob("*.py")) + list((ROOT / "tests").glob("*.py")) + list(ROOT.glob("*.py"))
+        found = []
+        for path in files:
+            rel = path.relative_to(ROOT).as_posix()
+            if rel in self.ALLOWED or "__pycache__" in rel:
+                continue
+            for match in pattern.finditer(path.read_text(encoding="utf-8")):
+                found.append(f"{rel}: {match.group(0).strip()}")
+        self.assertEqual(found, [])
+
+    def test_no_exec_underscore_left(self):
+        """`exec_` 는 PySide6 에서 빠진다. PyQt5 도 `exec` 를 받는다 - 둘 다 되는 이름으로만."""
+
+        pattern = re.compile(r"[.\"']exec_(?![A-Za-z0-9_])|def exec_\(")
+        files = list((ROOT / "smvwp").rglob("*.py")) + list((ROOT / "tests").glob("*.py")) + list(ROOT.glob("*.py"))
+        found = [path.relative_to(ROOT).as_posix() for path in files
+                 if "__pycache__" not in str(path) and path.name != "test_qt_binding.py"
+                 and pattern.search(path.read_text(encoding="utf-8"))]
+        self.assertEqual(found, [])
+
+
+def _qt_enum_members():
+    """고른 바인딩의 열거값 이름 - {이름: 클래스 이름들}. 바인딩이 없으면 빈 것."""
+
+    import enum
+
+    members = {}
+    for name in ("QtCore", "QtGui", "QtWidgets"):
+        try:
+            module = qt.module(name)
+        except ImportError:
+            return {}
+        for class_name in dir(module):
+            cls = getattr(module, class_name)
+            if not isinstance(cls, type):
+                continue
+            for attr in dir(cls):
+                if not attr[:1].isupper():
+                    continue
+                try:
+                    value = getattr(cls, attr)
+                except Exception:
+                    continue
+                if isinstance(value, type) and issubclass(value, enum.Enum):          # PySide6
+                    for member in value.__members__:
+                        members.setdefault(member, set()).add(class_name)
+                elif type(type(value)).__name__ == "enumtype":                       # PyQt5 (sip)
+                    members.setdefault(attr, set()).add(class_name)
+    return members
+
+
+class PySide6PitfallTests(unittest.TestCase):
+    """PyQt5 에서만 되는 쓰임 - PySide6 장비에서 그 창 · 그 슬롯만 조용히 죽는다 (2026-12-11 PySide6 전체 시험 36 실패)."""
+
+    FILES = [path for path in list((ROOT / "smvwp").rglob("*.py")) + list((ROOT / "tests").glob("*.py"))
+             + list(ROOT.glob("*.py")) if "__pycache__" not in str(path)]
+
+    def test_no_pyqt5_only_methods(self):
+        """`QDate.toPyDate()` 따위는 PySide6 에 없다 (`toPython()`) - 휴일 달력의 누름 · 칠하기가 안 됐다."""
+
+        pattern = re.compile(r"\.toPy(Date|DateTime|Time|Object)\(")
+        found = [path.relative_to(ROOT).as_posix() for path in self.FILES
+                 if path.name != "test_qt_binding.py" and pattern.search(path.read_text(encoding="utf-8"))]
+        self.assertEqual(found, [])
+
+    @unittest.skipIf(qt.BINDING is None, "화면 라이브러리 없음")
+    def test_enum_values_come_from_the_class_not_an_instance(self):
+        """`header.Stretch` · `dialog.Accepted` 는 PyQt5 만 된다 - `QHeaderView.Stretch` · `QDialog.Accepted` 로.
+        (폴더 트리 창이 PySide6 에서 열리지 않았다.)"""
+
+        import ast
+
+        members = {name for name in _qt_enum_members() if any(ch.islower() for ch in name)}
+        self.assertIn("Stretch", members)
+        allowed = {"context.Array", "context.Value"}     # multiprocessing 의 것
+        found = []
+        for path in self.FILES:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            imported = {alias.asname or alias.name.split(".")[0]
+                        for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom))
+                        for alias in node.names}
+            called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Attribute) or node.attr not in members or id(node) in called:
+                    continue
+                base = node.value
+                if not isinstance(base, ast.Name) or base.id in imported or base.id[:1].isupper():
+                    continue
+                text = f"{base.id}.{node.attr}"
+                if text not in allowed:
+                    found.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno}: {text}")
+        self.assertEqual(found, [])
+
+    def test_receivers_is_not_called_directly(self):
+        """`self.receivers(self.sig)` 는 PyQt5 만, 문자열 서명은 PySide6 만 받는다 - 스캔 탭의 '폴더 트리'가
+        PySide6 에서 열리지 않았다. `qt.signal_connected(obj, "sig")` 로."""
+
+        pattern = re.compile(r"\.receivers\(")
+        found = [path.relative_to(ROOT).as_posix() for path in self.FILES
+                 if path.name != "test_qt_binding.py" and path.parent.name != "qt"
+                 and pattern.search(path.read_text(encoding="utf-8"))]
+        self.assertEqual(found, [])
+
+    @unittest.skipIf(qt.BINDING is None, "화면 라이브러리 없음")
+    def test_signal_connected_sees_a_receiver(self):
+        QObject = qt.attribute("QtCore", "QObject")
+        signal = qt.attribute("QtCore", "pyqtSignal")
+
+        class Box(QObject):
+            asked = signal(str)
+            other = signal()
+
+        box = Box()
+        self.assertFalse(qt.signal_connected(box, "asked"))
+        box.asked.connect(lambda text: None)
+        self.assertTrue(qt.signal_connected(box, "asked"))
+        self.assertFalse(qt.signal_connected(box, "other"))
+        self.assertFalse(qt.signal_connected(box, "없는 이름"))
+
+    def test_repaint_loops_do_not_call_update_on_views_without_an_index(self):
+        """`for widget in findChildren(QWidget): widget.update()` - PySide6 의 표 · 목록은 `update(index)` 만
+        받아 TypeError (테마를 바꾸면 창이 멈췄다). `QWidget.update(widget)` 로."""
+
+        pattern = re.compile(r"for (\w+) in [^\n]*findChildren\(QWidget\):\n\s+\1\.update\(\)")
+        found = [path.relative_to(ROOT).as_posix() for path in self.FILES
+                 if path.name != "test_qt_binding.py" and pattern.search(path.read_text(encoding="utf-8"))]
+        self.assertEqual(found, [])
+
+
+class DiagnosticsTests(unittest.TestCase):
+    QT65 = ("qt.qpa.xcb: could not connect to display\n"
+            "qt.qpa.plugin: From 6.5.0, xcb-cursor0 or libxcb-cursor0 is needed to load the Qt xcb platform plugin.\n"
+            "qt.qpa.plugin: Could not load the Qt platform plugin \"xcb\" in \"\" even though it was found.\n")
+
+    def test_the_xcb_cursor_line_is_the_reason(self):
+        self.assertIn("xcb-cursor0", diagnostics._plugin_reason(self.QT65))
+        self.assertEqual(diagnostics._plugin_reason("first\nsecond"), "first")
+
+    def test_report_says_how_to_get_around_a_missing_xcb_cursor(self):
+        result = {
+            "ok": True, "python": {"current": "3.12.1", "required": "3.12", "ok": True}, "modules": {},
+            "pyqt5": {"available": True, "binding": "PySide6", "pyqt_version": "6.9.3", "qt_version": "6.9.3"},
+            "display": {"checked": True, "ok": False, "missing": [], "binding": "PySide6",
+                        "reason": diagnostics._plugin_reason(self.QT65)},
+            "data_dir": {"configured": False, "ok": True, "path": None, "error": None},
+        }
+        report = diagnostics.format_report(result)
+        self.assertIn("PySide6: 6.9.3 / Qt 6.9.3 - OK", report)
+        self.assertIn("libxcb-cursor.so.0", report)
+        self.assertIn(".storage_manager_vwp/lib", report)
+        self.assertIn("STORAGE_MANAGER_QT pyqt5", report)
+
+    def test_no_library_at_all_is_said_plainly(self):
+        with patch.object(qt, "choose", return_value=None):
+            result = diagnostics.check_pyqt5()
+        self.assertFalse(result["available"])
+        self.assertIn("PySide6", result["error"])
+
+    def test_field_code_carries_pyside6_and_old_codes_still_read(self):
+        """`F` 칸 끝에 PySide6 를 붙였다 - 옛 코드(9 칸)는 PySide6 줄 없이 그대로 풀린다."""
+
+        from smvwp import field_check
+
+        new = "\n".join(field_check.decode_code("SM D1211.2 F1111111011", lambda site: []))
+        self.assertIn("PySide6: 됨", new)
+        self.assertIn("libxcb-cursor: 안 됨", new)
+        old = "\n".join(field_check.decode_code("SM D1210.5 F111111101", lambda site: []))
+        self.assertIn("PyQt5: 됨", old)
+        self.assertNotIn("PySide6", old)
+
+    def test_run_csh_looks_in_the_lib_folders_first(self):
+        text = (ROOT / "run.csh").read_text(encoding="utf-8")
+        self.assertIn('"$HOME/.storage_manager_vwp/lib"', text)
+        self.assertIn("LD_LIBRARY_PATH", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

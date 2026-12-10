@@ -10,9 +10,9 @@ from __future__ import annotations
 
 from typing import List, Tuple
 
-from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import Qt, pyqtSignal
+from ..qt.QtGui import QColor
+from ..qt.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QPushButton,

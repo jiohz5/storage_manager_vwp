@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PyQt5.QtCore import QObject, Qt, pyqtSignal
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import QObject, Qt, pyqtSignal
+from ..qt.QtWidgets import (
     QApplication,
     QDialog,
     QHBoxLayout,

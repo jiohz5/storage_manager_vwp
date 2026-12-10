@@ -20,8 +20,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 try:
-    from PyQt5 import QtCore
-except ImportError:  # pragma: no cover - PyQt5 없는 환경
+    from smvwp.qt.QtCore import QObject as QtCore   # PyQt5 또는 PySide6 - 있는지만
+except ImportError:  # pragma: no cover - 화면 라이브러리 없는 환경
     QtCore = None
 HAVE_QT = QtCore is not None
 

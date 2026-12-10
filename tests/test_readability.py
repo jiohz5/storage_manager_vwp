@@ -16,7 +16,9 @@ from smvwp import paths, readability
 
 class ProbeTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        # 뿌리 이름을 일부러 막는 하위 이름(`d1`)으로 끝나게 한다 - 무작위 임시 이름이 그렇게 끝나면
+        # 끝 글자만 견주던 `_deny` 가 뿌리를 막아 1% 남짓 흔들렸다 (2026-12-11 정순 전체 시험).
+        self.tmp = tempfile.TemporaryDirectory(suffix="-d1")
         self.root = Path(self.tmp.name)
         for name in ("alpha", "beta", "gamma"):
             (self.root / name / "sub").mkdir(parents=True)
@@ -28,7 +30,7 @@ class ProbeTests(unittest.TestCase):
         real = os.scandir
 
         def flaky(path, *args, **kwargs):
-            if str(path).endswith(suffixes):
+            if Path(path).name in suffixes:      # 이름이 같을 때만 - 끝 글자만 견주면 뿌리까지 막힌다
                 raise PermissionError(13, "Permission denied")
             return real(path, *args, **kwargs)
 

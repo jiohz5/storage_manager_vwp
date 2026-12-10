@@ -21,9 +21,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from PyQt5.QtCore import QRectF, Qt
-from PyQt5.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPen, QPixmap
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import QRectF, Qt
+from ..qt.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPen, QPixmap
+from ..qt.QtWidgets import (
     QButtonGroup,
     QDialog,
     QFrame,

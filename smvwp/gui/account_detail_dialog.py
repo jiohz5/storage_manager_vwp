@@ -23,9 +23,9 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
-from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import Qt, pyqtSignal
+from ..qt.QtGui import QColor
+from ..qt.QtWidgets import (
     QDialog,
     QFrame,
     QGridLayout,

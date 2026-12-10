@@ -12,9 +12,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import Qt, QTimer
+from ..qt.QtGui import QColor
+from ..qt.QtWidgets import (
     QComboBox,
     QDialog,
     QFrame,

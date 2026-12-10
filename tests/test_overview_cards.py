@@ -11,7 +11,7 @@ from __future__ import annotations
 import unittest
 from datetime import datetime, timedelta
 
-from PyQt5.QtWidgets import QLabel
+from smvwp.qt.QtWidgets import QLabel
 
 from smvwp import i18n, scan_overview
 from smvwp.scan_overview import DOING, DONE, UNSEEN, WAITING

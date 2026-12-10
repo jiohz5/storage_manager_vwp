@@ -10,7 +10,7 @@ import re
 import unittest
 
 try:
-    from PyQt5.QtWidgets import QComboBox, QStyle, QStyleOptionComboBox, QStyledItemDelegate
+    from smvwp.qt.QtWidgets import QComboBox, QStyle, QStyleOptionComboBox, QStyledItemDelegate
     HAVE_QT = True
 except ImportError:  # pragma: no cover
     HAVE_QT = False

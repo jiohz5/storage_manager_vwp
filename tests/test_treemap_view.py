@@ -11,9 +11,9 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from PyQt5.QtCore import QEvent, QPoint, Qt
-    from PyQt5.QtGui import QMouseEvent, QPixmap
-    from PyQt5.QtWidgets import QApplication
+    from smvwp.qt.QtCore import QEvent, QPoint, Qt
+    from smvwp.qt.QtGui import QMouseEvent, QPixmap
+    from smvwp.qt.QtWidgets import QApplication
     HAVE_QT = True
 except ImportError:  # pragma: no cover - PyQt5 없는 환경
     HAVE_QT = False

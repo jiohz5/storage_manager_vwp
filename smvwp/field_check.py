@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import functools
 import glob
-import importlib.util
 import os
 import platform
 import re
@@ -651,28 +650,37 @@ def _inventory(report: Report, data_dir: Path, config, lines: List[str]) -> None
 
 
 def _qt(report: Report, lines: List[str]) -> None:
-    pyqt5 = pyside6 = "없음"
-    try:
-        from PyQt5 import QtCore  # type: ignore
+    """화면 라이브러리 둘 (PyQt5 · PySide6) 과 PySide6 가 창을 띄우는 데 드는 libxcb-cursor.
 
-        pyqt5 = f"{QtCore.PYQT_VERSION_STR} (Qt {QtCore.QT_VERSION_STR})"
-    except Exception as exc:
-        pyqt5 = f"없음 ({type(exc).__name__})"
-    if importlib.util.find_spec("PySide6") is not None:
-        code, text = _run([sys.executable, "-c",
-                           "import PySide6, PySide6.QtCore as c; print(PySide6.__version__, c.qVersion())"])
-        pyside6 = text.splitlines()[-1] if text else f"exit={code}"
-    cursor = sorted(set(glob.glob("/usr/lib64/libxcb-cursor.so*") + glob.glob("/usr/lib/libxcb-cursor.so*")
-                        + glob.glob("/usr/lib/x86_64-linux-gnu/libxcb-cursor.so*")))
+    둘 다 **따로 띄운 프로세스** 에서 판을 읽는다 - 한 프로세스에 Qt 5 와 Qt 6 이 함께 올라가면 안 된다."""
+
+    from . import paths, qt
+
+    def probe(binding: str, code: str) -> str:
+        if not qt.installed(binding):
+            return "없음"
+        status, out = _run([sys.executable, "-c", code])
+        last = out.splitlines()[-1] if out else ""
+        return last if status == 0 and last else f"없음 (exit={status} {last[:80]})"
+
+    pyqt5 = probe("PyQt5", "from PyQt5 import QtCore as c; print(c.PYQT_VERSION_STR, '(Qt ' + c.QT_VERSION_STR + ')')")
+    pyside6 = probe("PySide6", "import PySide6, PySide6.QtCore as c; print(PySide6.__version__, '(Qt ' + c.qVersion() + ')')")
+    places = ["/usr/lib64", "/usr/lib", "/usr/lib/x86_64-linux-gnu", str(paths.pointer_dir() / "lib"),
+              str(Path(__file__).resolve().parent.parent / "lib")]
+    places += [part for part in os.environ.get("LD_LIBRARY_PATH", "").split(":") if part]
+    cursor = sorted({found for place in places for found in glob.glob(os.path.join(place, "libxcb-cursor.so*"))})
+    picked = qt.choose()
+    lines.append(f"쓰는 것: {picked or '없음'} (STORAGE_MANAGER_QT={qt.wanted()})")
     lines.append(f"PyQt5: {pyqt5}")
     lines.append(f"PySide6: {pyside6}")
-    lines.append(f"libxcb-cursor: {'있음 (' + ', '.join(Path(p).name for p in cursor) + ')' if cursor else '없음'}")
+    lines.append(f"libxcb-cursor: {'있음 (' + ', '.join(cursor) + ')' if cursor else '없음'}"
+                 + ("" if cursor or pyside6.startswith("없음") else " - PySide6 로 창을 띄우려면 필요"))
     lines.append(f"DISPLAY={os.environ.get('DISPLAY', '')!r}  QT_QPA_PLATFORM={os.environ.get('QT_QPA_PLATFORM', '')!r}")
     report.flag("pyqt5", not pyqt5.startswith("없음"))
     report.flag("xcb", bool(cursor))
-    report.note(f"Qt: PyQt5 {pyqt5.split(' ')[0]} | PySide6 {pyside6.split(' ')[0]} | xcb-cursor "
+    report.flag("pyside6", not pyside6.startswith("없음"))
+    report.note(f"Qt: 씀 {picked or '-'} | PyQt5 {pyqt5.split(' ')[0]} | PySide6 {pyside6.split(' ')[0]} | xcb-cursor "
                 f"{'있음' if cursor else '없음'}")
-
 
 def _cron(report: Report, lines: List[str]) -> None:
     from . import cron_status
@@ -895,7 +903,7 @@ CODE_LINES = ("SCLNQBEKM", "GHAFUPTR")
 FLAGS = [("df", "df 한 번 묻기"), ("home", "홈 결과 파일 정상"), ("home_read", "홈 파일 남이 읽기"),
          ("scan_view", "상세 스캔 결과 파일 정상"), ("cron_collect", "cron 수집"),
          ("cron_night", "cron 야간"), ("cron_day", "cron 낮"), ("xcb", "libxcb-cursor"),
-         ("pyqt5", "PyQt5")]
+         ("pyqt5", "PyQt5"), ("pyside6", "PySide6")]
 STATUS_LETTERS = {"data_dir": ("d", "데이터 폴더"), "accounts": ("a", "계정"),
                   "summaries": ("s", "스캔 탭 요약"), "collect": ("c", "마지막 수집"),
                   "cycle_time": ("t", "수집 걸린 시간"), "home": ("h", "홈 결과 파일"),

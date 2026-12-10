@@ -14,6 +14,7 @@ from contextlib import redirect_stderr
 from unittest.mock import patch
 
 import smvwp_cli
+from smvwp import qt
 
 
 class GuiWithoutPyQt5Tests(unittest.TestCase):
@@ -22,7 +23,8 @@ class GuiWithoutPyQt5Tests(unittest.TestCase):
         stderr = io.StringIO()
         # sys.modules에 None을 넣으면 그 이름의 import가 ImportError로 끝난다.
         # PyQt5가 실제로 깔려 있는 개발 PC에서도 같은 결과를 얻기 위한 방법이다.
-        with patch.dict(sys.modules, {"PyQt5": None, "PyQt5.QtWidgets": None}):
+        binding = qt.BINDING or "PyQt5"     # 고른 화면 라이브러리를 막는다 (PySide6 로 도는 시험에서도)
+        with patch.dict(sys.modules, {binding: None, f"{binding}.QtWidgets": None}):
             with redirect_stderr(stderr):
                 code = smvwp_cli.command_gui(args)
         return code, stderr.getvalue()
@@ -33,7 +35,8 @@ class GuiWithoutPyQt5Tests(unittest.TestCase):
 
     def test_guidance_is_printed_instead_of_a_traceback(self):
         _, message = self._run_without_pyqt5()
-        self.assertIn("PyQt5", message)
+        self.assertIn("PyQt5", message)          # 둘 중 무엇을 쓰는지 · 고르는 법이 함께 나온다
+        self.assertIn("STORAGE_MANAGER_QT", message)
         # 다른 Python을 가리키게 하는 것이 이 상황의 유일한 해결책이라 반드시
         # 환경변수 이름이 보여야 한다.
         self.assertIn("STORAGE_MANAGER_PYTHON_BIN", message)

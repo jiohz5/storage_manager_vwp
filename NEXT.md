@@ -5,7 +5,7 @@
 > [OPERATIONS.md](OPERATIONS.md)에 있습니다. 이 문서는 **아직 안 끝난 것**만 담습니다.
 > (예전 판은 시험 490개 시절의 것이라 거의 다 끝났거나 바뀌었습니다 - 지웠습니다.)
 
-## 현재 상태 (2026-12-11, 판 `2026.12.11.1`)
+## 현재 상태 (2026-12-11, 판 `2026.12.11.2`)
 
 - 브랜치 `main`. 전체 시험 2,200여 개 (정순·역순 둘 다 돌린다 - 언어·테마가 전역 상태).
 - 개발 PC는 Windows + Python 3.10, 반입 대상은 RHEL 8.1 + Python 3.12, 폐쇄망.
@@ -97,6 +97,14 @@
      (갈래 x 스레드가 작은 것)와만 견준다 (`loadtest.best_rate_below`). 숫자로 본 것: 모든 단계가 '낮 여유 ·
      밤 여유' 인데 7x16 의 왕복은 바탕의 33배 - 판정 문턱이 고정 20ms 라서다 (AX 계획의 '부하 프로필 ->
      문턱을 바탕 x 배수로').
+   - (.12.11.2, 사용자 "pyside6 도 전환시켜 lib 조건이 안되면 우회설치") 화면 코드가 `smvwp/qt` 를 거쳐
+     PyQt5 또는 PySide6 를 쓴다. 고르는 값 `STORAGE_MANAGER_QT` (환경변수 -> `~/.storage_manager_vwp/env`),
+     기본 auto = **PyQt5 먼저** (실기는 지금 그대로). PySide6 의 걸림돌 libxcb-cursor.so.0 은 run.csh 가
+     `~/.storage_manager_vwp/lib/` · 앱 폴더 `lib/` 를 LD_LIBRARY_PATH 앞에 붙여 찾는다 (우회). 진단 ·
+     현장 점검(F 칸 끝에 PySide6)이 둘을 다 본다. CI 에 PySide6 일(job)을 더했다. **실기에서 볼 것**:
+     회사 저장소의 PySide6 판, `setenv STORAGE_MANAGER_QT pyside6` 후 `./run.csh --diagnose` 의 화면
+     플러그인 줄 (xcb-cursor 가 나오면 README 'PyQt5 또는 PySide6' 절). PySide6 로 전체 시험을 돌려 PyQt5 만
+     되던 쓰임 넷(인스턴스 열거값 · toPyDate · update 돌기 · receivers)을 고쳤고 시험이 다시 막는다.
 2. **`setup_cron.csh` 가 묻지 않는다** (사용자 결정 12-09). cron 이 띄운 스캔(`triggered_by`
    cron · daytime)과 옛 판은 안전 중지, 사람이 연 이 판 스캔은 그대로. `--yes` 는 호환으로 남김.
 3. **(.09.3, 사용자 "setup_cron.csh 만 실행하면 이전 crontab 조회해서 멈추게 하고 재기동까지 한

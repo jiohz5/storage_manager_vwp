@@ -30,15 +30,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import Qt
+from ..qt.QtGui import QColor
+from ..qt.QtWidgets import (
     QApplication,
     QComboBox,
     QMenu,
     QTabWidget,
     QDialog,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QPushButton,
     QTreeWidget,
@@ -241,13 +242,14 @@ class TreeDialog(QDialog):
         self.tree.setAlternatingRowColors(False)
         header = self.tree.header()
         header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, header.Stretch)
-        header.setSectionResizeMode(COL_SIZE, header.ResizeToContents)
+        # 열거값은 클래스에서 꺼낸다 - PySide6 는 인스턴스(`header.Stretch`)로는 못 꺼낸다.
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(COL_SIZE, QHeaderView.ResizeToContents)
         # 비중·증감 칸에는 막대가 들어간다 (`widgets.CellDelegate`) - 내용 폭에 맞추면
         # 막대가 글자 밑에 숨는다.
-        header.setSectionResizeMode(COL_FILES, header.ResizeToContents)
+        header.setSectionResizeMode(COL_FILES, QHeaderView.ResizeToContents)
         for column, width in ((COL_SHARE, 150), (COL_CHANGE, 170), (COL_COLD, 170)):
-            header.setSectionResizeMode(column, header.Interactive)
+            header.setSectionResizeMode(column, QHeaderView.Interactive)
             self.tree.setColumnWidth(column, width)
         self.cells = widgets.ChangeBarDelegate(self.tree)
         for column in (COL_SHARE, COL_CHANGE, COL_COLD):
@@ -564,7 +566,7 @@ class TreeDialog(QDialog):
         menu = QMenu(self.tree)
         terminal = menu.addAction(i18n.t("paths.menu.terminal"))
         copy = menu.addAction(i18n.t("paths.menu.copy"))
-        chosen = menu.exec_(self.tree.viewport().mapToGlobal(point))
+        chosen = menu.exec(self.tree.viewport().mapToGlobal(point))
         if chosen is terminal:
             path_actions.open_terminal(place[0], place[1], self)
         elif chosen is copy:

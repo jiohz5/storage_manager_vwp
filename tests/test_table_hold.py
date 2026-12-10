@@ -16,7 +16,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from PyQt5.QtWidgets import QHeaderView, QStyledItemDelegate, QTableWidget, QTableWidgetItem
+from smvwp.qt.QtWidgets import QHeaderView, QStyledItemDelegate, QTableWidget, QTableWidgetItem
 
 from smvwp import i18n
 from tests.test_gui_smoke import _app
@@ -108,7 +108,7 @@ class TableHoldTests(unittest.TestCase):
         self.assertTrue(table.isSortingEnabled())
 
     def test_holds_nest_and_release_is_safe_twice_and_after_the_table_is_gone(self):
-        from PyQt5 import sip
+        from smvwp.qt import sip
 
         from smvwp.gui import widgets
 

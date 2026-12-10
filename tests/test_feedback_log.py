@@ -202,7 +202,7 @@ class SidebarReportTests(_gui_case()):
         """1080 화면에서 위아래 패널·창 띠를 빼고도 남는 높이. 진단·오류 보고가 옆 메뉴를
         굴려야 보이면 빨간 숫자가 '눈에 띄게' 가 아니다."""
 
-        from PyQt5.QtWidgets import QApplication, QScrollArea
+        from smvwp.qt.QtWidgets import QApplication, QScrollArea
 
         self.window.show()
         self.window.resize(1600, 900)
@@ -220,7 +220,7 @@ class SidebarReportTests(_gui_case()):
         self.assertIsNone(item.badge())
         logging.getLogger("smvwp.test_feedback_log").warning("첫 경고")
         logging.getLogger("smvwp.test_feedback_log").error("둘째는 오류")
-        from PyQt5.QtWidgets import QApplication
+        from smvwp.qt.QtWidgets import QApplication
 
         QApplication.processEvents()
         self.assertEqual(item.badge(), ("2", "alarm"))
@@ -229,7 +229,7 @@ class SidebarReportTests(_gui_case()):
 
     def test_the_count_paints(self):
         logging.getLogger("smvwp.test_feedback_log").warning("그림 시험")
-        from PyQt5.QtWidgets import QApplication
+        from smvwp.qt.QtWidgets import QApplication
 
         QApplication.processEvents()
         item = self.window.sidebar.tool_items["report"]
@@ -237,13 +237,13 @@ class SidebarReportTests(_gui_case()):
         self.assertFalse(item.grab().isNull())
 
     def test_clicking_shows_only_the_line_to_hand_over_and_copies_it(self):
-        from PyQt5.QtWidgets import QApplication
+        from smvwp.qt.QtWidgets import QApplication
 
         from smvwp.gui.report_issue import ReportIssueDialog
 
         logging.getLogger("smvwp.test_feedback_log").warning("넘길 것")
         QApplication.processEvents()
-        with patch.object(ReportIssueDialog, "exec_", lambda self: 0):
+        with patch.object(ReportIssueDialog, "exec", lambda self: 0):
             dialog = self.window._open_report_issue()
         self.assertEqual(dialog.line.text(), feedback.hand_over_text(self.log))
         dialog.copy_btn.click()
@@ -254,7 +254,7 @@ class SidebarReportTests(_gui_case()):
         from smvwp import i18n
         from smvwp.gui.report_issue import ReportIssueDialog
 
-        with patch.object(ReportIssueDialog, "exec_", lambda self: 0):
+        with patch.object(ReportIssueDialog, "exec", lambda self: 0):
             dialog = self.window._open_report_issue()
         self.assertEqual(dialog.note.text(), i18n.t("report_issue.none"))
 

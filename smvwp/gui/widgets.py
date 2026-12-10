@@ -10,10 +10,10 @@ import functools
 import re
 from typing import Optional
 
-from PyQt5 import sip
-from PyQt5.QtCore import QEasingCurve, QEvent, QRectF, QSize, Qt, QVariantAnimation
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter
-from PyQt5.QtWidgets import (
+from ..qt import sip
+from ..qt.QtCore import QEasingCurve, QEvent, QRectF, QSize, Qt, QVariantAnimation
+from ..qt.QtGui import QColor, QFont, QFontMetrics, QPainter
+from ..qt.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
@@ -572,8 +572,8 @@ def _paint_spark(self, painter, rect, values) -> None:
     세로는 그 폴더 자신의 최저~최고라, 작은 폴더의 출렁임도 모양으로 보인다. 크기는
     옆 칸의 숫자와 막대가 말한다."""
 
-    from PyQt5.QtCore import QPointF
-    from PyQt5.QtGui import QPainterPath, QPen
+    from ..qt.QtCore import QPointF
+    from ..qt.QtGui import QPainterPath, QPen
 
     points = _spark_points(rect, values)
     path = QPainterPath(QPointF(*points[0]))
@@ -634,7 +634,7 @@ class UsageBar(QWidget):
         text_rect = self.rect().adjusted(0, 0, -(self.width() - self.TEXT_WIDTH), 0)
         painter.setPen(QColor(theme.TEXT))
         font = painter.font()
-        font.setWeight(75)  # Bold - 숫자가 표에서 먼저 읽혀야 한다
+        font.setWeight(QFont.Bold)  # 숫자가 표에서 먼저 읽혀야 한다 (Qt 5 는 75, Qt 6 은 700)
         painter.setFont(font)
         painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter, text)
 

@@ -32,7 +32,7 @@ QT_INHERITED = {
     # QObject 쪽 - 신호에 듣는 이가 붙었는지 (ScanTab 폴더 펼쳐 보기: 쪽으로 / 창으로)
     "receivers",
     # QDialog 쪽
-    "accept", "reject", "done", "exec_", "setModal", "result",
+    "accept", "reject", "done", "exec", "setModal", "result",
     # QFrame 쪽
     "setFrameShape", "setFrameShadow", "setLineWidth",
 }

@@ -11,6 +11,7 @@
 #   ./run.csh --diagnose      # 진단만 하고 종료 (GUI 실행 안 함)
 #   ./run.csh --readonly      # 보기만 (데이터 폴더에 쓸 수 없으면 저절로 이렇게 뜬다)
 #   ./run.csh --accounts a,b  # 이 계정만 보기 전용으로 (--userset 세트, smvwp_cli.py usersets)
+#   setenv STORAGE_MANAGER_QT pyside6   # 화면 라이브러리 고르기 (기본 auto: PyQt5 먼저, 없으면 PySide6)
 
 set app_dir = "$0:h"
 if ("$app_dir" == "$0") set app_dir = "."
@@ -42,6 +43,20 @@ if ($?PYTHONHOME) then
     unsetenv PYTHONHOME
 endif
 
+# 화면 라이브러리가 찾는 시스템 .so 를 장비에 깔 수 없을 때 (PySide6 의 libxcb-cursor.so.0 등) -
+# 이 폴더들에 두면 먼저 찾는다. 앱 폴더의 lib/ 는 zip 을 새로 풀면 사라지니 사람마다의 쪽을 권한다.
+set lib_dirs = ("$app_dir/lib")
+if ($?HOME) set lib_dirs = ($lib_dirs:q "$HOME/.storage_manager_vwp/lib")
+foreach lib_dir ($lib_dirs:q)
+    if (-d "$lib_dir") then
+        if ($?LD_LIBRARY_PATH) then
+            setenv LD_LIBRARY_PATH "${lib_dir}:$LD_LIBRARY_PATH"
+        else
+            setenv LD_LIBRARY_PATH "$lib_dir"
+        endif
+    endif
+end
+
 echo "Storage Manager VWP (phase 1) 시작"
 echo "Python 실행 파일: $python_bin"
 
@@ -54,7 +69,7 @@ endif
 
 if ($#argv > 0) then
     if ("$argv[1]" == "--diagnose") then
-        # --diagnose는 데이터 디렉터리 쓰기 권한/PyQt5까지 포함한 전체 진단만
+        # --diagnose는 데이터 디렉터리 쓰기 권한/화면 라이브러리까지 포함한 전체 진단만
         # 하고 GUI는 띄우지 않는다.
         if ($?STORAGE_MANAGER_DATA_DIR) then
             exec "$python_bin" -m smvwp.diagnostics --data-dir "$STORAGE_MANAGER_DATA_DIR"

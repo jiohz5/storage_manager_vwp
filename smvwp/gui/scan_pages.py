@@ -21,9 +21,9 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Optional
 
-from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import Qt, pyqtSignal
+from ..qt.QtGui import QColor
+from ..qt.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,

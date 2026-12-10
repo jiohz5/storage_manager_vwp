@@ -28,8 +28,8 @@ from smvwp import i18n, nightly_scan, procstat, scan_now
 from tests import support
 
 try:
-    from PyQt5 import QtWidgets
-    HAVE_QT = QtWidgets is not None
+    from smvwp.qt.QtWidgets import QApplication as _probe   # PyQt5 또는 PySide6
+    HAVE_QT = _probe is not None
 except ImportError:  # pragma: no cover - PyQt5 없는 환경
     HAVE_QT = False
 
@@ -367,7 +367,7 @@ class NowStripTests(_Gui):
     def test_the_card_around_it_grows_when_chips_arrive_before_it_is_shown(self):
         """창을 열며 읽은 것을 보이기 전에 채우면 카드가 높이를 0 으로 기억해 알약이 눌려 겹쳤다."""
 
-        from PyQt5.QtWidgets import QFrame, QLabel, QVBoxLayout
+        from smvwp.qt.QtWidgets import QFrame, QLabel, QVBoxLayout
 
         from smvwp.gui.now_strip import NowStrip
 
@@ -472,7 +472,7 @@ class ScanTabHeadTests(_Gui):
     def test_the_strength_chips_keep_their_own_width(self):
         """cron 줄이 비어 숨으면 알약 셋이 줄을 다 차지해 늘어났다."""
 
-        from PyQt5.QtWidgets import QApplication
+        from smvwp.qt.QtWidgets import QApplication
 
         tab = self.tab()
         tab.cron_status_label.setVisible(False)
@@ -489,10 +489,10 @@ class ScanTabHeadTests(_Gui):
         tab = self.tab()
         heard = []
         tab.speed_saved.connect(lambda: heard.append(True))
-        with patch("smvwp.gui.speed_dialog.SpeedDialog.exec_", return_value=1):
+        with patch("smvwp.gui.speed_dialog.SpeedDialog.exec", return_value=1):
             tab._open_speed()
         self.assertEqual(heard, [True])
-        with patch("smvwp.gui.speed_dialog.SpeedDialog.exec_", return_value=0):
+        with patch("smvwp.gui.speed_dialog.SpeedDialog.exec", return_value=0):
             tab._open_speed()
         self.assertEqual(heard, [True])
 

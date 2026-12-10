@@ -117,13 +117,13 @@ csh run.csh --diagnose    # 진단만 (막 푼 폴더면 이렇게 - 실행 권�
 | Python **3.12 이상** | 반영 |
 | 표준 모듈 (`json`, `sqlite3`, `subprocess`, `dataclasses`, `uuid`, `argparse`, `threading`) | 반영 |
 | 데이터 디렉터리 쓰기 권한 | 반영 (**미지정은 정상** — GUI가 최초 실행 때 묻습니다) |
-| GUI 툴킷 (PyQt5) + 화면 플러그인 로드 | **반영 안 함** — 없어도 수집 전용 CLI는 동작하므로 |
+| GUI 툴킷 (PyQt5 또는 PySide6) + 화면 플러그인 로드 | **반영 안 함** — 없어도 수집 전용 CLI는 동작하므로 |
 
 `종합 결과: OK`면 준비된 것입니다. GUI 툴킷이 없으면 종합은 `OK`라도 별도 줄로
 "GUI는 실행할 수 없습니다"라고 표시되니 그 줄을 꼭 확인하세요.
 
-PyQt5는 사내에 이미 있는 것을 그대로 씁니다 (추가 설치 없음 — 아래 "GUI" 절 참고).
-지정한 Python에 PyQt5가 없다면 수집만 돌리고 화면은 다른 장비에서 열 수 있습니다.
+PyQt5(또는 PySide6)는 사내에 이미 있는 것을 그대로 씁니다 (추가 설치 없음 — 아래 "GUI" 절 참고).
+지정한 Python에 둘 다 없다면 수집만 돌리고 화면은 다른 장비에서 열 수 있습니다.
 
 GUI가 열리면 계정이 없을 때 **시작 안내**가 뜹니다. `계정 등록하기`를 눌러
 계정명을 넣으면 경로가 `/user/<이름>`으로 자동으로 채워집니다. 다른 위치라면
@@ -1224,7 +1224,7 @@ PIN은 **화면 노출 제한**이지 보안 경계가 아닙니다 — 목록 �
 | 진단에서 Python 버전 FAIL | 3.12 이상 경로인지 (`$STORAGE_MANAGER_PYTHON_BIN -V`) |
 | `Could not load the Qt platform plugin "xcb"` | 플러그인 파일은 있는데 그것이 의존하는 시스템 `.so`가 없다는 뜻입니다. `./run.csh --diagnose`가 `ldd`로 **빠진 라이브러리 이름을 그대로 찍어 줍니다** — 그 목록을 관리자에게 전달하세요 (흔한 것: `libxkbcommon-x11`) |
 | 진단에 `DISPLAY가 비어 있습니다` | 원격 세션 **안에서** 실행해야 합니다 (X11 전달이 되는 접속인지 확인) |
-| GUI가 안 뜸 | 실행하면 무엇이 없는지 안내가 나옵니다. PyQt5가 없는 Python을 가리키고 있는 경우가 대부분이니 `STORAGE_MANAGER_PYTHON_BIN`을 확인하세요 |
+| GUI가 안 뜸 | 실행하면 무엇이 없는지 안내가 나옵니다. PyQt5 · PySide6 가 없는 Python을 가리키고 있는 경우가 대부분이니 `STORAGE_MANAGER_PYTHON_BIN`을 확인하세요. PySide6 로 띄울 때 `xcb-cursor` 가 나오면 위 "PyQt5 또는 PySide6" 절 |
 | 진단에 `데이터 디렉터리: 미지정` | 정상입니다. GUI가 최초 실행 때 물어봅니다 (cron을 쓸 거면 미리 지정 필요) |
 | inode가 `확인불가` | 일부 파일시스템(NFS 등)이 inode를 보고하지 않음 — 정상 |
 | 요약줄에 `최근 24시간 중 N%만 수집됐습니다` | **cron이 안 돌고 있을 가능성이 높습니다.** `crontab -l`로 등록을 확인하고, 없으면 `./setup_cron.csh` 재실행. 등록돼 있는데도 그렇다면 사내에서 cron 사용이 제한됐을 수 있습니다(관리자 문의) — 그동안은 GUI를 켜 두면 내부 타이머가 대신 수집합니다 |
@@ -1247,7 +1247,7 @@ PIN은 **화면 노출 제한**이지 보안 경계가 아닙니다 — 목록 �
 
 ## GUI
 
-**pip 설치가 필요 없습니다.** 사내에 이미 있는 PyQt5를 그대로 쓰고, 외양은
+**pip 설치가 필요 없습니다.** 사내에 이미 있는 PyQt5(또는 PySide6)를 그대로 쓰고, 외양은
 앱이 자체 QSS 테마(`smvwp/gui/theme.py`)로 입힙니다. 외부 테마 패키지에
 의존하지 않으므로 설치 절차가 늘어나지 않습니다.
 
@@ -1263,6 +1263,33 @@ PIN은 **화면 노출 제한**이지 보안 경계가 아닙니다 — 목록 �
 
 색이나 글자 크기를 바꾸고 싶으면 `smvwp/gui/theme.py` 상단의 팔레트·타이포
 상수만 고치면 됩니다.
+
+### PyQt5 또는 PySide6
+
+화면 코드는 `smvwp/qt` 한 곳을 거쳐 Qt 를 가져옵니다. 고르는 값은 `STORAGE_MANAGER_QT` 입니다.
+
+| 값 | 쓰는 것 |
+|---|---|
+| `auto` (기본) | PyQt5 가 있으면 PyQt5, 없으면 PySide6 — 지금까지와 같습니다 |
+| `pyqt5` | PyQt5 만 (없으면 안내 후 종료) |
+| `pyside6` | PySide6 만 (없으면 안내 후 종료) |
+
+```csh
+setenv STORAGE_MANAGER_QT pyside6        # 이번 셸에서만
+echo 'STORAGE_MANAGER_QT=pyside6' >> ~/.storage_manager_vwp/env   # 늘
+./run.csh --diagnose                     # 'PySide6: 6.x / Qt 6.x - OK' 와 화면 플러그인 줄 확인
+```
+
+**PySide6(Qt 6.5 이상)는 시스템 라이브러리 `libxcb-cursor.so.0` 이 있어야 창을 띄웁니다** —
+pip 으로는 들어오지 않습니다. 진단이 `xcb-cursor` 를 말하면:
+
+1. 관리자에게 설치를 부탁합니다 (RHEL 8: `xcb-util-cursor` 패키지).
+2. 당장은 그 파일(`libxcb-cursor.so.0`, 다른 장비의 `/usr/lib64` 에서 복사)을
+   `~/.storage_manager_vwp/lib/` 에 둡니다. `run.csh` 가 이 폴더(와 앱 폴더의 `lib/`)를
+   `LD_LIBRARY_PATH` 앞에 붙여 먼저 찾습니다. 앱 폴더 쪽은 zip 을 새로 풀면 사라집니다.
+3. 그동안은 `setenv STORAGE_MANAGER_QT pyqt5` 로 PyQt5 를 씁니다.
+
+현장 점검(`smvwp_cli.py field`)의 `F` 코드에 둘의 판·쓰는 것·xcb-cursor 가 함께 실립니다.
 
 ## 테스트
 

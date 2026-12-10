@@ -19,7 +19,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from PyQt5.QtWidgets import (
+from ..qt.QtWidgets import (
     QComboBox,
     QDialog,
     QHBoxLayout,

@@ -30,8 +30,8 @@ from smvwp import config as config_module
 from smvwp import dashboard, home_view, paths, scan_status, scan_view, scope, store, tiers, usage_log
 
 try:
-    import PyQt5.QtWidgets
-    HAVE_QT = bool(PyQt5.QtWidgets)
+    from smvwp.qt.QtWidgets import QApplication as _probe   # PyQt5 또는 PySide6
+    HAVE_QT = _probe is not None
 except ImportError:  # pragma: no cover - PyQt5 없는 환경
     HAVE_QT = False
 

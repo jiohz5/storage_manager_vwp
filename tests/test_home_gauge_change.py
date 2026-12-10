@@ -236,7 +236,7 @@ class TrendCellTests(_GuiCase):
     def test_the_trend_cell_keeps_the_row_colour_after_the_table_is_drawn_again(self):
         import time
 
-        from PyQt5.QtCore import Qt
+        from smvwp.qt.QtCore import Qt
 
         from smvwp import config as config_module
         from smvwp.gui import main_window as mw

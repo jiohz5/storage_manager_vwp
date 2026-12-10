@@ -225,8 +225,8 @@ class PickerTests(_PickerCase):
                       self.picker(["2026-01-01"]).button.text())
 
     def test_clicking_a_day_in_the_calendar_adds_it_and_again_removes_it(self):
-        from PyQt5.QtCore import QDate
-        from PyQt5.QtGui import QFont
+        from smvwp.qt.QtCore import QDate
+        from smvwp.qt.QtGui import QFont
 
         picker = self.picker()
         seen = []
@@ -248,8 +248,8 @@ class PickerTests(_PickerCase):
 
         import time
 
-        from PyQt5.QtCore import QDate, Qt
-        from PyQt5.QtWidgets import QTableView
+        from smvwp.qt.QtCore import QDate, Qt
+        from smvwp.qt.QtWidgets import QTableView
 
         from smvwp.gui import theme
 

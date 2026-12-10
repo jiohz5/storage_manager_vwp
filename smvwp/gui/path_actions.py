@@ -33,10 +33,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 
-from PyQt5 import sip
-from PyQt5.QtCore import Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QFontDatabase
-from PyQt5.QtWidgets import (
+from ..qt import sip
+from ..qt.QtCore import Qt, QTimer, pyqtSignal
+from ..qt.QtGui import QFontDatabase
+from ..qt.QtWidgets import (
     QApplication,
     QDialog,
     QFileDialog,
@@ -399,7 +399,7 @@ class PathTable:
             menu.addSeparator()
         terminal = menu.addAction(i18n.t("paths.menu.terminal"))
         copy = menu.addAction(i18n.t("paths.menu.copy"))
-        chosen = menu.exec_(self.table.viewport().mapToGlobal(point))
+        chosen = menu.exec(self.table.viewport().mapToGlobal(point))
         if chosen in extra:
             extra[chosen](row)
         elif chosen is terminal:

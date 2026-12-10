@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from PyQt5 import sip
-from PyQt5.QtCore import QEvent, Qt
-from PyQt5.QtWidgets import QApplication
+from smvwp.qt import sip
+from smvwp.qt.QtCore import QEvent, Qt
+from smvwp.qt.QtWidgets import QApplication, QDialog
 
 from smvwp import i18n
 from tests.test_gui_smoke import _GuiCase, _app
@@ -68,7 +68,7 @@ class _PagesCase(_GuiCase):
 
 class OpenAsPageTests(_PagesCase):
     def test_account_detail_is_a_page_not_a_window(self):
-        with patch("smvwp.gui.account_detail_dialog.AccountDetailDialog.exec_",
+        with patch("smvwp.gui.account_detail_dialog.AccountDetailDialog.exec",
                    side_effect=AssertionError("창 위에 창")):
             page = self.open_detail()
         self.assertFalse(page.isWindow())
@@ -176,7 +176,7 @@ class LeavingTests(_PagesCase):
         from smvwp.gui.tree_dialog import TreeDialog
 
         self.window.tabs.setCurrentWidget(self.window._scan_page)
-        with patch("smvwp.gui.tree_dialog.TreeDialog.exec_", side_effect=AssertionError("창 위에 창")):
+        with patch("smvwp.gui.tree_dialog.TreeDialog.exec", side_effect=AssertionError("창 위에 창")):
             self.window._scan_tab.tree_btn.click()
         settle()
         self.assertIsInstance(self.current(), TreeDialog)
@@ -219,6 +219,6 @@ class StandaloneTests(_PagesCase):
         dialog.open_requested.connect(lambda kind, account_id: asked.append(kind))
         dialog._open_tree()
         self.assertEqual(asked, [module.OPEN_TREE])
-        self.assertEqual(dialog.result(), dialog.Accepted)
+        self.assertEqual(dialog.result(), QDialog.Accepted)   # 클래스에서 - PySide6 는 인스턴스로 못 꺼낸다
         self.assertTrue(dialog.close_btn.isVisibleTo(dialog))
         self.assertEqual(dialog.windowFlags() & Qt.Window, Qt.Window)

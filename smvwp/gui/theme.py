@@ -500,7 +500,7 @@ def load_fonts() -> bool:
 
     `QApplication`이 만들어진 뒤에 불러야 한다 (Qt 요구사항)."""
 
-    from PyQt5.QtGui import QFontDatabase
+    from ..qt.QtGui import QFontDatabase
 
     loaded = False
     for path in sorted(FONT_DIR.glob("Pretendard-*.otf")):
@@ -529,8 +529,8 @@ def arrow_images() -> dict:
     import tempfile
 
     try:
-        from PyQt5.QtCore import QPointF, Qt
-        from PyQt5.QtGui import QColor, QImage, QPainter, QPen
+        from ..qt.QtCore import QPointF, Qt
+        from ..qt.QtGui import QColor, QImage, QPainter, QPen
 
         try:
             who = getpass.getuser()
@@ -1135,7 +1135,7 @@ def qpalette():
     """Qt 팔레트 - QSS 가 닿지 않는 곳(체크 상자 안, 메시지 상자, 비활성 글자)도
     같은 색을 쓰게 한다. 없으면 어두운 화면에서 체크 상자만 흰 네모로 뜬다."""
 
-    from PyQt5.QtGui import QColor, QPalette
+    from ..qt.QtGui import QColor, QPalette
 
     palette = QPalette()
     roles = {
@@ -1240,7 +1240,7 @@ def _legacy_mode() -> Optional[str]:
     """예전 판이 남긴 것 (`QSettings`, 리눅스면 `~/.config/smvwp/`). 읽기만 한다."""
 
     try:
-        from PyQt5.QtCore import QSettings
+        from ..qt.QtCore import QSettings
 
         value = QSettings(QSettings.IniFormat, QSettings.UserScope, "smvwp",
                           "storage_manager_vwp").value("theme", "")
@@ -1281,7 +1281,7 @@ def combo_rows(combo) -> None:
     색과 줄 높이가 안 들어 목록이 맨 글자 더미로 보였다. QStyledItemDelegate 로 바꾼다 (한 번만,
     콤보가 처음 다듬어질 때 - `_install_hand_cursor` 의 거르개가 부른다)."""
 
-    from PyQt5.QtWidgets import QStyledItemDelegate
+    from ..qt.QtWidgets import QStyledItemDelegate
 
     if getattr(combo, "_smvwp_rows", False):
         return
@@ -1296,8 +1296,8 @@ def _install_hand_cursor(app) -> None:
     QSS 에는 커서가 없다. 위젯이 처음 다듬어질 때(Polish) 한 번 붙인다. 이미 커서를
     정한 위젯(`setCursor`)은 건드리지 않는다."""
 
-    from PyQt5.QtCore import QEvent, QObject, Qt
-    from PyQt5.QtWidgets import QAbstractButton, QComboBox, QTabBar
+    from ..qt.QtCore import QEvent, QObject, Qt
+    from ..qt.QtWidgets import QAbstractButton, QComboBox, QTabBar
 
     if getattr(app, "_smvwp_hand_cursor", None) is not None:
         return
@@ -1337,7 +1337,7 @@ def apply(app, name: str = LIGHT) -> None:
     받아들여 장비마다 다르게 보이는데, Fusion은 어디서나 같게 그려진다.
     반입 대상이 여러 장비라 이 일관성이 중요하다."""
 
-    from PyQt5.QtGui import QFont
+    from ..qt.QtGui import QFont
 
     use(name)
     app.setStyle("Fusion")

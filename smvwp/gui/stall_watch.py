@@ -190,7 +190,7 @@ class StallWatch:
         self._beat = time.monotonic()
 
     def start(self, parent=None) -> "StallWatch":
-        from PyQt5.QtCore import QTimer
+        from ..qt.QtCore import QTimer
 
         self._timer = QTimer(parent)
         self._timer.timeout.connect(self.beat)

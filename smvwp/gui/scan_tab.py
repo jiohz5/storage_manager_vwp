@@ -29,8 +29,8 @@ from pathlib import Path
 
 from typing import Optional
 
-from PyQt5.QtCore import Qt, QTimer, pyqtSignal
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import Qt, QTimer, pyqtSignal
+from ..qt.QtWidgets import (
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -47,7 +47,7 @@ from PyQt5.QtWidgets import (
 
 from .. import auto_scan, config as config_module, cron_status, formatting, i18n
 from .. import nightly_scan, path_check, procio, scan_digest, scan_overview, scan_store
-from .. import cleanup_guide, scan_window, usage_log
+from .. import cleanup_guide, qt, scan_window, usage_log
 from ..scheduler import NightlyScanWorker, ScanStatusWorker, ThreadWorker
 from .guide_page import GuidePage
 from .overview_page import OverviewPage
@@ -600,12 +600,12 @@ class ScanTab(QFrame):
         다시 스캔하지 않는다 - 야간 스캔이 남긴 기록만 읽는다."""
 
         account_id = self.scan_account_combo.currentData() or ""
-        if self.receivers(self.tree_requested) > 0:
+        if qt.signal_connected(self, "tree_requested"):   # receivers() 는 바인딩마다 받는 것이 다르다
             self.tree_requested.emit(account_id)
             return
         from .tree_dialog import TreeDialog
 
-        TreeDialog(self._data_dir, self._get_config(), account_id=account_id, parent=self).exec_()
+        TreeDialog(self._data_dir, self._get_config(), account_id=account_id, parent=self).exec()
 
     def _open_scan_progress(self) -> None:
         account = self._selected_account()
@@ -615,7 +615,7 @@ class ScanTab(QFrame):
             account_id=account.account_id if account else None,
             parent=self,
         )
-        dialog.exec_()
+        dialog.exec()
     # -- 상세 스캔 영역 --------------------------------------------------
 
     def _selected_account(self) -> Optional[config_module.Account]:
@@ -1229,7 +1229,7 @@ class ScanTab(QFrame):
         from .speed_dialog import SpeedDialog
 
         dialog = SpeedDialog(self._data_dir, view_only=self._view_only, parent=self)
-        if dialog.exec_():
+        if dialog.exec():
             self.speed_saved.emit()
 
     def _maybe_start_nightly_scan(self) -> None:

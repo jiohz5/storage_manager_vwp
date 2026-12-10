@@ -26,8 +26,8 @@ import json
 from pathlib import Path
 from typing import List
 
-from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import Qt, QTimer
+from ..qt.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QDialog,
@@ -800,14 +800,14 @@ class AccountDialog(QDialog):
         return menu
 
     def _show_row_menu(self, account_id: str, anchor: QWidget) -> None:
-        self.row_menu(account_id).exec_(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+        self.row_menu(account_id).exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
     def _on_table_menu(self, position) -> None:
         row = self.account_table.rowAt(position.y())
         item = self.account_table.item(row, ACCOUNT_COL_NAME) if row >= 0 else None
         if item is None:
             return
-        self.row_menu(item.data(ACCOUNT_ID_ROLE)).exec_(
+        self.row_menu(item.data(ACCOUNT_ID_ROLE)).exec(
             self.account_table.viewport().mapToGlobal(position))
 
     def _on_kind_changed(self, account_id: str, kind: str) -> None:

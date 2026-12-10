@@ -354,7 +354,7 @@ class GuidePageTests(_Gui):
         self.assertTrue(page.cards[cleanup_guide.STEP_IDLE_RUNS].isChecked())
 
     def test_the_briefing_is_what_the_button_copies(self):
-        from PyQt5.QtWidgets import QApplication
+        from smvwp.qt.QtWidgets import QApplication
 
         page = self.page()
         page.show_guide(self.guide(), scanned_at="261205")
@@ -427,7 +427,7 @@ class RunsBackupColumnTests(_Gui):
         """칸 폭은 값에 맞추고 (이름 칸만 늘어난다), 표는 쪽을 다 쓴다 - run 안은 팝업
         (2026-12-07 "리스트는 크게, 세부 트리는 팝업으로")."""
 
-        from PyQt5.QtWidgets import QApplication, QHeaderView
+        from smvwp.qt.QtWidgets import QApplication, QHeaderView
 
         from smvwp.gui import scan_pages
         from smvwp.gui.scan_pages import RunsPage
@@ -606,7 +606,7 @@ class OwnerArrivalTests(_Gui):
     def test_they_show_up_shortly_on_their_own(self):
         import time
 
-        from PyQt5.QtWidgets import QApplication
+        from smvwp.qt.QtWidgets import QApplication
 
         page, rows = self.page(3)
         for row in rows:

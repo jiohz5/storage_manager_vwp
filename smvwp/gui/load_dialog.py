@@ -35,9 +35,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional
 
-from PyQt5.QtCore import QTimer
-from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import QTimer
+from ..qt.QtGui import QColor
+from ..qt.QtWidgets import (
     QHeaderView,
     QCheckBox,
     QComboBox,
@@ -412,7 +412,7 @@ class LoadDialog(QDialog):
         from .speed_dialog import SpeedDialog
 
         dialog = SpeedDialog(self._data_dir, view_only=self._view_only, parent=self)
-        if dialog.exec_():
+        if dialog.exec():
             self.speed_changed = True
             self._config = config_module.load_config(self._data_dir)
             self._show_speed()
@@ -421,7 +421,7 @@ class LoadDialog(QDialog):
         from .loadtest_dialog import LoadTestDialog
 
         dialog = LoadTestDialog(self._data_dir, self._config, view_only=self._view_only, parent=self)
-        dialog.exec_()
+        dialog.exec()
         if dialog.speed_changed:
             self.speed_changed = True
             self._config = config_module.load_config(self._data_dir)

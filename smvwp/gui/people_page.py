@@ -17,9 +17,9 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import (
+from ..qt.QtCore import Qt, QTimer
+from ..qt.QtGui import QColor
+from ..qt.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QPushButton,
