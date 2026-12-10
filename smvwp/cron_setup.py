@@ -54,8 +54,9 @@ CRON_TRIGGERS = ("cron", "daytime")
 TIMEOUT_SECONDS = 10.0
 NAME_WIDTH = 14
 
-# 안전 중지를 건 스캔이 멈추기를 기다리는 시간 · 들여다보는 간격 · 진행을 알리는 간격. 재던
-# 디렉터리를 마저 끝내고 멈추므로 몇 분 걸릴 수 있다. 다 못 기다리면 다시 띄운 스캔이 잠금을
+# 안전 중지를 건 스캔이 멈추기를 기다리는 시간 · 들여다보는 간격 · 진행을 알리는 간격. 걷던
+# 폴더는 몇 초 안에 접지만(`walker.STOP_CHECK_SECONDS`), 마무리(요약 · 헬스체크 · 보고서)와 `du`
+# 엔진(디렉터리를 마저 끝냄)은 더 걸릴 수 있다. 다 못 기다리면 다시 띄운 스캔이 잠금을
 # 오래 기다리며(`RESTART_LONG_WAIT_SECONDS`) 이어받는다 - 그날 밤을 잃지 않게.
 STOP_WAIT_SECONDS = 15 * 60
 STOP_POLL_SECONDS = 5.0
@@ -556,8 +557,8 @@ def render(plan: Plan, head: List[str], scan_age=None, scan_started: str = "") -
         out.append(f"  {pad('')}-> 준비 뒤 새 판으로 다시 띄웁니다 (지금 시각의 줄)")
     if plan.scan_lock is not None:
         if plan.stop_scan:
-            out.append(f"  {pad('상세 스캔')}안전 중지 요청 -> 재던 디렉터리를 마저 끝내고 스스로 멈춥니다")
-            out.append(f"  {pad('')}(kill 하지 않음 - 몇 분 걸릴 수 있음). 잰 것은 남습니다")
+            out.append(f"  {pad('상세 스캔')}안전 중지 요청 -> 걷던 폴더를 몇 초 안에 접고 스스로 멈춥니다")
+            out.append(f"  {pad('')}(kill 하지 않음). 잰 것은 남고, 남은 하위 폴더는 다시 띄운 스캔이 잇습니다")
             if plan.action == "install":
                 out.append(f"  {pad('')}멈출 때까지 여기서 기다렸다가(최대 {STOP_WAIT_SECONDS // 60}분) "
                            "새 판으로 다시 띄웁니다")

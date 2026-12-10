@@ -141,6 +141,8 @@ class DuTreeOutcome:
     root_size_kb: Optional[int] = None
     completed: bool = False      # 루트까지 찍혔는가 (=서브트리 전체 완료)
     timed_out: bool = False
+    # 안전 중지로 끊겼다 (순회 엔진만 - `du` 는 폴더를 다 잰 뒤에 멈춘다). `timed_out` 도 참.
+    stopped: bool = False
     partial: bool = False        # 권한 등으로 일부를 못 읽었는가
     error_message: Optional[str] = None
     # 순회 엔진이 경로마다 곁다리로 모은 것 (`walker.WalkOutcome.details`). `du` 엔진은
@@ -285,8 +287,12 @@ def measure_tree(
     run_min_kb: Optional[int] = None,
     watch_names=None,
     names=None,
+    stop=None,
 ) -> DuTreeOutcome:
     """서브트리 하나를 잰다. 결과 모양은 엔진과 무관하게 같다.
+
+    `stop` ('멈출까?') 은 순회 엔진만 걷는 중에 몇 초마다 묻는다 (`walker.STOP_CHECK_SECONDS`).
+    `du` 는 폴더를 다 잰 뒤 폴더 사이에서만 멈춘다.
 
     `names` (`search_index.Chunk`) 는 순회 엔진만 듣는다 - 읽은 디렉터리의 이름을 넘긴다.
 
@@ -321,6 +327,7 @@ def measure_tree(
             run_min_kb=run_min_kb,
             watch_names=watch_names,
             names=names,
+            should_stop=stop,
         )
         return DuTreeOutcome(
             details=outcome.details,
@@ -331,6 +338,7 @@ def measure_tree(
             root_size_kb=outcome.root_size_kb,
             completed=outcome.completed,
             timed_out=outcome.timed_out,
+            stopped=outcome.stopped,
             partial=outcome.partial,
             error_message=outcome.error_message,
         )
@@ -406,8 +414,13 @@ def process_one_checkpoint(
     run_min_kb: Optional[int] = None,
     watch_names=None,
     names=None,
+    stop=None,
 ) -> str:
     """체크포인트 하나(서브트리 하나)를 처리하고 상태 문자열을 반환한다.
+
+    `stop` ('멈출까?' - 안전 중지 · 잠금 잃음) 이 걷는 중에 참이 되면 시간 초과와 같은 길로 접는다 -
+    끝난 하위 폴더는 남기고 남은 자식만 다시 큐에. 끝난 것이 하나도 없으면 오류가 아니라 대기로
+    둔다 (다음 실행이 처음부터 잰다).
 
     `names` (`search_index.Collector`) 가 있으면 순회가 본 이름을 이 체크포인트의 조각으로
     남긴다 (`_finish_names` - 끊겼으면 다시 잴 폴더 안의 것은 뺀다).
@@ -434,12 +447,18 @@ def process_one_checkpoint(
         outcome = measure_tree(
             path, timeout_seconds, max_depth=max_depth, engine=engine, workers=workers,
             cold_days=cold_days, deep_min_kb=deep_min_kb,
-            run_min_kb=run_min_kb, watch_names=watch_names, names=chunk,
+            run_min_kb=run_min_kb, watch_names=watch_names, names=chunk, stop=stop,
         )
     except BaseException:
         if chunk is not None:
             chunk.discard()
         raise
+    if getattr(outcome, "stopped", False) and not outcome.completed and not outcome.entries:
+        # 멈춰서 끊겼고 끝난 하위 폴더가 없다 - 잰 것이 없을 뿐 실패가 아니다. 시간 초과 길로
+        # 보내면 하위 폴더가 없는 폴더는 '15분 안에 안 끝남' 오류가 된다.
+        if chunk is not None:
+            chunk.discard()
+        return scan_store.STATUS_PENDING
     # 이름 조각은 잰 것을 저장(커밋)하기 **전에** 제 이름으로 바꾼다 - 저장이 실패하면 이
     # 체크포인트는 대기로 남아 다시 재고, 같은 조각을 새로 쓴다.
     _finish_names(chunk, path, outcome)

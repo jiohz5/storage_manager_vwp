@@ -536,6 +536,8 @@ def _process_baseline(
         watch = None
 
     names = _name_collector(conn, data_dir, account, generation, engine)
+    # 걷는 중에도 묻는다 - 큰 폴더 하나(최대 15분)를 다 걷고서야 멈추지 않게 (게이트 없이)
+    stop = raw_stop(should_stop)
 
     def handle(worker_conn, checkpoint):
         detail_scan.process_one_checkpoint(
@@ -551,6 +553,7 @@ def _process_baseline(
             run_min_kb=settings.detail_scan_run_min_kb or None,
             watch_names=watch,
             names=names,
+            stop=stop,
         )
 
     drained = _drain_checkpoints(
@@ -951,6 +954,14 @@ def _group_name(accounts) -> str:
     return f"묶음 {names[0]}" + (f" 외 {len(names) - 1}" if len(names) > 1 else "")
 
 
+def raw_stop(should_stop):
+    """'멈출까?' 에서 차례 기다림(게이트)을 뺀 것 - 걷는 중에 물어도 막히지 않는다.
+
+    순회 스레드가 게이트를 부르면 과부하로 차례를 기다리는 동안 걷던 폴더가 멈춰 선다."""
+
+    return getattr(should_stop, "raw_stop", should_stop)
+
+
 def _gated(gate, should_stop):
     """폴더로 가기 전 '멈출까?' 를 묻기 전에 차례부터 (`loadwatch.VolumeGate`). 없으면 그대로."""
 
@@ -961,6 +972,7 @@ def _gated(gate, should_stop):
         gate.wait()
         return should_stop()
 
+    ask.raw_stop = raw_stop(should_stop)
     return ask
 
 
@@ -1711,6 +1723,7 @@ def _scan_under_lock(
                     gate.wait()
                     return stop_now()
 
+                wait_then_ask.raw_stop = stop_now
                 should_stop = wait_then_ask
             else:
                 should_stop = stop_now

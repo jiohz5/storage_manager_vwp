@@ -103,6 +103,13 @@ _MIN_BLOCKS = LARGEST_FILE_MIN_KB * 1024 // 512
 # 이 시간만큼 기다리는 일이 없다.
 WAIT_TIMEOUT_SECONDS = 0.05
 
+# 걷는 중에 '멈출까?' (`should_stop` - 안전 중지 요청 · 잠금 잃음) 를 묻는 간격. 묻는 것은 NFS 위
+# 파일을 읽는 일이라 디렉터리마다는 아니고, 이 간격에 스레드 하나만 묻는다. 이보다 빨리 끝나는
+# 폴더는 한 번도 묻지 않는다 (폴더 사이의 물음이 이미 있다). 예전에는 폴더 사이에서만 물어, 큰
+# 폴더 하나(최대 `detail_task_timeout_seconds` 15분)를 다 걷고서야 멈췄다 - setup_cron 이 늘 15분을
+# 기다렸다 (2026-12-10 사용자 "셋업크론이 15분까지 보통 계속 기다리게 하네").
+STOP_CHECK_SECONDS = 5.0
+
 
 def _merge_owners(node, owners: dict) -> None:
     """`owners` (`{uid: [블록, 파일 수]}`) 를 노드의 몫에 더한다 (`_tree_lock` 안에서)."""
@@ -166,6 +173,8 @@ class WalkOutcome:
     root_size_kb: Optional[int] = None
     completed: bool = False
     timed_out: bool = False
+    # 시간이 아니라 '멈춰' 로 끊겼다 (`should_stop` · `stop()`) - 그때는 `timed_out` 도 참
+    stopped: bool = False
     partial: bool = False         # 권한 등으로 일부를 못 읽었는가
     error_message: Optional[str] = None
     file_count: int = 0
@@ -204,8 +213,14 @@ class ParallelWalker:
         watch_names: Optional[Set[str]] = None,
         names=None,
         exclude: Optional[Callable[[str], bool]] = None,
+        should_stop: Optional[Callable[[], bool]] = None,
     ):
         self.root = root.rstrip("/") or root
+        # 걷는 중에 물을 '멈출까?' - 참이면 시간이 다 된 것과 같은 길로 접는다 (`STOP_CHECK_SECONDS`)
+        self._should_stop = should_stop
+        self._asked_at: Optional[float] = None
+        self._ask_lock = threading.Lock()
+        self._stopped = False
         # 이름 목록 (`search_index.Chunk`) - 있으면 디렉터리를 끝까지 읽을 때마다 거기서 본
         # 이름을 넘긴다. 따로 훑지 않고 이 순회가 본 것을 그대로 (2026-12-06).
         self._names = names
@@ -340,11 +355,31 @@ class ParallelWalker:
 
         시간이 다 된 것과 같은 길이라, 끝나지 않은 폴더는 결과에 들지 않는다."""
 
+        self._stopped = True
         self._stop.set()
         self._wake_all()
 
     def _expired(self) -> bool:
         return self._deadline is not None and time.monotonic() >= self._deadline
+
+    def _asked_to_stop(self) -> bool:
+        """`STOP_CHECK_SECONDS` 마다 한 스레드만 `should_stop` 을 묻는다. 묻다 실패하면 '아니'."""
+
+        if self._should_stop is None:
+            return False
+        now = time.monotonic()
+        with self._ask_lock:
+            if self._asked_at is not None and now - self._asked_at < STOP_CHECK_SECONDS:
+                return False
+            self._asked_at = now
+        try:
+            asked = bool(self._should_stop())
+        except Exception:  # 중지 파일을 못 읽었다 - 다음 물음까지 걷는다
+            logger.debug("걷는 중 '멈출까?' 묻기 실패: %s", self.root, exc_info=True)
+            return False
+        if asked:
+            self._stopped = True
+        return asked
 
     # -- 완료 전파 ----------------------------------------------------
     def _settle(self, node: _Node) -> None:
@@ -624,7 +659,7 @@ class ParallelWalker:
         files = dirs = unreadable = 0
         try:
             while True:
-                if self._expired():
+                if self._expired() or self._asked_to_stop():
                     self._stop.set()
                     self._wake_all()   # 자고 있는 동료들도 내보낸다
                     return
@@ -652,6 +687,8 @@ class ParallelWalker:
     def run(self) -> WalkOutcome:
         if self.timeout_seconds is not None:
             self._deadline = time.monotonic() + self.timeout_seconds
+        # 첫 물음은 `STOP_CHECK_SECONDS` 뒤 - 그 안에 끝나는 폴더는 묻지 않는다
+        self._asked_at = time.monotonic()
 
         with self._cond:
             self._queue.append(self._root_node)
@@ -712,6 +749,7 @@ class ParallelWalker:
             root_size_kb=(root.blocks * 512 // 1024) if root.complete else None,
             completed=root.complete,
             timed_out=self._stop.is_set() and not root.complete,
+            stopped=self._stopped and not root.complete,
             partial=self.unreadable > 0,
             # 첫 줄은 예전과 같고, 사유별 수와 보기 경로가 뒤따른다 (`partial_read`).
             error_message=partial_read.walker_message(
@@ -740,6 +778,7 @@ def walk_tree(
     watch_names: Optional[Set[str]] = None,
     names=None,
     exclude: Optional[Callable[[str], bool]] = None,
+    should_stop: Optional[Callable[[], bool]] = None,
 ) -> WalkOutcome:
     """`du -k --max-depth=N` 자리에 그대로 쓸 수 있는 순회. `names` 가 있으면 본 이름도 넘긴다.
 
@@ -758,4 +797,5 @@ def walk_tree(
         watch_names=watch_names,
         names=names,
         exclude=exclude,
+        should_stop=should_stop,
     ).run()

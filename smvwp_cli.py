@@ -432,7 +432,7 @@ def _cron_stop_prepare_restart(args, plan, lock, data_dir, desired, python_bin, 
     pad = cron_setup.pad
     outcome = cron_setup.FREE
     if plan.stop_scan:
-        print(f"  {pad('')}재던 디렉터리를 마저 끝내고 멈추기를 기다립니다 "
+        print(f"  {pad('')}걷던 폴더를 접고 마무리까지 끝내기를 기다립니다 "
               f"(최대 {cron_setup.STOP_WAIT_SECONDS // 60}분 - Ctrl+C 는 기다림만 그만)")
         outcome = cron_setup.wait_for_stop(data_dir, lock, smvwp.__version__, app_dir)
         print(f"  {pad('')}" + {
