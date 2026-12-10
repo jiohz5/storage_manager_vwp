@@ -289,6 +289,8 @@ class LaneResult:
     hung: bool = False
     files: int = 0
     kb: int = 0
+    # 멈춤으로 나왔다 - 이 갈래가 읽은 수는 잰 값이 아니다 (단계는 '끊김')
+    stopped: bool = False
 
 
 def seen_board(count: int) -> list:
@@ -345,7 +347,10 @@ def walk_lane(job: LaneJob, stop=None, board=None) -> LaneResult:
     started = time.perf_counter()
     for root in job.roots:
         remaining = job.seconds - (time.perf_counter() - started)
-        if remaining <= 0.05 or (stop is not None and stop.is_set()):
+        if stop is not None and stop.is_set():
+            result.stopped = True
+            break
+        if remaining <= 0.05:
             break
         walk = walker.ParallelWalker(root, max_depth=0, workers=job.workers, timeout_seconds=remaining,
                                      exclude=snapshots.is_snapshot_dir)
@@ -368,6 +373,8 @@ def walk_lane(job: LaneJob, stop=None, board=None) -> LaneResult:
             continue
         finally:
             done.set()
+        if stop is not None and stop.is_set():
+            result.stopped = True
         files, folders, kb = walk.seen()
         result.files += files
         result.kb += kb
@@ -421,6 +428,7 @@ class ThreadLanes:
         return board_sums(self.board)
 
     def start(self, jobs: Sequence[LaneJob]) -> None:
+        self.stop_event.clear()    # 앞 단계가 시간 넘김으로 끊기며 건 멈춤 - 이 단계에는 남기지 않는다
         self._results = [None] * len(jobs)
         self.board = seen_board(max(len(self.board) // SEEN_SLOTS, len(jobs)))
 
@@ -481,6 +489,10 @@ class ProcessLanes:
         self._futures_module.wait(futures, timeout=120)
 
     def start(self, jobs: Sequence[LaneJob]) -> None:
+        # 앞 단계가 시간 넘김으로 끊기며 건 멈춤을 지운다 - 안 지우면 뒤 단계의 갈래가 걸자마자 나와
+        # '초당 0' 이 된다 (2026-12-10 실기 T1210.3: 1x32 가 끊긴 뒤 4x8 · 7x16 · 2x16 이 0).
+        # 끊긴 갈래의 순회는 이미 멈춤을 받아 접혔고 시간도 지나 되살아나지 않는다.
+        self.stop_event.clear()
         for slot in range(len(self.board)):
             self.board[slot] = 0.0
         self._futures = [self._pool.submit(_lane_entry, job) for job in jobs]
@@ -745,7 +757,7 @@ def summarize_step(step: Step, samples: Sequence[dict], lanes: Sequence[LaneResu
         result.rate = result.items / lane_seconds if lane_seconds > 0 else None
         errors = [lane.error for lane in lanes if lane.error]
         result.error = errors[0] if errors else ""
-        result.cut = result.cut or any(lane.hung for lane in lanes)
+        result.cut = result.cut or any(lane.hung or lane.stopped for lane in lanes)
     day = _judge(settings, result.others, result.blocked, result.rtt, result.memory, night=False)
     night = _judge(settings, result.others, result.blocked, result.rtt, result.memory, night=True)
     result.day, result.night = day.level, night.level
@@ -1261,7 +1273,9 @@ class LoadTest:
         self._meter.prime()
         started = self._clock()
         if jobs:
-            self._lanes.start(jobs)
+            self._lanes.start(jobs)    # 멈춤을 지우고 건다
+            if self._stop.is_set():    # 그 틈에 사람이 멈췄다 - 다시 건다
+                self._lanes.stop()
         # 갈래가 지금까지 읽은 것 (`ThreadLanes.seen` · `ProcessLanes.seen`) - 없는 갈래(시험용)는 빼고
         seen = getattr(self._lanes, "seen", None) if jobs else None
         self._emit("phase", index=index, key=step.key, phase="measure", seconds=seconds)

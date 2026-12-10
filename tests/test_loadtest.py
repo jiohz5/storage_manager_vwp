@@ -661,6 +661,116 @@ class WalkTests(unittest.TestCase):
         # 자식이 공유 판에 적은 것을 창 프로세스가 읽는다
         self.assertEqual((seen[0], seen[2]), (results[0].files, results[0].kb))
 
+    def test_thread_lanes_walk_again_after_a_cut_step(self):
+        """2026-12-10 실기 T1210.3 - 1x32 가 시간 넘김으로 끊기며 건 멈춤이 지워지지 않아, 뒤의 4x8 · 7x16 ·
+        2x16 갈래가 시작하자마자 나와 '초당 0천' 이 되었다. 다음 단계는 멈춤 없이 새로 걷는다."""
+
+        lanes = loadtest.ThreadLanes(1)
+        roots = loadtest.account_roots(str(self.root))
+        lanes.stop()                       # 앞 단계가 시간 넘김으로 끊겼다
+        lanes.start([loadtest.LaneJob(roots, 2, 30.0)])
+        results = lanes.results(30)
+        self.assertEqual(results[0].roots_used, len(roots))
+        self.assertGreaterEqual(results[0].items, 30)
+        self.assertFalse(results[0].stopped)
+
+    def test_process_lanes_walk_again_after_a_cut_step(self):
+        lanes = loadtest.ProcessLanes(1)
+        try:
+            lanes.warm(1)
+            roots = loadtest.account_roots(str(self.root))
+            lanes.stop()
+            lanes.start([loadtest.LaneJob(roots, 2, 30.0)])
+            results = lanes.results(60)
+        finally:
+            lanes.close()
+        self.assertEqual(results[0].roots_used, len(roots))
+        self.assertGreaterEqual(results[0].items, 30)
+
+    def test_a_lane_told_to_stop_says_so_and_its_step_counts_as_cut(self):
+        """멈춤으로 나온 갈래의 0 은 잰 값이 아니다 - 단계는 '끊김(x)' 으로, 베스트 · 볼륨 늘리기에서 빠진다."""
+
+        stop = loadtest.threading.Event()
+        stop.set()
+        lane = loadtest.walk_lane(loadtest.LaneJob([str(self.root)], 2, 30.0), stop)
+        self.assertTrue(lane.stopped)
+        step = loadtest.summarize_step(loadtest.Step("4x8", 4, 8, ("day",)), [sample()], [lane] * 4, settings())
+        self.assertTrue(step.cut)
+        self.assertIn("x", step.problems)
+        self.assertEqual(loadtest.recommend([step], None), (None, None))
+
+    def test_a_run_after_a_cut_step_still_reads_in_every_later_step(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        config = config_module.AppConfig(settings=settings(), accounts=[
+            config_module.Account(name="a", path=str(self.root))])
+        steps = [loadtest.BASE_STEP, loadtest.Step("1x2", 1, 2, ("day",)), loadtest.Step("2x2", 2, 2, ("night",))]
+        meter = SimpleNamespace(prime=lambda: None, sample=lambda: sample(ours=20.0))
+
+        def lanes_factory(count):
+            lanes = loadtest.ThreadLanes(count)
+            lanes.stop()                   # 앞 단계의 시간 넘김이 남긴 멈춤
+            return lanes
+
+        with patch.object(loadtest, "plan_steps", lambda *a, **k: steps), \
+                patch.object(loadtest, "lane_counts", lambda volumes: []), \
+                patch.object(loadtest, "BASE_MIN_SECONDS", 0):
+            test = loadtest.LoadTest(Path(folder.name), config, step_seconds=1, meter=meter,
+                                     lanes_factory=lanes_factory, scan_running=lambda: False,
+                                     rest_seconds=0, sample_seconds=0.2, save_result=False)
+            result = test.run()
+        self.assertEqual(result.end, loadtest.END_DONE)
+        self.assertEqual([step.key for step in result.steps], ["1x2", "2x2"])
+        for step in result.steps:
+            self.assertGreater(step.items, 0, step.key)
+            self.assertNotIn("x", step.problems, step.key)
+
+    def test_a_stop_asked_while_a_step_starts_still_reaches_its_lanes(self):
+        """다음 단계를 걸 때 멈춤을 지우므로, 그 틈에 사람이 누른 멈춤은 건 뒤에 다시 건다."""
+
+        calls = []
+
+        class Lanes:
+            def warm(self, count):
+                pass
+
+            def start(self, jobs):
+                calls.append("start")
+
+            def done(self):
+                return False
+
+            def results(self, timeout):
+                return [loadtest.LaneResult(seconds=1.0) for _ in range(1)]
+
+            def stop(self):
+                calls.append("stop")
+
+            def close(self):
+                pass
+
+        config = config_module.AppConfig(settings=settings(), accounts=[])
+        steps = [loadtest.BASE_STEP, loadtest.Step("1x2", 1, 2, ("day",))]
+        meter = SimpleNamespace(prime=lambda: None, sample=lambda: sample(ours=20.0))
+        test = loadtest.LoadTest(Path(self.root), config, step_seconds=1, meter=meter,
+                                 lanes_factory=lambda count: Lanes(), scan_running=lambda: False,
+                                 rest_seconds=0, sample_seconds=0.05, save_result=False,
+                                 groups=[[str(self.root)]], lister=lambda path: [path + "/x"])
+        original = loadtest.RootQueue.batch
+
+        def batch(queue, *args, **kwargs):
+            test.request_stop()            # 쉼이 끝나고 걸기 바로 앞
+            return original(queue, *args, **kwargs)
+
+        with patch.object(loadtest, "plan_steps", lambda *a, **k: steps), \
+                patch.object(loadtest, "lane_counts", lambda volumes: []), \
+                patch.object(loadtest.RootQueue, "batch", batch), \
+                patch.object(loadtest, "BASE_MIN_SECONDS", 0):
+            result = test.run()
+        self.assertEqual(result.end, loadtest.END_STOPPED)
+        self.assertIn("start", calls)
+        self.assertIn("stop", calls[calls.index("start"):], "건 뒤에도 멈춤이 갈래에 닿는다")
+
     def test_a_real_short_run_with_thread_lanes(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
