@@ -436,6 +436,40 @@ class RunTests(unittest.TestCase):
         self.assertIn("S 지금 설정: 낮 1x2 (베스트 속도는 이것의 4배) · 밤 4x16 (베스트 속도는 이것의 1배)", said)
         self.assertIn("주말 · 공휴일 베스트는 밤 베스트와 같은 세기", said)
 
+    def test_not_faster_is_judged_against_weaker_steps_not_whatever_ran_before(self):
+        """2026-12-11 실기 T1210.5 `2x16-33.3-…-oocsk` - 7x16 · 4x8 뒤에 건 2x16 에 's'(세게 걸어도 15% 안
+        빨라짐)가 붙었다. 2x16 은 앞서 건 4x8(43.5천)보다 세지 않다. 더 약한 1x16(22.4천)보다는 49% 빨랐다."""
+
+        world = World(busy_at=40)
+        config_settings = settings(checkpoint_workers=16, nightly_parallel_accounts=4,
+                                   weekend_parallel_accounts=4)
+        config = config_module.AppConfig(settings=config_settings, accounts=[])
+        test = loadtest.LoadTest(
+            self.data_dir, config, step_seconds=20, meter=FakeMeter(world),
+            lanes_factory=lambda count: FakeLanes(world), scan_running=lambda: False,
+            lister=lambda path: [f"{path}/{n}" for n in range(20)] if path.count("/") < 2 else [],
+            clock=world.clock, wait=world.wait, groups=[["/a"], ["/b"], ["/c"], ["/d"]])
+        result = test.run()
+        by_key = {step.key: step for step in result.steps}
+        self.assertEqual([step.key for step in result.steps][-3:], ["4x16", "2x8", "4x8"])
+        self.assertGreater(by_key["4x16"].rate, by_key["2x8"].rate)   # 앞서 건 더 센 단계가 더 빠름
+        self.assertNotIn("s", by_key["2x8"].problems)                  # 1x8 의 두 배 - 얹기만 한 것이 아니다
+        self.assertNotIn("s", by_key["4x8"].problems)
+        self.assertIn("s", by_key["1x16"].problems)                    # 1x8 과 같은 빠르기 - 그대로
+        self.assertIn("s", by_key["1x32"].problems)
+
+    def test_best_rate_below_takes_only_weaker_measured_steps(self):
+        def step(key, rate, cut=False):
+            lanes, workers = (int(part) for part in key.split("x"))
+            return loadtest.StepResult(key, lanes, workers, rate=rate, cut=cut)
+
+        steps = [step("1x8", 12.5), step("1x16", 22.4), step("1x32", None, cut=True), step("4x8", 43.5),
+                 step("7x16", 69.3, cut=True)]
+        self.assertEqual(loadtest.best_rate_below(steps, 2 * 16), 22.4)   # 4x8 은 같은 세기 - 견주지 않음
+        self.assertEqual(loadtest.best_rate_below(steps, 4 * 16), 43.5)   # 끊긴 7x16 은 빼고
+        self.assertIsNone(loadtest.best_rate_below(steps, 4))
+        self.assertIsNone(loadtest.best_rate_below([loadtest.StepResult("base", 0, 0, rate=9.0)], 8))
+
     def test_one_volume_has_nothing_to_raise(self):
         _test, result, _made = run_test(World(), self.data_dir, groups=[["/a", "/b"]])
         self.assertFalse(any("lanes" in step.names for step in result.steps))

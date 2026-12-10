@@ -766,6 +766,16 @@ def summarize_step(step: Step, samples: Sequence[dict], lanes: Sequence[LaneResu
     return result
 
 
+def best_rate_below(steps: Sequence[StepResult], requests: int) -> Optional[float]:
+    """`requests`(갈래 x 스레드)보다 **약하게** 건 단계 가운데 가장 빠른 것. 's'(세게 걸어도 15% 안
+    빨라짐)가 견줄 값이다. 걸어 본 차례로 견주지 않는다 - 볼륨 늘리기는 밤 설정 뒤에 걸려 더 약한
+    단계가 뒤에 온다 (2026-12-11 실기 T1210.5: 4x8 · 7x16 뒤의 2x16 에 's'). 끊긴 단계는 빼고."""
+
+    rates = [step.rate for step in steps
+             if step.lanes and step.rate and not step.cut and step.lanes * step.workers < requests]
+    return max(rates) if rates else None
+
+
 def problem_letters(result: StepResult, settings, baseline: Optional[StepResult],
                     best_rate: Optional[float]) -> str:
     letters = []
@@ -1167,7 +1177,6 @@ class LoadTest:
             lanes.warm(pool)
             result.baseline = self._measure(0, BASE_STEP, None, base_seconds(self.step_seconds), settings)
             self._emit("step", index=0, step=result.baseline)
-            self._best_rate = None
             busy_at = None
             skipped: List[Step] = []
             for index, step in enumerate(steps[1:], start=1):
@@ -1219,7 +1228,7 @@ class LoadTest:
             return END_STOPPED, None
         jobs = [LaneJob(queues[lane % len(queues)].batch(), step.workers, float(self.step_seconds), lane)
                 for lane in range(step.lanes)]
-        best_rate = self._best_rate
+        best_rate = best_rate_below(result.steps, step.lanes * step.workers)
         measured = self._measure(index, step, jobs, self.step_seconds, settings,
                                  baseline=result.baseline, best_rate=best_rate)
         again = [queues[lane % len(queues)].advance(used) for lane, used in enumerate(self._last_used)]
@@ -1228,8 +1237,6 @@ class LoadTest:
             measured.problems = problem_letters(measured, settings, result.baseline, best_rate)
         result.steps.append(measured)
         self._emit("step", index=index, step=measured)
-        if measured.rate and not measured.cut:
-            self._best_rate = max(best_rate or 0.0, measured.rate)
         if self.scan_started:
             return END_SCAN, measured
         if self._stop.is_set():
