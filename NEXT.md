@@ -5,7 +5,7 @@
 > [OPERATIONS.md](OPERATIONS.md)에 있습니다. 이 문서는 **아직 안 끝난 것**만 담습니다.
 > (예전 판은 시험 490개 시절의 것이라 거의 다 끝났거나 바뀌었습니다 - 지웠습니다.)
 
-## 현재 상태 (2026-12-11, 판 `2026.12.11.2`)
+## 현재 상태 (2026-12-11, 판 `2026.12.11.3`)
 
 - 브랜치 `main`. 전체 시험 2,200여 개 (정순·역순 둘 다 돌린다 - 언어·테마가 전역 상태).
 - 개발 PC는 Windows + Python 3.10, 반입 대상은 RHEL 8.1 + Python 3.12, 폐쇄망.
@@ -105,6 +105,10 @@
      회사 저장소의 PySide6 판, `setenv STORAGE_MANAGER_QT pyside6` 후 `./run.csh --diagnose` 의 화면
      플러그인 줄 (xcb-cursor 가 나오면 README 'PyQt5 또는 PySide6' 절). PySide6 로 전체 시험을 돌려 PyQt5 만
      되던 쓰임 넷(인스턴스 열거값 · toPyDate · update 돌기 · receivers)을 고쳤고 시험이 다시 막는다.
+     (.12.11.3) CI 의 PySide6 (리눅스) 가 첫 실행에서 세그폴트 - 콤보 화살표 그림을 그리는
+     `drawPolyline(*점들)` 을 PySide6 가 안 받아 예외 -> `painter.end()` 건너뜀 -> 그리는 중인 그림이 지워짐.
+     개발 PC 는 PyQt5 가 그려 둔 그림이 임시 폴더에 남아 그리기를 건너뛰어 몰랐다. QPolygonF 로, end() 는
+     finally 로. CI 의 PySide6 는 사내와 같은 6.9.3 으로 못박고, 최신 판은 참고용 일(pyside6-latest-probe).
 2. **`setup_cron.csh` 가 묻지 않는다** (사용자 결정 12-09). cron 이 띄운 스캔(`triggered_by`
    cron · daytime)과 옛 판은 안전 중지, 사람이 연 이 판 스캔은 그대로. `--yes` 는 호환으로 남김.
 3. **(.09.3, 사용자 "setup_cron.csh 만 실행하면 이전 crontab 조회해서 멈추게 하고 재기동까지 한

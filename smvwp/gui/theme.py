@@ -530,7 +530,7 @@ def arrow_images() -> dict:
 
     try:
         from ..qt.QtCore import QPointF, Qt
-        from ..qt.QtGui import QColor, QImage, QPainter, QPen
+        from ..qt.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 
         try:
             who = getpass.getuser()
@@ -548,13 +548,18 @@ def arrow_images() -> dict:
                     image = QImage(24, 24, QImage.Format_ARGB32)
                     image.fill(Qt.transparent)
                     painter = QPainter(image)
-                    painter.setRenderHint(QPainter.Antialiasing)
-                    pen = QPen(QColor(color), 3.2)
-                    pen.setCapStyle(Qt.RoundCap)
-                    pen.setJoinStyle(Qt.RoundJoin)
-                    painter.setPen(pen)
-                    painter.drawPolyline(*[QPointF(x, y) for x, y in points])
-                    painter.end()
+                    # 그리다 예외가 나도 end() 는 꼭 - 그리는 중인 그림이 지워지면 프로세스가 죽는다
+                    # ("Cannot destroy paint device that is being painted", 리눅스 PySide6 첫 실행).
+                    try:
+                        painter.setRenderHint(QPainter.Antialiasing)
+                        pen = QPen(QColor(color), 3.2)
+                        pen.setCapStyle(Qt.RoundCap)
+                        pen.setJoinStyle(Qt.RoundJoin)
+                        painter.setPen(pen)
+                        # 점 낱개(`*points`)는 PyQt5 만 받는다 - 둘 다 받는 QPolygonF 로.
+                        painter.drawPolyline(QPolygonF([QPointF(x, y) for x, y in points]))
+                    finally:
+                        painter.end()
                     if not image.save(path, "PNG"):
                         return {}
                 made[shape + name] = path

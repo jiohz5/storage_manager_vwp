@@ -243,6 +243,32 @@ class PySide6PitfallTests(unittest.TestCase):
         self.assertFalse(qt.signal_connected(box, "other"))
         self.assertFalse(qt.signal_connected(box, "없는 이름"))
 
+    def test_painter_calls_take_a_polygon_not_loose_points(self):
+        """`painter.drawPolyline(*points)` 는 PyQt5 만 받는다 - PySide6 는 TypeError 를 내고, 그 예외로
+        end() 를 건너뛰어 리눅스 첫 실행(화살표 그림이 아직 없을 때)이 세그폴트로 죽었다 (CI tests-pyside6)."""
+
+        pattern = re.compile(r"\.draw\w+\(\*")
+        found = [path.relative_to(ROOT).as_posix() for path in self.FILES
+                 if path.name != "test_qt_binding.py" and pattern.search(path.read_text(encoding="utf-8"))]
+        self.assertEqual(found, [])
+
+    @unittest.skipIf(qt.BINDING is None, "화면 라이브러리 없음")
+    def test_arrow_images_are_drawn_on_a_fresh_machine(self):
+        """그림이 아직 없는 장비(임시 폴더가 빈 곳)에서 실제로 그린다 - 개발 PC 에는 PyQt5 가 그려 둔 그림이
+        남아 있어 PySide6 의 그리기 길이 한 번도 돌지 않았다."""
+
+        from tests.test_gui_smoke import _app
+        from smvwp.gui import theme
+
+        _app()
+        with tempfile.TemporaryDirectory() as tmp, patch("tempfile.gettempdir", return_value=tmp):
+            images = theme.arrow_images()
+            self.assertEqual(sorted(images), sorted(f"{shape}{name}" for shape in ("down", "up", "check")
+                                                     for name in ("", "_off", "_on")))
+            for path in images.values():
+                self.assertTrue(path.startswith(tmp.replace("\\", "/")), path)
+                self.assertGreater(Path(path).stat().st_size, 0, path)
+
     def test_repaint_loops_do_not_call_update_on_views_without_an_index(self):
         """`for widget in findChildren(QWidget): widget.update()` - PySide6 의 표 · 목록은 `update(index)` 만
         받아 TypeError (테마를 바꾸면 창이 멈췄다). `QWidget.update(widget)` 로."""
