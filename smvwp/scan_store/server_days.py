@@ -18,15 +18,24 @@ GROUP BY 로 두 번(전부 · 우리 것) 훑느라 창이 한참 걸려 떴다
 - 잠겨 미뤄 뒀던 표본이 늦게 들어오면 그날의 표본 수가 달라진다 - 최근 `RECHECK_DAYS` 일은
   묶을 때마다 수를 견줘 다시 묶는다 (색인만 세므로 싸다).
 - 표본을 지울 때(`prune_server_samples`) 같은 날 · 같은 출처의 묶음도 지운다 (`prune`).
+
+창의 '스캔 중 · 없음' 과 '시간대별' 표도 그 뒤 같은 길로 (`profile`) - 30일치 표본을 한 줄씩(최대
+20만 벌) 읽어 파이썬으로 셈하느라 창 읽기가 5초를 넘었다 (2026-12-11 실기 `[SM V1211.2 W-DVGR0]`).
+날마다 (UTC 시 · 출처 · 우리 스캔이 돌던 표본인가) 한 줄에 지표마다 합 · 개수 · 최고를 남기고
+(`loadreport.Sums` - 표본을 다 읽어 셈한 것과 같은 답), 창은 UTC 시를 지역시간으로 바꿔 모은다.
+한 시간 단위 시차(한국)면 표본마다 바꾼 것과 같다 - 30분 단위 시차면 시간대가 30분 밀린다.
 """
 
 from __future__ import annotations
 
 import posixpath
 import sqlite3
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from .. import loadreport
+from ..formatting import to_local
 from .db import utc_now_iso
 
 # 늦게 들어온 표본을 찾아 다시 묶는 최근 날 수.
@@ -67,8 +76,64 @@ def _count(conn, day: str) -> int:
     ).fetchone()[0]
 
 
-def _roll(conn, day: str, samples: int) -> None:
+# 시간대 묶음이 읽는 표본 칸 - 시각 · 출처와 `loadreport.SUM_METRICS` 가 꺼내는 것.
+_HOUR_SAMPLE_COLUMNS = (
+    "sampled_at", "source", "run_id", "cpu_count", "cpu_busy_percent", "cpu_iowait_percent",
+    "load_avg_1m", "procs_blocked", "blocked_ours", "blocked_others", "memory_used_percent",
+    "scan_cpu_percent", "scan_process_count", "nfs_ops_per_second",
+)
+
+
+def _hour_fields() -> Tuple[str, ...]:
+    """`server_daily_hours` 의 지표 칸 - 지표마다 합 · 개수 · 최고."""
+
+    return tuple(f"{name}_{part}" for name, _read, _only in loadreport.SUM_METRICS
+                 for part in ("sum", "n", "peak"))
+
+
+def _utc_hour(stamp) -> Tuple[str, int]:
+    """(UTC 날, UTC 시). 시각을 못 읽으면 시는 -1 - 시간대별에는 안 들고 스캔 중 · 없음에만
+    (`loadreport.hourly_profile` 이 못 읽은 표본을 건너뛰는 것과 같다)."""
+
+    moment = to_local(stamp, timezone.utc)
+    if moment is None:
+        return _day(stamp), -1
+    return moment.date().isoformat(), moment.hour
+
+
+def _hour_rows(conn, where: str, params) -> list:
+    return conn.execute(
+        "SELECT " + ", ".join("s." + column for column in _HOUR_SAMPLE_COLUMNS) + " "
+        "FROM server_samples s WHERE " + where, params,
+    ).fetchall()
+
+
+def _hour_sums(rows) -> Dict[Tuple[str, int, str, int], "loadreport.Sums"]:
+    """표본 줄들을 (UTC 날, UTC 시, 출처, 스캔 중) 마다 합으로."""
+
+    groups: Dict[Tuple[str, int, str, int], loadreport.Sums] = {}
+    for row in rows:
+        day, hour = _utc_hour(row["sampled_at"])
+        key = (day, hour, row["source"], int(loadreport.scan_was_running(row)))
+        sums = groups.get(key)
+        if sums is None:
+            sums = groups[key] = loadreport.Sums()
+        sums.add_row(row)
+    return groups
+
+
+def _hour_values(sums: "loadreport.Sums") -> tuple:
+    out: list = []
+    for name, _read, _only in loadreport.SUM_METRICS:
+        total, count, peak = sums.values.get(name) or (None, 0, None)
+        out += [total, count, peak]
+    return tuple(out)
+
+
+def _roll(conn, day: str, samples: int, hours_only: bool = False) -> None:
     """그날 하나를 (다시) 묶는다 - 묶음은 먼저 읽고, 쓰기는 짧은 트랜잭션 하나.
+
+    `hours_only` 면 시간대 묶음만 - 작업 · 마운트는 그대로 맞는 날 (.11.3 까지 묶은 날).
 
     예전에는 지운 뒤 `INSERT … SELECT … GROUP BY` 로 묶어, 하루치 표본을 NFS 에서 읽는 내내 쓰기
     잠금을 쥐었다 - 그사이 수집 · `prepare` 의 쓰기가 기다리다 "database is locked" 가 났다
@@ -76,6 +141,21 @@ def _roll(conn, day: str, samples: int) -> None:
     (읽기만) 하고, 잠금은 지우고 넣는 동안만 쥔다."""
 
     end = _next(day)
+    # 시간대 - 이 날로 고른 표본을 이 날 줄로 (시각의 앞 10자가 UTC 날이 아닌 이상한 줄도).
+    hours: Dict[Tuple[int, str, int], loadreport.Sums] = {}
+    for (_day_of, hour, source, scanning), sums in _hour_sums(
+            _hour_rows(conn, "s.sampled_at >= ? AND s.sampled_at < ?", [day, end])).items():
+        hours.setdefault((hour, source, scanning), loadreport.Sums()).merge(sums)
+    hour_cols = ("day", "hour", "source", "scanning", "samples") + _hour_fields()
+    hour_rows = [(day, hour, source, scanning, sums.samples) + _hour_values(sums)
+                 for (hour, source, scanning), sums in hours.items()]
+    hour_sql = (f"INSERT INTO server_daily_hours ({', '.join(hour_cols)}) "
+                f"VALUES ({', '.join('?' * len(hour_cols))})")
+    if hours_only:
+        conn.execute("DELETE FROM server_daily_hours WHERE day = ?", (day,))
+        conn.executemany(hour_sql, hour_rows)
+        conn.commit()
+        return
     jobs = conn.execute(
         "SELECT s.source, COALESCE(p.user_name, ''), p.comm, p.is_ours, " + _JOB_SUMS + " "
         "FROM server_sample_processes p JOIN server_samples s ON s.id = p.sample_id "
@@ -103,6 +183,8 @@ def _roll(conn, day: str, samples: int) -> None:
         f"VALUES ({', '.join('?' * len(mount_cols))})",
         [(day, *tuple(row)) for row in mounts],
     )
+    conn.execute("DELETE FROM server_daily_hours WHERE day = ?", (day,))
+    conn.executemany(hour_sql, hour_rows)
     conn.execute(
         "INSERT OR REPLACE INTO server_daily_done (day, samples, rolled_at) VALUES (?, ?, ?)",
         (day, samples, utc_now_iso()),
@@ -120,6 +202,8 @@ def roll_days(conn: sqlite3.Connection, now: Optional[datetime] = None,
     today = _today(now)
     done = {row["day"]: row["samples"] for row in conn.execute(
         "SELECT day, samples FROM server_daily_done")}
+    # 시간대 묶음이 없는 날 - .11.3 까지 묶은 날은 작업 · 마운트만 있다. 다시 묶는다.
+    hours_done = {row[0] for row in conn.execute("SELECT DISTINCT day FROM server_daily_hours")}
     days = [row[0] for row in conn.execute(
         "SELECT DISTINCT substr(sampled_at, 1, 10) FROM server_samples WHERE sampled_at < ? "
         "ORDER BY 1 DESC", (today,))]
@@ -128,12 +212,13 @@ def roll_days(conn: sqlite3.Connection, now: Optional[datetime] = None,
     for day in days:
         if max_days is not None and rolled >= max_days:
             break
-        if day in done and day < recheck_from:
+        if day in done and day in hours_done and day < recheck_from:
             continue
         samples = _count(conn, day)
-        if done.get(day) == samples:
+        if done.get(day) == samples and day in hours_done:
             continue
-        _roll(conn, day, samples)
+        # 표본 수가 그대로인데 시간대만 없으면 시간대만 - 업데이트 뒤 90일치를 다시 GROUP BY 하지 않게.
+        _roll(conn, day, samples, hours_only=done.get(day) == samples)
         rolled += 1
     return rolled
 
@@ -147,6 +232,7 @@ def prune(conn: sqlite3.Connection, cutoff_iso: str, source: Optional[str] = Non
     extra = (source,) if source else ()
     conn.execute("DELETE FROM server_daily_jobs WHERE day < ?" + scope, (day,) + extra)
     conn.execute("DELETE FROM server_daily_mounts WHERE day < ?" + scope, (day,) + extra)
+    conn.execute("DELETE FROM server_daily_hours WHERE day < ?" + scope, (day,) + extra)
     if not source:
         conn.execute("DELETE FROM server_daily_done WHERE day < ?", (day,))
 
@@ -155,13 +241,16 @@ def prune(conn: sqlite3.Connection, cutoff_iso: str, source: Optional[str] = Non
 # 읽기 - 묶은 날 + 원래 표의 나머지
 # ---------------------------------------------------------------------------
 
-def _plan(conn, since: str, now: Optional[datetime]) -> Tuple[List[str], List[Tuple[str, Optional[str]]]]:
-    """(묶음에서 읽을 날들, 원래 표에서 읽을 [시작, 끝) 구간들). 끝이 None 이면 지금까지."""
+def _plan(conn, since: str, now: Optional[datetime],
+          table: str = "server_daily_done") -> Tuple[List[str], List[Tuple[str, Optional[str]]]]:
+    """(묶음에서 읽을 날들, 원래 표에서 읽을 [시작, 끝) 구간들). 끝이 None 이면 지금까지.
+
+    묶은 날은 `table` 에 줄이 있는 날 - 시간대는 따로 (.11.3 까지 묶은 날에는 없다)."""
 
     today = _today(now)
     first = _day(since)
     done = {row[0] for row in conn.execute(
-        "SELECT day FROM server_daily_done WHERE day > ? AND day < ?", (first, today))}
+        f"SELECT DISTINCT day FROM {table} WHERE day > ? AND day < ?", (first, today))}
     rolled = sorted(done)
     spans: List[Tuple[str, Optional[str]]] = []
     start = since
@@ -195,6 +284,68 @@ def _merge(groups: Dict[tuple, dict], key: tuple, values: Iterable, fields) -> N
             current[field] = max(old, value)
         else:
             current[field] = old + value
+
+
+@dataclass
+class Profile:
+    """서버 부하 창의 '스캔 중 · 없음' (`split`) 과 '시간대별' (`hours`) - 표본을 다 읽어
+    `loadreport.split_by_scan` · `hourly_profile` 로 셈한 것과 같은 답. `samples` 는 표본 수."""
+
+    samples: int
+    split: Dict[str, "loadreport.Bucket"]
+    hours: List["loadreport.Bucket"]
+
+
+def _local_hour(day: str, hour: int, tz) -> Optional[int]:
+    if hour < 0:
+        return None
+    moment = to_local(f"{day}T{hour:02d}:00:00+00:00", tz)
+    return None if moment is None else moment.hour
+
+
+def _sums_from(scanning: int, samples: int, values: Sequence) -> "loadreport.Sums":
+    sums = loadreport.Sums(samples=samples or 0, scan_samples=(samples or 0) if scanning else 0)
+    for index, (name, _read, _only) in enumerate(loadreport.SUM_METRICS):
+        total, count, peak = values[3 * index:3 * index + 3]
+        if count:
+            sums.add(name, total, count, peak)
+    return sums
+
+
+def profile(conn: sqlite3.Connection, since: str, now: Optional[datetime] = None,
+            tz=None) -> Profile:
+    """그 기간의 '스캔 중 · 없음' 과 지역시간 '시간대별' - 묶은 날은 묶음에서, 오늘 · 범위 첫날
+    (일부만) · 아직 안 묶은 날만 원래 표에서. `tz` 는 시험용 (평소에는 이 장비의 시간대)."""
+
+    rolled, spans = _plan(conn, since, now, table="server_daily_hours")
+    with_scan, without = loadreport.Sums(), loadreport.Sums()
+    by_hour: Dict[int, loadreport.Sums] = {}
+
+    def put(day: str, hour: int, scanning: int, sums: "loadreport.Sums") -> None:
+        (with_scan if scanning else without).merge(sums)
+        local = _local_hour(day, hour, tz)
+        if local is not None:
+            by_hour.setdefault(local, loadreport.Sums()).merge(sums)
+
+    if rolled:
+        marks = ", ".join("?" for _ in rolled)
+        sums_sql = ", ".join(f"MAX({name})" if name.endswith("_peak") else f"SUM({name})"
+                             for name in _hour_fields())
+        for row in conn.execute(
+                "SELECT day, hour, scanning, SUM(samples), " + sums_sql + " "
+                "FROM server_daily_hours WHERE day IN (" + marks + ") "
+                "GROUP BY day, hour, scanning", rolled):
+            put(row[0], row[1], row[2], _sums_from(row[2], row[3], tuple(row)[4:]))
+    for span in spans:
+        where, params = _where(span)
+        for (day, hour, _source, scanning), sums in _hour_sums(_hour_rows(conn, where, params)).items():
+            put(day, hour, scanning, sums)
+    return Profile(
+        samples=with_scan.samples + without.samples,
+        split={"with_scan": with_scan.bucket(loadreport.WITH_SCAN_LABEL),
+               "without_scan": without.bucket(loadreport.WITHOUT_SCAN_LABEL)},
+        hours=[by_hour[hour].bucket(loadreport.hour_label(hour)) for hour in sorted(by_hour)],
+    )
 
 
 def _job_groups(conn, since: str, now: Optional[datetime]) -> Dict[tuple, dict]:

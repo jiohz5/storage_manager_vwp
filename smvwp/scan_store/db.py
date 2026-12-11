@@ -260,6 +260,48 @@ CREATE TABLE IF NOT EXISTS server_daily_done (
     samples INTEGER NOT NULL,
     rolled_at TEXT NOT NULL
 );
+-- 서버 부하 창의 '스캔 중 · 없음' 과 '시간대별' 이 읽는 묶음 (`server_days.profile`) - UTC 날 ·
+-- UTC 시 · 출처 · 우리 스캔이 돌던 표본인가(`loadreport.scan_was_running`)마다 지표의 합 · 개수 ·
+-- 최고 (`loadreport.SUM_METRICS` 와 같은 이름). 창이 30일치 표본을 한 줄씩 읽어 셈하느라 늦게
+-- 떴다 (2026-12-11 실기). 시각을 못 읽은 표본은 hour = -1 (시간대별에는 안 든다).
+CREATE TABLE IF NOT EXISTS server_daily_hours (
+    day TEXT NOT NULL,
+    hour INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    scanning INTEGER NOT NULL,
+    samples INTEGER NOT NULL,
+    others_cpu_sum REAL,
+    others_cpu_n INTEGER,
+    others_cpu_peak REAL,
+    cpu_busy_sum REAL,
+    cpu_busy_n INTEGER,
+    cpu_busy_peak REAL,
+    cpu_iowait_sum REAL,
+    cpu_iowait_n INTEGER,
+    cpu_iowait_peak REAL,
+    load_avg_sum REAL,
+    load_avg_n INTEGER,
+    load_avg_peak REAL,
+    blocked_sum REAL,
+    blocked_n INTEGER,
+    blocked_peak REAL,
+    blocked_others_sum REAL,
+    blocked_others_n INTEGER,
+    blocked_others_peak REAL,
+    memory_used_sum REAL,
+    memory_used_n INTEGER,
+    memory_used_peak REAL,
+    nfs_ops_sum REAL,
+    nfs_ops_n INTEGER,
+    nfs_ops_peak REAL,
+    ours_cpu_sum REAL,
+    ours_cpu_n INTEGER,
+    ours_cpu_peak REAL,
+    blocked_ours_sum REAL,
+    blocked_ours_n INTEGER,
+    blocked_ours_peak REAL,
+    PRIMARY KEY (day, hour, source, scanning)
+);
 
 -- 누가 이 도구를 어떻게 쓰는지.
 --

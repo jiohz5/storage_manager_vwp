@@ -665,21 +665,22 @@ def command_load(args) -> int:
     since = (datetime.now(timezone.utc) - timedelta(days=args.days)).isoformat()
 
     with scan_store.session(data_dir) as conn:
-        rows = scan_store.server_samples(conn, since=since, limit=200000)
-        if not rows:
+        # 창과 같은 길 - 지난 날은 날마다 묶어 둔 것에서 (`server_days`).
+        profile = scan_store.server_days.profile(conn, since)
+        if not profile.samples:
             print("아직 서버 부하 표본이 없습니다.")
             print("수집기(15분 주기)가 한 번은 돌아야 쌓이기 시작합니다:")
             print("  ./smvwp_cli.py collect")
             return 0
 
-        print(f"== 서버 부하 최근 {args.days}일 ==  표본 {len(rows):,}벌")
+        print(f"== 서버 부하 최근 {args.days}일 ==  표본 {profile.samples:,}벌")
         print()
 
         # -- 스캔이 돌 때와 안 돌 때 --------------------------------------
         #
         # "스캔이 서버를 얼마나 흔드나"에 답하는 가장 곧은 방법 - 같은 서버의
         # 두 상태를 나란히 놓는 것.
-        split = loadreport.split_by_scan(rows)
+        split = profile.split
         print("[스캔 중 vs 평소]  (CPU 는 우리를 뺀 나머지 기준)")
         print(
             pad("", 12) + pad("표본", 8, ">") + pad("CPU평균", 10, ">")
@@ -700,7 +701,7 @@ def command_load(args) -> int:
         print()
 
         # -- 시간대별 --------------------------------------------------------
-        buckets = loadreport.hourly_profile(rows)
+        buckets = profile.hours
         print("[시간대별]  다른 작업이 쓰는 CPU (우리 제외)")
         for bucket in buckets:
             # 우리 스캔이 섞인 칸을 표시하지 않으면 "새벽은 한가하다"를
@@ -741,7 +742,7 @@ def command_load(args) -> int:
 
         # -- 그때 무엇이 돌았나 ----------------------------------------------
         by = scan_store.BUSIEST_BY_MEMORY if args.by == "mem" else scan_store.BUSIEST_BY_CPU
-        busiest = scan_store.busiest_processes(conn, since=since, by=by, limit=args.limit)
+        busiest, _ours = scan_store.server_days.jobs(conn, since, by=by, limit=args.limit)
         if busiest:
             label = "메모리" if args.by == "mem" else "CPU"
             print(f"[서버를 쓴 작업]  {label} 큰 것부터")
@@ -766,7 +767,7 @@ def command_load(args) -> int:
             print()
 
         # -- NFS ------------------------------------------------------------
-        mounts = scan_store.mount_activity(conn, since=since)
+        mounts = scan_store.server_days.mounts(conn, since)
         if mounts:
             print("[NFS 마운트]")
             print(

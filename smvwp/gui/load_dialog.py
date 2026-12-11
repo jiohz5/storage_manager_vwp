@@ -53,7 +53,7 @@ from ..qt.QtWidgets import (
 )
 
 from .. import config as config_module
-from .. import cycle, formatting, freshness, i18n, loadreport, nightly_scan, scan_store, store, tiers
+from .. import cycle, feedback, formatting, freshness, i18n, loadreport, nightly_scan, scan_store, store, tiers
 from .. import usage_log
 from ..scheduler import ThreadWorker
 from . import icons, now_strip, theme, widgets
@@ -156,28 +156,36 @@ class _LoadReader(ThreadWorker):
         since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
         started = time.monotonic()
         accounts, nested = self._account_mounts()
+        days_of = scan_store.server_days
         with scan_store.session(self._data_dir) as conn:
-            samples = scan_store.server_samples(conn, since=since, limit=200000)
-            if not samples:
+            # 스캔 중 · 없음과 시간대별도 날마다 묶어 둔 것에서 (`server_days.profile`) - 30일치
+            # 표본을 한 줄씩(최대 20만 벌) 읽어 셈하느라 창 읽기가 5초를 넘었다 (2026-12-11 실기
+            # `[SM V1211.2 W-DVGR0]`). 그 읽기 잠금은 그동안 남의 커밋도 세운다.
+            profile = days_of.profile(conn, since)
+            if not profile.samples:
                 total, newest = scan_store.server_sample_overview(conn)
             else:
-                read_samples = time.monotonic()
+                read_profile = time.monotonic()
                 # 작업 · 마운트는 날마다 묶어 둔 것에서 (`server_days`) - 30일치 표본을 GROUP BY
                 # 로 두 번 훑느라 창이 한참 걸려 떴다 (2026-12-08 실기). 우리 것은 따로 고른다 -
                 # 전체 상위 30 에서 고르면 남의 큰 작업에 밀려 빠진다.
-                jobs, jobs_ours = scan_store.server_days.jobs(conn, since, by=by, limit=30)
+                jobs, jobs_ours = days_of.jobs(conn, since, by=by, limit=30)
                 read_jobs = time.monotonic()
-                mounts = scan_store.server_days.mounts(conn, since, accounts=accounts, nested=nested)
+                mounts = days_of.mounts(conn, since, accounts=accounts, nested=nested)
                 done = time.monotonic()
                 if done - started >= SLOW_READ_SECONDS:
+                    # 넘겨받는 코드는 숫자를 뗀다 - 가장 오래 걸린 읽기를 자리 코드로 단다 (`fb` 가 품).
+                    parts = ((read_profile - started, days_of.profile),
+                             (read_jobs - read_profile, days_of.jobs), (done - read_jobs, days_of.mounts))
                     logger.warning(
-                        "서버 부하 창 읽기가 오래 걸렸습니다 %.1f초 (%d일 - 표본 %d벌 %.1f초 · 작업 %.1f초 "
-                        "· 마운트 %.1f초)", done - started, days, len(samples), read_samples - started,
-                        read_jobs - read_samples, done - read_jobs)
+                        "서버 부하 창 읽기가 오래 걸렸습니다 %.1f초 (%d일 - 표본 %d벌 · 시간대 %.1f초 · "
+                        "작업 %.1f초 · 마운트 %.1f초)", done - started, days, profile.samples,
+                        parts[0][0], parts[1][0], parts[2][0],
+                        extra={feedback.SITES_KEY: _sites(max(parts, key=lambda part: part[0])[1])})
                 return {
-                    "samples": len(samples),
-                    "split": loadreport.split_by_scan(samples),
-                    "hours": loadreport.hourly_profile(samples),
+                    "samples": profile.samples,
+                    "split": profile.split,
+                    "hours": profile.hours,
                     "jobs": jobs,
                     "jobs_ours": jobs_ours,
                     "mounts": mounts,
@@ -189,6 +197,13 @@ class _LoadReader(ThreadWorker):
                                    df_at, self._interval)
         why.pending = len(cycle.read_pending_samples(self._data_dir))
         return {"samples": 0, "why": why}
+
+
+def _sites(function) -> list:
+    """함수가 정의된 자리 `[(파일, 줄)]` - 시험이 바꿔 끼운 것(정의 자리 없음)이면 빈 목록."""
+
+    code = getattr(getattr(function, "__wrapped__", function), "__code__", None)
+    return [(code.co_filename, code.co_firstlineno)] if code is not None else []
 
 
 def _table(column_keys, height: int, bar_columns=()) -> QTableWidget:

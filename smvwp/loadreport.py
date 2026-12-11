@@ -154,26 +154,83 @@ class Bucket:
         return average is not None and average >= BUSY_CROWDED_PERCENT
 
 
+# 묶음 요약의 지표 - (Bucket 칸, 표본 한 벌에서 꺼내는 셈, 우리 스캔이 돌던 표본만 세나).
+# 표본을 다 읽어 셈하는 쪽(`summarize`)과 날마다 합으로 묶어 두는 쪽(`Sums`,
+# `scan_store.server_days`)이 이 목록 하나를 같이 쓴다 - 따로 두면 둘이 다른 답을 낸다.
+SUM_METRICS = (
+    ("others_cpu", others_cpu_percent, False),
+    ("cpu_busy", lambda row: _value(row, "cpu_busy_percent"), False),
+    ("cpu_iowait", lambda row: _value(row, "cpu_iowait_percent"), False),
+    ("load_avg", lambda row: _value(row, "load_avg_1m"), False),
+    ("blocked", lambda row: _value(row, "procs_blocked"), False),
+    ("blocked_others", lambda row: _value(row, "blocked_others"), False),
+    ("memory_used", lambda row: _value(row, "memory_used_percent"), False),
+    ("nfs_ops", lambda row: _value(row, "nfs_ops_per_second"), False),
+    # 우리 스캔이 얹은 것 - 스캔이 돌던 표본만 (안 돌던 표본까지 섞으면 묽어진다).
+    ("ours_cpu", ours_cpu_percent, True),
+    ("blocked_ours", lambda row: _value(row, "blocked_ours"), True),
+)
+
+WITH_SCAN_LABEL = "스캔 중"
+WITHOUT_SCAN_LABEL = "스캔 없음"
+
+
+def hour_label(hour: int) -> str:
+    return f"{hour:02d}시"
+
+
+@dataclass
+class Sums:
+    """표본 묶음의 합 - 평균을 합과 개수로 들고 있어 묶음끼리 더해도 `summarize` 와 같은 답.
+
+    `values` 는 지표마다 `[합, 개수, 최고]` (값이 하나도 없던 지표는 없다)."""
+
+    samples: int = 0
+    scan_samples: int = 0
+    values: Dict[str, List[float]] = field(default_factory=dict)
+
+    def add_row(self, row) -> None:
+        scanning = scan_was_running(row)
+        self.samples += 1
+        self.scan_samples += int(scanning)
+        for name, read, scanning_only in SUM_METRICS:
+            if scanning_only and not scanning:
+                continue
+            value = read(row)
+            if value is not None:
+                self.add(name, value, 1, value)
+
+    def add(self, name: str, total: float, count: int, peak: float) -> None:
+        if not count:
+            return
+        current = self.values.get(name)
+        if current is None:
+            self.values[name] = [total, count, peak]
+            return
+        current[0] += total
+        current[1] += count
+        current[2] = max(current[2], peak)
+
+    def merge(self, other: "Sums") -> None:
+        self.samples += other.samples
+        self.scan_samples += other.scan_samples
+        for name, (total, count, peak) in other.values.items():
+            self.add(name, total, count, peak)
+
+    def bucket(self, label: str = "") -> Bucket:
+        bucket = Bucket(label=label, samples=self.samples, scan_samples=self.scan_samples)
+        for name, (total, count, peak) in self.values.items():
+            setattr(bucket, name, Stat(average=total / count, peak=peak, samples=count))
+        return bucket
+
+
 def summarize(rows: Sequence, label: str = "") -> Bucket:
     """표본 묶음 하나를 요약한다."""
 
-    rows = list(rows)
-    bucket = Bucket(label=label, samples=len(rows))
-    if not rows:
-        return bucket
-    bucket.others_cpu = Stat.of([others_cpu_percent(row) for row in rows])
-    bucket.cpu_busy = Stat.of([_value(row, "cpu_busy_percent") for row in rows])
-    bucket.cpu_iowait = Stat.of([_value(row, "cpu_iowait_percent") for row in rows])
-    bucket.load_avg = Stat.of([_value(row, "load_avg_1m") for row in rows])
-    bucket.blocked = Stat.of([_value(row, "procs_blocked") for row in rows])
-    bucket.blocked_others = Stat.of([_value(row, "blocked_others") for row in rows])
-    bucket.memory_used = Stat.of([_value(row, "memory_used_percent") for row in rows])
-    bucket.nfs_ops = Stat.of([_value(row, "nfs_ops_per_second") for row in rows])
-    scanning = [row for row in rows if scan_was_running(row)]
-    bucket.scan_samples = len(scanning)
-    bucket.ours_cpu = Stat.of([ours_cpu_percent(row) for row in scanning])
-    bucket.blocked_ours = Stat.of([_value(row, "blocked_ours") for row in scanning])
-    return bucket
+    sums = Sums()
+    for row in rows:
+        sums.add_row(row)
+    return sums.bucket(label)
 
 
 def hourly_profile(rows: Sequence, tz=None) -> List[Bucket]:
@@ -190,7 +247,7 @@ def hourly_profile(rows: Sequence, tz=None) -> List[Bucket]:
             continue
         by_hour.setdefault(moment.hour, []).append(row)
     return [
-        summarize(by_hour[hour], label=f"{hour:02d}시")
+        summarize(by_hour[hour], label=hour_label(hour))
         for hour in sorted(by_hour)
     ]
 
@@ -214,8 +271,8 @@ def split_by_scan(rows: Sequence) -> Dict[str, Bucket]:
     for row in rows:
         (with_scan if scan_was_running(row) else without).append(row)
     return {
-        "with_scan": summarize(with_scan, label="스캔 중"),
-        "without_scan": summarize(without, label="스캔 없음"),
+        "with_scan": summarize(with_scan, label=WITH_SCAN_LABEL),
+        "without_scan": summarize(without, label=WITHOUT_SCAN_LABEL),
     }
 
 
