@@ -581,11 +581,14 @@ class CronCommandTests(_Folder):
         self.launched = []
         self.night = True
         self.wait_outcome = cron_setup.FREE
+        # 다 못 기다렸는데 잠금은 비었다 - 멈춘 스캔이 마무리(요약 · 헬스체크 · 보고서) 중.
+        self.unlock_at_timeout = False
         self.current = cron_setup.Crontab(lines=["0 1 * * * /usr/bin/backup.sh"])
 
         def fake_wait(data_dir, holder, *a, **k):
             self.steps.append(("wait", holder.run_id))
-            if self.wait_outcome == cron_setup.FREE:
+            if self.wait_outcome == cron_setup.FREE or (
+                    self.wait_outcome == cron_setup.TIMEOUT and self.unlock_at_timeout):
                 scan_lock.lock_file(data_dir).unlink()
             return self.wait_outcome
 
@@ -714,6 +717,20 @@ class CronCommandTests(_Folder):
         self.assertIn("건너뜀 - 상세 스캔이 돌고 있습니다", said)
         self.assertIn(f"--wait-lock {int(cron_setup.RESTART_LONG_WAIT_SECONDS)} ", self.launched[0])
         self.assertIn("잠금이 비기를 기다리는 중", said)
+
+    def test_a_scan_still_wrapping_up_at_the_timeout_is_not_prepared_alongside(self):
+        """2026-12-11 실기 - 15분을 다 기다리고 보니 잠금은 비었지만 멈춘 스캔이 아직 마무리(헬스체크
+        대조 · 보고서) 중이었다. 준비가 같은 일을 나란히 해 'DB 맞추기 132.9초 · 헬스체크 430초' - 둘이
+        서로의 잠금을 기다렸다. 그 마무리가 남길 것을 준비가 또 하지 않는다."""
+
+        self.hold()
+        self.wait_outcome = cron_setup.TIMEOUT
+        self.unlock_at_timeout = True
+        code, said = self.run_cron()
+        self.assertEqual(code, 0, said)
+        self.assertEqual([step[0] for step in self.steps], ["wait", "launch"])
+        self.assertIn("건너뜀 - 멈춘 스캔이 아직 마무리", said)
+        self.assertIn(f"PID {os.getpid()}", said)
 
     def test_nothing_is_restarted_when_this_version_already_took_over_or_day_scans_are_off(self):
         self.hold()

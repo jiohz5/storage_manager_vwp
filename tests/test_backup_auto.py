@@ -235,6 +235,22 @@ class WatchListTests(_Accounts):
             self.assertEqual(health.watch_names(conn, bak.account_id), {"gds_v1", "lvs"})
             self.assertEqual(health.watch_names(conn, spare.account_id), {"mesh", "solver"})
 
+    def test_the_names_stay_when_nothing_is_compared_again(self):
+        """두 번째 저장은 디렉터리를 안 읽는다 - 남길 이름은 프로젝트마다 남겨 둔 것으로 (2026-12-11)."""
+
+        from unittest.mock import patch
+
+        proj = self.add("pd_top")
+        bak = self.add("pd_backup")
+        self.complete(proj, project_sizes(proj.path.replace("\\", "/")))
+        self.complete(bak, {bak.path.replace("\\", "/"): 1})
+        health.save_results(self.data_dir, self.config)
+        with patch("smvwp.scan_store.tree_entries", wraps=scan_store.tree_entries) as read:
+            health.save_results(self.data_dir, self.config)
+        self.assertEqual(read.call_count, 0)
+        with scan_store.session(self.data_dir) as conn:
+            self.assertEqual(health.watch_names(conn, bak.account_id), {"gds_v1", "lvs"})
+
     def test_reading_before_any_check_is_empty(self):
         with scan_store.session(self.data_dir) as conn:
             self.assertEqual(health.watch_names(conn, "nobody"), set())

@@ -452,6 +452,12 @@ def _cron_stop_prepare_restart(args, plan, lock, data_dir, desired, python_bin, 
     # 실기: 준비의 "database is locked" 가 명령을 끝내 멈춘 스캔이 다시 뜨지 않았다).
     if scan_lock.is_locked(data_dir):
         print(f"  {pad('준비')}건너뜀 - 상세 스캔이 돌고 있습니다 (DB 는 다음 스캔 · 수집이 맞춥니다)")
+    elif (plan.stop_scan and outcome == cron_setup.TIMEOUT and lock is not None
+          and cron_setup.still_finishing(lock)):
+        # 2026-12-11 실기 - 15분 뒤 잠금은 비었지만 멈춘 스캔이 아직 마무리(헬스체크 대조 · 보고서) 중이었다.
+        # 준비가 같은 일을 나란히 해 'DB 맞추기 132.9초 · 헬스체크 430초' - 둘이 서로의 잠금을 기다렸다.
+        print(f"  {pad('준비')}건너뜀 - 멈춘 스캔이 아직 마무리(요약 · 헬스체크 · 보고서) 중입니다 "
+              f"(PID {lock.pid}) - 같은 것을 나란히 쓰면 서로 기다립니다. DB 는 그 마무리와 다음 수집이 맞춥니다")
     else:
         print(f"  {pad('준비')}prepare")
         try:
@@ -556,7 +562,7 @@ def command_prepare(args) -> int:
         # 예전 규칙(이름이 꼭 `.snapshot`)으로 잰 계정 바로 아래 스냅샷 폴더 - 대조 · 요약을
         # 남기기 전에 (둘 다 결과 표를 읽는다).
         ("스냅샷 기록 걷어내기", lambda: _snapshot_note(nightly_scan.drop_snapshot_records(data_dir, config))),
-        ("헬스체크 대조 남기기", lambda: f"{health.save_results(data_dir, config)}개 프로젝트 계정"),
+        ("헬스체크 대조 남기기", lambda: _health_note(health.save_results(data_dir, config))),
         ("스캔 탭 요약 남기기", lambda: f"{nightly_scan.save_summaries(data_dir, config)}개 계정 새로"),
         ("한 바퀴 시작 남기기", lambda: nightly_scan.advance_pass(data_dir, config) and "남김"),
         # 창은 상세 스캔 상태를 이 파일에서 읽는다 (`scan_view`) - 다음 수집 전에도.
@@ -600,6 +606,12 @@ def command_prepare(args) -> int:
 # 단계마다 오래 기다리지 않게) 와 쉬는 시간. 연결 자체도 `sqlite_db.CONNECT_TIMEOUT_SECONDS` 기다린다.
 PREPARE_BUSY_RETRIES = 3
 PREPARE_BUSY_WAIT_SECONDS = 15.0
+
+
+def _health_note(saved) -> str:
+    """`health.save_results` 의 답을 한 줄로 - 입력이 그대로인 계정은 다시 대조하지 않는다."""
+
+    return f"{saved.total}개 프로젝트 계정 · 다시 대조 {saved.compared}개"
 
 
 def _prepare_step(label, work, budget):

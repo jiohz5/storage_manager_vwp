@@ -555,3 +555,68 @@ class StoredResultsTests(_ScannedPairCase):
             _, reads = self.reads(None)
         self.assertGreater(reads, 0)
 
+
+class SaveOnlyWhatChangedTests(_ScannedPairCase):
+    """2026-12-11 실기 setup_cron - 준비의 '헬스체크 대조 남기기' 가 430초. `save_results` 는 남겨 둔
+    결과를 보지 않고(`stored={}`) 프로젝트 · 백업 계정의 디렉터리를 늘 다 다시 읽었다 - 스캔이 끝날
+    때마다(낮 스캔은 매시), 멈춘 스캔의 마무리에서, 준비에서 또. 그 긴 읽기는 그동안 남의 커밋도
+    세운다. 입력이 같은 계정은 읽지 않고, 바뀐 것이 없으면 쓰지도 않는다."""
+
+    LATER = "2099-01-01T00:00:00+00:00"
+
+    def save(self, now=None):
+        from unittest.mock import patch
+
+        with patch("smvwp.scan_store.tree_entries", wraps=self.scan_store.tree_entries) as read, \
+                patch.object(self.scan_store, "utc_now_iso", return_value=now or self.LATER):
+            result = health.save_results(self.data_dir, self.config)
+        return result, read.call_count
+
+    def rows(self):
+        with self.scan_store.session(self.data_dir) as conn:
+            return {row["account_id"]: (row["input_key"], row["computed_at"]) for row in conn.execute(
+                "SELECT account_id, input_key, computed_at FROM health_results")}
+
+    def test_saving_again_with_nothing_new_reads_and_writes_nothing(self):
+        result, reads = self.save(now="2026-12-11T00:00:00+00:00")
+        self.assertEqual(reads, 2, "처음은 프로젝트와 연결된 백업")
+        self.assertEqual((result.total, result.compared), (1, 1))
+        before = self.rows()
+        result, reads = self.save()
+        self.assertEqual(reads, 0)
+        self.assertEqual((result.total, result.compared), (1, 0))
+        self.assertEqual(self.rows(), before, "다시 쓰지 않았다 (남긴 시각 그대로)")
+        summary, reads = self.reads(None)
+        self.assertEqual(reads, 0)
+        self.assertTrue(summary.items)
+
+    def test_a_finished_backup_scan_is_compared_again(self):
+        self.save(now="2026-12-11T00:00:00+00:00")
+        self.complete(self.backup.account_id, 2, {"/bk/과제A/01_run_0908": 700 * GB})
+        result, reads = self.save()
+        self.assertEqual(reads, 2)
+        self.assertEqual(result.compared, 1)
+        self.assertEqual(self.rows()[self.project.account_id][1], self.LATER)
+        _summary, reads = self.reads(None)
+        self.assertEqual(reads, 0, "창은 새로 남긴 것을 쓴다")
+
+    def test_results_left_before_the_names_were_kept_read_only_the_project(self):
+        """.11.4 까지 남긴 줄에는 '깊어도 남길 이름' 이 없다 - 대조는 그대로 쓰고 이름만 프로젝트에서."""
+
+        self.save(now="2026-12-11T00:00:00+00:00")
+        with self.scan_store.session(self.data_dir) as conn:
+            conn.execute("UPDATE health_results SET watch_names = NULL")
+            conn.commit()
+        result, reads = self.save()
+        self.assertEqual(reads, 1, "백업 계정은 다시 읽지 않는다")
+        self.assertEqual(result.compared, 0)
+        _result, reads = self.save()
+        self.assertEqual(reads, 0)
+
+    def test_an_account_no_longer_compared_is_dropped(self):
+        self.save()
+        self.project.enabled = False
+        result, reads = self.save()
+        self.assertEqual((result.total, reads), (0, 0))
+        self.assertEqual(self.rows(), {})
+

@@ -275,7 +275,8 @@ class DropRecordsTests(_Recorded):
         """대조는 백업 쪽 계정의 줄도 읽고 열쇠는 세대라 - 줄을 지워도 옛 대조를 그대로 쓴다."""
 
         with scan_store.session(self.data_dir) as conn:
-            conn.execute("INSERT INTO health_results VALUES ('a2', 'k', '[]', 'now')")
+            conn.execute("INSERT INTO health_results (account_id, input_key, items, computed_at) "
+                         "VALUES ('a2', 'k', '[]', 'now')")
             conn.commit()
         nightly_scan.drop_snapshot_records(self.data_dir, self.config)
         with scan_store.session(self.data_dir) as conn:

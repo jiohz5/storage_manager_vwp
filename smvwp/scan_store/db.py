@@ -410,6 +410,11 @@ def db_path(data_dir: Path) -> Path:
 # 열을 더해 주지 않으므로, 기존 데이터 디렉터리에서도 열리도록 따로 채운다.
 # (데이터를 지우고 다시 만들게 하면 그동안 쌓인 스캔 이력이 날아간다.)
 _COLUMNS_ADDED = {
+    # 그 프로젝트의 `run/BACKUP` 아래 이름 (JSON 목록) - 다시 대조하지 않는 프로젝트의 디렉터리를
+    # 읽지 않고 백업 쪽 '깊어도 남길 이름' 을 모은다 (`health.save_results`, 2026-12-11).
+    "health_results": {
+        "watch_names": "TEXT",
+    },
     "scan_runs": {
         "cpu_system_percent_avg": "REAL",
         "cpu_system_percent_peak": "REAL",

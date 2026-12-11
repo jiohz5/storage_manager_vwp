@@ -330,7 +330,7 @@ def make_plan(action: str, crontab: Crontab, desired: Dict[str, str], processes:
 FREE, TAKEN, TIMEOUT, INTERRUPTED = "free", "taken", "timeout", "interrupted"
 
 
-def _finishing(holder) -> bool:
+def still_finishing(holder) -> bool:
     """잠금을 놓은 실행의 프로세스가 아직 마무리 중인가 (이 장비에서 cron · 터미널로 뜬 것만 안다)."""
 
     from . import scan_lock
@@ -364,7 +364,7 @@ def wait_for_stop(data_dir: Path, holder, version: str, app_dir: str,
         while True:
             info = scan_lock.read_lock(data_dir) if scan_lock.is_locked(data_dir) else None
             if info is None:
-                if not _finishing(holder):
+                if not still_finishing(holder):
                     return FREE
                 if not said_finishing:
                     said_finishing = True

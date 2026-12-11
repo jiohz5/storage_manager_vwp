@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Set
+from typing import Dict, List, NamedTuple, Optional, Sequence, Set
 
 from . import workflow
 
@@ -505,12 +505,24 @@ def check_all(data_dir, config, cache: Optional[dict] = None) -> HealthSummary:
     return summary
 
 
-def save_results(data_dir, config) -> int:
-    """프로젝트 계정마다 대조해 스캔 DB 에 남긴다 - 야간 스캔이 끝날 때 부른다.
+class SavedCount(NamedTuple):
+    """`save_results` 의 답 - 대조할 프로젝트 계정 수와 그 가운데 이번에 다시 대조한 수."""
 
-    지금 설정의 대조할 계정 것만 남긴다 (예전 줄은 지운다). 남긴 줄 수를 준다.
+    total: int
+    compared: int
 
-    백업 쪽 계정마다 '깊어도 남길 이름' 도 남긴다 (`watch_names`) - 다음 스캔이 쓴다."""
+
+def save_results(data_dir, config) -> SavedCount:
+    """프로젝트 계정마다 대조해 스캔 DB 에 남긴다 - 스캔이 끝날 때와 `prepare` 가 부른다.
+
+    입력(`_input_key` - 세대 · 연결 · 이름 · 경로)이 남겨 둔 것과 같은 계정은 다시 읽지 않는다.
+    예전에는 늘 프로젝트 · 백업 계정의 디렉터리를 다 다시 읽었다 - 스캔이 끝날 때마다(낮 스캔은
+    매시), 멈춘 스캔의 마무리에서, 준비에서 또 (2026-12-11 실기 setup_cron 준비 430초). 그 긴 읽기는
+    그동안 남의 커밋도 세운다. 바뀐 계정만 다시 대조하고, 바뀐 것이 없으면 쓰지도 않는다.
+    설정에서 빠진 계정의 줄은 지운다.
+
+    백업 쪽 계정마다 '깊어도 남길 이름' 도 남긴다 (`watch_names`, 다음 스캔이 쓴다). 프로젝트마다
+    그 이름을 함께 남겨 두어 (`watch_names` 칸) 안 바뀐 프로젝트의 디렉터리도 읽지 않는다."""
 
     import json
     from dataclasses import asdict
@@ -519,26 +531,50 @@ def save_results(data_dir, config) -> int:
 
     with scan_store.session(data_dir) as conn:
         generations = _generations(conn)
+        stored = {row["account_id"]: row for row in conn.execute(
+            "SELECT account_id, input_key, items, watch_names FROM health_results")}
         sized: Dict[str, Optional[Dict[str, int]]] = {}
         now = scan_store.utc_now_iso()
-        rows = []
+        fresh = []
+        plans = link_plan(config)
         watched: Dict[str, Set[str]] = {}
-        for plan, items in _each_project(conn, config, generations, stored={}, sized=sized):
-            rows.append((plan.account.account_id, _input_key(plan, generations),
-                         json.dumps([asdict(item) for item in items], ensure_ascii=False), now))
-            if plan.backup_ids:
-                names = backup_item_names(_read_sizes(conn, sized, generations, plan.account.account_id) or {})
-                for backup_id in plan.backup_ids:
-                    watched.setdefault(backup_id, set()).update(names)
-        conn.execute("DELETE FROM health_results")
-        conn.executemany("INSERT INTO health_results VALUES (?, ?, ?, ?)", rows)
-        conn.execute("DELETE FROM backup_watch")
-        conn.executemany("INSERT INTO backup_watch VALUES (?, ?, ?)", [
-            (backup_id, json.dumps(sorted(names), ensure_ascii=False), now)
-            for backup_id, names in watched.items() if names
-        ])
-        conn.commit()
-    return len(rows)
+        compared = 0
+        for plan in plans:
+            account_id = plan.account.account_id
+            key = _input_key(plan, generations)
+            row = stored.get(account_id)
+            items = _stored_items(row, key)
+            names = _stored_names(row) if items is not None else None
+            if items is None:
+                items = _compare(conn, plan, generations, sized)
+                compared += 1
+            if names is None:
+                # 백업 쪽이 없는 계정은 찾을 곳이 없다 - 읽지 않는다.
+                names = (backup_item_names(_read_sizes(conn, sized, generations, account_id) or {})
+                         if plan.backup_ids else set())
+                fresh.append((account_id, key, json.dumps([asdict(item) for item in items], ensure_ascii=False),
+                              now, json.dumps(sorted(names), ensure_ascii=False)))
+            for backup_id in plan.backup_ids:
+                watched.setdefault(backup_id, set()).update(names)
+        wanted = {plan.account.account_id for plan in plans}
+        gone = [account_id for account_id in stored if account_id not in wanted]
+        watch_now = {row["account_id"]: _json_names(row["names"])
+                     for row in conn.execute("SELECT account_id, names FROM backup_watch")}
+        watch_new = {backup_id: names for backup_id, names in watched.items() if names}
+        if fresh or gone or watch_now != watch_new:
+            conn.executemany("DELETE FROM health_results WHERE account_id = ?",
+                             [(account_id,) for account_id in gone])
+            conn.executemany(
+                "INSERT OR REPLACE INTO health_results (account_id, input_key, items, computed_at, watch_names) "
+                "VALUES (?, ?, ?, ?, ?)", fresh)
+            if watch_now != watch_new:
+                conn.execute("DELETE FROM backup_watch")
+                conn.executemany("INSERT INTO backup_watch VALUES (?, ?, ?)", [
+                    (backup_id, json.dumps(sorted(names), ensure_ascii=False), now)
+                    for backup_id, names in watch_new.items()
+                ])
+            conn.commit()
+    return SavedCount(len(plans), compared)
 
 
 def _generations(conn) -> Dict[str, Optional[int]]:
@@ -591,6 +627,26 @@ def _stored_items(row, key) -> Optional[List[RunHealth]]:
         return None
 
 
+def _json_names(text) -> Optional[Set[str]]:
+    import json
+
+    if text is None:
+        return None
+    try:
+        return set(json.loads(text))
+    except (TypeError, ValueError):
+        return None
+
+
+def _stored_names(row) -> Optional[Set[str]]:
+    """남겨 둔 줄의 '깊어도 남길 이름' - .11.4 까지 남긴 줄에는 없다 (None)."""
+
+    try:
+        return _json_names(row["watch_names"])
+    except (IndexError, KeyError):
+        return None
+
+
 def _read_sizes(conn, sized, generations, account_id: str):
     """`_sizes_for` 를 계정마다 한 번만 (`sized` 에 담아 둔다)."""
 
@@ -602,39 +658,41 @@ def _read_sizes(conn, sized, generations, account_id: str):
 def _each_project(conn, config, generations, stored, sized=None):
     """대조할 계정마다 `(LinkPlan, RunHealth 목록)` (`link_plan`).
 
-    남겨 둔 결과의 입력이 지금과 같으면 그것을, 아니면 디렉터리를 읽어 대조한다.
-    연결된 백업 계정은 설정에 없어도 id 로 스캔 DB 에서 읽는다."""
+    남겨 둔 결과의 입력이 지금과 같으면 그것을, 아니면 디렉터리를 읽어 대조한다 (`_compare`)."""
 
     sized = {} if sized is None else sized
 
     for plan in link_plan(config):
-        account = plan.account
-        remembered = _stored_items(stored.get(account.account_id), _input_key(plan, generations))
-        if remembered is not None:
-            yield plan, remembered
-            continue
-        project_sizes = _read_sizes(conn, sized, generations, account.account_id)
-        if not project_sizes:
-            yield plan, []
-            continue
+        remembered = _stored_items(stored.get(plan.account.account_id), _input_key(plan, generations))
+        yield plan, (remembered if remembered is not None else _compare(conn, plan, generations, sized))
 
-        backup_sizes: Optional[Dict[str, int]] = None
-        owner: Dict[str, str] = {}
-        if plan.backup_ids:
-            merged: Dict[str, int] = {}
-            for backup_id in plan.backup_ids:
-                for path, size_kb in (_read_sizes(conn, sized, generations, backup_id) or {}).items():
-                    merged[path] = size_kb
-                    owner[workflow.normalize(path)] = backup_id
-            # 연결은 있는데 아직 스캔이 없으면 **빈 사전**이다 (연결이 없는 것과 달라야
-            # 판정 문구가 갈린다). 저절로 찾는데 찾을 곳이 한 번도 안 돌았으면 '연결
-            # 없음' 과 같다 - '안 보임' 이라고 겁주지 않는다.
-            backup_sizes = merged if (merged or not plan.auto) else None
 
-        items = check_account(
-            account.account_id, account.name, account.path, project_sizes, backup_sizes,
-        )
-        for item in items:
-            item.mirror_account_id = owner.get(item.mirror_path, "")
-            item.auto_link = plan.auto and backup_sizes is not None
-        yield plan, items
+def _compare(conn, plan: LinkPlan, generations, sized) -> List[RunHealth]:
+    """계정 하나를 디렉터리를 읽어 대조한다. 연결된 백업 계정은 설정에 없어도 id 로 스캔 DB 에서
+    읽는다. 읽은 디렉터리는 `sized` 에 두어 같은 부름 안에서 다시 읽지 않는다."""
+
+    account = plan.account
+    project_sizes = _read_sizes(conn, sized, generations, account.account_id)
+    if not project_sizes:
+        return []
+
+    backup_sizes: Optional[Dict[str, int]] = None
+    owner: Dict[str, str] = {}
+    if plan.backup_ids:
+        merged: Dict[str, int] = {}
+        for backup_id in plan.backup_ids:
+            for path, size_kb in (_read_sizes(conn, sized, generations, backup_id) or {}).items():
+                merged[path] = size_kb
+                owner[workflow.normalize(path)] = backup_id
+        # 연결은 있는데 아직 스캔이 없으면 **빈 사전**이다 (연결이 없는 것과 달라야
+        # 판정 문구가 갈린다). 저절로 찾는데 찾을 곳이 한 번도 안 돌았으면 '연결
+        # 없음' 과 같다 - '안 보임' 이라고 겁주지 않는다.
+        backup_sizes = merged if (merged or not plan.auto) else None
+
+    items = check_account(
+        account.account_id, account.name, account.path, project_sizes, backup_sizes,
+    )
+    for item in items:
+        item.mirror_account_id = owner.get(item.mirror_path, "")
+        item.auto_link = plan.auto and backup_sizes is not None
+    return items
