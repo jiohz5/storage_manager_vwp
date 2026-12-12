@@ -65,6 +65,7 @@ from . import (
     scan_store,
     scan_window,
     search_index,
+    verify_files,
     sqlite_db,
     store,
     tiers,
@@ -568,6 +569,8 @@ def _process_baseline(
         watch = None
 
     names = _name_collector(conn, data_dir, account, generation, engine)
+    # 검증별 - 이름 규칙 (`verify_files`, 설정 verify_rules). 이름 계산뿐이라 더 묻지 않는다.
+    verify = verify_files.matcher_for(settings)
     # 걷는 중에도 묻는다 - 큰 폴더 하나(최대 15분)를 다 걷고서야 멈추지 않게 (게이트 없이)
     stop = raw_stop(should_stop)
 
@@ -586,6 +589,7 @@ def _process_baseline(
             watch_names=watch,
             names=names,
             stop=stop,
+            verify=verify,
         )
 
     drained = _drain_checkpoints(

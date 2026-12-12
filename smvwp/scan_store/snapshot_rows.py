@@ -26,7 +26,8 @@ from typing import Dict, List, Set
 from .. import snapshots
 
 # 세대마다 경로 범위로 지우는 표 - 기본 키가 (account_id, generation, path) 라 범위 하나다.
-_GENERATION_TABLES = ("baseline_results", "baseline_large_files", "baseline_large_dirs")
+_GENERATION_TABLES = ("baseline_results", "baseline_large_files", "baseline_large_dirs",
+                      "baseline_verify_files")
 
 
 def _generations(conn: sqlite3.Connection, account_id: str) -> List[int]:

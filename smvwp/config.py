@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import atomic, i18n, paths
+from .verify_files import DEFAULT_RULES as DEFAULT_VERIFY_RULES
 
 logger = logging.getLogger(__name__)
 
@@ -263,6 +264,9 @@ class Settings:
     # 붙으면 한 덩어리). `"YYYY-MM-DD"` 글의 배열, 계정관리 설정 '스캔 일정' 에서 고른다
     # (2026-12-06 사용자 결정). 주말 이어 돌기를 꺼도 고른 날은 이어 돈다.
     detail_scan_holidays: List[str] = field(default_factory=list)
+    # 검증별 - 이름 규칙 `[{kind, log, result}]` (`verify_files`, 2026-12-13 사용자 결정). 순회가
+    # 이미 읽는 이름에 맞춰 볼 뿐이라 부하가 늘지 않는다. 설정 파일에서 고친다.
+    verify_rules: List[dict] = field(default_factory=lambda: [dict(rule) for rule in DEFAULT_VERIFY_RULES])
     detail_task_timeout_seconds: int = DEFAULT_DETAIL_TASK_TIMEOUT_SECONDS
     detail_scan_keep_generations: int = DEFAULT_DETAIL_SCAN_KEEP_GENERATIONS
     detail_scan_top_n: int = DEFAULT_DETAIL_SCAN_TOP_N
@@ -592,6 +596,26 @@ def holiday_list(value) -> List[str]:
     return sorted(days)
 
 
+def verify_rule_list(value) -> List[dict]:
+    """검증별 이름 규칙 - `[{"kind": "DRC", "log": "drc*log", "result": "*sum"}, ...]`.
+
+    종류 · 로그 무늬는 꼭 있어야 하고 결과 무늬는 없어도 된다 (로그만 모은다)."""
+
+    message = 'verify_rules는 {"kind": 종류, "log": 로그 이름 무늬, "result": 결과 이름 무늬} 의 배열이어야 합니다'
+    if not isinstance(value, list):
+        raise ConfigError(message)
+    rules = []
+    for item in value:
+        if not isinstance(item, dict) or not all(
+                isinstance(item.get(key, ""), str) for key in ("kind", "log", "result")):
+            raise ConfigError(message)
+        kind, log = item.get("kind", "").strip(), item.get("log", "").strip()
+        if not kind or not log:
+            raise ConfigError(message + f" (종류 · 로그 무늬가 빈 것: {json.dumps(item, ensure_ascii=False)})")
+        rules.append({"kind": kind, "log": log, "result": item.get("result", "").strip()})
+    return rules
+
+
 def _settings_from_dict(raw: dict) -> Settings:
     known = Settings.__dataclass_fields__
     values = {key: value for key, value in raw.items() if key in known}
@@ -630,6 +654,7 @@ def _settings_from_dict(raw: dict) -> Settings:
     ):
         raise ConfigError("quota_command는 문자열 배열이어야 합니다")
     settings.detail_scan_holidays = holiday_list(settings.detail_scan_holidays)
+    settings.verify_rules = verify_rule_list(settings.verify_rules)
     # 두 값의 관계. 범위 하나로는 말할 수 없어 따로 본다.
     if settings.full_critical_hours >= settings.full_warn_hours:
         raise ConfigError("full_critical_hours는 full_warn_hours보다 작아야 합니다")

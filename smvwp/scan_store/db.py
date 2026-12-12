@@ -81,6 +81,24 @@ CREATE TABLE IF NOT EXISTS baseline_large_dirs (
 CREATE INDEX IF NOT EXISTS idx_large_dirs_gen
     ON baseline_large_dirs(account_id, generation, size_kb DESC);
 
+-- 검증 파일 - 이름 규칙(`verify_files`, 설정 verify_rules)에 맞은 로그 · 결과 (검증별 화면).
+--
+-- 순회가 이미 읽은 이름 · 크기 · 시각만 - 파일을 열지 않는다. 큰 파일과 같은 방식으로
+-- 세대마다 남기고 세대와 함께 지운다 (`prune_old_generations`).
+CREATE TABLE IF NOT EXISTS baseline_verify_files (
+    account_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    role TEXT NOT NULL,
+    size_kb INTEGER NOT NULL,
+    mtime REAL NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, generation, path, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_verify_files_gen
+    ON baseline_verify_files(account_id, generation, mtime DESC);
+
 CREATE TABLE IF NOT EXISTS baseline_results (
     account_id TEXT NOT NULL,
     generation INTEGER NOT NULL,

@@ -125,6 +125,14 @@ def _merge_owners(node, owners: dict) -> None:
             tally[1] += count
 
 
+def _newest(hits: List) -> List:
+    """검증 파일을 새것부터, 상한(`verify_files.KEPT_PER_WALK`)까지."""
+
+    from . import verify_files
+
+    return sorted(hits, key=lambda hit: -hit.mtime)[:verify_files.KEPT_PER_WALK]
+
+
 def disk_blocks(info) -> int:
     """`du`가 세는 512바이트 블록 수."""
 
@@ -185,6 +193,8 @@ class WalkOutcome:
     largest_files: List[tuple] = field(default_factory=list)
     # 바로 든 파일이 많은 폴더 `(KB, 경로, 파일 수)` 목록, 큰 것부터 (하위 폴더 제외).
     largest_dirs: List[tuple] = field(default_factory=list)
+    # 검증 파일 (`verify_files.Hit`) - 이름 규칙에 맞은 로그 · 결과, 새것부터 (검증별 화면).
+    verify_files: List = field(default_factory=list)
     hardlink_files: int = 0   # nlink>1 이라 중복 검사를 거친 파일 수
     logical_bytes: int = 0    # st_size 합. 점유 블록과 벌어지면 희소/작은 파일
     max_depth_seen: int = 0   # 루트를 0으로 본 가장 깊은 디렉터리
@@ -214,8 +224,13 @@ class ParallelWalker:
         names=None,
         exclude: Optional[Callable[[str], bool]] = None,
         should_stop: Optional[Callable[[], bool]] = None,
+        verify=None,
     ):
         self.root = root.rstrip("/") or root
+        # 검증 파일 이름 규칙 (`verify_files.Matcher`) - 있으면 파일 이름을 맞춰 보고, 폴더를 다
+        # 읽은 뒤 그 폴더의 로그 · 결과를 남긴다. 이름 계산뿐이라 파일서버에 더 묻지 않는다.
+        self._verify = verify if verify else None
+        self._verify_hits: List = []
         # 걷는 중에 물을 '멈출까?' - 참이면 시간이 다 된 것과 같은 길로 접는다 (`STOP_CHECK_SECONDS`)
         self._should_stop = should_stop
         self._asked_at: Optional[float] = None
@@ -434,11 +449,14 @@ class ParallelWalker:
         unreadable = 0
         # 이 디렉터리에서 본 이름 - 끝까지 읽은 뒤에만 넘긴다 (반쯤 읽은 목록은 없다).
         names: Optional[List[str]] = [] if self._names is not None else None
+        verify = self._verify
         listed = False
         logical = 0
         # 큰 파일 후보는 스레드 지역으로 모았다가 아래에서 한 번에 넘긴다 -
         # 파일마다 잠금을 잡을 이유가 없다.
         big: List[tuple] = []
+        # 검증 이름 규칙에 맞은 파일 `(이름, 바이트, 시각)` - 폴더를 다 읽고 나서 고른다.
+        verify_seen: List[tuple] = []
 
         # 디렉터리 **자기 자신**이 차지하는 블록. `du` 는 이것을 센다.
         #
@@ -488,6 +506,8 @@ class ParallelWalker:
                         continue
                     if names is not None:
                         names.append(name_line(entry.path, False))
+                    if verify is not None and verify.wanted(entry.name):
+                        verify_seen.append((entry.name, info.st_size, info.st_mtime))
                     # 대부분의 파일은 nlink==1 이라 중복 검사 자체를 건너뛴다.
                     if info.st_nlink > 1:
                         hardlinks.append(
@@ -522,6 +542,7 @@ class ParallelWalker:
             unreadable += 1
             self._note_unreadable(node.path, partial_read.reason_of(exc))
 
+        found = verify.pick(node.path, verify_seen) if listed and verify_seen else []
         if listed and names:
             # 목록 파일 쓰기가 실패해도(NFS) 크기는 잰다 - 이름은 덤이다.
             try:
@@ -553,6 +574,8 @@ class ParallelWalker:
             self._seen_blocks += blocks
             for candidate in big:
                 self._offer_large(candidate)
+            if found:
+                self._verify_hits.extend(found)
             # 바로 든 파일의 합 (폴더 자신의 블록은 뺀다 - 비어 있는 폴더가 들면 안 된다).
             if blocks - own_dir_blocks >= _MIN_DIR_BLOCKS:
                 self._offer_dir(((blocks - own_dir_blocks) * 512 // 1024, node.path, files))
@@ -759,6 +782,7 @@ class ParallelWalker:
             unreadable=self.unreadable,
             largest_files=sorted(self._largest, reverse=True),
             largest_dirs=sorted(self._largest_dirs, reverse=True),
+            verify_files=_newest(self._verify_hits),
             hardlink_files=self.hardlink_files,
             logical_bytes=self.logical_bytes,
             max_depth_seen=deepest,
@@ -779,6 +803,7 @@ def walk_tree(
     names=None,
     exclude: Optional[Callable[[str], bool]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
+    verify=None,
 ) -> WalkOutcome:
     """`du -k --max-depth=N` 자리에 그대로 쓸 수 있는 순회. `names` 가 있으면 본 이름도 넘긴다.
 
@@ -798,4 +823,5 @@ def walk_tree(
         names=names,
         exclude=exclude,
         should_stop=should_stop,
+        verify=verify,
     ).run()

@@ -197,6 +197,8 @@ class AccountScanSnapshot:
     large_files: List[tuple] = field(default_factory=list)
     # 바로 든 파일이 많은 폴더 `[경로, KB, 파일 수, 이전 KB, 견줬나]` (`large_dir_changes`).
     large_dirs: List[list] = field(default_factory=list)
+    # 검증 파일 `[경로, 종류, 역할, KB, 시각]` 새것부터 (`scan_store.verify_files`, 검증별 화면).
+    verify: List[list] = field(default_factory=list)
     # 크고 거의 통째로 오래 안 바뀐 폴더 `[{path, size_kb, cold_kb, newest_mtime}]`
     # (`scan_store.cold_folders`). 야간 스캔이 요약을 남길 때만 채운다.
     cold_folders: List[dict] = field(default_factory=list)
@@ -327,6 +329,10 @@ def _settled_parts(conn, state, current_gen, previous_gen, top_n, max_depth,
                                          limit=LARGE_DIRS_SHOWN)
             if current_gen else []
         ),
+        "verify": (
+            scan_store.verify_files(conn, account_id, current_gen, limit=VERIFY_SHOWN)
+            if current_gen else []
+        ),
         # 크고 오래 안 바뀐 폴더. 세대의 줄을 훑으므로 요약을 남길 때만 (`focus` 와 같은
         # 까닭) - 창이 스스로 읽을 때는 비워 둔다.
         "cold_folders": (
@@ -365,6 +371,8 @@ def _settled_parts(conn, state, current_gen, previous_gen, top_n, max_depth,
 # 요약에 싣는 큰 파일·큰 폴더 수. 요약은 창이 열 때 계정마다 읽으므로 끝없이 늘리지 않는다.
 LARGE_FILES_SHOWN = 300
 LARGE_DIRS_SHOWN = 200
+# 검증별 - 계정 하나가 요약에 담는 검증 파일 수 (새것부터). 요약 · 창 파일이 커지지 않게.
+VERIFY_SHOWN = 1000
 
 # 화면에 싣는 사람 수 - 그 아래는 '그 밖 N명' 으로 묶는다.
 OWNERS_SHOWN = 15
@@ -494,6 +502,7 @@ def get_status_snapshot(
                     # 이 열쇠가 생기기 전에 남긴 요약에는 없다 - 그 계정을 다음에 다
                     # 재면 채워진다.
                     large_dirs=[list(item) for item in settled.get("large_dirs") or []],
+                    verify=[list(item) for item in settled.get("verify") or []],
                     cold_folders=list(settled.get("cold_folders") or []),
                     owners=list(settled.get("owners") or []),
                     runs=dict(settled.get("runs") or {}),

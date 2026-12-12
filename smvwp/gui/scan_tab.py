@@ -51,6 +51,7 @@ from .. import cleanup_guide, qt, scan_window, usage_log
 from ..scheduler import NightlyScanWorker, ScanStatusWorker, ThreadWorker
 from .guide_page import GuidePage
 from .overview_page import OverviewPage
+from .verify_page import VerifyPage
 from .scan_pages import (
     TAB_ACCOUNTS,
     TAB_DIRS,
@@ -62,6 +63,7 @@ from .scan_pages import (
     TAB_OWNERS,
     TAB_RUNS,
     TAB_SUMMARY,
+    TAB_VERIFY,
     _entry_for,
     AccountsPage,
     GrowthPage,
@@ -560,10 +562,13 @@ class ScanTab(QFrame):
         self.runs_page.all_check.toggled.connect(self._on_runs_all_toggled)
         # 상세 스캔 탭의 사람별은 모든 계정을 사람으로 모은다 (계정 하나는 계정 상세 창).
         self.owners_page = PeoplePage()
+        # 검증별 - 모든 계정의 DRC · LVS 같은 검증 (2026-12-13). 결과 파일은 누를 때만 읽는다.
+        self.verify_page = VerifyPage()
         # 순서는 `TAB_KEYS` 그대로다.
         self._pages = (
             self.overview_page, self.summary_page, self.accounts_page, self.guide_page,
             self.growth_page, self.large_page, self.dirs_page, self.runs_page, self.owners_page,
+            self.verify_page,
         )
         for page, key in zip(self._pages, TAB_KEYS):
             self.detail_stack.addWidget(page)
@@ -988,6 +993,8 @@ class ScanTab(QFrame):
                                             self._get_config().accounts)
         elif index == TAB_OWNERS:
             self.owners_page.show_account(self._scan_snapshot, self._selected_account())
+        elif index == TAB_VERIFY:
+            self.verify_page.show_runs(self._scan_snapshot, self._get_config().accounts)
 
     def _draw_pages(self, everything: bool = False) -> None:
         """지금 보이는 쪽을 (바뀌었으면) 그린다. `everything` 이면 모든 쪽."""

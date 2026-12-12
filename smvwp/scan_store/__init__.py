@@ -129,9 +129,11 @@ from .results import (
     save_large_dirs,
     save_large_files,
     save_tree_entries,
+    save_verify_files,
     subtree,
     top_paths,
     tree_entries,
+    verify_files,
 )
 from .task_runs import (
     RUN_NOTE_COMPARED,
@@ -251,6 +253,8 @@ __all__ = [
     "save_large_dirs",
     "save_large_files",
     "save_tree_entries",
+    "save_verify_files",
+    "verify_files",
     "drop_rows_under",
     "subtree",
     "top_paths",

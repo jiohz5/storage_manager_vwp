@@ -1,0 +1,116 @@
+"""검증별 화면 - 옆 메뉴 '검증별', 폴더마다 한 줄, 종류로 거르기, 결과 파일은 누를 때만 끝부분."""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+try:
+    from smvwp.qt.QtWidgets import QApplication
+    HAVE_QT = True
+except ImportError:  # pragma: no cover - Qt 없는 환경
+    HAVE_QT = False
+
+from smvwp import i18n
+
+_APP = None
+
+
+def _app():
+    global _APP
+    if _APP is None:
+        _APP = QApplication.instance() or QApplication([])
+        from smvwp.gui import theme
+
+        theme.apply(_APP)
+    return _APP
+
+
+def snapshot():
+    return SimpleNamespace(accounts=[
+        SimpleNamespace(account_id="a1", verify=[
+            ["/p/LAYOUT/01_run_1201/drc/top.sum", "DRC", "result", 1, 1_765_000_100.0],
+            ["/p/LAYOUT/01_run_1201/drc/drc_run.log", "DRC", "log", 4096, 1_765_000_000.0],
+        ]),
+        SimpleNamespace(account_id="a2", verify=[
+            ["/q/run_2/lvs/lvs.log", "LVS", "log", 10, 1_765_100_000.0],
+        ]),
+        SimpleNamespace(account_id="a3"),   # 이 열쇠가 생기기 전의 요약
+    ])
+
+
+ACCOUNTS = [SimpleNamespace(account_id="a1", name="proj", path="/p"),
+            SimpleNamespace(account_id="a2", name="other", path="/q"),
+            SimpleNamespace(account_id="a3", name="old", path="/r")]
+
+
+@unittest.skipUnless(HAVE_QT, "Qt 없음")
+class VerifyPageTests(unittest.TestCase):
+    def setUp(self):
+        _app()
+        from smvwp.gui.verify_page import VerifyPage
+
+        self.page = VerifyPage()
+        self.addCleanup(self.page.deleteLater)
+
+    def test_one_row_per_folder_newest_first_with_the_account(self):
+        from smvwp.gui import verify_page as module
+
+        self.page.show_runs(snapshot(), ACCOUNTS)
+        table = self.page.table
+        self.assertEqual(table.rowCount(), 2)
+        self.assertEqual(table.item(0, module.V_KIND).text(), "LVS")
+        self.assertEqual(table.item(0, module.V_ACCOUNT).text(), "other")
+        self.assertEqual(table.item(1, module.V_FOLDER).text(), "LAYOUT/01_run_1201/drc")
+        self.assertIn("drc_run.log", table.item(1, module.V_LOGS).text())
+        self.assertIn("top.sum", table.item(1, module.V_RESULTS).text())
+        self.assertEqual(table.item(0, module.V_RESULTS).text(), i18n.t("verify.no_result"))
+
+    def test_the_kind_filter_narrows_the_rows(self):
+        self.page.show_runs(snapshot(), ACCOUNTS)
+        combo = self.page.kind_combo
+        self.assertEqual([combo.itemText(i) for i in range(combo.count())],
+                         [i18n.t("verify.kind.all"), "DRC", "LVS"])
+        combo.setCurrentIndex(combo.findData("DRC"))
+        self.assertEqual(self.page.table.rowCount(), 1)
+        # 새로 그려도 고른 종류는 그대로.
+        self.page.show_runs(snapshot(), ACCOUNTS)
+        self.assertEqual(combo.currentData(), "DRC")
+        self.assertEqual(self.page.table.rowCount(), 1)
+
+    def test_nothing_collected_says_why(self):
+        self.page.show_runs(SimpleNamespace(accounts=[]), ACCOUNTS)
+        self.assertEqual(self.page.table.rowCount(), 0)
+        self.assertEqual(self.page.caption.text(), i18n.t("verify.none"))
+
+    def test_showing_a_result_reads_only_the_newest_result_file(self):
+        self.page.show_runs(snapshot(), ACCOUNTS)
+        self.page.table.selectRow(1)
+        self.assertTrue(self.page.open_btn.isEnabled())
+        with patch("smvwp.gui.verify_page._TailReader.start") as start:
+            self.page.open_selected()
+        start.assert_called_once_with("/p/LAYOUT/01_run_1201/drc/top.sum")
+
+    def test_the_reader_reports_a_file_it_cannot_read(self):
+        from smvwp.gui.verify_page import TailDialog, _TailReader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "top.lvs"
+            path.write_bytes(b"CORRECT\n")
+            reader = _TailReader()
+            self.assertEqual(reader._work(str(path)), (str(path), "CORRECT\n", False, ""))
+            missing = reader._work(str(Path(tmp) / "gone.lvs"))
+        self.assertTrue(missing[3])
+        dialog = TailDialog()
+        self.addCleanup(dialog.deleteLater)
+        dialog._shown(missing)
+        self.assertIn("gone.lvs", dialog.head.text())
+        self.assertEqual(dialog.text.toPlainText(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

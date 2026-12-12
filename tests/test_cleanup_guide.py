@@ -667,13 +667,14 @@ class ScanTabGuideTests(_Gui):
 
         self.assertEqual(TAB_KEYS, [
             "scan.tab.overview", "scan.tab.summary", "scan.tab.accounts", "scan.tab.guide",
-            "scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs", "scan.tab.owners"])
+            "scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs", "scan.tab.owners",
+            "scan.tab.verify"])
         self.assertEqual(TAB_GUIDE, TAB_ACCOUNTS + 1)
         self.assertEqual(TAB_KEYS[TAB_GUIDE], "scan.tab.guide")
         for index, page in enumerate((
                 self.tab.overview_page, self.tab.summary_page, self.tab.accounts_page,
                 self.tab.guide_page, self.tab.growth_page, self.tab.large_page, self.tab.dirs_page,
-                self.tab.runs_page, self.tab.owners_page)):
+                self.tab.runs_page, self.tab.owners_page, self.tab.verify_page)):
             self.assertIs(self.tab.detail_stack.widget(index), page, TAB_KEYS[index])
         self.assertTrue(i18n.t("shell.scan.sub.guide"))
 

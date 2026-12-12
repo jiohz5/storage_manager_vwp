@@ -517,6 +517,46 @@ def save_large_files(
     return len(rows)
 
 
+def save_verify_files(
+    conn: sqlite3.Connection, account_id: str, generation: int, hits,
+    commit: bool = True,
+) -> int:
+    """순회가 이름 규칙으로 모은 검증 파일들 (`verify_files.Hit`) - 큰 파일과 같은 방식.
+
+    체크포인트마다 불린다. 같은 경로 · 종류는 덮어쓴다 (쪼개기 뒤 재측정이 겹칠 수 있다)."""
+
+    if not hits:
+        return 0
+    now = utc_now_iso()
+    rows = [
+        (account_id, generation, str(hit.path), str(hit.kind), str(hit.role), int(hit.size_kb),
+         float(hit.mtime), now)
+        for hit in hits
+    ]
+    conn.executemany(
+        "INSERT OR REPLACE INTO baseline_verify_files "
+        "(account_id, generation, path, kind, role, size_kb, mtime, recorded_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    if commit:
+        conn.commit()
+    return len(rows)
+
+
+def verify_files(conn: sqlite3.Connection, account_id: str, generation: int,
+                 limit: int = 2000) -> List[list]:
+    """그 세대의 검증 파일 `[경로, 종류, 역할, KB, 시각]` - 새것부터 `limit` 줄 (요약에 담는다)."""
+
+    rows = conn.execute(
+        "SELECT path, kind, role, size_kb, mtime FROM baseline_verify_files "
+        "WHERE account_id = ? AND generation = ? ORDER BY mtime DESC LIMIT ?",
+        (account_id, generation, int(limit)),
+    ).fetchall()
+    return [[row["path"], row["kind"], row["role"], int(row["size_kb"]), float(row["mtime"])]
+            for row in rows]
+
+
 def save_large_dirs(
     conn: sqlite3.Connection, account_id: str, generation: int, entries,
     commit: bool = True,
@@ -664,6 +704,10 @@ def prune_old_generations(conn: sqlite3.Connection, account_id: str, keep_last: 
     )
     conn.execute(
         f"DELETE FROM baseline_large_dirs WHERE account_id = ? AND generation IN ({placeholders})",
+        (account_id, *to_delete),
+    )
+    conn.execute(
+        f"DELETE FROM baseline_verify_files WHERE account_id = ? AND generation IN ({placeholders})",
         (account_id, *to_delete),
     )
     conn.commit()

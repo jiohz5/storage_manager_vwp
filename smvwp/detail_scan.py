@@ -138,6 +138,8 @@ class DuTreeOutcome:
     largest_files: List["tuple"] = None
     # 바로 든 파일이 많은 폴더 `(KB, 경로, 파일 수)` (`walker`). `du` 엔진은 비운다.
     largest_dirs: List["tuple"] = None
+    # 검증 파일 (`verify_files.Hit`, `walker`). `du` 엔진은 비운다 - 이름을 안 본다.
+    verify_files: List = None
     root_size_kb: Optional[int] = None
     completed: bool = False      # 루트까지 찍혔는가 (=서브트리 전체 완료)
     timed_out: bool = False
@@ -158,6 +160,8 @@ class DuTreeOutcome:
             self.largest_files = []
         if self.largest_dirs is None:
             self.largest_dirs = []
+        if self.verify_files is None:
+            self.verify_files = []
         if self.details is None:
             self.details = {}
         if self.owners is None:
@@ -288,6 +292,7 @@ def measure_tree(
     watch_names=None,
     names=None,
     stop=None,
+    verify=None,
 ) -> DuTreeOutcome:
     """서브트리 하나를 잰다. 결과 모양은 엔진과 무관하게 같다.
 
@@ -328,6 +333,7 @@ def measure_tree(
             watch_names=watch_names,
             names=names,
             should_stop=stop,
+            verify=verify,
         )
         return DuTreeOutcome(
             details=outcome.details,
@@ -335,6 +341,7 @@ def measure_tree(
             entries=outcome.entries,
             largest_files=outcome.largest_files,
             largest_dirs=outcome.largest_dirs,
+            verify_files=outcome.verify_files,
             root_size_kb=outcome.root_size_kb,
             completed=outcome.completed,
             timed_out=outcome.timed_out,
@@ -415,6 +422,7 @@ def process_one_checkpoint(
     watch_names=None,
     names=None,
     stop=None,
+    verify=None,
 ) -> str:
     """체크포인트 하나(서브트리 하나)를 처리하고 상태 문자열을 반환한다.
 
@@ -448,6 +456,7 @@ def process_one_checkpoint(
             path, timeout_seconds, max_depth=max_depth, engine=engine, workers=workers,
             cold_days=cold_days, deep_min_kb=deep_min_kb,
             run_min_kb=run_min_kb, watch_names=watch_names, names=chunk, stop=stop,
+            verify=verify if engine == ENGINE_PYTHON else None,
         )
     except BaseException:
         if chunk is not None:
@@ -561,6 +570,10 @@ def _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds) -> str
     if getattr(outcome, "largest_dirs", None):
         scan_store.save_large_dirs(conn, account_id, generation, outcome.largest_dirs,
                                    commit=False)
+    # 검증 파일 (검증별 화면) - 큰 파일과 같다, 끊겼어도 본 만큼.
+    if getattr(outcome, "verify_files", None):
+        scan_store.save_verify_files(conn, account_id, generation, outcome.verify_files,
+                                     commit=False)
     # 사람별 사용량 - 이 체크포인트가 측정 단위로 낸 것의 몫 (끊겼으면 끝난 하위 폴더의
     # 것만 - 남은 자식은 다시 재며 그때 더한다).
     owners = getattr(outcome, "owners", None)

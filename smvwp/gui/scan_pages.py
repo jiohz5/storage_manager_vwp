@@ -52,10 +52,12 @@ from . import path_actions, theme, visuals, widgets
 # 계정별 다음은 고른 계정 하나를 보는 쪽들 - 화면 머리 오른쪽에 계정 고르기가 선다. 정리
 # 지침(`guide_page`)이 그 맨 앞이다 (2026-12-08 '계정별 아래로' - 예전에는 현황 바로 다음에
 # 계정 전부를 한 지침으로 냈다).
+# 검증별(`verify_page`, 2026-12-13)은 모든 계정을 가로지르는 쪽이라 맨 끝.
 TAB_KEYS = ["scan.tab.overview", "scan.tab.summary", "scan.tab.accounts", "scan.tab.guide",
-            "scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs", "scan.tab.owners"]
+            "scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs", "scan.tab.owners",
+            "scan.tab.verify"]
 (TAB_OVERVIEW, TAB_SUMMARY, TAB_ACCOUNTS, TAB_GUIDE, TAB_GROWTH, TAB_LARGE, TAB_DIRS, TAB_RUNS,
- TAB_OWNERS) = range(9)
+ TAB_OWNERS, TAB_VERIFY) = range(10)
 
 OWNER_COLUMN_KEYS = ["owners.col.name", "owners.col.size", "owners.col.delta", "owners.col.files"]
 (OWNER_NAME, OWNER_SIZE, OWNER_DELTA, OWNER_FILES) = range(4)

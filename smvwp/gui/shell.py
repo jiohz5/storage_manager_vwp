@@ -507,6 +507,7 @@ class SubItem(_Item):
 
     # 1080 화면(창 900px)에서 진단·오류 보고까지 굴리지 않고 보이게 줄인 높이 (2026-12-05).
     # 2026-12-06 '검색' 이 다시 보여 한 번 더 (28 -> 24, 도구 29 -> 27).
+    # 2026-12-13 '검증별' 이 한 줄 늘어 도구 27 -> 26, 묶음 사이 8 -> 7.
     HEIGHT = 24
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
@@ -540,7 +541,7 @@ class SubItem(_Item):
 class ToolItem(_Item):
     """도구 - 창을 여는 것. 고른 상태가 없다."""
 
-    HEIGHT = 27
+    HEIGHT = 26
 
     def __init__(self, icon: str, parent=None):
         super().__init__("home", parent)
@@ -722,7 +723,7 @@ class Sidebar(QFrame):
         holder.setObjectName("sidebarBody")
         body = QVBoxLayout(holder)
         body.setContentsMargins(12, 12, 12, 4)
-        body.setSpacing(8)
+        body.setSpacing(7)
         scroll.setWidget(holder)
         scroll.viewport().setAutoFillBackground(False)
         outer.addWidget(scroll, 1)
