@@ -78,6 +78,7 @@ STEPS = (
     "data.item.samples",
     "data.item.scan",
     "data.item.search",
+    "data.item.dirmemo",
     "data.item.outbox",
     "data.item.audit",
     "data.item.reports",
@@ -96,6 +97,10 @@ def build(data_dir: Path, config, on_step: Optional[Callable[[int, int, str], No
         "data.item.samples": lambda: _samples_item(data_dir, settings),
         "data.item.scan": lambda: _scan_item(data_dir, settings),
         "data.item.search": lambda: _search_item(data_dir),
+        # 백업 계정의 폴더 기억 (`dir_memo`) - 계정마다 DB 하나, 지금 상태 하나.
+        "data.item.dirmemo": lambda: _folder_item(
+            "data.item.dirmemo", data_dir / "dirmemo", KEEP_CURRENT, None
+        ),
         "data.item.outbox": lambda: _folder_item(
             "data.item.outbox", data_dir / "outbox", KEEP_DAYS, popup_queue.EVENT_RETENTION_DAYS
         ),

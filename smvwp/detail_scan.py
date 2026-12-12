@@ -293,6 +293,7 @@ def measure_tree(
     names=None,
     stop=None,
     verify=None,
+    memo=None,
 ) -> DuTreeOutcome:
     """서브트리 하나를 잰다. 결과 모양은 엔진과 무관하게 같다.
 
@@ -300,6 +301,7 @@ def measure_tree(
     `du` 는 폴더를 다 잰 뒤 폴더 사이에서만 멈춘다.
 
     `names` (`search_index.Chunk`) 는 순회 엔진만 듣는다 - 읽은 디렉터리의 이름을 넘긴다.
+    `memo` (`dir_memo.Memo`, 백업 계정) 도 순회 엔진만 - 시각이 그대로인 폴더는 다시 읽지 않는다.
 
     `cold_days`, `deep_min_kb`, `run_min_kb`, `watch_names` 는 순회 엔진만 듣는다
     (오래된 것의 기준, 깊이 제한 아래라도 남길 폴더의 크기 - 어디서나 / run 안에서,
@@ -334,6 +336,7 @@ def measure_tree(
             names=names,
             should_stop=stop,
             verify=verify,
+            memo=memo,
         )
         return DuTreeOutcome(
             details=outcome.details,
@@ -423,6 +426,7 @@ def process_one_checkpoint(
     names=None,
     stop=None,
     verify=None,
+    memo=None,
 ) -> str:
     """체크포인트 하나(서브트리 하나)를 처리하고 상태 문자열을 반환한다.
 
@@ -432,6 +436,9 @@ def process_one_checkpoint(
 
     `names` (`search_index.Collector`) 가 있으면 순회가 본 이름을 이 체크포인트의 조각으로
     남긴다 (`_finish_names` - 끊겼으면 다시 잴 폴더 안의 것은 뺀다).
+
+    `memo` (`dir_memo.Store`, 백업 계정) 가 있으면 이 서브트리의 폴더 기억을 읽어 걷고, 걷고 나서
+    다시 읽은 폴더를 남긴다 - 끊겼어도 (읽은 폴더의 기억은 그대로 맞다). 순회 엔진만.
 
     예전에는 `du -sk`로 **숫자 하나**만 받았다. 그래서 시간 초과가 나면 그때까지
     쓴 시간이 통째로 버려지고, 하위로 쪼개서 같은 파일을 처음부터 다시 걸어야
@@ -451,17 +458,24 @@ def process_one_checkpoint(
         return _write_retrying(conn, path, lambda: _mark_empty(conn, checkpoint, generation))
 
     chunk = names.chunk(checkpoint["id"]) if names is not None and engine == ENGINE_PYTHON else None
+    walk_memo = memo.load(path) if memo is not None and engine == ENGINE_PYTHON else None
     try:
         outcome = measure_tree(
             path, timeout_seconds, max_depth=max_depth, engine=engine, workers=workers,
             cold_days=cold_days, deep_min_kb=deep_min_kb,
             run_min_kb=run_min_kb, watch_names=watch_names, names=chunk, stop=stop,
             verify=verify if engine == ENGINE_PYTHON else None,
+            memo=walk_memo,
         )
     except BaseException:
         if chunk is not None:
             chunk.discard()
         raise
+    if walk_memo is not None:
+        memo.save(walk_memo)
+        if walk_memo.reused:
+            logger.info("폴더 기억 %s: %d개 중 %d개는 그대로라 다시 읽지 않았습니다", path,
+                        walk_memo.read + walk_memo.reused, walk_memo.reused)
     if getattr(outcome, "stopped", False) and not outcome.completed and not outcome.entries:
         # 멈춰서 끊겼고 끝난 하위 폴더가 없다 - 잰 것이 없을 뿐 실패가 아니다. 시간 초과 길로
         # 보내면 하위 폴더가 없는 폴더는 '15분 안에 안 끝남' 오류가 된다.

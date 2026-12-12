@@ -855,6 +855,7 @@ STRINGS = {
     "data.item.samples": "15-minute usage samples (samples.db)",
     "data.item.scan": "Detailed scan (detail_scan.db)",
     "data.item.search": "Name lists (names/ - name search)",
+    "data.item.dirmemo": "Folder memory (dirmemo/ - backup accounts, reread changed folders only)",
     "data.item.search_legacy": "Old search DB (search_index.db) - unused, safe to delete",
     "data.item.outbox": "Notifications (outbox/)",
     "data.item.audit": "Notification audit (notify_audit/)",

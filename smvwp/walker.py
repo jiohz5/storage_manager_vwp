@@ -57,6 +57,7 @@ import os
 import threading
 import time
 from collections import deque
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Set
 
@@ -109,6 +110,9 @@ WAIT_TIMEOUT_SECONDS = 0.05
 # 폴더 하나(최대 `detail_task_timeout_seconds` 15분)를 다 걷고서야 멈췄다 - setup_cron 이 늘 15분을
 # 기다렸다 (2026-12-10 사용자 "셋업크론이 15분까지 보통 계속 기다리게 하네").
 STOP_CHECK_SECONDS = 5.0
+
+
+DAY = 86400
 
 
 def _merge_owners(node, owners: dict) -> None:
@@ -225,8 +229,12 @@ class ParallelWalker:
         exclude: Optional[Callable[[str], bool]] = None,
         should_stop: Optional[Callable[[], bool]] = None,
         verify=None,
+        memo=None,
     ):
         self.root = root.rstrip("/") or root
+        # 폴더 기억 (`dir_memo.Memo`, 백업 계정) - 폴더 시각이 지난번 읽었을 때와 같으면 다시 읽지
+        # 않고 기억을 쓴다. 다시 읽은 폴더는 기억에 넘긴다.
+        self._memo = memo
         # 검증 파일 이름 규칙 (`verify_files.Matcher`) - 있으면 파일 이름을 맞춰 보고, 폴더를 다
         # 읽은 뒤 그 폴더의 로그 · 결과를 남긴다. 이름 계산뿐이라 파일서버에 더 묻지 않는다.
         self._verify = verify if verify else None
@@ -469,19 +477,55 @@ class ParallelWalker:
         # 제외된 디렉터리(`.snapshot` 등)는 애초에 훑지 않으므로 세지 않는다 -
         # `du --exclude` 와 같은 결과다.
         own_dir_blocks = 0
+        dir_info = None
         try:
-            own_dir_blocks = disk_blocks(os.stat(node.path, follow_symlinks=False))
+            dir_info = os.stat(node.path, follow_symlinks=False)
+            own_dir_blocks = disk_blocks(dir_info)
             blocks += own_dir_blocks
         except OSError:
             # 읽지 못한 것은 바로 아래 `scandir` 가 잡는다. 여기서 또 세면
             # 같은 실패가 두 번 계산된다.
             pass
 
+        # 폴더 기억 (백업 계정) - 시각이 같으면 다시 읽지 않는다 (`dir_memo`).
+        memo = self._memo if dir_info is not None else None
+        kept = memo.reuse(node.path, dir_info, names is not None) if memo is not None else None
+        # 다시 읽는 폴더를 기억에 넘길 것 - 하위 폴더 이름(빼기 전), 날마다의 블록, 파일 이름.
+        subdir_names: Optional[List[str]] = [] if memo is not None and kept is None else None
+        days: Optional[dict] = {} if subdir_names is not None else None
+        file_names: Optional[List[str]] = [] if subdir_names is not None and names is not None else None
+        if kept is not None:
+            for name in kept.subdirs:
+                if name in self.exclude_names or (self.exclude is not None and self.exclude(name)):
+                    continue
+                child_path = os.path.join(node.path, name)
+                if names is not None:
+                    names.append(name_line(child_path, True))
+                children.append(_Node(
+                    path=child_path, depth=node.depth + 1, parent=node,
+                    in_run=node.in_run or workflow.is_run_dir(name),
+                ))
+            if names is not None:
+                for name in kept.names or ():
+                    names.append(name_line(os.path.join(node.path, name), False))
+            blocks += kept.blocks
+            logical += kept.logical
+            files += kept.files
+            newest = kept.newest
+            cold += kept.cold_blocks(cold_before)
+            for uid, (block_count, count) in kept.owners.items():
+                owners[uid] = [block_count, count]
+            big.extend((kb, os.path.join(node.path, name)) for kb, name in kept.big)
+            verify_seen.extend(tuple(item) for item in kept.verify)
+
         try:
-            with os.scandir(node.path) as entries:
+            # 기억을 쓴 폴더는 읽지 않는다 - 빈 목록을 돈다.
+            with (nullcontext(()) if kept is not None else os.scandir(node.path)) as entries:
                 for entry in entries:
                     try:
                         if entry.is_dir(follow_symlinks=False):
+                            if subdir_names is not None:
+                                subdir_names.append(entry.name)
                             if entry.name in self.exclude_names or (
                                     self.exclude is not None and self.exclude(entry.name)):
                                 continue
@@ -506,6 +550,8 @@ class ParallelWalker:
                         continue
                     if names is not None:
                         names.append(name_line(entry.path, False))
+                    if file_names is not None:
+                        file_names.append(entry.name)
                     if verify is not None and verify.wanted(entry.name):
                         verify_seen.append((entry.name, info.st_size, info.st_mtime))
                     # 대부분의 파일은 nlink==1 이라 중복 검사 자체를 건너뛴다.
@@ -523,6 +569,9 @@ class ParallelWalker:
                         newest = info.st_mtime
                     if info.st_mtime < cold_before:
                         cold += file_blocks
+                    if days is not None:
+                        day = int(info.st_mtime // DAY)
+                        days[day] = days.get(day, 0) + file_blocks
                     tally = owners.get(info.st_uid)
                     if tally is None:
                         owners[info.st_uid] = [file_blocks, 1]
@@ -542,6 +591,15 @@ class ParallelWalker:
             unreadable += 1
             self._note_unreadable(node.path, partial_read.reason_of(exc))
 
+        if subdir_names is not None and listed:
+            from . import dir_memo
+
+            memo.note(node.path, dir_info, dir_memo.Listing(
+                subdirs=subdir_names, blocks=blocks - own_dir_blocks, files=files, logical=logical,
+                newest=newest, days=days, owners={uid: list(tally) for uid, tally in owners.items()},
+                big=[(kb, os.path.basename(path)) for kb, path in big],
+                verify=list(verify_seen), names=file_names,
+            ), memorable=not hardlinks and unreadable == 0)
         found = verify.pick(node.path, verify_seen) if listed and verify_seen else []
         if listed and names:
             # 목록 파일 쓰기가 실패해도(NFS) 크기는 잰다 - 이름은 덤이다.
@@ -804,6 +862,7 @@ def walk_tree(
     exclude: Optional[Callable[[str], bool]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
     verify=None,
+    memo=None,
 ) -> WalkOutcome:
     """`du -k --max-depth=N` 자리에 그대로 쓸 수 있는 순회. `names` 가 있으면 본 이름도 넘긴다.
 
@@ -824,4 +883,5 @@ def walk_tree(
         exclude=exclude,
         should_stop=should_stop,
         verify=verify,
+        memo=memo,
     ).run()

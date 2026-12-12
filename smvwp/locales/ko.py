@@ -876,6 +876,7 @@ STRINGS = {
     "data.item.samples": "15분 사용률 표본 (samples.db)",
     "data.item.scan": "상세 스캔 (detail_scan.db)",
     "data.item.search": "이름 목록 (names/ - 이름 검색)",
+    "data.item.dirmemo": "폴더 기억 (dirmemo/ - 백업 계정, 바뀐 폴더만 다시 읽기)",
     "data.item.search_legacy": "예전 검색 DB (search_index.db) - 이제 안 씀, 지워도 됨",
     "data.item.outbox": "알림 (outbox/)",
     "data.item.audit": "알림 감사 기록 (notify_audit/)",

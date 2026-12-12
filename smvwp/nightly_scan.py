@@ -51,6 +51,7 @@ from typing import Callable, Dict, List, Optional
 from . import (
     config as config_module,
     detail_scan,
+    dir_memo,
     health,
     loadwatch,
     notable,
@@ -569,6 +570,7 @@ def _process_baseline(
         watch = None
 
     names = _name_collector(conn, data_dir, account, generation, engine)
+    memo = _dir_memo(data_dir, account, settings, generation, engine)
     # 검증별 - 이름 규칙 (`verify_files`, 설정 verify_rules). 이름 계산뿐이라 더 묻지 않는다.
     verify = verify_files.matcher_for(settings)
     # 걷는 중에도 묻는다 - 큰 폴더 하나(최대 15분)를 다 걷고서야 멈추지 않게 (게이트 없이)
@@ -590,6 +592,7 @@ def _process_baseline(
             names=names,
             stop=stop,
             verify=verify,
+            memo=memo,
         )
 
     drained = _drain_checkpoints(
@@ -614,6 +617,28 @@ def _process_baseline(
     # 끝낸 시각은 이 스캔의 시계로 남긴다 - "이 밤에 이미 끝냈나" 를 그것으로 본다.
     finish_generation(conn, data_dir, account, generation, settings, clock())
     return "done", generation
+
+
+def _dir_memo(data_dir: Path, account, settings, generation: int, engine: str):
+    """백업 계정이면 폴더 기억 (`dir_memo.Store`), 아니면 None.
+
+    프로젝트 계정은 낮에 사람들이 파일을 제자리에서 고쳐 쓴다 - 폴더 시각이 그대로라 놓친다.
+    백업은 새로 쓰기만 한다 (사용자, 2026-12-13). 순회 엔진만 (`du` 는 폴더를 따로 보지 않는다)."""
+
+    days = getattr(settings, "backup_reread_days", 0)
+    if engine != detail_scan.ENGINE_PYTHON or days <= 0 or not health.looks_like_backup(account):
+        return None
+    return dir_memo.Store(data_dir, account.account_id, days, generation)
+
+
+def _memo_line(data_dir: Path, account, generation: int) -> None:
+    """바퀴를 끝낸 백업 계정 - 폴더를 몇 개 다시 읽고 몇 개는 기억을 썼나 (로그 한 줄)."""
+
+    counts = dir_memo.pass_counts(data_dir, account.account_id, generation)
+    if counts and sum(counts):
+        read, reused = counts
+        logger.info("폴더 기억 %s: 다시 읽음 %d · 그대로 %d (%.0f%%)", account.name, read, reused,
+                    100.0 * reused / (read + reused))
 
 
 def _name_collector(conn, data_dir: Path, account, generation: int, engine: str):
@@ -739,6 +764,7 @@ def _process_account(
         )
 
     search_status, search_entries = _merge_names(data_dir, account, generation, clock())
+    _memo_line(data_dir, account, generation)
     return AccountOutcome(
         account_id=account.account_id,
         account_name=account.name,

@@ -283,6 +283,9 @@ class Settings:
     #   0 이면 깊이만 본다. 줄 수는 크기로 묶인다 - 50GB 면 30TB 계정에서 층마다
     #   많아야 600줄.
     detail_scan_cold_days: int = 180
+    # 백업 계정은 시각이 그대로인 폴더를 다시 읽지 않는다 (`dir_memo`, 2026-12-13) - 그래도 폴더마다
+    # 이 날수에서 그 두 배 사이에 한 번은 다시 읽는다. 0 이면 끔 (늘 다 읽음).
+    backup_reread_days: int = 30
     # 계정 바로 아래 폴더 크기의 이력을 며칠 남기나 (용량 변화 표의 '추세' 칸).
     folder_history_days: int = 730
     detail_scan_deep_min_kb: int = 50 * 1024 * 1024  # 50GB
@@ -516,6 +519,7 @@ _NUMBER_RANGES = (
     ("growth_notice_pct", 0, 100, "0이면 바닥값만"),
     ("detail_scan_max_age_days", 1, None, ""),
     ("detail_scan_cold_days", 1, None, ""),
+    ("backup_reread_days", 0, None, "0이면 끔"),
     ("folder_history_days", 30, None, ""),
     ("detail_scan_deep_min_kb", 0, None, "0이면 깊이만"),
     ("detail_scan_run_min_kb", 0, None, "0이면 끔"),
