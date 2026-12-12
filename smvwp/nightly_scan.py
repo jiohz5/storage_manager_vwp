@@ -376,7 +376,8 @@ def _engine_plan(settings) -> "tuple[str, int, int]":
     return detail_scan.ENGINE_DU, workers, 1
 
 
-def _fair_order(data_dir: Path, accounts, settings=None, now: Optional[datetime] = None) -> list:
+def _fair_order(data_dir: Path, accounts, settings=None, now: Optional[datetime] = None,
+                later: Optional[Callable[[config_module.Account], bool]] = None) -> list:
     """이 밤에 돌 순서 (`scan_order` - 규칙은 그쪽에 있고 화면의 예고와 같이 쓴다).
 
     하다 만 계정, 한 번도 못 끝낸 계정, 상한(`detail_scan_max_age_days`)을 넘겨 못 본
@@ -389,7 +390,17 @@ def _fair_order(data_dir: Path, accounts, settings=None, now: Optional[datetime]
     그러면 어제 크게 늘어난 계정도 자기 차례까지 며칠을 기다린다.
 
     변한 계정을 앞세워도 상한이 그보다 먼저라 굶는 계정은 없다. 사용량을 모르면
-    (표본이 없거나 이 규칙 전에 끝낸 스캔) 예전처럼 오래된 순이다. `now` 는 현지 시각."""
+    (표본이 없거나 이 규칙 전에 끝낸 스캔) 예전처럼 오래된 순이다. `now` 는 현지 시각.
+
+    `later(계정)` 이 참인 계정은 이 시간대의 몫이 아니다 - 몫인 계정이 다 끝난 뒤로
+    (`scan_order.deferred`, 상한을 넘긴 것은 예외)."""
+
+    return [account for account, _later in _fair_ranked(data_dir, accounts, settings, now, later)]
+
+
+def _fair_ranked(data_dir: Path, accounts, settings=None, now: Optional[datetime] = None,
+                 later: Optional[Callable[[config_module.Account], bool]] = None) -> list:
+    """`[(계정, 뒤 몫인가), ...]` - `_fair_order` 의 순서 그대로."""
 
     settings = settings if settings is not None else config_module.Settings()
     now = now or datetime.now()
@@ -423,9 +434,30 @@ def _fair_order(data_dir: Path, accounts, settings=None, now: Optional[datetime]
                 drift_kb=drift,
                 threshold_kb=threshold,
                 tier=getattr(sample, "overall_tier", None) or tiers.UNKNOWN,
+                later=bool(later(account)) if later is not None else False,
             ))
     ranked = scan_order.order(candidates, now, settings.detail_scan_max_age_days)
-    return [accounts[candidate.index] for candidate, _reason in ranked]
+    return [(accounts[candidate.index], scan_order.deferred(candidate, reason))
+            for candidate, reason in ranked]
+
+
+def off_shift(daytime: bool) -> Callable[[config_module.Account], bool]:
+    """이 시간대의 몫이 아닌 계정 - 낮이면 백업이 아닌 것, 밤(주말 포함)이면 백업.
+
+    백업인지는 헬스체크와 같은 눈으로 본다 (`health.looks_like_backup` - 역할이 '백업'
+    이거나, 역할이 미정이고 이름이 `*_backup` · `*_bak` 처럼 스스로 말한다)."""
+
+    if daytime:
+        return lambda account: not health.looks_like_backup(account)
+    return health.looks_like_backup
+
+
+def shift_phases(accounts: list, deferred_ids) -> List[list]:
+    """`[몫, 뒤 몫]` (빈 것은 뺀다) - 순서는 그대로 두고 둘로 가른다."""
+
+    first = [account for account in accounts if account.account_id not in deferred_ids]
+    second = [account for account in accounts if account.account_id in deferred_ids]
+    return [phase for phase in (first, second) if phase]
 
 
 def _latest_samples(data_dir: Path, account_ids) -> dict:
@@ -1646,19 +1678,32 @@ def _scan_under_lock(
         logger.exception("스캔 때의 사용량을 채우지 못했습니다 (순서는 오래된 순으로 돕니다)")
     # 예전 규칙으로 잰 스냅샷 폴더 - 깔린 체크포인트까지 걷어내야 이 밤에 다시 안 잰다.
     _drop_snapshot_records(data_dir, config)
-    accounts = _fair_order(
+    # 낮은 백업 위주, 밤은 프로젝트 위주 (2026-12-13) - 몫이 아닌 계정은 몫이 다 끝난 뒤에
+    # 따로 돈다 (`scan_order` 의 '낮은 백업 위주').
+    ranked = _fair_ranked(
         data_dir, config_module.enabled_accounts(config), settings, local_now,
+        later=off_shift(daytime),
     )
+    accounts = [account for account, _later in ranked]
+    deferred_ids = {account.account_id for account, later in ranked if later}
     skipped: List[AccountOutcome] = []
     if not bypass_window or skip_done:
         accounts, skipped = _skip_done_tonight(data_dir, accounts, local_now, settings)
-    groups, run_parallel, effective_parallel = _plan_groups(accounts, parallel_accounts)
+    phases = shift_phases(accounts, deferred_ids)
+    plans = [_plan_groups(phase, parallel_accounts) for phase in phases]
+    # 기록 · 세기는 두 몫 가운데 많이 동시에 도는 쪽으로 (몫마다 갈래 수가 다를 수 있다).
+    effective_parallel = max([plan[2] for plan in plans] or [1])
+    any_parallel = any(plan[1] for plan in plans)
+    if len(phases) > 1:
+        logger.info("%s 몫 %d개 먼저, 그다음 %s %d개 (남은 시간이 있으면)",
+                    "백업" if daytime else "프로젝트", len(phases[0]),
+                    "프로젝트" if daytime else "백업", len(phases[1]))
 
     # 밤 안전장치 - 과부하가 이어지면 동시 볼륨을 한 단계씩 낮추고 되돌린다 (2026-12-07).
     throttle: Optional[_Throttle] = None
     governor: Optional[loadwatch.NightGovernor] = None
     if not daytime and getattr(settings, "night_load_guard", True):
-        throttle = _Throttle(effective_parallel, processes=run_parallel and in_processes)
+        throttle = _Throttle(effective_parallel, processes=any_parallel and in_processes)
 
         def allow(level: int, throttle=throttle) -> None:
             throttle.set_allowed(level)
@@ -1666,7 +1711,8 @@ def _scan_under_lock(
 
         governor = loadwatch.NightGovernor(effective_parallel, on_change=allow)
 
-    outcomes: List[AccountOutcome] = list(skipped)
+    # 몫마다 따로 모은다 - 돌리는 쪽이 '다 끝났나' 를 제 몫의 결과 수로 본다.
+    parts: List[List[AccountOutcome]] = [list(skipped)]
     status = STATUS_COMPLETED
     # 체크포인트 하나가 끝날 때마다 CPU 점유를 표본으로 모은다 (작은 파일
     # 두 개를 읽는 것이 전부라 재는 행위가 부하가 되지는 않는다).
@@ -1676,7 +1722,7 @@ def _scan_under_lock(
     # 1분마다 터미널·로그에 부하 한 줄 (`loadwatch`), 5분마다 표본을 DB 로.
     total = len(accounts) + len(skipped)
     watch = loadwatch.Watch(
-        settings, progress=lambda: (active(), len(outcomes), total),
+        settings, progress=lambda: (active(), sum(len(part) for part in parts), total),
         mode="낮" if daytime else "밤", night=not daytime,
         note=governor.note if governor is not None else None,
     )
@@ -1703,7 +1749,7 @@ def _scan_under_lock(
                 mode=mode_of(bool(daytime), bool(weekend_night)),
                 volumes=int(effective_parallel), allowed=int(effective_parallel),
                 workers=max(1, int(settings.checkpoint_workers)), engine=str(settings.scan_engine),
-                processes=bool(run_parallel and in_processes), accounts=int(total),
+                processes=bool(any_parallel and in_processes), accounts=int(total),
                 skipped=len(skipped))
             # 기준값은 반드시 **스캔을 시작하기 전에** 잡는다. 이 표본이 없으면
             # 나중에 "스캔 때문에 튄 것"과 "원래 그랬던 것"을 구분할 수 없다.
@@ -1728,51 +1774,64 @@ def _scan_under_lock(
             else:
                 should_stop = stop_now
 
-            if run_parallel and in_processes:
-                status = _run_groups_in_processes(
-                    data_dir, accounts, settings, run_id,
-                    _deadline_at(settings, local_now, bypass_window), should_stop,
-                    outcomes, active, groups, throttle=throttle,
-                )
-            elif run_parallel:
-                status = _run_accounts_parallel(
-                    data_dir,
-                    accounts,
-                    settings,
-                    clock,
-                    should_stop,
-                    deadline_reached,
-                    top_level_lister,
-                    load,
-                    run_id,
-                    outcomes,
-                    active,
-                    groups=groups,
-                    throttle=throttle,
-                )
-            else:
-                # 하나씩 돌 때도 밤 안전장치는 듣는다 - 1 -> 0 (쉼) 뿐이다.
-                # (낮의 `gate` 와 다른 이름 - 낮 쉼 횟수를 아래 finally 가 그것에서 읽는다)
-                volume_gate = throttle.gate(_group_name(accounts), should_stop, deadline_reached) \
-                    if throttle is not None else None
-                try:
-                    status = _run_accounts_serial(
-                        conn,
+            for index, (phase, (groups, run_parallel, _lanes)) in enumerate(zip(phases, plans)):
+                if index:
+                    # 앞 몫을 다 끝냈다 - 뒤 몫은 남은 시간에만.
+                    if stop_now():
+                        status = STATUS_STOPPED
+                        break
+                    if deadline_reached():
+                        status = STATUS_PAUSED
+                        break
+                outcomes: List[AccountOutcome] = []
+                parts.append(outcomes)
+                if run_parallel and in_processes:
+                    status = _run_groups_in_processes(
+                        data_dir, phase, settings, run_id,
+                        _deadline_at(settings, local_now, bypass_window), should_stop,
+                        outcomes, active, groups, throttle=throttle,
+                    )
+                elif run_parallel:
+                    status = _run_accounts_parallel(
                         data_dir,
-                        accounts,
+                        phase,
                         settings,
                         clock,
-                        _gated(volume_gate, should_stop),
+                        should_stop,
                         deadline_reached,
                         top_level_lister,
                         load,
                         run_id,
                         outcomes,
                         active,
+                        groups=groups,
+                        throttle=throttle,
                     )
-                finally:
-                    if volume_gate is not None:
-                        volume_gate.release()
+                else:
+                    # 하나씩 돌 때도 밤 안전장치는 듣는다 - 1 -> 0 (쉼) 뿐이다.
+                    # (낮의 `gate` 와 다른 이름 - 낮 쉼 횟수를 아래 finally 가 그것에서 읽는다)
+                    volume_gate = throttle.gate(_group_name(phase), should_stop, deadline_reached) \
+                        if throttle is not None else None
+                    try:
+                        status = _run_accounts_serial(
+                            conn,
+                            data_dir,
+                            phase,
+                            settings,
+                            clock,
+                            _gated(volume_gate, should_stop),
+                            deadline_reached,
+                            top_level_lister,
+                            load,
+                            run_id,
+                            outcomes,
+                            active,
+                        )
+                    finally:
+                        if volume_gate is not None:
+                            volume_gate.release()
+                if status != STATUS_COMPLETED:
+                    break
         except Exception:  # pragma: no cover - 방어적 처리, 다음 실행에서 체크포인트로 재개
             logger.exception("야간 상세 스캔 중 예외 발생")
             status = STATUS_ERROR
@@ -1788,7 +1847,7 @@ def _scan_under_lock(
             scan_store.set_current_target(conn, run_id, None, None, None)
             scan_store.finish_run(conn, run_id, status, load=load.summary())
             _save_run_load(conn, run_id, recorder, settings)
-    return status, outcomes, effective_parallel
+    return status, [outcome for part in parts for outcome in part], effective_parallel
 
 
 # 낮 실행이 쓰는 폴더 하나의 예산 (초). 쉬기(`loadwatch.DayGate`)는 폴더와 폴더 사이에서만

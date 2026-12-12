@@ -322,11 +322,12 @@ def looks_like_backup(account) -> bool:
     실기는 역할을 정해 두지 않는다 (기본값 '미정'). 그래도 계정 이름은 대개
     `pd_backup`·`cae_bak` 처럼 스스로 말한다. 역할을 정했으면 그것이 이긴다."""
 
-    if account.kind_is_backup:
+    # 역할 칸이 없는 계정 모양(화면 · 시험의 간이 계정)은 이름으로만 본다.
+    if getattr(account, "kind_is_backup", False):
         return True
-    if account.kind_is_project:
+    if getattr(account, "kind_is_project", False):
         return False
-    for text in (account.name, workflow.basename(account.path or "")):
+    for text in (getattr(account, "name", ""), workflow.basename(getattr(account, "path", "") or "")):
         for word in re.split(r"[^0-9a-z]+", (text or "").lower()):
             if word and _BACKUP_WORD.fullmatch(word):
                 return True

@@ -36,6 +36,19 @@ used_kb_at_scan`) 지금 값과 견준다. '많이' 의 문턱은 화면과 같�
 
 사용량을 모르는 계정(표본이 없거나, 이 규칙 전에 끝낸 스캔)은 4번에 들지 않을 뿐
 5번에서 예전처럼 돈다.
+
+## 낮은 백업 위주, 밤은 프로젝트 위주 (2026-12-13, 사용자 결정)
+
+프로젝트 계정은 낮에 사람들이 일하며 계속 바뀐다 - 일이 끝난 밤에 재야 하루의 모습이
+깔끔하게 남는다. 백업 계정은 백업할 때만 쓰여 낮에 거의 안 바뀌고, 크다. 그래서
+**그 시간대의 몫이 아닌 계정(`later` - 밤의 백업 · 낮의 프로젝트)은 몫인 계정이 다 끝난
+뒤에** 돈다 (위 1~5번은 각 몫 안의 순서). 예외는 3번(상한을 넘겨 못 본 계정) - 몫이
+아니어도 앞에 서서, 한쪽 몫이 시간대를 늘 다 써도 굶는 계정이 없다.
+
+야간 스캔은 두 몫을 **차례로** 돈다 (`nightly_scan._scan_under_lock`) - 볼륨 갈래마다
+섞어 돌면 백업만 있는 볼륨의 갈래가 밤에 백업을 재 버려, 낮에 잴 백업이 남지 않는다.
+밤에 갈래가 줄면 남은 갈래가 빨라지기도 한다 (부하 시험: 한 갈래 2.6만/초, 4갈래면
+갈래마다 2.1만, 7갈래면 1.5만).
 """
 
 from __future__ import annotations
@@ -64,6 +77,7 @@ class Candidate:
     drift_kb: Optional[int] = None               # 마지막 스캔 뒤 사용량이 변한 양. 모르면 None
     threshold_kb: int = 0                        # 이 계정에서 '많이 변했다' 의 문턱
     tier: str = tiers.UNKNOWN                    # 지금 등급 (찬 스토리지 먼저)
+    later: bool = False                          # 이 시간대의 몫이 아니다 (밤의 백업 · 낮의 프로젝트)
 
 
 def usage_kb(sample) -> Optional[int]:
@@ -104,6 +118,12 @@ def reason_for(candidate: Candidate, now: datetime, max_age_days: int) -> str:
     return REASON_AGE
 
 
+def deferred(candidate: Candidate, reason: str) -> bool:
+    """몫인 계정이 다 끝난 뒤로 미루나 - 몫이 아니고, 상한을 넘겨 못 본 것도 아니다."""
+
+    return bool(candidate.later) and reason != REASON_OVERDUE
+
+
 _GROUP = {REASON_RESUME: 0, REASON_NEVER: 1, REASON_OVERDUE: 2, REASON_CHANGED: 3, REASON_AGE: 4}
 
 
@@ -113,13 +133,14 @@ def order(candidates: Sequence[Candidate], now: datetime,
 
     def rank(pair):
         candidate, reason = pair
+        later = 1 if deferred(candidate, reason) else 0
         group = _GROUP[reason]
         if reason in (REASON_RESUME, REASON_NEVER):
-            return (group, 0, 0, datetime.min, candidate.index)
+            return (later, group, 0, 0, datetime.min, candidate.index)
         if reason == REASON_CHANGED:
-            return (group, -tiers.severity(candidate.tier), -candidate.drift_kb,
+            return (later, group, -tiers.severity(candidate.tier), -candidate.drift_kb,
                     candidate.last_completed_at, candidate.index)
-        return (group, 0, 0, candidate.last_completed_at, candidate.index)
+        return (later, group, 0, 0, candidate.last_completed_at, candidate.index)
 
     pairs = [(candidate, reason_for(candidate, now, max_age_days)) for candidate in candidates]
     return sorted(pairs, key=rank)

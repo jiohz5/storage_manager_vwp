@@ -223,7 +223,11 @@ def build(
     ]
     _fill_work(accounts, entries)
 
-    queue = _queue(accounts, entries, latest_samples, settings, now)
+    # 밤의 예고다 - 백업 계정은 프로젝트 몫이 다 끝난 뒤 (`scan_order` 의 '낮은 백업 위주').
+    from . import health
+
+    later_ids = {account.account_id for account in config.accounts if health.looks_like_backup(account)}
+    queue = _queue(accounts, entries, latest_samples, settings, now, later_ids)
     for position, item in enumerate(queue, start=1):
         item.order = position
     remaining_ids = {item.account_id for item in queue if item.state in (DOING, WAITING)}
@@ -342,7 +346,7 @@ def _fill_work(accounts: List[AccountCoverage], entries) -> None:
 
 
 def _queue(accounts: List[AccountCoverage], entries, latest_samples, settings,
-           now: datetime) -> List[AccountCoverage]:
+           now: datetime, later_ids=frozenset()) -> List[AccountCoverage]:
     """야간 스캔이 돌 계정들, 도는 순서대로 (`scan_order` - 야간 스캔과 같은 규칙).
 
     이번 바퀴에 아직인 계정은 모두 들고, 이미 끝낸 계정은 **그 뒤로 많이 변했거나
@@ -365,6 +369,7 @@ def _queue(accounts: List[AccountCoverage], entries, latest_samples, settings,
             drift_kb=item.drift_kb,
             threshold_kb=notable.growth_threshold_kb(item.measured_kb, settings),
             tier=getattr(sample, "overall_tier", None) or tiers.UNKNOWN,
+            later=item.account_id in later_ids,
         ))
     queue = []
     for candidate, reason in scan_order.order(candidates, now, settings.detail_scan_max_age_days):
