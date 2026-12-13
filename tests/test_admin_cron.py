@@ -630,12 +630,128 @@ class CronCommandTests(_Folder):
         self.addCleanup(patcher.stop)
         write_lock(self.data_dir, run_id, **kwargs)
 
-    def run_cron(self, *argv, user="jioh", tty=False):
+    def run_cron(self, *argv, user="jioh", tty=False, wait=True):
+        """`wait` 면 `--wait` - 멈추기 기다림 · 준비 · 다시 띄우기를 앞에서 (뒤에서 하는 것도 같은 길)."""
+
         out = io.StringIO()
         with as_user(user), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
                 patch.object(sys.stdin, "isatty", lambda: tty, create=True):
-            code = smvwp_cli.main(["cron", *argv, "--data-dir", str(self.data_dir)])
+            code = smvwp_cli.main(["cron", *argv, *(["--wait"] if wait else []),
+                                   "--data-dir", str(self.data_dir)])
         return code, out.getvalue()
+
+    # -- 뒤에서 이어 하기 (2026-12-13) --
+
+    def behind(self):
+        """넘긴 명령에서 넘길 것 파일을 찾아, 띄운 프로세스가 하듯 돌린다."""
+
+        command = [c for c in self.launched if "--finish-from" in c][-1]
+        state = Path(command.split("--finish-from ", 1)[1].split(" ", 1)[0])
+        out = io.StringIO()
+        with as_user("jioh"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = smvwp_cli.main(["cron", "--finish-from", str(state), "--data-dir", str(self.data_dir)])
+        return code, out.getvalue(), state
+
+    def test_the_terminal_is_free_at_once_and_the_rest_goes_on_behind(self):
+        """2026-12-13 사용자 "setup_cron.csh 를 돌리면 15분 넘게 기다려 run.csh 실행하는 걸 잊을 정도" -
+        앞에서는 줄 걸기와 안전 중지 요청만. 기다림 · 준비 · 다시 띄우기는 새 세션의 프로세스가."""
+
+        self.hold()
+        code, said = self.run_cron(wait=False)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(len(self.written), 1)
+        self.assertTrue(scan_lock.is_stop_requested(self.data_dir, "c" * 32))
+        self.assertEqual([step[0] for step in self.steps], ["launch"])     # 기다리지도 준비하지도 않음
+        data = str(self.data_dir.resolve())
+        self.assertIn("/smvwp_cli.py cron --finish-from ", self.launched[0])
+        self.assertTrue(self.launched[0].endswith(f"--data-dir {data} >> {data}/logs/setup_cron.log 2>&1"),
+                        self.launched[0])
+        self.assertNotIn("nice", self.launched[0])
+        self.assertIn("이제 창을 열어도 됩니다: ./run.csh", said)
+        self.assertIn(f"tail -f {data}/logs/setup_cron.log", said)
+        self.assertIn("== 끝 ==", said)
+
+        code, logged, state = self.behind()
+        self.assertEqual(code, 0, logged)
+        self.assertEqual([step[0] for step in self.steps], ["launch", "wait", "prepare", "launch"])
+        self.assertEqual(self.steps[1], ("wait", "c" * 32))
+        self.assertEqual(self.steps[2], ("prepare", self.data_dir.resolve(), True))
+        self.assertIn(f"/smvwp_cli.py scan --wait-lock {int(cron_setup.RESTART_WAIT_SECONDS)} ", self.launched[1])
+        self.assertIn("== setup_cron 뒤에서 이어 하기", logged)
+        self.assertIn("밤 상세 스캔 다시 띄움", logged)
+        self.assertFalse(state.exists())
+        self.assertIsNone(cron_setup.running_behind(self.data_dir))
+
+    def test_nothing_running_still_hands_the_prepare_over(self):
+        code, said = self.run_cron(wait=False)
+        self.assertEqual(code, 0, said)
+        self.assertEqual([step[0] for step in self.steps], ["launch"])
+        code, logged, _state = self.behind()
+        self.assertEqual([step[0] for step in self.steps], ["launch", "prepare"])
+
+    def test_a_second_run_while_one_is_still_behind_waits_its_turn(self):
+        self.hold()
+        cron_setup.mark_behind(self.data_dir, 4242)        # 앞서 넘긴 것 (hold 가 PID 를 산 것으로 본다)
+        code, said = self.run_cron(wait=False)
+        self.assertIn("앞서 돌린 setup_cron 이 아직 이어 하는 중입니다 (PID 4242)", said)
+        self.assertEqual([step[0] for step in self.steps], ["launch"])
+        naps = []
+
+        def nap(seconds):
+            naps.append(seconds)
+            cron_setup.clear_behind(self.data_dir, 4242)     # 앞의 것이 끝남
+
+        with patch("smvwp.cron_setup.time.sleep", nap):
+            code, logged, _state = self.behind()
+        self.assertTrue(naps)
+        self.assertIn("끝나기를 기다립니다", logged)
+        self.assertEqual([step[0] for step in self.steps], ["launch", "wait", "prepare", "launch"])
+
+    def test_if_it_cannot_hand_over_it_does_it_all_here(self):
+        self.hold()
+        fake = cron_setup.launch
+
+        def refuse_behind(command, *a, **k):
+            if "--finish-from" in command:
+                raise OSError("sh 없음")
+            return fake(command, *a, **k)
+
+        with patch("smvwp.cron_setup.launch", refuse_behind):
+            code, said = self.run_cron(wait=False)
+        self.assertEqual(code, 0, said)
+        self.assertIn("넘기지 못했습니다 (sh 없음) - 여기서 끝까지 합니다", said)
+        self.assertEqual([step[0] for step in self.steps], ["wait", "prepare", "launch"])
+        self.assertEqual(list((self.data_dir / "view").glob(cron_setup.BEHIND_STATE_PREFIX + "*")), [])
+
+    def test_show_says_one_is_going_on_behind(self):
+        with patch.object(scan_lock, "_pid_alive", lambda pid: True):
+            cron_setup.mark_behind(self.data_dir, 4242)
+            code, said = self.run_cron("--show", user="kim", wait=False)
+        self.assertEqual(code, 0, said)
+        self.assertIn("setup_cron 이 뒤에서 이어 하는 중 - PID 4242", said)
+        self.assertIn("setup_cron.log", said)
+
+    def test_a_mark_left_by_a_dead_or_long_gone_run_is_ignored(self):
+        from datetime import datetime, timedelta, timezone
+
+        cron_setup.mark_behind(self.data_dir, 4242)
+        with patch.object(scan_lock, "_pid_alive", lambda pid: False):
+            self.assertIsNone(cron_setup.running_behind(self.data_dir))
+        with patch.object(scan_lock, "_pid_alive", lambda pid: True):
+            self.assertEqual(cron_setup.running_behind(self.data_dir)["pid"], 4242)
+            later = datetime.now(timezone.utc) + timedelta(seconds=cron_setup.BEHIND_STALE_SECONDS + 60)
+            self.assertIsNone(cron_setup.running_behind(self.data_dir, now=later))
+        # 다른 장비의 것은 PID 를 못 보므로 시각으로만
+        path = self.data_dir / "view" / cron_setup.BEHIND_MARK
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw["host"] = "other-host"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        with patch.object(scan_lock, "_pid_alive", lambda pid: False):
+            self.assertIsNotNone(cron_setup.running_behind(self.data_dir))
+        cron_setup.clear_behind(self.data_dir, 1)           # 남의 표시는 지우지 않는다
+        self.assertTrue(path.exists())
+        cron_setup.clear_behind(self.data_dir, 4242)
+        self.assertFalse(path.exists())
 
     def test_yes_writes_the_three_lines_after_the_others(self):
         code, said = self.run_cron("--yes")
@@ -839,12 +955,46 @@ class CronCommandTests(_Folder):
         self.assertEqual(Path(info.app_dir), ROOT)
 
 
+class BehindProcessTests(_Folder):
+    """뒤에서 이어 하는 프로세스를 정말로 띄워 본다 (2026-12-13) - 넘길 것을 읽고, 준비하고, 끝 줄까지."""
+
+    def handover(self):
+        # 띄운 프로세스는 setup_cron 을 돌린 관리자로 돈다 - 시험에서는 이 OS 계정을 관리자로.
+        self.config.settings.admin_users = f"jioh, {ORIGINAL_CURRENT_USER()}"
+        config_module.save_config(self.data_dir, self.config)
+        (self.data_dir / "logs").mkdir(parents=True, exist_ok=True)
+        return cron_setup.save_handover(self.data_dir, None, False, "", {}, sys.executable, str(ROOT))
+
+    def test_the_process_behind_reads_the_handover_and_goes_to_the_end(self):
+        state = self.handover()
+        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        done = subprocess.run([sys.executable, str(ROOT / "smvwp_cli.py"), "cron", "--finish-from", str(state),
+                               "--data-dir", str(self.data_dir)], capture_output=True, text=True,
+                              encoding="utf-8", env=env, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("== setup_cron 뒤에서 이어 하기", done.stdout)
+        self.assertIn("준비 끝", done.stdout)
+        self.assertIn("== 끝 (", done.stdout)
+        self.assertFalse(state.exists())
+        self.assertFalse((self.data_dir / "view" / cron_setup.BEHIND_MARK).exists())
+
+    @unittest.skipUnless(os.name == "posix", "/bin/sh 로 띄운다")
+    def test_launched_like_setup_cron_it_writes_the_log(self):
+        state = self.handover()
+        proc = cron_setup.launch(cron_setup.behind_command(sys.executable, str(ROOT), str(self.data_dir), state))
+        self.assertEqual(proc.wait(timeout=300), 0)
+        log = Path(cron_setup.behind_log(self.data_dir)).read_text(encoding="utf-8")
+        self.assertIn("== setup_cron 뒤에서 이어 하기", log)
+        self.assertIn("== 끝 (", log)
+
+
 class SetupScriptTests(unittest.TestCase):
     def test_the_script_hands_over_to_the_cli_and_can_still_remove_without_python(self):
         script = (ROOT / "setup_cron.csh").read_text(encoding="utf-8")
         self.assertIn('smvwp_cli.py" cron', script)
         self.assertIn("$argv:q", script)
         self.assertIn('"$argv[1]" == "--remove"', script)
+        self.assertIn("--wait", script)             # 2026-12-13 - 끝까지 여기서 볼 때
         for _key, marker in cron_status.ENTRY_MARKERS:
             self.assertIn(marker, script)
 

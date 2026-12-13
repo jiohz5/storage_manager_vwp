@@ -327,6 +327,8 @@ def command_cron(args) -> int:
     import smvwp
     from smvwp import admin_user, cron_setup, formatting, scan_lock
 
+    if getattr(args, "finish_from", None):
+        return _cron_behind(args)
     action = "remove" if args.remove else "show" if args.show else "install"
     data_dir = paths.resolve_data_dir(args.data_dir)
     if action == "install" and data_dir is None:
@@ -364,6 +366,10 @@ def command_cron(args) -> int:
     ]
     if action == "install":
         head.append(f"  파이썬      {python_bin}")
+    behind_now = cron_setup.running_behind(data_dir) if data_dir is not None else None
+    if behind_now is not None:
+        head.append(f"  뒤에서      setup_cron 이 뒤에서 이어 하는 중 - PID {behind_now['pid']} · "
+                    f"{cron_setup._ago(behind_now['seconds'])} · 로그 {behind_now.get('log', '')}")
     scan_age = scan_started = None
     if lock is not None:
         try:
@@ -404,9 +410,12 @@ def command_cron(args) -> int:
         scan_lock.request_stop(data_dir, lock.run_id, by=cron_setup.SETUP_CRON_BY)
         print(f"  {pad('상세 스캔')}안전 중지를 요청했습니다 (run {lock.run_id[:8]})")
 
-    restarted = None
+    restarted = behind = None
     if action == "install":
-        restarted = _cron_stop_prepare_restart(args, plan, lock, data_dir, desired, python_bin, app_dir)
+        if not args.wait:
+            behind = _cron_hand_over(plan, lock, data_dir, desired, python_bin, app_dir)
+        if behind is None:
+            restarted = _cron_stop_prepare_restart(args, plan, lock, data_dir, desired, python_bin, app_dir)
 
     print("")
     print("== 끝 ==")
@@ -416,10 +425,94 @@ def command_cron(args) -> int:
         print(f"  {pad(cron_setup.NAMES[key])}{cron_setup.state_text(lines)}")
     if restarted:
         print(f"  {pad('상세 스캔')}{restarted}")
+    if behind is not None:
+        print(f"  {pad('뒤에서')}멈추기 기다림 · 준비 · 다시 띄우기 - PID {behind} (터미널을 닫아도 돕니다)")
+        print(f"  {pad('')}보기: tail -f {cron_setup.behind_log(data_dir)}")
+        print("  이제 창을 열어도 됩니다: ./run.csh   (여기서 끝까지 보려면 ./setup_cron.csh --wait)")
     if plan.stop_scan or restarted:
         print(f"  상태 보기: {python_bin} {app_dir}/smvwp_cli.py scan --status")
     if action == "remove":
         print("  업데이트가 끝나면 다시 거세요: ./setup_cron.csh")
+    return 0
+
+
+def _cron_hand_over(plan, lock, data_dir, desired, python_bin, app_dir) -> Optional[int]:
+    """멈추기 기다림 · 준비 · 다시 띄우기를 뒤로 넘긴다 (2026-12-13) - 넘긴 프로세스의 PID, 못 넘기면 None.
+
+    사용자: "setup_cron.csh 를 돌리면 15분 넘게 기다려 run.csh 실행하는 걸 잊을 정도". 넘긴 것은 새
+    세션이라 터미널을 닫아도 돌고 `logs/setup_cron.log` 에 남긴다 (`_cron_behind`)."""
+
+    from smvwp import cron_setup
+
+    pad = cron_setup.pad
+    earlier = cron_setup.running_behind(data_dir)
+    if earlier is not None:
+        print(f"  {pad('뒤에서')}앞서 돌린 setup_cron 이 아직 이어 하는 중입니다 (PID {earlier['pid']}) - "
+              f"이번 것은 그것이 끝난 뒤에 이어 합니다")
+    state = None
+    try:
+        (Path(data_dir) / "logs").mkdir(parents=True, exist_ok=True)
+        state = cron_setup.save_handover(data_dir, lock, plan.stop_scan, plan.resume_run, desired,
+                                         python_bin, app_dir)
+        proc = cron_setup.launch(cron_setup.behind_command(python_bin, app_dir, str(data_dir), state))
+    except OSError as exc:
+        if state is not None:
+            try:
+                state.unlink()
+            except OSError:
+                pass
+        print(f"  {pad('뒤에서')}넘기지 못했습니다 ({exc}) - 여기서 끝까지 합니다")
+        return None
+    print(f"  {pad('뒤에서')}이어 합니다 - PID {proc.pid}, 새 세션 · 로그 {cron_setup.behind_log(data_dir)}")
+    return proc.pid
+
+
+def _cron_behind(args) -> int:
+    """`setup_cron` 이 뒤로 넘긴 것 (`cron --finish-from`) - 멈추기 기다림 · 준비 · 다시 띄우기.
+
+    출력은 `logs/setup_cron.log` 로 간다 - 줄마다 바로 (`tail -f` 로 따라 볼 수 있게). 앞서 넘긴
+    것이 아직 돌면 끝나기를 기다린다 (`cron_setup.wait_turn`)."""
+
+    import os
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    import smvwp
+    from smvwp import cron_setup
+
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        try:
+            reconfigure(line_buffering=True)
+        except (ValueError, OSError):
+            pass
+    started = time.monotonic()
+    state_path = Path(args.finish_from)
+    print("")
+    print(f"== setup_cron 뒤에서 이어 하기 - {datetime.now():%Y-%m-%d %H:%M:%S} · 판 {smvwp.__version__}"
+          f" · PID {os.getpid()} ==")
+    try:
+        state = cron_setup.load_handover(state_path)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(f"ERROR: 넘겨받은 것을 읽지 못했습니다 ({state_path}: {exc})")
+        return 1
+    data_dir = Path(state["data_dir"])
+    if not cron_setup.wait_turn(data_dir, os.getpid()):
+        print(f"  {cron_setup.pad('')}앞의 것이 {cron_setup.BEHIND_TURN_WAIT_SECONDS // 60}분 넘게 돌아 "
+              f"그냥 이어 갑니다")
+    cron_setup.mark_behind(data_dir, os.getpid())
+    restarted = ""
+    try:
+        plan = SimpleNamespace(stop_scan=state["stop_scan"], resume_run=state["resume_run"])
+        restarted = _cron_stop_prepare_restart(args, plan, state["holder"], data_dir, state["desired"],
+                                               state["python_bin"], state["app_dir"])
+    finally:
+        cron_setup.clear_behind(data_dir, os.getpid())
+        try:
+            state_path.unlink()
+        except OSError:
+            pass
+    print(f"== 끝 ({(time.monotonic() - started) / 60:.1f}분){' - ' + restarted if restarted else ''} ==")
     return 0
 
 
@@ -1391,6 +1484,10 @@ def build_parser() -> argparse.ArgumentParser:
                       help="이 도구의 줄 셋을 내린다 (업데이트 전에) - 다른 줄은 그대로")
     cron.add_argument("--show", action="store_true", help="보기만 한다")
     cron.add_argument("--yes", action="store_true", help="예전 호환 - 이제 묻지 않으므로 붙여도 같다")
+    cron.add_argument("--wait", action="store_true",
+                      help="멈추기 기다림 · 준비 · 다시 띄우기를 여기서 끝까지 본다 (없으면 뒤에서 - 바로 끝남)")
+    # 뒤에서 이어 하는 프로세스 (`setup_cron` 이 띄운다) - 사람이 칠 일은 없다.
+    cron.add_argument("--finish-from", default=None, help=argparse.SUPPRESS)
     cron.set_defaults(func=command_cron)
 
     prepare = sub.add_parser(

@@ -17,6 +17,11 @@
 # 띄운 스캔이 잠금이 빌 때까지 기다렸다가 이어받는다. 지난번에 멈추고 못 띄운 스캔이 있으면
 # (아무것도 안 도는데 우리가 건 중지 요청이 남음) 이번에 띄운다.
 #
+# 기다림 · 준비 · 다시 띄우기는 **뒤에서** 한다 (2026-12-13 - "15분 넘게 기다려 run.csh 를 잊을
+# 정도"): 이 스크립트는 줄을 걸고 중지를 요청하면 몇 초 안에 끝나고, 새 세션의 프로세스가 이어
+# 하며 <data_dir>/logs/setup_cron.log 에 남긴다 (터미널을 닫아도 돈다). 바로 ./run.csh 를 열어도
+# 된다. 예전처럼 여기서 끝까지 보려면 --wait.
+#
 # 걸기는 관리자(설정의 admin_users, 처음 값 jioh)만 한다. 보기와 내리기는 누구나 - 자기
 # crontab 의 우리 줄만 다룬다.
 #
@@ -30,6 +35,8 @@
 #   setenv STORAGE_MANAGER_PYTHON_BIN /installed/python/3.12.x/bin/python3
 #   setenv STORAGE_MANAGER_DATA_DIR /path/to/data      (없으면 창이 기억한 곳)
 #   ./setup_cron.csh                    # 업데이트 뒤 이것 하나 - 걸기 · 멈추기 · 준비 · 다시 띄우기까지
+#                                       #   (기다림부터는 뒤에서 - 바로 끝남, logs/setup_cron.log)
+#   ./setup_cron.csh --wait             # 위와 같되 여기서 끝까지 본다 (최대 15분 + 준비)
 #   ./setup_cron.csh --show             # 보기만
 #   ./setup_cron.csh --collector-only   # 15분 수집만 (밤은 창이 지킬 때, gui_auto_nightly_scan)
 #   ./setup_cron.csh --remove           # 우리 줄 셋 내리기 (돌던 상세 스캔은 안전 중지)

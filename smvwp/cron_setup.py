@@ -448,6 +448,145 @@ def confirm_start(data_dir: Path, proc, old_run_id: str, version: str,
         sleep(1.0)
 
 
+# -- 뒤에서 이어 하기 ---------------------------------------------------------
+# 2026-12-13 사용자: "setup_cron.csh 를 돌리면 15분 넘게 기다려 run.csh 실행하는 걸 잊을 정도".
+# 앞(터미널)에서는 줄 걸기와 안전 중지 요청만 하고 몇 초 안에 끝낸다. 멈추기 기다림 · 준비 ·
+# 다시 띄우기는 새 세션의 프로세스(`smvwp_cli.py cron --finish-from <넘길 것>`)가 이어 하고
+# `logs/setup_cron.log` 에 남긴다. `--wait` 면 예전처럼 여기서 끝까지.
+BEHIND_LOG = "setup_cron.log"
+BEHIND_STATE_PREFIX = "setup_cron_handover_"
+BEHIND_MARK = "setup_cron_running.json"
+# 표시를 믿는 시간 - 다른 장비의 것이라 PID 를 못 볼 때. 기다림 최대 15분 + 준비 + 다시 띄우기.
+BEHIND_STALE_SECONDS = 60 * 60
+# 앞서 넘긴 것이 아직 돌면 끝나기를 기다린다 - 둘이 나란히 준비 · 다시 띄우기를 하지 않게.
+BEHIND_TURN_WAIT_SECONDS = 30 * 60
+
+
+def _view(data_dir) -> Path:
+    return Path(data_dir) / "view"
+
+
+def behind_log(data_dir) -> str:
+    return f"{data_dir}/logs/{BEHIND_LOG}"
+
+
+def save_handover(data_dir, holder, stop_scan: bool, resume_run: str, desired: Dict[str, str],
+                  python_bin: str, app_dir: str) -> Path:
+    """뒤에서 이어 할 것을 파일로 - 멈추기를 기다릴 잠금(`holder`)과 다시 띄울 줄. 넘길 때마다 따로."""
+
+    import json
+    from dataclasses import asdict
+
+    folder = _view(data_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{BEHIND_STATE_PREFIX}{os.getpid()}.json"
+    path.write_text(json.dumps({
+        "data_dir": str(data_dir), "holder": asdict(holder) if holder is not None else None,
+        "stop_scan": bool(stop_scan), "resume_run": resume_run or "", "desired": dict(desired),
+        "python_bin": python_bin, "app_dir": app_dir,
+    }, ensure_ascii=False, indent=1), encoding="utf-8")
+    return path
+
+
+def load_handover(path: Path) -> dict:
+    import json
+
+    from . import scan_lock
+
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    holder = raw.get("holder")
+    raw["holder"] = scan_lock.LockInfo(**holder) if holder else None
+    return raw
+
+
+def behind_command(python_bin: str, app_dir: str, data_dir: str, state: Path) -> str:
+    """뒤에서 이어 할 프로세스의 명령 - `nice` 는 붙이지 않는다 (다시 띄우는 스캔 줄이 붙인다 -
+    두 번이면 cron 의 스캔보다 낮아진다)."""
+
+    return (f"{python_bin} {app_dir}/smvwp_cli.py cron --finish-from {state} "
+            f"--data-dir {data_dir} >> {behind_log(data_dir)} 2>&1")
+
+
+def mark_behind(data_dir, pid: int) -> None:
+    """뒤에서 이어 하는 중이라는 표시 (`<data>/view/setup_cron_running.json`) - 못 써도 넘어간다."""
+
+    import json
+    from datetime import datetime, timezone
+
+    from . import scan_lock
+
+    try:
+        folder = _view(data_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / BEHIND_MARK).write_text(json.dumps({
+            "host": scan_lock.this_host(), "pid": int(pid),
+            "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "log": behind_log(data_dir)}, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def running_behind(data_dir, now=None) -> Optional[dict]:
+    """뒤에서 이어 하는 setup_cron 의 표시 (host · pid · started_at · log · seconds), 없거나 끝났으면 None.
+
+    이 장비의 것은 PID 로, 다른 장비의 것은 시각(`BEHIND_STALE_SECONDS`)으로만 본다."""
+
+    import json
+    from datetime import datetime, timezone
+
+    from . import scan_lock
+
+    try:
+        raw = json.loads((_view(data_dir) / BEHIND_MARK).read_text(encoding="utf-8"))
+        began = datetime.fromisoformat(raw["started_at"])
+        pid = int(raw["pid"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    age = ((now or datetime.now(timezone.utc)) - began).total_seconds()
+    if age > BEHIND_STALE_SECONDS:
+        return None
+    if raw.get("host", "") in ("", scan_lock.this_host()) and not scan_lock._pid_alive(pid):
+        return None
+    raw["pid"], raw["seconds"] = pid, max(0.0, age)
+    return raw
+
+
+def clear_behind(data_dir, pid: int) -> None:
+    """우리 표시만 지운다 (뒤이어 넘긴 것이 이미 제 표시를 썼으면 그대로)."""
+
+    import json
+
+    path = _view(data_dir) / BEHIND_MARK
+    try:
+        if int(json.loads(path.read_text(encoding="utf-8")).get("pid", -1)) == int(pid):
+            path.unlink()
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+
+def wait_turn(data_dir, own_pid: int, tell: Callable[[str], None] = print, timeout: Optional[float] = None,
+              sleep: Optional[Callable[[float], None]] = None,
+              clock: Optional[Callable[[], float]] = None) -> bool:
+    """앞서 넘긴 것이 아직 돌면 끝나기를 기다린다 - True 면 차례가 옴, False 면 시간이 다 됨 (그래도 간다)."""
+
+    timeout = BEHIND_TURN_WAIT_SECONDS if timeout is None else timeout
+    sleep = sleep or time.sleep
+    clock = clock or time.monotonic
+    started = clock()
+    said = False
+    while True:
+        other = running_behind(data_dir)
+        if other is None or other["pid"] == own_pid:
+            return True
+        if not said:
+            said = True
+            tell(f"  {pad('')}앞서 돌린 setup_cron 이 아직 이어 하는 중입니다 (PID {other['pid']}) - "
+                 f"끝나기를 기다립니다")
+        if clock() - started >= timeout:
+            return False
+        sleep(STOP_POLL_SECONDS)
+
+
 # -- 보여 주기 ----------------------------------------------------------------
 
 def _strip(line: str) -> str:
