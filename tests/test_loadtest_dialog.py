@@ -332,7 +332,7 @@ class LoadTestDialogTests(unittest.TestCase):
         with patch.object(scan_lock, "is_locked", return_value=False), \
                 patch.object(dialog._runner, "start") as started:
             dialog.start()
-        self.assertEqual(started.call_args.args, (loadtest.DEEP_STEP_SECONDS, True))
+        self.assertEqual(started.call_args.args, (loadtest.DEEP_STEP_SECONDS, True, False))
         self.assertFalse(dialog.mode_combo.isEnabled())
         total = dialog._total_steps()
         dialog._on_event("round", {"round": 2, "index": total + 1,

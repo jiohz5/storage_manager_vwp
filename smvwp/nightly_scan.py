@@ -53,6 +53,7 @@ from . import (
     detail_scan,
     dir_memo,
     health,
+    loadtest_mark,
     loadwatch,
     notable,
     notifications,
@@ -1340,6 +1341,14 @@ def run_nightly_scan(
     if day_cron and not daytime:
         return RunSummary(started=False, status=STATUS_NOT_STARTED,
                           reason="밤 시간창입니다 - 밤 실행이 맡습니다")
+    if day_cron:
+        # 부하 시험이 도는 동안은 그 시각을 건너뛴다 - 시험이 낮 스캔과 부딪혀 멈추지 않게
+        # (2026-12-13, `loadtest_mark`). 다음 정시에 다시 뜬다.
+        testing = loadtest_mark.running(data_dir)
+        if testing is not None:
+            return RunSummary(started=False, status=STATUS_NOT_STARTED,
+                              reason="부하 시험이 도는 중이라 이번 시각은 건너뜁니다 ("
+                                     + loadtest_mark.describe(testing) + ")")
     # 상세 스캔 상태 파일의 지문은 사람의 설정으로 낸다 (`scan_view`). 낮 설정으로 바꾼 것으로
     # 쓰면 창이 '다른 계정 설정' 으로 버리고, 낮 스캔 내내 5초마다 NFS 위 DB 를 열었다.
     own_config = config

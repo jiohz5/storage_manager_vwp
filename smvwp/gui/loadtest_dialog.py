@@ -742,8 +742,9 @@ class _TestRunner(ThreadWorker):
         self._stop_asked = False
         self._test_lock = threading.Lock()
 
-    def _work(self, seconds: int, deep: bool = False):
+    def _work(self, seconds: int, deep: bool = False, make_way: bool = False):
         test = loadtest.LoadTest(self._data_dir, self._get_config(), step_seconds=seconds, deep=deep,
+                                 make_way=make_way,
                                  on_event=lambda kind, payload: emit_safely(self, "event", kind, payload))
         with self._test_lock:
             self._test, asked = test, self._stop_asked
@@ -787,6 +788,8 @@ class LoadTestDialog(QDialog):
         # 깊은 시험의 둘째 바퀴로 늘어난 단계 수 ('단계 n/N' 의 N)
         self._again = 0
         self.deep = False
+        # 시작 단추가 '낮 스캔 멈추고 시작' 인가 - 매시 뜨는 낮 스캔이 쥐었을 때 (2026-12-13)
+        self.make_way = False
         groups = loadtest.volume_groups(config)
         self._volumes = len(groups)
         self._accounts = sum(len(items) for items in groups)
@@ -805,6 +808,7 @@ class LoadTestDialog(QDialog):
         self._tick_timer.timeout.connect(self._tick)
 
         self._build_ui()
+        self._refresh_start()
         last = loadtest.load_last(self._data_dir)
         if last is not None:
             self.show_result(last, last_run=True)
@@ -1072,15 +1076,43 @@ class LoadTestDialog(QDialog):
             self.note.setText(end_text(result))
 
     # -- 걸기 ---------------------------------------------------------
+    def _scan_holder(self):
+        """(잠겼나, 잠금 정보) - 정보는 못 읽으면 None."""
+
+        try:
+            if not scan_lock.is_locked(self._data_dir):
+                return False, None
+            return True, scan_lock.read_lock(self._data_dir)
+        except OSError:
+            return False, None
+
+    def _refresh_start(self):
+        """시작 단추의 말을 지금 잠금에 맞춘다 - 매시 뜨는 낮 스캔이 쥐었으면 '낮 스캔 멈추고 시작'.
+        (잠겼나, 낮 스캔인가)."""
+
+        locked, info = self._scan_holder()
+        day = locked and loadtest.yields(info)
+        self.make_way = day
+        if day:
+            self.start_btn.setText(i18n.t("loadtest.start_make_way"))
+            self.start_btn.setToolTip(i18n.t("loadtest.start_make_way_tip", run=info.run_id[:8]))
+        else:
+            self.start_btn.setText(i18n.t("loadtest.start"))
+            self.start_btn.setToolTip(i18n.t("loadtest.view_only") if self._view_only
+                                      else i18n.t("loadtest.start_tip"))
+        return locked, day
+
     def start(self) -> None:
         if self._view_only or self._runner.is_running():
             return
-        try:
-            locked = scan_lock.is_locked(self._data_dir)
-        except OSError:
-            locked = False
-        if locked:
+        promised = self.make_way
+        locked, day = self._refresh_start()
+        if locked and not day:
             self.note.setText(i18n.t("loadtest.scan_running"))
+            return
+        if day and not promised:
+            # 단추가 '시작' 이던 사이 낮 스캔이 떴다 - 멈출지는 한 번 더 눌러 정하게
+            self.note.setText(i18n.t("loadtest.day_scan_note"))
             return
         self._drop_added_rows()
         for row in self.rows.values():
@@ -1109,7 +1141,7 @@ class LoadTestDialog(QDialog):
         self.seconds_combo.setEnabled(False)
         self.mode_combo.setEnabled(False)
         self.note.setText(i18n.t("loadtest.running"))
-        self._runner.start(seconds, self.deep)
+        self._runner.start(seconds, self.deep, day)
         self._tick_timer.start()
 
     def stop(self) -> None:
@@ -1145,6 +1177,8 @@ class LoadTestDialog(QDialog):
             return
         if kind == "rest":
             self.live.set_state(i18n.t("loadtest.live.rest"), "stale", i18n.t("loadtest.live.rest_tip"))
+        elif kind == "yield":
+            self.live.set_state(i18n.t("loadtest.live.yield"), "stale", i18n.t("loadtest.live.yield_tip"))
         elif kind == "prepare":
             self.live.set_state(i18n.t("loadtest.live.prepare"), "stale", i18n.t("loadtest.live.prepare_tip"))
         elif key == "base":
@@ -1187,6 +1221,12 @@ class LoadTestDialog(QDialog):
             if step is not None and step.key not in self.rows:
                 self._add_row(step)
             self.live.show_count(int(payload.get("index") or 0), self._total_steps())
+            return
+        if kind == "yield":
+            # 낮 스캔이 잠금을 놓고 마무리 중 (멈춤을 눌렀으면 그 말을 덮지 않는다)
+            if payload.get("state") == loadtest.YIELD_FINISHING and self._stop_asked_at is None:
+                self.live.set_state(i18n.t("loadtest.live.yield_finishing"), "stale",
+                                    i18n.t("loadtest.live.yield_finishing_tip"))
             return
         if kind == "round":
             # 깊은 시험의 둘째 바퀴 - 같은 줄들을 한 번 더 (줄은 그대로, 단계 수만 는다)
@@ -1231,6 +1271,7 @@ class LoadTestDialog(QDialog):
     def _finish_run(self) -> None:
         self._tick_timer.stop()
         self._close_phase()
+        self._refresh_start()
         self.start_btn.setEnabled(not self._view_only and bool(self._volumes))
         self.seconds_combo.setEnabled(True)
         self.mode_combo.setEnabled(True)

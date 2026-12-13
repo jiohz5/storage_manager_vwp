@@ -131,6 +131,14 @@ DEEP_MAX_LANES = 32
 VARY_RATE = 0.25
 # 낮 추천에서 빼는 문제 글자 - 남이 느끼는 것(왕복 · 줄 · D 대기)과 서버 CPU 몫
 DAY_BLOCKERS = "rqdu"
+# 낮 스캔 비켜 세우기 (2026-12-13, `loadtest_mark`) - 매시 뜨는 낮 cron 실행만 멈추고 건다.
+# `nightly_scan.TRIGGER_DAYTIME` 과 같은 말 (그 모듈을 여기서 불러들이지 않으려고 - 시험이 맞춰 본다).
+DAY_TRIGGER = "daytime"
+YIELD_BY = "loadtest"
+YIELD_WAIT_SECONDS = 15 * 60
+YIELD_POLL_SECONDS = 5.0
+YIELD_ASKED, YIELD_FINISHING, YIELD_CLEAR = "asked", "finishing", "clear"
+YIELD_TIMEOUT, YIELD_TAKEN = "timeout", "taken"
 
 LEVELS = ("ok", "watch", "busy")
 LEVEL_CHARS = {"ok": "o", "watch": "w", "busy": "b"}
@@ -163,7 +171,7 @@ END_NO_ACCOUNTS = "no_accounts"
 END_CHARS = {END_DONE: "c", END_STOPPED: "s", END_BUSY: "b", END_SCAN: "l", END_ERROR: "e",
              END_NO_ACCOUNTS: "n"}
 END_NAMES = {"c": "다 걸었음", "s": "사람이 멈춤", "b": "과부하라 더 센 단계는 건너뜀",
-             "l": "상세 스캔이 시작돼 멈춤", "e": "오류로 멈춤", "n": "켠 계정이 없어 걸지 않음"}
+             "l": "상세 스캔이 돌고 있어 멈춤", "e": "오류로 멈춤", "n": "켠 계정이 없어 걸지 않음"}
 
 STEP_NAMES = {"base": "바탕", "day": "낮 설정", "preset": "계정 안 동시", "lanes": "볼륨 늘리기",
               "night": "밤 설정",
@@ -1352,6 +1360,13 @@ def volume_groups(config) -> List[List[str]]:
     return groups
 
 
+def yields(info) -> bool:
+    """이 잠금의 스캔을 부하 시험이 멈추고 걸어도 되나 - 매시 뜨는 낮 cron 실행만 (다음 정시에 다시
+    뜬다). 밤 실행(22시에 한 번 - 멈추면 그 밤을 잃음) · 사람이 연 스캔은 건드리지 않는다."""
+
+    return info is not None and getattr(info, "triggered_by", "") == DAY_TRIGGER
+
+
 class LoadTest:
     """`run()` 이 끝날 때까지 돈다 (창은 작업 스레드에서). `request_stop()` 은 어느 스레드에서나.
 
@@ -1366,7 +1381,9 @@ class LoadTest:
                  rest_seconds: Optional[float] = None, sample_seconds: float = SAMPLE_SECONDS,
                  groups: Optional[List[List[str]]] = None, save_result: bool = True,
                  spec_reader: Optional[Callable[[List[str]], object]] = None, deep: bool = False,
-                 rounds: Optional[int] = None):
+                 rounds: Optional[int] = None, make_way: bool = False, mark=None):
+        from . import loadtest_mark
+
         self._data_dir = Path(data_dir)
         self._config = config
         self.deep = bool(deep)
@@ -1391,6 +1408,11 @@ class LoadTest:
         self._lanes_lock = threading.Lock()
         self._last_used: List[int] = []
         self.scan_started = False
+        # 매시 뜨는 낮 cron 스캔이 돌고 있으면 안전 중지를 걸고 멈추기를 기다린 뒤 건다 (사람이 고름)
+        self._make_way = bool(make_way)
+        # 도는 동안 데이터 폴더에 두는 표시 - 낮 cron 실행이 보고 그 시각을 건너뛴다
+        self._mark = mark if mark is not None else loadtest_mark.Mark(self._data_dir, deep=self.deep,
+                                                                     clock=self._clock)
 
     def _read_spec(self, account_paths: List[str]) -> Optional[dict]:
         from . import server_spec
@@ -1423,12 +1445,22 @@ class LoadTest:
         return self._stop.is_set()
 
     def _emit(self, kind: str, **payload) -> None:
+        self._mark.beat()
         try:
             self._on_event(kind, payload)
         except Exception:  # 화면이 닫혀도 시험은 끝까지 정리한다
             logger.debug("부하 시험 알림 실패", exc_info=True)
 
     def run(self) -> TestResult:
+        """도는 동안 데이터 폴더에 표시를 둔다 (`loadtest_mark` - 낮 cron 스캔이 그 시각을 건너뛴다)."""
+
+        self._mark.write()
+        try:
+            return self._run()
+        finally:
+            self._mark.clear()
+
+    def _run(self) -> TestResult:
         from . import __version__
 
         settings = self._config.settings
@@ -1454,7 +1486,9 @@ class LoadTest:
         if not groups:
             return self._finish(result, END_NO_ACCOUNTS, steps[1:])
         if self._scan_running():
-            return self._finish(result, END_SCAN, steps[1:])
+            end = self._make_way_for_day_scan() if self._make_way else END_SCAN
+            if end is not None:
+                return self._finish(result, end, steps[1:])
         queues = [RootQueue(paths, self._lister) for paths in groups]
         try:
             self._emit("phase", index=0, key="base", phase="prepare", seconds=0)
@@ -1506,6 +1540,60 @@ class LoadTest:
                     lanes.close()
                 except Exception:
                     logger.debug("부하 시험 갈래 정리 실패", exc_info=True)
+
+    def _read_lock(self):
+        from . import scan_lock
+
+        try:
+            return scan_lock.read_lock(self._data_dir)
+        except OSError:
+            return None
+
+    def _make_way_for_day_scan(self) -> Optional[str]:
+        """낮 cron 스캔이 잠금을 쥐었으면 안전 중지를 걸고, 멈추고 마무리(요약 · 헬스체크 · 보고서)까지
+        끝나기를 기다린다 - 마무리도 스캔 DB 와 NFS 를 쓰므로 바탕에 섞이지 않게. 길이 트이면 None,
+        아니면 끝 까닭 (밤 · 사람이 연 스캔이면 건드리지 않고 END_SCAN, 멈춤을 누르면 END_STOPPED).
+
+        기다리는 동안에도 표시(`loadtest_mark`)가 있어 다음 정시의 낮 cron 은 뜨자마자 물러난다."""
+
+        from . import cron_setup, scan_lock
+
+        holder = self._read_lock()
+        if not yields(holder):
+            return END_SCAN
+        scan_lock.request_stop(self._data_dir, holder.run_id, by=YIELD_BY)
+        logger.info("부하 시험 - 낮 스캔(run %s)에 안전 중지를 요청했습니다", holder.run_id[:8])
+        self._emit("phase", index=0, key=None, phase="yield", seconds=YIELD_WAIT_SECONDS)
+        self._emit("yield", state=YIELD_ASKED, run_id=holder.run_id, waited=0.0)
+        started = self._clock()
+        finishing = False
+        while True:
+            if self._stop.is_set():
+                return END_STOPPED
+            waited = self._clock() - started
+            if self._scan_running():
+                info = self._read_lock()
+                if info is not None and info.run_id != holder.run_id:
+                    if not yields(info):
+                        # 그사이 사람이 연 스캔 · 밤 실행이 쥐었다 - 그것은 멈추지 않는다
+                        self._emit("yield", state=YIELD_TAKEN, run_id=info.run_id, waited=waited,
+                                   by=info.triggered_by)
+                        return END_SCAN
+                    scan_lock.request_stop(self._data_dir, info.run_id, by=YIELD_BY)
+                    holder, finishing = info, False
+                    self._emit("yield", state=YIELD_ASKED, run_id=info.run_id, waited=waited)
+            elif cron_setup.still_finishing(holder):
+                if not finishing:
+                    finishing = True
+                    self._emit("yield", state=YIELD_FINISHING, run_id=holder.run_id, waited=waited)
+            else:
+                logger.info("부하 시험 - 낮 스캔이 멈췄습니다 (%.0f초 기다림)", waited)
+                self._emit("yield", state=YIELD_CLEAR, run_id=holder.run_id, waited=waited)
+                return None
+            if waited >= YIELD_WAIT_SECONDS:
+                self._emit("yield", state=YIELD_TIMEOUT, run_id=holder.run_id, waited=waited)
+                return END_SCAN
+            self._wait(YIELD_POLL_SECONDS)
 
     def _deep_tail(self, result: TestResult, queues: List[RootQueue], settings, index: int, volumes: int,
                    busy_at: Optional[int], skipped: List[Step]) -> TestResult:

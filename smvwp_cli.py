@@ -869,7 +869,10 @@ def command_loadtest(args) -> int:
 
     창의 '서버 부하 · 세기 > 부하 시험' 과 같은 것. 읽기만 한다. 3초마다 한 줄, 단계마다 한 줄,
     끝에 낮 · 밤 추천과 피드백 코드 세 줄(SM T… - 둘째 줄은 이 장비 사양). Ctrl+C 한 번이면 읽던
-    폴더를 마치고 멈춘다. `--deep` 은 깊은 시험 (2026-12-13 - `loadtest` 문서의 '깊은 시험')."""
+    폴더를 마치고 멈춘다. `--deep` 은 깊은 시험 (2026-12-13 - `loadtest` 문서의 '깊은 시험').
+
+    매시 뜨는 낮 스캔이 돌고 있으면 안전 중지를 걸고, 멈추고 마무리까지 끝난 뒤 건다 - 시험이 도는
+    동안 낮 cron 은 그 시각을 건너뛴다 (`loadtest_mark`). 밤 스캔 · 사람이 연 스캔은 건드리지 않는다."""
 
     import signal
 
@@ -915,13 +918,31 @@ def command_loadtest(args) -> int:
         elif kind == "round":
             print(f"둘째 바퀴 - 첫 바퀴에서 괜찮던 {len(payload.get('steps') or [])}단계를 한 번 더 "
                   f"(남의 일이 오르내린 우연을 가리려고)", flush=True)
+        elif kind == "yield":
+            state = payload.get("state")
+            run = str(payload.get("run_id") or "")[:8]
+            waited = int(payload.get("waited") or 0)
+            if state == loadtest.YIELD_ASKED:
+                print(f"낮 스캔(run {run})이 도는 중 - 안전 중지를 요청했습니다. 멈추고 마무리할 때까지 "
+                      f"기다립니다 (최대 {loadtest.YIELD_WAIT_SECONDS // 60}분, 그동안 낮 cron 은 건너뜀)",
+                      flush=True)
+            elif state == loadtest.YIELD_FINISHING:
+                print(f"  낮 스캔이 잠금을 놓았습니다 - 마무리(요약 · 헬스체크 · 보고서)를 기다립니다 "
+                      f"({waited}초째)", flush=True)
+            elif state == loadtest.YIELD_CLEAR:
+                print(f"  낮 스캔이 멈췄습니다 ({waited}초 기다림) - 시험을 시작합니다", flush=True)
+            elif state == loadtest.YIELD_TIMEOUT:
+                print(f"  {waited // 60}분을 기다려도 낮 스캔이 멈추지 않아 걸지 않습니다", flush=True)
+            elif state == loadtest.YIELD_TAKEN:
+                print(f"  그사이 다른 스캔(run {run}, {payload.get('by') or '?'})이 시작돼 걸지 않습니다",
+                      flush=True)
         elif kind == "added":
             step = payload.get("step")
             if step is not None and step.limit:
                 print(f"한계 찾기 - {step.label} (볼륨보다 많은 갈래 - 설정으로는 못 쓰는 세기, 여유만 봄)",
                       flush=True)
 
-    test = loadtest.LoadTest(data_dir, config, step_seconds=seconds, on_event=say, deep=deep)
+    test = loadtest.LoadTest(data_dir, config, step_seconds=seconds, on_event=say, deep=deep, make_way=True)
 
     def stop(_signum, _frame):
         print("\n멈춤 요청 - 읽던 폴더를 마치고 멈춥니다", flush=True)
