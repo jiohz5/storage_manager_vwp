@@ -501,8 +501,15 @@ def process_one_checkpoint(
     # 재시작) 그 체크포인트를 다시 재며 같은 몫을 한 번 더 더했다. '쪼갰다' 표시와 자식
     # 넣기 사이도 같았다 - 표시만 남으면 그 아래를 이 바퀴에서 아무도 재지 않는다.
     # 덤으로 NFS 위 커밋(저널 왕복)이 체크포인트마다 넷에서 하나로 준다.
+    #
+    # 주인 이름(NIS/LDAP)과 끊긴 폴더의 바로 아래 목록(NFS)은 그 트랜잭션 **밖에서** 먼저 읽는다
+    # (`_save_inputs`). 예전에는 DELETE · INSERT 뒤에 물어 그동안 스캔 DB 쓰기 잠금을 쥔 채였다 -
+    # 다른 볼륨 프로세스 · 수집기 · 창이 그만큼 기다렸다 (2026-12-13 검토). 잠겨 다시 할 때도
+    # 다시 묻지 않는다.
+    owner_names, subdirs = _save_inputs(path, outcome)
     return _write_retrying(
-        conn, path, lambda: _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds))
+        conn, path, lambda: _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds,
+                                          owner_names, subdirs))
 
 
 # 잰 것을 넣으려는데 스캔 DB 가 잠겨 있으면(남이 쓰기 잠금을 `CONNECT_TIMEOUT_SECONDS` 넘게 쥠)
@@ -564,7 +571,19 @@ def _finish_names(chunk, path: str, outcome) -> None:
         chunk.discard()
 
 
-def _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds) -> str:
+def _save_inputs(path: str, outcome) -> "tuple[dict, Optional[List[str]]]":
+    """잰 것을 넣기 전에 DB 밖에서 - `({uid: 이름}, 끊겼으면 바로 아래 폴더들 · 아니면 None)`."""
+
+    owners = getattr(outcome, "owners", None)
+    names = {uid: owner_name(uid) for uid in owners} if owners else {}
+    subdirs = list_immediate_subdirs(path) if outcome.timed_out and not outcome.completed else None
+    return names, subdirs
+
+
+def _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds, owner_names: dict,
+                  subdirs: Optional[List[str]]) -> str:
+    """한 트랜잭션 안에서 넣기만 한다 - 네트워크로 묻는 것(`_save_inputs`)은 이미 끝났다."""
+
     account_id = checkpoint["account_id"]
     path = checkpoint["path"]
 
@@ -592,8 +611,7 @@ def _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds) -> str
     # 것만 - 남은 자식은 다시 재며 그때 더한다).
     owners = getattr(outcome, "owners", None)
     if owners:
-        scan_store.add_owners(conn, account_id, generation, owners,
-                              {uid: owner_name(uid) for uid in owners}, commit=False)
+        scan_store.add_owners(conn, account_id, generation, owners, owner_names, commit=False)
 
     if outcome.completed:
         scan_store.mark_done(
@@ -609,7 +627,7 @@ def _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds) -> str
         # 다시 걷지 않는다 - 예전 방식과 갈리는 지점이다.
         measured = {entry_path.rstrip("/") for entry_path, _ in outcome.entries}
         remaining = [
-            child for child in list_immediate_subdirs(path)
+            child for child in (subdirs or [])
             if child.rstrip("/") not in measured
         ]
         if remaining:

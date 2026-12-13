@@ -176,6 +176,17 @@ def touch(data_dir: Path, run_id: str) -> bool:
     return True
 
 
+def _file_age(path: Path) -> Optional[float]:
+    """잠금 파일을 마지막으로 쓴 뒤 몇 초 - 없으면 None, stat 도 못 하면 0 (방금 쓴 것으로 친다)."""
+
+    try:
+        return max(0.0, time.time() - path.stat().st_mtime)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return 0.0
+
+
 def acquire_lock(data_dir: Path, triggered_by: str) -> str:
     """야간 스캔 잠금을 얻는다. 성공하면 새 run_id를 반환한다.
 
@@ -212,6 +223,22 @@ def acquire_lock(data_dir: Path, triggered_by: str) -> str:
                     f"(run_id={existing.run_id}, pid={existing.pid}, "
                     f"장비={existing.host or this_host()})"
                 )
+            if existing is None:
+                # 있는데 못 읽었다 - 남이 방금 만들어 아직 내용을 쓰는 중이거나(O_EXCL 로 만든 뒤
+                # 쓰기 전), NFS 가 잠깐 못 읽었다. 예전에는 이것도 '죽은 잠금' 으로 보고 지워
+                # 살아 있는 잠금을 가져갔다 (2026-12-13 검토). 쥔 쪽은 `HEARTBEAT_SECONDS` 마다
+                # 시각을 갱신하므로, 다른 장비의 잠금처럼 `FOREIGN_STALE_SECONDS` 넘게 그대로일
+                # 때만 죽은 것(쓰다 죽어 깨진 파일)으로 본다.
+                age = _file_age(path)
+                if age is None:
+                    if attempt == 0:
+                        continue    # 그사이 남이 지웠다 - 다시 만들어 본다
+                    raise LockBusyError("잠금 파일이 생겼다 없어졌습니다 - 잠시 뒤 다시 해 보세요")
+                if age < FOREIGN_STALE_SECONDS:
+                    raise LockBusyError(
+                        f"잠금 파일을 읽지 못했습니다 ({age:.0f}초 전에 쓰임 - 막 만들어졌거나 잠깐 "
+                        f"못 읽음). 잠시 뒤 다시 해 보세요"
+                    )
             # 죽은 프로세스가 남긴 잠금이다. 지우고 딱 한 번 더 해 본다 - 그
             # 사이에 다른 실행이 먼저 쥐었다면 위에서 LockBusyError 가 난다.
             if attempt == 0:

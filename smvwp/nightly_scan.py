@@ -311,11 +311,21 @@ def _drain_checkpoints(
                 if load is not None:
                     load.sample()
 
+    def guarded_worker():
+        # 연결 열기 · 체크포인트 집기처럼 위 try 밖에서 난 오류도 스레드만 조용히 끝내지 않게 -
+        # 작업자가 다 그렇게 죽으면 대기가 남았는데 DRAIN_DONE 이 되어 세대가 '완료' 로 남고
+        # 옛 세대가 지워졌다 (2026-12-13 검토). 한 줄일 때는 예전대로 부른 쪽으로 올라간다.
+        try:
+            worker()
+        except Exception:
+            logger.exception("체크포인트 작업자가 멈췄습니다: %s", account.name)
+            failed.set()
+
     if workers <= 1:
         worker()
     else:
         threads = [
-            threading.Thread(target=worker, name=f"smvwp-cp-{index}", daemon=True)
+            threading.Thread(target=guarded_worker, name=f"smvwp-cp-{index}", daemon=True)
             for index in range(workers)
         ]
         for thread in threads:
@@ -610,6 +620,13 @@ def _process_baseline(
     )
     if drained != DRAIN_DONE:
         return drained, generation
+    # 다 비웠다는데 대기가 남았으면 세대를 끝내지 않는다 - 끝내면 그 아래는 이 바퀴에서 아무도
+    # 재지 않고, 옛 세대까지 지운다 (`finish_generation`). 남은 것은 다음 실행이 잇는다.
+    left = scan_store.next_pending(conn, account.account_id, scan_store.BASELINE, generation)
+    if left is not None:
+        logger.error("계정 %s: 다 비웠다는데 대기 체크포인트가 남았습니다 (%s) - 세대를 끝내지 않고 "
+                     "다음 실행이 잇습니다", account.name, left["path"])
+        return DRAIN_FAILED, generation
 
     # 결과는 체크포인트를 처리하면서 이미 baseline_results에 들어갔다
     # (`du -k` 한 번이 서브트리 전체를 주므로). 예전처럼 끝에서 체크포인트를

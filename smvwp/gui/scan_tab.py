@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -79,6 +80,10 @@ from .overview_widgets import Chip
 from . import icons, now_strip, path_actions, stall_watch, theme
 
 logger = logging.getLogger(__name__)
+
+
+# 백업 대조를 못 읽었으면 이만큼 뒤에 다시 (스냅샷은 5초마다 오지만 대조는 NFS 에서 수 MB).
+HEALTH_RETRY_SECONDS = 60.0
 
 
 class _HealthWorker(ThreadWorker):
@@ -212,6 +217,9 @@ class ScanTab(QFrame):
         self._health_failed = False
         self._health_cache: dict = {}
         self._health_key = None
+        # 못 읽었을 때 다시 해 볼 시각 (`HEALTH_RETRY_SECONDS`) - 시험이 시계를 바꾼다.
+        self._health_retry_at = 0.0
+        self._clock = time.monotonic
         self._health_version = 0
         # run 안 큰 폴더 - 지금 보여 주려는 run `(경로, 이름표, KB, 기준 KB)`.
         self._inside_wanted = None
@@ -799,7 +807,7 @@ class ScanTab(QFrame):
                      for entry in snapshot.accounts),
                tuple((item.account_id, item.name, item.path, item.kind, item.backup_account_id,
                       item.enabled) for item in config.accounts))
-        if key == self._health_key:
+        if key == self._health_key or self._clock() < self._health_retry_at:
             return
         self._health_key = key
         self._health_worker.start(self._data_dir, config, self._health_cache)
@@ -807,12 +815,17 @@ class ScanTab(QFrame):
     def _on_health_ready(self, summary) -> None:
         self._health_summary = summary
         self._health_failed = False
+        self._health_retry_at = 0.0
         self._health_version += 1
         self.runs_page.set_health(summary.items if summary is not None else ())
         self._draw_pages()
 
     def _on_health_failed(self, message: str) -> None:
         logger.warning("백업 대조를 읽지 못했습니다 (정리 지침의 백업 단계가 빕니다): %s", message)
+        # 열쇠를 지워 다시 하게 한다 - 예전에는 시작할 때 열쇠를 적어 둬 입력이 바뀔 때까지(하루)
+        # 다시 하지 않았다 (2026-12-13 검토). 곧바로 되풀이하지 않게 1분 쉰다.
+        self._health_key = None
+        self._health_retry_at = self._clock() + HEALTH_RETRY_SECONDS
         self._health_failed = True
         self._health_version += 1
         self._draw_pages()

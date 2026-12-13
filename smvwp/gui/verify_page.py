@@ -89,8 +89,11 @@ class TailDialog(QDialog):
         layout.addWidget(self.text, 1)
         self.reader = _TailReader(self)
         self.reader.finished.connect(self._shown)
+        # 지금 보이려는 파일 - 앞서 고른 파일의 읽기가 늦게 끝나도 덮지 않게 (2026-12-13 검토)
+        self._wanted: Optional[str] = None
 
     def open_path(self, path: str) -> None:
+        self._wanted = path
         self.head.setText(i18n.t("verify.tail.reading", path=path))
         self.text.setPlainText("")
         self.show()
@@ -99,6 +102,8 @@ class TailDialog(QDialog):
 
     def _shown(self, result) -> None:
         path, text, cut, error = result
+        if path != self._wanted:
+            return      # 앞서 고른 파일 - 지금 고른 것의 결과가 곧 온다 (`COALESCE`)
         if error:
             self.head.setText(i18n.t("verify.tail.failed", path=path, reason=error))
             return

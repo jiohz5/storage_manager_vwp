@@ -107,9 +107,32 @@ class VerifyPageTests(unittest.TestCase):
         self.assertTrue(missing[3])
         dialog = TailDialog()
         self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
+        with patch.object(dialog.reader, "start"):
+            dialog.open_path(missing[0])
         dialog._shown(missing)
         self.assertIn("gone.lvs", dialog.head.text())
+        self.assertIn(missing[3], dialog.head.text())
         self.assertEqual(dialog.text.toPlainText(), "")
+
+    def test_a_slow_read_of_the_file_picked_before_does_not_cover_the_one_picked_now(self):
+        """2026-12-13 검토 - 결과 보기를 잇달아 누르면 앞 파일의 읽기가 늦게 끝나 지금 고른 파일 자리에
+        앞 파일의 끝부분이 보였다."""
+
+        from smvwp.gui.verify_page import TailDialog
+
+        dialog = TailDialog()
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
+        with patch.object(dialog.reader, "start"):
+            dialog.open_path("/p/a/top.sum")
+            dialog.open_path("/p/b/top.sum")
+        dialog.reader.finished.emit(("/p/a/top.sum", "A 의 끝", False, ""))
+        self.assertEqual(dialog.text.toPlainText(), "")
+        self.assertIn("/p/b/top.sum", dialog.head.text())
+        dialog.reader.finished.emit(("/p/b/top.sum", "B 의 끝", False, ""))
+        self.assertEqual(dialog.text.toPlainText(), "B 의 끝")
+        self.assertIn("/p/b/top.sum", dialog.head.text())
 
 
 if __name__ == "__main__":

@@ -117,8 +117,16 @@ def save_tree_entries(
     return len(rows)
 
 
+# 다시 재는 폴더 아래의 옛 줄을 지우는 표 - 모두 `account_id, generation, path` 로 시작하는 기본 키.
+# 폴더 줄만 지우던 때(2026-12-13 검토 전)에는 큰 파일 · 큰 폴더 · 검증 파일에 지워진 · 이름이 바뀐
+# 것이 그 바퀴 끝까지 남았다 (run 합계가 계정보다 커졌던 2026-12-08 과 같은 종류).
+_RESULT_TABLES = ("baseline_results", "baseline_large_files", "baseline_large_dirs",
+                  "baseline_verify_files")
+
+
 def drop_rows_under(conn: sqlite3.Connection, account_id: str, generation: int, path: str) -> int:
     """이 세대에서 `path` 와 그 아래 줄을 지운다 - 이 폴더를 지금 다시 재니 옛 줄은 낡았다.
+    폴더 줄과 함께 큰 파일 · 큰 폴더 · 검증 파일 줄도 (`_RESULT_TABLES`). 지운 폴더 줄 수.
 
     큰 폴더를 시간 안에 못 끝내면 끝난 아래 폴더까지만 남기는데, 못 끝난 아래 폴더 **안에서**
     이미 끝난 폴더(run 도)의 줄도 함께 남는다. 그 아래 폴더를 따로 다시 잴 때(몇 시간 뒤 ·
@@ -129,12 +137,16 @@ def drop_rows_under(conn: sqlite3.Connection, account_id: str, generation: int, 
     `account_id, generation, path` 가 기본 키라 경로 범위 하나다 (`/` 다음 글자가 `0`)."""
 
     root = path.rstrip("/")
-    cursor = conn.execute(
-        "DELETE FROM baseline_results WHERE account_id = ? AND generation = ? "
-        "AND (path = ? OR (path > ? AND path < ?))",
-        (account_id, generation, root, root + "/", root + "0"),
-    )
-    return cursor.rowcount or 0
+    dropped = 0
+    for table in _RESULT_TABLES:
+        cursor = conn.execute(
+            f"DELETE FROM {table} WHERE account_id = ? AND generation = ? "
+            "AND (path = ? OR (path > ? AND path < ?))",
+            (account_id, generation, root, root + "/", root + "0"),
+        )
+        if table == "baseline_results":
+            dropped = cursor.rowcount or 0
+    return dropped
 
 
 def tree_entries(
