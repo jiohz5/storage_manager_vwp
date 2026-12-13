@@ -108,13 +108,16 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("load 7.5", loadtest.sample_text(sample(load1=7.5)))
 
     def test_problem_letters(self):
-        base = loadtest.summarize_step(loadtest.BASE_STEP, [sample(rtt=2.0, blocked_others=0)], [], settings())
+        base = loadtest.summarize_step(loadtest.BASE_STEP, [sample(rtt=2.0, blocked_others=0, queue=0.05)], [],
+                                       settings())
         step = loadtest.Step("1x32", 1, 32, ("preset",))
         result = loadtest.summarize_step(
-            step, [sample(ours=250, rank=1, share=70, rtt=30.0, blocked_others=6, memory=95)],
+            step, [sample(ours=900, rank=1, share=70, rtt=30.0, blocked_others=6, memory=95, queue=3.0,
+                          load1=40.0)],
             [loadtest.LaneResult(items=100, seconds=1.0, hung=True)], settings(), baseline=base,
             best_rate=100.0)
-        self.assertEqual(result.problems, "rdctsmx")
+        # 2026-12-13 - 'c'(코어 하나) 대신 'u'(서버의 25%), 'q'(이 장비 안 NFS 줄), 'l'(load > 논리 CPU)
+        self.assertEqual(result.problems, "rqdutsmlx")
         self.assertEqual(result.night, "busy")
         self.assertTrue(result.cut)
         self.assertTrue(any("NFS" in reason for reason in result.reasons))
@@ -202,20 +205,56 @@ class SlowOpTests(unittest.TestCase):
         self.assertEqual(told, [["/a", "/b", "/c"]])
 
 
-def step_result(key, rate, ours, night="ok", cut=False):
+def step_result(key, rate, ours, night="ok", cut=False, problems="", names=()):
     lanes, workers = (int(part) for part in key.split("x"))
-    return loadtest.StepResult(key=key, lanes=lanes, workers=workers, rate=rate, ours=ours, night=night, cut=cut)
+    return loadtest.StepResult(key=key, lanes=lanes, workers=workers, rate=rate, ours=ours, night=night, cut=cut,
+                               problems=problems, names=list(names), cpu_count=32)
 
 
 class RecommendTests(unittest.TestCase):
-    def test_the_weakest_that_is_nearly_as_fast_for_night_and_under_a_core_for_day(self):
+    def test_the_weakest_that_is_nearly_as_fast_for_night_and_for_day_what_others_do_not_feel(self):
         steps = [step_result("1x2", 2000, 14), step_result("1x4", 4000, 28), step_result("1x8", 8000, 56),
-                 step_result("1x16", 8200, 112), step_result("2x8", 16000, 112),
+                 step_result("1x16", 8200, 112), step_result("2x8", 16000, 112, problems="r"),
                  step_result("1x32", 8100, 224, night="watch")]
         base = loadtest.StepResult(key="base", lanes=0, workers=0, night="ok")
         day, night = loadtest.recommend(steps, base)
-        self.assertEqual(day.key, "1x8")
+        self.assertEqual(day.key, "1x8")      # 2x8 은 NFS 왕복이 늘었다 (r)
         self.assertEqual(night.key, "2x8")
+
+    def test_daytime_is_no_longer_held_to_one_core(self):
+        """2026-12-13 사용자 "top 에서 우리 PID 가 CPU 100% 라도 서버가 느려지지는 않더라". 실기 T1211.2
+        (논리 CPU 32, 바탕 왕복 0.6ms): 4x8 은 2.6코어 · 왕복 1.5ms 로 남에게 드러난 것이 없는데 '코어
+        하나' 기준 탓에 낮 추천은 1x8 이었다 (예전 코드는 여기서 1x8)."""
+
+        steps = [step_result("1x4", 6200, 39), step_result("1x8", 13900, 80), step_result("1x16", 26300, 149),
+                 step_result("1x32", 21800, 168, problems="s"), step_result("4x8", 47900, 255),
+                 step_result("7x16", 104000, 673, problems="r"), step_result("2x16", 33400, 201, problems="r"),
+                 step_result("4x16", 83500, 534, problems="r")]
+        base = loadtest.StepResult(key="base", lanes=0, workers=0, night="ok", rtt=0.6)
+        day, night = loadtest.recommend(steps, base)
+        self.assertEqual(day.key, "4x8")
+        self.assertEqual(night.key, "7x16")
+
+    def test_what_others_feel_or_a_quarter_of_the_server_keeps_a_strength_out_of_the_day(self):
+        for letter in "rqdu":
+            steps = [step_result("1x8", 8000, 80), step_result("4x8", 32000, 260, problems=letter)]
+            day, night = loadtest.recommend(steps, None)
+            self.assertEqual((day.key, night.key), ("1x8", "4x8"), letter)
+        # 's' · 't' · 'l' · 'k' 는 남이 느끼는 것이 아니다 - 낮에서 빼지 않는다
+        steps = [step_result("1x8", 8000, 80), step_result("4x8", 32000, 260, problems="tlk")]
+        self.assertEqual(loadtest.recommend(steps, None)[0].key, "4x8")
+
+    def test_a_limit_probe_is_never_picked(self):
+        steps = [step_result("4x16", 80000, 500), step_result("14x16", 150000, 1500, names=("limit",))]
+        day, night = loadtest.recommend(steps, None)
+        self.assertEqual((day.key, night.key), ("4x16", "4x16"))
+
+    def test_a_quarter_of_the_servers_logical_cpus(self):
+        self.assertFalse(loadtest.heavy_for_day(673, 32))     # 6.7코어 = 21%
+        self.assertTrue(loadtest.heavy_for_day(869, 32))      # 8.7코어 = 27%
+        self.assertFalse(loadtest.heavy_for_day(869, 80))
+        self.assertFalse(loadtest.heavy_for_day(None, 32))
+        self.assertFalse(loadtest.heavy_for_day(900, 0))       # 논리 CPU 를 모르면 가리지 않는다
 
     def test_busy_and_cut_steps_are_never_picked(self):
         steps = [step_result("1x2", 2000, 14), step_result("1x8", 9000, 50, night="busy"),
@@ -259,7 +298,7 @@ class FakeMeter:
     def sample(self):
         world = self.world
         requests = world.lanes * world.workers
-        rtt = 1.0 + requests * 0.4
+        rtt = 1.0 + requests * 0.05
         if world.busy_at and requests >= world.busy_at:
             rtt = 25.0
         return sample(ours=2.0 + requests * 7, rank=1 if requests >= 16 else 4,
@@ -301,7 +340,7 @@ class FakeLanes:
         self.closed = True
 
 
-def run_test(world, data_dir, on_event=None, groups=None, **kwargs):
+def run_test(world, data_dir, on_event=None, groups=None, meter=None, **kwargs):
     config = config_module.AppConfig(settings=settings(), accounts=[])
     made = []
 
@@ -311,7 +350,7 @@ def run_test(world, data_dir, on_event=None, groups=None, **kwargs):
         return lanes
 
     test = loadtest.LoadTest(
-        data_dir, config, step_seconds=20, on_event=on_event, meter=FakeMeter(world),
+        data_dir, config, step_seconds=20, on_event=on_event, meter=meter or FakeMeter(world),
         lanes_factory=lanes_factory, scan_running=lambda: world.scan,
         lister=lambda path: [f"{path}/{n}" for n in range(20)] if path.count("/") < 2 else [],
         clock=world.clock, wait=world.wait,
@@ -336,11 +375,15 @@ class RunTests(unittest.TestCase):
         self.assertEqual(result.baseline.lanes, 0)
         self.assertEqual(made[0].warmed, 2)
         self.assertTrue(made[0].closed)
-        self.assertEqual((result.day, result.night), ("1x8", "2x8"))
+        # 낮도 남이 느끼는 것으로 - 2x8 은 왕복 1.8ms(바탕 1ms) 라 그대로, 1x32 는 2.6ms 라 'r'
+        self.assertEqual((result.day, result.night), ("2x8", "2x8"))
         by_key = {step.key: step for step in result.steps}
         self.assertIn("s", by_key["1x16"].problems)    # 8 보다 15% 안 빨라짐
-        self.assertIn("c", by_key["1x16"].problems)    # 한 코어 넘음
+        self.assertNotIn("c", by_key["1x16"].problems)  # 코어 하나 넘음은 이제 문제가 아니다
+        self.assertNotIn("u", by_key["1x16"].problems)  # 114% = 논리 32 의 3.6%
         self.assertIn("t", by_key["1x16"].problems)    # top 1위, 절반 넘게
+        self.assertIn("r", by_key["1x32"].problems)
+        self.assertEqual(by_key["2x8"].ref, "base")     # 쉬는 동안 op 무게가 없는 표본 - 첫 바탕과 견줌
         self.assertEqual(events[0][0], "plan")
         self.assertEqual(events[-1][0], "done")
         self.assertIn(("step", "base"), events)
@@ -422,18 +465,18 @@ class RunTests(unittest.TestCase):
         self.assertEqual(made[0].warmed, 4)
         self.assertEqual(result.end, loadtest.END_BUSY)
         self.assertEqual(result.current, {"day": "1x2", "night": "4x16", "weekend": "4x16"})
-        self.assertEqual((result.day, result.night), ("1x8", "4x8"))
+        self.assertEqual((result.day, result.night), ("2x8", "4x8"))
         day, night, weekend = loadtest.best_values(result)
-        self.assertEqual((day.step.key, day.current_key, day.gain), ("1x8", "1x2", 4.0))
+        self.assertEqual((day.step.key, day.current_key, day.gain), ("2x8", "1x2", 8.0))
         self.assertEqual((night.step.key, night.current_key, round(night.gain, 2)), ("4x8", "4x16", 1.0))
         self.assertEqual(weekend.step.key, "4x8")
         self.assertEqual(loadtest.setting_values(result), {
-            "daytime_parallel_volumes": 1, "daytime_walk_workers": 8, "nightly_parallel_accounts": 4,
+            "daytime_parallel_volumes": 2, "daytime_walk_workers": 8, "nightly_parallel_accounts": 4,
             "weekend_parallel_accounts": 4, "checkpoint_workers": 8})
         first = result.code_lines(version_code="1209.9")[0]
-        self.assertIn(" S1x2-4x16-4x16-4-1-1 ", first)
+        self.assertIn(" S1x2-4x16-4x16-8-1-1 ", first)
         said = "\n".join(loadtest.decode_code(first))
-        self.assertIn("S 지금 설정: 낮 1x2 (베스트 속도는 이것의 4배) · 밤 4x16 (베스트 속도는 이것의 1배)", said)
+        self.assertIn("S 지금 설정: 낮 1x2 (베스트 속도는 이것의 8배) · 밤 4x16 (베스트 속도는 이것의 1배)", said)
         self.assertIn("주말 · 공휴일 베스트는 밤 베스트와 같은 세기", said)
 
     def test_not_faster_is_judged_against_weaker_steps_not_whatever_ran_before(self):

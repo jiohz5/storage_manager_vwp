@@ -12,6 +12,10 @@
 아래: 낮 · 평일 밤 · 주말 베스트 수치(세기 창 칸과 값, 지금 설정의 몇 배, 서버의 몇 %)와 '세기 창에
 채워 열기', 피드백 코드 세 줄(SM T…)과 복사. 볼륨 늘리기 단계는 시험이 정하는 대로 줄이 늘어난다.
 글은 알약에, 설명은 툴팁에 (글자 벽을 만들지 않는다).
+
+2026-12-13 "낮에 더 세게 - 오래 걸려도 좋으니 다양하게, 훨씬 세게": 시작 옆 '빠른 · 깊은' 고르기.
+깊은 시험은 단계가 스물 남짓이라 단계 줄 카드는 스크롤 안에 두고(1080 화면), 도는 줄로 저절로 내려간다.
+두 번 잰 줄에는 '2번' 알약(툴팁에 바퀴마다 빠르기), 한계 찾기 줄은 '한계 찾기' 이름으로.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from ..qt.QtCore import QTimer, pyqtSignal
+from ..qt.QtCore import Qt, QTimer, pyqtSignal
 from ..qt.QtGui import QFontDatabase
 from ..qt.QtWidgets import (
     QApplication,
@@ -33,6 +37,7 @@ from ..qt.QtWidgets import (
     QLineEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -53,6 +58,10 @@ BAR_WIDTH = 130
 CODE_LINES = 3
 CODE_FONTS = ("DejaVu Sans Mono", "Liberation Mono", "D2Coding", "NanumGothicCoding", "Consolas",
               "Courier New")
+# 단계 줄 카드의 높이 상한 - 넘으면 스크롤 (깊은 시험은 스무 줄 남짓, 1080 화면에 '지금' 카드 · 베스트 ·
+# 코드와 함께 들어가게)
+ROWS_MAX_HEIGHT = 330
+MODES = ("quick", "deep")
 
 
 def _families() -> List[str]:
@@ -97,8 +106,11 @@ def step_label(step) -> str:
 def step_tip(step) -> str:
     if not step.lanes:
         return i18n.t("loadtest.step.base_tip")
-    return i18n.t("loadtest.step.tip", lanes=step.lanes, workers=step.workers,
-                  requests=step.lanes * step.workers)
+    tip = i18n.t("loadtest.step.tip", lanes=step.lanes, workers=step.workers,
+                 requests=step.lanes * step.workers)
+    if "limit" in step.names:
+        tip += "\n" + i18n.t("loadtest.step.limit_tip")
+    return tip
 
 
 def bar_parts(ours, others, cpus) -> list:
@@ -131,7 +143,7 @@ def value_chips(values: dict, baseline_rtt=None) -> List[tuple]:
             tip += "\n" + i18n.t("loadtest.chip.ours_machine", cores=f"{ours / 100:.1f}",
                                   cpus=values.get("cpu_count"), pct=f"{machine:.1f}")
         chips.append((i18n.t("loadtest.chip.ours", pct=_pct(ours)),
-                      "tier_warn" if ours > loadtest.DAY_MAX_OURS_PERCENT else "change_up", tip))
+                      "tier_warn" if loadtest.heavy_for_day(ours, values.get("cpu_count")) else "change_up", tip))
     # top 순위와 쓰이는 CPU 중 몫은 한 알약 - 줄이 1080 폭을 넘지 않게. 남 CPU 는 막대에.
     rank, share = values.get("rank"), values.get("share")
     if rank:
@@ -141,14 +153,25 @@ def value_chips(values: dict, baseline_rtt=None) -> List[tuple]:
         chips.append((text, "change_up" if rank <= 3 else "soft",
                       i18n.t("loadtest.chip.rank_tip") + "\n" + i18n.t("loadtest.chip.share_tip")))
     if values.get("rtt") is not None:
-        chips.append((i18n.t("loadtest.chip.rtt", ms=_ms(values["rtt"])), "soft",
-                      i18n.t("loadtest.chip.rtt_tip", peak=_ms(values.get("rtt_peak", values["rtt"])),
-                             base=_ms(baseline_rtt))))
+        tip = i18n.t("loadtest.chip.rtt_tip", peak=_ms(values.get("rtt_peak", values["rtt"])),
+                     base=_ms(baseline_rtt))
+        if values.get("ref_rtt") is not None:
+            key = ("loadtest.chip.rtt_ref_quiet" if values.get("ref") == "quiet"
+                   else "loadtest.chip.rtt_ref_base")
+            tip += "\n" + i18n.t(key, ms=_ms(values["ref_rtt"]))
+        if values.get("queue") is not None:
+            tip += "\n" + i18n.t("loadtest.chip.queue_tip", ms=f"{values['queue']:.2f}")
+        chips.append((i18n.t("loadtest.chip.rtt", ms=_ms(values["rtt"])), "soft", tip))
     blocked = values.get("blocked")
     if blocked is not None:
         chips.append((i18n.t("loadtest.chip.blocked", count=f"{blocked:.0f}" if blocked == int(blocked)
                              else f"{blocked:.1f}"), "soft",
                       i18n.t("loadtest.chip.blocked_tip", peak=values.get("blocked_peak", blocked))))
+    rates = values.get("rates") or []
+    if (values.get("rounds") or 1) > 1:
+        chips.append((i18n.t("loadtest.chip.rounds", n=values["rounds"]), "soft",
+                      i18n.t("loadtest.chip.rounds_tip", rates=" / ".join(_count(rate) for rate in rates),
+                             rtts=" / ".join(_ms(rtt) for rtt in values.get("rtts") or []))))
     return chips
 
 
@@ -164,7 +187,9 @@ def result_values(step) -> dict:
             "others": step.others, "rtt": step.rtt, "rtt_peak": step.rtt_peak,
             "blocked": step.blocked, "blocked_peak": step.blocked_peak, "cpu_count": step.cpu_count,
             "files": getattr(step, "files", 0) if step.lanes else None,
-            "kb": getattr(step, "kb", 0) if step.lanes else None, "seconds": step.seconds}
+            "kb": getattr(step, "kb", 0) if step.lanes else None, "seconds": step.seconds,
+            "queue": step.queue, "ref": step.ref, "ref_rtt": step.ref_rtt if step.lanes else None,
+            "rounds": step.rounds, "rates": step.rates, "rtts": step.rtts}
 
 
 def spec_chips(spec) -> List[tuple]:
@@ -200,8 +225,12 @@ def spec_chips(spec) -> List[tuple]:
     return chips
 
 
+# 남이 느끼는 것 · 위험 - 빨강, 나머지(캐시 · 끊김 · 두 번 다름 · 한계 찾기 …)는 회색
+ALERT_PROBLEMS = "rqducmh"
+
+
 def problem_chips(problems: str) -> List[tuple]:
-    return [(i18n.t(f"loadtest.problem.{letter}"), "tier_alert" if letter in "rdcm" else "stale",
+    return [(i18n.t(f"loadtest.problem.{letter}"), "tier_alert" if letter in ALERT_PROBLEMS else "stale",
              loadtest.PROBLEM_NAMES.get(letter, letter)) for letter in problems]
 
 
@@ -271,7 +300,7 @@ def best_chips(best, cpus=None) -> List[tuple]:
             text = i18n.t("loadtest.best.ours", cores=f"{step.ours / 100:.1f}", pct=f"{step.ours / cpus:.1f}")
         else:
             text = i18n.t("loadtest.chip.ours", pct=_pct(step.ours))
-        chips.append((text, "tier_warn" if step.ours > loadtest.DAY_MAX_OURS_PERCENT else "change_up",
+        chips.append((text, "tier_warn" if loadtest.heavy_for_day(step.ours, cpus) else "change_up",
                       i18n.t("loadtest.best.ours_tip", ours=_pct(step.ours), cpus=cpus or "?")))
     if step.rtt is not None:
         chips.append((i18n.t("loadtest.chip.rtt", ms=_ms(step.rtt)), "soft", ""))
@@ -495,6 +524,9 @@ def nfs_chips(sample: dict, baseline_rtt=None) -> List[tuple]:
         if baseline_rtt is not None:
             text += " · " + i18n.t("loadtest.live.base_rtt", ms=_ms(baseline_rtt))
         chips.append((text, "soft", i18n.t("loadtest.live.rtt_tip")))
+    if sample.get("queue") is not None and sample["queue"] >= 0.1:
+        chips.append((i18n.t("loadtest.live.queue", ms=f"{sample['queue']:.1f}"), "tier_warn",
+                      i18n.t("loadtest.chip.queue_tip", ms=f"{sample['queue']:.2f}")))
     if sample.get("blocked_others") is not None:
         chips.append((i18n.t("loadtest.chip.blocked", count=sample["blocked_others"]), "soft",
                       i18n.t("loadtest.live.blocked_tip")))
@@ -631,7 +663,7 @@ class LiveCard(QFrame):
             share = server_spec.machine_share(ours, cpus)
             self.ours_chip.setText(i18n.t("loadtest.live.ours", cores=f"{ours / 100:.1f}",
                                           pct=f"{share:.1f}" if share is not None else "?"))
-            self.ours_chip.set_kind("tier_warn" if ours > loadtest.DAY_MAX_OURS_PERCENT else "change_up")
+            self.ours_chip.set_kind("tier_warn" if loadtest.heavy_for_day(ours, cpus) else "change_up")
             self.ours_chip.setToolTip(i18n.t("loadtest.live.ours_tip", top=f"{ours:.0f}",
                                              rank=sample.get("rank") or "?"))
         self.ours_chip.setVisible(ours is not None)
@@ -710,8 +742,8 @@ class _TestRunner(ThreadWorker):
         self._stop_asked = False
         self._test_lock = threading.Lock()
 
-    def _work(self, seconds: int):
-        test = loadtest.LoadTest(self._data_dir, self._get_config(), step_seconds=seconds,
+    def _work(self, seconds: int, deep: bool = False):
+        test = loadtest.LoadTest(self._data_dir, self._get_config(), step_seconds=seconds, deep=deep,
                                  on_event=lambda kind, payload: emit_safely(self, "event", kind, payload))
         with self._test_lock:
             self._test, asked = test, self._stop_asked
@@ -752,6 +784,9 @@ class LoadTestDialog(QDialog):
         self._done_files = 0
         self._done_kb = 0
         self._seen = (0, 0, 0)
+        # 깊은 시험의 둘째 바퀴로 늘어난 단계 수 ('단계 n/N' 의 N)
+        self._again = 0
+        self.deep = False
         groups = loadtest.volume_groups(config)
         self._volumes = len(groups)
         self._accounts = sum(len(items) for items in groups)
@@ -794,6 +829,14 @@ class LoadTestDialog(QDialog):
         for chip in self.spec_chips + [self.volumes_chip, self.plan_chip]:
             facts.addWidget(chip)
         facts.addStretch(1)
+        self.mode_combo = QComboBox()
+        for mode in MODES:
+            self.mode_combo.addItem(i18n.t(f"loadtest.mode.{mode}"), mode)
+            self.mode_combo.setItemData(self.mode_combo.count() - 1, i18n.t(f"loadtest.mode.{mode}_tip"),
+                                        Qt.ToolTipRole)
+        self.mode_combo.setToolTip(i18n.t("loadtest.mode.tip"))
+        self.mode_combo.currentIndexChanged.connect(self._mode_changed)
+        facts.addWidget(self.mode_combo)
         facts.addWidget(QLabel(i18n.t("loadtest.seconds_label")))
         self.seconds_combo = QComboBox()
         for seconds in loadtest.STEP_SECONDS_CHOICES:
@@ -823,11 +866,19 @@ class LoadTestDialog(QDialog):
         rows = QVBoxLayout(card)
         rows.setContentsMargins(14, 12, 14, 12)
         rows.setSpacing(7)
+        rows.addStretch(1)
         self._rows_box = rows
         self.rows: Dict[str, StepRow] = {}
+        # 단계가 많으면(깊은 시험) 카드 안에서 스크롤 - 창이 1080 화면을 넘지 않게
+        self.rows_scroll = QScrollArea()
+        self.rows_scroll.setWidgetResizable(True)
+        self.rows_scroll.setFrameShape(QFrame.NoFrame)
+        self.rows_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.rows_scroll.setWidget(card)
+        self._rows_card = card
         for step in self._steps:
             self._add_row(step)
-        root.addWidget(card)
+        root.addWidget(self.rows_scroll)
 
         best_head = QHBoxLayout()
         best_head.setSpacing(6)
@@ -901,8 +952,37 @@ class LoadTestDialog(QDialog):
     def _add_row(self, step) -> "StepRow":
         row = StepRow(step)
         self.rows[step.key] = row
-        self._rows_box.addWidget(row)
+        self._rows_box.insertWidget(self._rows_box.count() - 1, row)    # 맨 끝 늘림 앞에
+        self._fit_rows()
         return row
+
+    def _fit_rows(self) -> None:
+        """단계 줄 카드 높이 - 다 보이면 그만큼, 많으면 `ROWS_MAX_HEIGHT` 에서 스크롤."""
+
+        self._rows_card.adjustSize()
+        wanted = self._rows_card.sizeHint().height() + 2
+        self.rows_scroll.setFixedHeight(min(wanted, ROWS_MAX_HEIGHT))
+
+    def _mode_changed(self) -> None:
+        """빠른 · 깊은 - 단계 줄을 새로 세운다. 깊은 시험은 단계마다 90초로 (오래 걸려도 좋다는 시험)."""
+
+        if self._runner.is_running():
+            return
+        self.deep = self.mode_combo.currentData() == "deep"
+        self._steps = loadtest.plan_steps(self._config.settings, self._volumes, deep=self.deep)
+        for key in list(self.rows):
+            row = self.rows.pop(key)
+            self._rows_box.removeWidget(row)
+            row.hide()
+            row.setParent(None)
+            row.deleteLater()
+        for step in self._steps:
+            self._add_row(step)
+        wanted = loadtest.DEEP_STEP_SECONDS if self.deep else loadtest.DEFAULT_STEP_SECONDS
+        index = self.seconds_combo.findData(wanted)
+        if index >= 0:
+            self.seconds_combo.setCurrentIndex(index)
+        self._show_plan()
 
     def _drop_added_rows(self) -> None:
         """지난 시험이 보탠 볼륨 늘리기 줄을 걷어 낸다 (다시 걸 때)."""
@@ -914,11 +994,32 @@ class LoadTestDialog(QDialog):
             row.hide()
             row.setParent(None)
             row.deleteLater()
+        self._fit_rows()
+
+    def _rest_seconds(self) -> int:
+        return loadtest.DEEP_REST_SECONDS if self.deep else loadtest.REST_SECONDS
+
+    def _rounds(self) -> int:
+        return loadtest.DEEP_ROUNDS if self.deep else 1
+
+    def _extra_steps(self) -> int:
+        return len(loadtest.limit_counts(self._volumes) if self.deep else loadtest.lane_counts(self._volumes))
+
+    def _estimate(self, seconds: int, extra: int = 0) -> int:
+        return loadtest.estimate_seconds(self._steps, seconds, extra, self._rest_seconds(), self._rounds())
 
     def _show_plan(self) -> None:
         seconds = int(self.seconds_combo.currentData() or loadtest.DEFAULT_STEP_SECONDS)
-        total = loadtest.estimate_seconds(self._steps, seconds)
-        extra = len(loadtest.lane_counts(self._volumes))
+        total = self._estimate(seconds)
+        extra = self._extra_steps()
+        if self.deep:
+            longest = self._estimate(seconds, extra)
+            self.plan_chip.setText(i18n.t("loadtest.chip.plan_deep", count=len(self._steps) - 1,
+                                          rounds=self._rounds(), extra=extra,
+                                          low=max(1, round(total / 60)), high=max(1, round(longest / 60))))
+            self.plan_chip.setToolTip(i18n.t("loadtest.chip.plan_deep_tip", base=loadtest.base_seconds(seconds),
+                                             seconds=seconds, rest=self._rest_seconds(), rounds=self._rounds()))
+            return
         if extra:
             longest = loadtest.estimate_seconds(self._steps, seconds, extra)
             self.plan_chip.setText(i18n.t("loadtest.chip.plan_range", count=len(self._steps) - 1, extra=extra,
@@ -995,6 +1096,7 @@ class LoadTestDialog(QDialog):
         self._show_picks(None)
         seconds = int(self.seconds_combo.currentData() or loadtest.DEFAULT_STEP_SECONDS)
         self._elapsed_done = 0.0
+        self._again = 0
         self._run_started = self._clock()
         self._phase = {"kind": "prepare", "key": "base", "seconds": 0.0, "started": self._run_started,
                        "index": 0}
@@ -1002,12 +1104,12 @@ class LoadTestDialog(QDialog):
         self._usual_load = None
         self._done_files = self._done_kb = 0
         self._seen = (0, 0, 0)
-        self.live.begin(self._total_steps(), loadtest.estimate_seconds(
-            self._steps, seconds, len(loadtest.lane_counts(self._volumes))))
+        self.live.begin(self._total_steps(), self._estimate(seconds, self._extra_steps()))
         self.start_btn.setEnabled(False)
         self.seconds_combo.setEnabled(False)
+        self.mode_combo.setEnabled(False)
         self.note.setText(i18n.t("loadtest.running"))
-        self._runner.start(seconds)
+        self._runner.start(seconds, self.deep)
         self._tick_timer.start()
 
     def stop(self) -> None:
@@ -1019,7 +1121,7 @@ class LoadTestDialog(QDialog):
         self._tick()
 
     def _total_steps(self) -> int:
-        return max(0, len(self.rows) - 1)
+        return max(0, len(self.rows) - 1) + self._again
 
     # -- 지금 카드 ------------------------------------------------------
     def _close_phase(self) -> None:
@@ -1037,6 +1139,8 @@ class LoadTestDialog(QDialog):
         row = self.rows.get(key)
         if row is not None:
             self.live.show_step(row.step, self._phase["index"], self._total_steps())
+            if kind in ("rest", "measure"):
+                self.rows_scroll.ensureWidgetVisible(row, 0, 8)
         if self._stop_asked_at is not None:
             return
         if kind == "rest":
@@ -1084,6 +1188,11 @@ class LoadTestDialog(QDialog):
                 self._add_row(step)
             self.live.show_count(int(payload.get("index") or 0), self._total_steps())
             return
+        if kind == "round":
+            # 깊은 시험의 둘째 바퀴 - 같은 줄들을 한 번 더 (줄은 그대로, 단계 수만 는다)
+            self._again += len(payload.get("steps") or [])
+            self.live.show_count(int(payload.get("index") or 0), self._total_steps())
+            return
         if kind == "phase":
             if row is not None:
                 row.set_phase(payload.get("phase", ""), payload.get("seconds") or 0)
@@ -1124,6 +1233,7 @@ class LoadTestDialog(QDialog):
         self._close_phase()
         self.start_btn.setEnabled(not self._view_only and bool(self._volumes))
         self.seconds_combo.setEnabled(True)
+        self.mode_combo.setEnabled(True)
         self.stop_btn.setEnabled(False)
 
     def _on_done(self, result) -> None:

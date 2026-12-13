@@ -28,8 +28,13 @@
 
 - 밤: 과부하가 아닌 단계 가운데, 가장 빠른 것의 1/1.15 이상을 내는 **가장 약한** 세기.
   더 세게 걸어도 15% 안 빨라지면 서버에 얹기만 하는 것이라 (`probe.SCALING_GAIN` 과 같은 문턱).
-- 낮: 위에 더해 판정이 바탕보다 나빠지지 않고(남이 이미 바쁜 것은 우리 탓이 아니다), 우리
-  CPU 가 코어 하나(top 100%)를 넘지 않는 단계에서.
+- 낮: 위에 더해 판정이 바탕보다 나빠지지 않고(남이 이미 바쁜 것은 우리 탓이 아니다), **남이 느끼는
+  것이 늘지 않은** 단계에서 (`day_fits`) - NFS 왕복(r) · 이 장비 안 NFS 줄(q) · 남 D 대기(d)가 바로 앞
+  쉼보다 늘지 않고, 우리 CPU 가 서버 논리 CPU 전체의 25%(u)를 넘지 않을 때.
+  2026-12-13 까지는 '우리 CPU 가 코어 하나(top 100%)를 넘지 않음' 이었다. 사용자 "top 에서 우리 PID 가
+  CPU 100% 라도 서버가 느려지지는 않더라" - 논리 CPU 32 장비에서 코어 하나는 3% 다. 그 기준 탓에 실기
+  T1211.2 의 낮 추천은 1x8(13.9천/초)이었고, 남에게 드러난 영향이 없던 4x8(47.9천/초 · 왕복 1.5ms, 바탕
+  0.6ms · 2.6코어 = 서버의 8%)은 빠졌다.
 
 ## 지키는 것
 
@@ -38,6 +43,28 @@
 - 단계마다 **아직 안 걸은 폴더부터** 걷는다 (`RootQueue`). 같은 폴더를 다시 걸으면 NFS 캐시가
   데워져 가볍게 보인다 - 그래도 모자라 되풀이했으면 그 단계에 '캐시' 를 단다.
 - 상세 스캔이 돌고 있으면 걸지 않고, 도중에 시작되면 멈춘다 (섞이면 숫자가 뜻을 잃는다).
+- **쉬는 동안도 잰다** (`_rest`): 쉼의 앞 1/3 은 버리고(왕복이 가라앉게) 나머지를 그 단계의 '바로 앞
+  바탕' 으로 둔다. r · q · d 는 시험 첫 바탕이 아니라 이것과 견준다 - 긴 시험 동안 남의 일이 바뀌어도
+  우리가 더한 것만 가린다. 그 사이 NFS op 가 `QUIET_MIN_OPS` 보다 적으면(믿을 만큼 못 잼) 첫 바탕과.
+- **비상 멈춤**: 거는 동안 표본 둘이 잇달아 밤 기준 과부하(NFS 왕복 문턱 · 남 대기 문턱 · 메모리)면
+  단계 끝을 기다리지 않고 바로 멈춘다 ('h', 그보다 센 단계는 걸지 않음). 세게 걸어 보는 만큼 남이
+  견디는 시간을 6초 안으로.
+
+## 깊은 시험 (`deep=True`)
+
+2026-12-13 사용자 "낮에 더 세게 돌릴 수 있도록 부하 세기에서 면밀히 - 오래 걸려도 좋으니 스캔 세기를
+다양하게, 부하도 훨씬 세게". 빠른 시험(위)은 우리가 내놓은 세기 몇 개만 건다.
+
+- 격자: 한 갈래 4 · 8 · 16 · 32 에 더해 볼륨 갈래 2 · 4 · 8 · … · 볼륨 수 x 스레드 8 · 16 · 32 를 모두
+  (`plan_steps(deep=True)`), 약한 것부터. 단계마다 90초(바꿀 수 있음), 쉼 30초.
+- **두 번 잰다** (`DEEP_ROUNDS`): 첫 바퀴에서 과부하 · 끊김이 아니던 것을 같은 차례로 한 번 더. 낮에는
+  남의 일이 오르내려 한 번 잰 왕복이 우연일 수 있다 (실기 7x16 이 T1211.2 6.5ms, T1211.4 1.1ms).
+  합친 줄(`merge_rounds`)은 빠르기는 평균, 남에게 주는 것(왕복 · 줄 · 대기 · CPU)과 판정은 나쁜 쪽,
+  문제 글자는 둘을 합친다 - 낮 추천은 두 번 다 괜찮아야 한다. 두 번이 크게 다르면 'v'.
+- **한계 찾기** (`limit_counts`): 끝에 볼륨 수의 2 · 3 · 4 배 갈래(프로세스 32 까지)를 한 갈래에서
+  알맞은 스레드로. 지금 스캔은 볼륨마다 프로세스 하나라 **설정으로는 못 쓰는 세기**다 ('z', 추천에
+  넣지 않음) - 파일러 · 이 장비에 여유가 얼마나 남았는지, 볼륨 하나를 여러 프로세스로 나눌 값어치가
+  있는지만 본다. 과부하 · 비상 멈춤이거나 15% 안 빨라지면 거기서 멈춘다.
 """
 
 from __future__ import annotations
@@ -56,7 +83,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
-STEP_SECONDS_CHOICES = (20, 40, 90)
+STEP_SECONDS_CHOICES = (20, 40, 90, 180)
 DEFAULT_STEP_SECONDS = 40
 BASE_MIN_SECONDS = 15
 REST_SECONDS = 10
@@ -76,26 +103,54 @@ MOUNTS_TTL_SECONDS = 60.0
 SEEN_SECONDS = 1.0
 SEEN_SLOTS = 3
 SCALING_GAIN = 1.15
-DAY_MAX_OURS_PERCENT = 100.0
 TOP_SHARE_PERCENT = 50.0
 RTT_RISE = 2.0
 RTT_RISE_MIN_MS = 1.0
 BLOCKED_RISE = 1.0
 MEMORY_PERCENT = 90.0
+# 낮 추천 - 우리 CPU 가 서버 논리 CPU 전체의 이만큼까지 (2026-12-13, 예전 '코어 하나(100%)' 대신)
+DAY_MAX_SERVER_PERCENT = 25.0
+# 이 장비 안에서 NFS 요청이 보내지기 전에 기다린 시간 (mountstats 의 queue) - 우리 요청이 전송을
+# 메우면 같은 장비의 남 요청도 그 뒤에 줄 선다. 바로 앞 바탕의 2배 넘게 · 1ms 넘게 늘면 'q'.
+QUEUE_RISE = 2.0
+QUEUE_RISE_MIN_MS = 1.0
+# 쉬는 동안 잰 '바로 앞 바탕' 을 믿으려면 그 사이 계정 마운트의 NFS op 가 이만큼은
+QUIET_MIN_OPS = 100
+# 비상 멈춤 - 잇달아 과부하인 표본 수, NFS 왕복으로 멈추려면 그 표본(3초)의 op 수
+BRAKE_SAMPLES = 2
+BRAKE_MIN_OPS = 50
+# 깊은 시험
+DEEP_STEP_SECONDS = 90
+DEEP_REST_SECONDS = 30
+DEEP_ROUNDS = 2
+DEEP_WORKERS = (8, 16, 32)
+# 한계 찾기 - 볼륨 수의 몇 배까지, 갈래(프로세스) 상한
+LIMIT_FACTORS = (2, 3, 4)
+DEEP_MAX_LANES = 32
+# 두 번 잰 빠르기가 평균에서 이만큼 넘게 벗어나면 'v'
+VARY_RATE = 0.25
+# 낮 추천에서 빼는 문제 글자 - 남이 느끼는 것(왕복 · 줄 · D 대기)과 서버 CPU 몫
+DAY_BLOCKERS = "rqdu"
 
 LEVELS = ("ok", "watch", "busy")
 LEVEL_CHARS = {"ok": "o", "watch": "w", "busy": "b"}
 
 # 단계에 다는 문제 - 글자(코드) 차례.
 PROBLEMS = (
-    ("r", "NFS 왕복이 바탕의 2배 넘게 (또는 문턱의 절반 넘게)"),
+    ("r", "NFS 왕복이 바로 앞 바탕의 2배 넘게 · 1ms 넘게 (또는 문턱의 절반 넘게)"),
+    ("q", "이 장비 안에서 NFS 요청이 줄 서 기다림 - 같은 장비 남의 요청도 우리 뒤에 섬"),
     ("d", "남의 프로세스가 D 상태로 더 기다림"),
-    ("c", "우리 CPU 가 코어 하나(top 100%)를 넘음"),
+    ("c", "우리 CPU 가 코어 하나(top 100%)를 넘음 - 2026-12-13 전 코드에만 (이제 낮 기준이 아님)"),
+    ("u", "우리 CPU 가 서버 논리 CPU 전체의 25% 를 넘음"),
     ("t", "top 1위 - 쓰이는 CPU 의 절반 넘게 우리"),
-    ("s", "앞 단계보다 15% 안 빨라짐 - 세게 걸어도 서버에 얹기만"),
+    ("s", "더 약한 단계보다 15% 안 빨라짐 - 세게 걸어도 서버에 얹기만"),
     ("m", "메모리 90% 넘음"),
+    ("l", "load 평균이 논리 CPU 수를 넘음 - top 에서 바빠 보임 (NFS 를 기다리는 스레드도 load 에 듦)"),
     ("k", "같은 폴더를 다시 걸음 - NFS 캐시가 데워져 가볍게 보일 수 있음"),
     ("x", "중간에 끊김 (멈춤 · 시간 넘김 · 오류)"),
+    ("h", "비상 멈춤 - 잇달아 과부하라 단계 끝을 기다리지 않고 멈춤"),
+    ("v", "두 번 잰 값이 크게 다름 (빠르기 25% 넘게 또는 낮 판정이 갈림) - 남의 일이 오르내린 때"),
+    ("z", "한계 찾기 - 볼륨보다 많은 갈래라 설정으로는 못 쓰는 세기 (여유만 봄)"),
 )
 PROBLEM_NAMES = dict(PROBLEMS)
 
@@ -112,7 +167,7 @@ END_NAMES = {"c": "다 걸었음", "s": "사람이 멈춤", "b": "과부하라 �
 
 STEP_NAMES = {"base": "바탕", "day": "낮 설정", "preset": "계정 안 동시", "lanes": "볼륨 늘리기",
               "night": "밤 설정",
-              "weekend": "주말 설정"}
+              "weekend": "주말 설정", "grid": "깊게", "limit": "한계 찾기"}
 
 
 # ---------------------------------------------------------------------------
@@ -134,12 +189,17 @@ class Step:
     def label(self) -> str:
         return "바탕" if self.lanes == 0 else f"{self.lanes}x{self.workers}"
 
+    @property
+    def limit(self) -> bool:
+        return "limit" in self.names
+
 
 BASE_STEP = Step("base", 0, 0, ("base",))
 
 
-def plan_steps(settings, volumes: int, presets: Sequence[int] = None) -> List[Step]:
-    """바탕 + 우리가 내놓은 세기들 (같은 것은 한 번만), 약한 것부터."""
+def plan_steps(settings, volumes: int, presets: Sequence[int] = None, deep: bool = False) -> List[Step]:
+    """바탕 + 우리가 내놓은 세기들 (같은 것은 한 번만), 약한 것부터. `deep` 이면 볼륨 갈래 x 스레드
+    격자(`DEEP_WORKERS`)도."""
 
     from . import scan_speed
 
@@ -155,6 +215,8 @@ def plan_steps(settings, volumes: int, presets: Sequence[int] = None) -> List[St
     workers = getattr(settings, "checkpoint_workers", 8)
     wanted.append(("night", lanes(getattr(settings, "nightly_parallel_accounts", 1)), workers))
     wanted.append(("weekend", lanes(getattr(settings, "weekend_parallel_accounts", 1)), workers))
+    if deep:
+        wanted += [("grid", count, threads) for count in lane_counts(volumes) for threads in DEEP_WORKERS]
     merged: Dict[Tuple[int, int], List[str]] = {}
     for name, count, threads in wanted:
         names = merged.setdefault((count, max(1, int(threads))), [])
@@ -175,9 +237,20 @@ def lane_counts(volumes: int) -> List[int]:
     return sorted({count for count in LANE_STEPS if count <= cap} | {cap})
 
 
-def estimate_seconds(steps: Sequence[Step], step_seconds: int, extra: int = 0) -> int:
-    loaded = sum(1 for step in steps if step.lanes) + max(0, int(extra))
-    return base_seconds(step_seconds) + loaded * (int(step_seconds) + REST_SECONDS)
+def limit_counts(volumes: int) -> List[int]:
+    """한계 찾기의 갈래 수 - 볼륨 수의 2 · 3 · 4 배 (프로세스 `DEEP_MAX_LANES` 까지), 볼륨 수보다 큰 것."""
+
+    volumes = max(1, int(volumes or 1))
+    counts = sorted({min(volumes * factor, DEEP_MAX_LANES) for factor in LIMIT_FACTORS})
+    return [count for count in counts if count > volumes]
+
+
+def estimate_seconds(steps: Sequence[Step], step_seconds: int, extra: int = 0,
+                     rest_seconds: float = REST_SECONDS, rounds: int = 1) -> int:
+    """바탕 + (건 단계 x 바퀴 + 덧붙는 단계) x (단계 + 쉼). 깊은 시험의 둘째 바퀴는 첫 바퀴를 다 건 셈."""
+
+    loaded = sum(1 for step in steps if step.lanes) * max(1, int(rounds)) + max(0, int(extra))
+    return base_seconds(step_seconds) + loaded * (int(step_seconds) + int(rest_seconds))
 
 
 def base_seconds(step_seconds: int) -> int:
@@ -603,6 +676,10 @@ class Meter:
                   if item.total_ops > 0 and (keep is None or item.mount_point in keep)]
         timed = [item for item in active if item.avg_rtt_ms is not None]
         slowest = max(timed, key=lambda item: item.avg_rtt_ms) if timed else None
+        # 보내기 전에 이 장비 안에서 기다린 시간 - 계정 마운트들의 op 무게 평균 (전송은 마운트들이 나눠 쓴다)
+        queued = [item for item in active if item.avg_queue_ms is not None]
+        queue_ops = sum(item.total_ops for item in queued)
+        queue = (sum(item.avg_queue_ms * item.total_ops for item in queued) / queue_ops) if queue_ops else None
         cpus = after[1].cpu_count or 0
         ours = ranking["ours"]
         busy = usage.busy_percent
@@ -619,6 +696,7 @@ class Meter:
             "rtt": slowest.avg_rtt_ms if slowest is not None else None,
             "rtt_ops": slowest.total_ops if slowest is not None else None,   # 단계 평균의 무게
             "nfs_ops": sum(item.ops_per_second for item in active),
+            "queue": queue, "queue_ops": queue_ops or None,
             "memory": procstat.read_memory().used_percent,
         }
 
@@ -659,6 +737,19 @@ class StepResult:
     error: str = ""
     files: int = 0                        # 읽은 파일 수 (갈래 합)
     kb: int = 0                           # 읽은 파일 · 폴더의 점유 KB
+    # 2026-12-13 깊은 시험과 함께 - 옛 결과 파일에는 없다
+    queue: Optional[float] = None         # 이 장비 안 NFS 줄 ms (op 하나당, 계정 마운트)
+    load: Optional[float] = None          # load 1분 평균
+    ops: int = 0                          # 이 단계 동안 왕복을 잰 NFS op 수 (바로 앞 바탕을 믿을지)
+    ref: str = ""                         # r · q · d 가 견준 바탕 - quiet(바로 앞 쉼) · base(시험 첫 바탕)
+    ref_rtt: Optional[float] = None
+    ref_queue: Optional[float] = None
+    ref_blocked: Optional[float] = None
+    braked: bool = False                  # 비상 멈춤 ('h')
+    rounds: int = 1                       # 몇 번 잰 것을 합쳤나 (깊은 시험은 2)
+    rates: List[float] = field(default_factory=list)   # 바퀴마다 빠르기
+    rtts: List[float] = field(default_factory=list)    # 바퀴마다 NFS 왕복
+    round: int = 1                        # 몇째 바퀴에 잰 것인가 (`TestResult.raw`)
 
     @property
     def requests(self) -> int:
@@ -667,6 +758,16 @@ class StepResult:
     @property
     def label(self) -> str:
         return "바탕" if self.lanes == 0 else f"{self.lanes}x{self.workers}"
+
+    @property
+    def limit(self) -> bool:
+        return "limit" in (self.names or [])
+
+    @property
+    def server_share(self) -> Optional[float]:
+        """우리 CPU 가 서버 논리 CPU 전체의 몇 % 인가."""
+
+        return server_share(self.ours, self.cpu_count)
 
     @property
     def flags(self) -> str:
@@ -701,6 +802,57 @@ def _rtt_per_op(samples: Sequence[dict]) -> Optional[float]:
     return _average([rtt for rtt, _ops in pairs])
 
 
+def _queue_per_op(samples: Sequence[dict]) -> Optional[float]:
+    """이 장비 안 NFS 줄 - 표본마다 op 무게로 (`_rtt_per_op` 와 같은 까닭). 무게가 없으면 표본 평균."""
+
+    pairs = [(float(item["queue"]), item.get("queue_ops")) for item in samples if item.get("queue") is not None]
+    if not pairs:
+        return None
+    if all(ops for _queue, ops in pairs):
+        total = sum(ops for _queue, ops in pairs)
+        return sum(queue * ops for queue, ops in pairs) / total
+    return _average([queue for queue, _ops in pairs])
+
+
+def server_share(ours, cpus) -> Optional[float]:
+    """top 기준 우리 CPU %(코어 하나 = 100) 를 서버 논리 CPU 전체의 % 로."""
+
+    if ours is None or not cpus:
+        return None
+    return float(ours) / float(cpus)
+
+
+def heavy_for_day(ours, cpus) -> bool:
+    """낮에 쓰기에 우리 CPU 가 너무 많은가 - 서버 논리 CPU 전체의 `DAY_MAX_SERVER_PERCENT` 넘게."""
+
+    share = server_share(ours, cpus)
+    return share is not None and share > DAY_MAX_SERVER_PERCENT
+
+
+def reference(baseline: Optional["StepResult"], quiet: Optional["StepResult"]
+              ) -> Tuple[str, Optional[float], Optional[float], Optional[float]]:
+    """r · q · d 가 견줄 바탕 - `(어디, 왕복, 줄, 남 D 대기)`. 바로 앞 쉼을 믿을 만큼 쟀으면 그것,
+    아니면 시험 첫 바탕."""
+
+    if quiet is not None and quiet.samples >= 2 and quiet.rtt is not None and quiet.ops >= QUIET_MIN_OPS:
+        return "quiet", quiet.rtt, quiet.queue, quiet.blocked
+    if baseline is not None:
+        return "base", baseline.rtt, baseline.queue, baseline.blocked
+    return "", None, None, None
+
+
+def overloaded(settings, sample: dict) -> bool:
+    """비상 멈춤에 셀 표본인가 - 밤 기준 과부하. op 가 `BRAKE_MIN_OPS` 보다 적은 표본의 왕복은 빼고
+    본다 (op 두 개 중 하나가 30초 걸린 표본 하나로 멈추지 않게 - 2026-12-10 'NFS 왕복 1032ms')."""
+
+    rtt = sample.get("rtt")
+    if rtt is not None and (sample.get("rtt_ops") or 0) < BRAKE_MIN_OPS:
+        rtt = None
+    verdict = _judge(settings, sample.get("others"), sample.get("blocked_others"), rtt, sample.get("memory"),
+                     night=True)
+    return verdict.level == "busy"
+
+
 def _median(values: Sequence[float]) -> Optional[int]:
     if not values:
         return None
@@ -731,8 +883,10 @@ def judge_sample(settings, sample: dict) -> Tuple[str, str, List[str]]:
 
 def summarize_step(step: Step, samples: Sequence[dict], lanes: Sequence[LaneResult], settings,
                    baseline: Optional[StepResult] = None, best_rate: Optional[float] = None,
-                   rewalked: bool = False, cut: bool = False) -> StepResult:
-    """몇 초마다 잰 것과 갈래 결과를 한 줄로 - 평균 · 가장 높을 때 · 판정 · 문제 글자."""
+                   rewalked: bool = False, cut: bool = False, quiet: Optional[StepResult] = None,
+                   braked: bool = False) -> StepResult:
+    """몇 초마다 잰 것과 갈래 결과를 한 줄로 - 평균 · 가장 높을 때 · 판정 · 문제 글자. `quiet` 는 이
+    단계 바로 앞 쉼에서 잰 것 (r · q · d 가 견줄 바탕 - `reference`), `braked` 는 비상 멈춤."""
 
     ours, rtts, blocked = _values(samples, "ours"), _values(samples, "rtt"), _values(samples, "blocked_others")
     memory = _values(samples, "memory")
@@ -746,8 +900,12 @@ def summarize_step(step: Step, samples: Sequence[dict], lanes: Sequence[LaneResu
         blocked=_average(blocked), blocked_peak=int(max(blocked)) if blocked else None,
         memory=max(memory) if memory else None,
         cpu_count=int(max(_values(samples, "cpu_count"), default=0)),
-        rewalked=rewalked, cut=cut,
+        rewalked=rewalked, cut=cut or braked, braked=braked,
+        queue=_queue_per_op(samples), load=_average(_values(samples, "load1")),
+        ops=int(sum(_values(samples, "rtt_ops"))),
     )
+    if step.lanes:
+        result.ref, result.ref_rtt, result.ref_queue, result.ref_blocked = reference(baseline, quiet)
     if step.lanes:
         result.items = sum(lane.items for lane in lanes)
         result.files = sum(lane.files for lane in lanes)
@@ -762,6 +920,14 @@ def summarize_step(step: Step, samples: Sequence[dict], lanes: Sequence[LaneResu
     night = _judge(settings, result.others, result.blocked, result.rtt, result.memory, night=True)
     result.day, result.night = day.level, night.level
     result.reasons = list(dict.fromkeys(day.reasons + night.reasons))
+    if result.braked:
+        # 잇달아 과부하라 멈췄다 - 끊긴 단계의 평균이 낮아 보여도 이 세기는 과부하다
+        result.day = result.night = "busy"
+        result.reasons.append("비상 멈춤")
+    if result.rate:
+        result.rates = [result.rate]
+    if result.rtt is not None:
+        result.rtts = [result.rtt]
     result.problems = problem_letters(result, settings, baseline, best_rate)
     return result
 
@@ -778,29 +944,107 @@ def best_rate_below(steps: Sequence[StepResult], requests: int) -> Optional[floa
 
 def problem_letters(result: StepResult, settings, baseline: Optional[StepResult],
                     best_rate: Optional[float]) -> str:
+    """r · q · d 는 바로 앞 바탕(`result.ref_*`, 없으면 시험 첫 바탕)과 견준다."""
+
     letters = []
     rtt_limit = float(getattr(settings, "daytime_max_nfs_rtt_ms", 20) or 20)
-    base_rtt = baseline.rtt if baseline is not None else None
+    use_ref = bool(result.ref)
+    base_rtt = result.ref_rtt if use_ref else (baseline.rtt if baseline is not None else None)
     if result.lanes and result.rtt is not None:
         risen = base_rtt is not None and result.rtt >= max(base_rtt * RTT_RISE, base_rtt + RTT_RISE_MIN_MS)
         if risen or result.rtt >= rtt_limit / 2:
             letters.append("r")
-    base_blocked = (baseline.blocked if baseline is not None else None) or 0.0
+    base_queue = (result.ref_queue if use_ref else (baseline.queue if baseline is not None else None)) or 0.0
+    if (result.lanes and result.queue is not None
+            and result.queue >= max(base_queue * QUEUE_RISE, base_queue + QUEUE_RISE_MIN_MS)):
+        letters.append("q")
+    base_blocked = (result.ref_blocked if use_ref else (baseline.blocked if baseline is not None else None)) or 0.0
     if result.lanes and result.blocked is not None and result.blocked >= base_blocked + BLOCKED_RISE:
         letters.append("d")
-    if result.ours is not None and result.ours > DAY_MAX_OURS_PERCENT:
-        letters.append("c")
+    if result.lanes and heavy_for_day(result.ours, result.cpu_count):
+        letters.append("u")
     if result.lanes and result.rank == 1 and (result.share or 0) >= TOP_SHARE_PERCENT:
         letters.append("t")
     if result.lanes and best_rate and result.rate is not None and result.rate < best_rate * SCALING_GAIN:
         letters.append("s")
     if result.memory is not None and result.memory >= MEMORY_PERCENT:
         letters.append("m")
+    if result.lanes and result.load is not None and result.cpu_count and result.load >= result.cpu_count:
+        letters.append("l")
     if result.rewalked:
         letters.append("k")
     if result.cut:
         letters.append("x")
+    if result.braked:
+        letters.append("h")
+    if result.limit:
+        letters.append("z")
     return "".join(letters)
+
+
+def _ordered(letters) -> str:
+    """문제 글자를 `PROBLEMS` 차례로 (두 바퀴를 합칠 때)."""
+
+    wanted = set(letters)
+    return "".join(letter for letter, _name in PROBLEMS if letter in wanted)
+
+
+def day_fits(step: StepResult) -> bool:
+    """낮에 써도 되나 - 남이 느끼는 것(r · q · d)이 늘지 않고 서버 CPU 몫(u)이 넘지 않았다."""
+
+    return not any(letter in (step.problems or "") for letter in DAY_BLOCKERS)
+
+
+def merge_rounds(first: StepResult, again: StepResult) -> StepResult:
+    """같은 세기를 두 번 잰 것을 한 줄로 - 빠르기는 평균, 남에게 주는 것(CPU · 왕복 · 줄 · 대기 ·
+    메모리 · load)과 판정은 나쁜 쪽, 문제 글자는 합친 것. 두 번이 크게 다르면 'v'."""
+
+    from dataclasses import replace
+
+    def worse(a, b):
+        values = [value for value in (a, b) if value is not None]
+        return max(values) if values else None
+
+    order = {level: index for index, level in enumerate(LEVELS)}
+    merged = replace(first, names=list(first.names), reasons=list(dict.fromkeys(first.reasons + again.reasons)))
+    merged.rates = list(first.rates or ([first.rate] if first.rate else [])) + list(
+        again.rates or ([again.rate] if again.rate else []))
+    merged.rtts = list(first.rtts or ([first.rtt] if first.rtt is not None else [])) + list(
+        again.rtts or ([again.rtt] if again.rtt is not None else []))
+    merged.rate = sum(merged.rates) / len(merged.rates) if merged.rates else None
+    for name in ("ours", "ours_peak", "others", "busy", "rtt", "rtt_peak", "blocked", "blocked_peak",
+                 "memory", "queue", "load", "share"):
+        setattr(merged, name, worse(getattr(first, name), getattr(again, name)))
+    ranks = [value for value in (first.rank, again.rank) if value]
+    merged.rank = min(ranks) if ranks else None
+    # 견준 바탕은 왕복이 더 나빴던 바퀴의 것 (코드의 바탕 칸이 그 왕복과 짝이 되게)
+    pick = again if (again.rtt or 0) > (first.rtt or 0) else first
+    merged.ref, merged.ref_rtt, merged.ref_queue, merged.ref_blocked = (
+        pick.ref, pick.ref_rtt, pick.ref_queue, pick.ref_blocked)
+    merged.day = max(first.day, again.day, key=lambda level: order.get(level, 0))
+    merged.night = max(first.night, again.night, key=lambda level: order.get(level, 0))
+    merged.samples = first.samples + again.samples
+    merged.seconds = round(first.seconds + again.seconds, 1)
+    merged.items = first.items + again.items
+    merged.files = first.files + again.files
+    merged.kb = first.kb + again.kb
+    merged.ops = first.ops + again.ops
+    merged.unreadable = first.unreadable + again.unreadable
+    merged.cpu_count = max(first.cpu_count, again.cpu_count)
+    merged.cut = first.cut or again.cut
+    merged.braked = first.braked or again.braked
+    merged.rewalked = first.rewalked or again.rewalked
+    merged.error = first.error or again.error
+    merged.rounds = first.rounds + again.rounds
+    merged.round = 0
+    letters = set(first.problems) | set(again.problems)
+    if first.rate and again.rate and merged.rate:
+        if max(abs(first.rate - merged.rate), abs(again.rate - merged.rate)) > merged.rate * VARY_RATE:
+            letters.add("v")
+    if day_fits(first) != day_fits(again):
+        letters.add("v")
+    merged.problems = _ordered(letters)
+    return merged
 
 
 def recommend(steps: Sequence[StepResult], baseline: Optional[StepResult]
@@ -809,10 +1053,10 @@ def recommend(steps: Sequence[StepResult], baseline: Optional[StepResult]
 
     order = {level: index for index, level in enumerate(LEVELS)}
     base_level = order.get(baseline.night, 0) if baseline is not None else 0
-    measured = [step for step in steps if step.lanes and step.rate and not step.cut]
+    # 한계 찾기(볼륨보다 많은 갈래)는 설정으로 못 쓴다 - 여유만 보고 추천에는 넣지 않는다
+    measured = [step for step in steps if step.lanes and step.rate and not step.cut and not step.limit]
     night = [step for step in measured if step.night != "busy"]
-    day = [step for step in night
-           if order.get(step.night, 0) <= base_level and (step.ours or 0.0) <= DAY_MAX_OURS_PERCENT]
+    day = [step for step in night if order.get(step.night, 0) <= base_level and day_fits(step)]
 
     def pick(candidates):
         if not candidates:
@@ -836,7 +1080,7 @@ def per_lane_workers(steps: Sequence[StepResult]) -> Optional[int]:
     """한 갈래로 건 단계 가운데 밤에 과부하가 아니고, 가장 빠른 것의 1/1.15 이상인 가장 적은 스레드."""
 
     chosen = _weakest_fast([step for step in steps if step.lanes == 1 and step.rate and not step.cut
-                            and step.night != "busy"])
+                            and step.night != "busy" and not step.limit])
     return chosen.workers if chosen is not None else None
 
 
@@ -910,6 +1154,23 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def started_local(started_at: str) -> Optional[datetime]:
+    """시험을 건 때를 이 장비의 시각으로 - 모르면 None."""
+
+    if not started_at:
+        return None
+    try:
+        when = datetime.fromisoformat(started_at)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone()
+
+
+WEEKDAYS = "월화수목금토일"
+
+
 def _num(value, digits: int = 1) -> str:
     """코드 칸 - 없으면 x, 100 넘으면 정수, 아니면 소수 한 자리(.0 은 뗀다)."""
 
@@ -933,11 +1194,22 @@ def _rate(value) -> str:
     return _num(thousands, 2 if thousands < 1 else 1)
 
 
-def step_fields(step: StepResult) -> str:
-    """`1x8-2.3-85-2-40-3.1-0` - 세기 · 처리량(천/초) · 우리 CPU% · top 순위 · 몫% · NFS ms · 남 대기."""
+def _trimmed(fields: List[str], keep: int) -> List[str]:
+    """뒤에 덧붙인 칸 가운데 모르는 것(x)은 끝에서부터 뗀다 - 옛 결과의 코드가 예전 그대로 나오게."""
 
-    return "-".join([f"{step.lanes}x{step.workers}", _rate(step.rate), _num(step.ours, 0),
-                     _num(step.rank, 0), _num(step.share, 0), _num(step.rtt), _num(step.blocked)])
+    while len(fields) > keep and fields[-1] == "x":
+        fields.pop()
+    return fields
+
+
+def step_fields(step: StepResult) -> str:
+    """`1x8-2.3-85-2-40-3.1-0-0.02-9-0.6` - 세기 · 처리량(천/초) · 우리 CPU% · top 순위 · 몫% · NFS ms ·
+    남 대기, (2026-12-13 부터) 이 장비 안 NFS 줄 ms · load · 견준 바탕 왕복 ms."""
+
+    fields = [f"{step.lanes}x{step.workers}", _rate(step.rate), _num(step.ours, 0),
+              _num(step.rank, 0), _num(step.share, 0), _num(step.rtt), _num(step.blocked),
+              _num(step.queue, 2), _num(step.load, 0), _num(step.ref_rtt)]
+    return "-".join(_trimmed(fields, 7))
 
 
 @dataclass
@@ -964,6 +1236,10 @@ class TestResult:
     spec: Optional[dict] = None
     # 시험 때 기간마다 설정 세기 (`{"day": "1x2", "night": "3x8", "weekend": "3x8"}`) - 베스트와 견준다
     current: Dict[str, str] = field(default_factory=dict)
+    # 깊은 시험 (2026-12-13) - 몇 바퀴, 바퀴마다 잰 그대로 (`steps` 는 두 바퀴를 합친 줄)
+    deep: bool = False
+    rounds: int = 1
+    raw: List[StepResult] = field(default_factory=list)
 
     def pick(self, which: str) -> Optional[StepResult]:
         key = self.day if which == "day" else self.night
@@ -985,10 +1261,18 @@ class TestResult:
         head = f"SM T{version_code}"
         base = self.baseline
         engine = "d" if self.engine == "du" else "p"
-        first = [head, f"A{self.cores}-{self.volumes}-{self.step_seconds}-{engine}{1 if self.processes else 0}"]
+        machine = f"A{self.cores}-{self.volumes}-{self.step_seconds}-{engine}{1 if self.processes else 0}"
+        if self.deep:
+            machine += f"-g{self.rounds}"
+        when = started_local(self.started_at)
+        if when is not None:
+            # 건 요일(1=월 … 7=일) · 시 - 낮에 건 시험인지 (낮 베스트는 남이 일하는 낮에 재야 뜻이 있다)
+            machine += f"-t{when.isoweekday()}{when.hour:02d}"
+        first = [head, machine]
         if base is not None:
-            first.append("B" + "-".join([_num(base.others, 0), _num(base.rtt), _num(base.blocked),
-                                         _num(base.ours, 0)]))
+            first.append("B" + "-".join(_trimmed([_num(base.others, 0), _num(base.rtt), _num(base.blocked),
+                                                  _num(base.ours, 0), _num(base.queue, 2), _num(base.load, 0)],
+                                                 4)))
         for letter, which in (("D", "day"), ("N", "night")):
             chosen = self.pick(which)
             first.append(letter + (step_fields(chosen) if chosen else "0"))
@@ -1017,6 +1301,7 @@ class TestResult:
         if values.get("baseline"):
             values["baseline"] = StepResult.from_dict(values["baseline"])
         values["steps"] = [StepResult.from_dict(item) for item in values.get("steps") or []]
+        values["raw"] = [StepResult.from_dict(item) for item in values.get("raw") or []]
         return cls(**values)
 
 
@@ -1078,11 +1363,16 @@ class LoadTest:
                  scan_running: Optional[Callable[[], bool]] = None,
                  lister: Callable[[str], List[str]] = list_dirs,
                  clock: Callable[[], float] = time.monotonic, wait: Optional[Callable[[float], None]] = None,
-                 rest_seconds: float = REST_SECONDS, sample_seconds: float = SAMPLE_SECONDS,
+                 rest_seconds: Optional[float] = None, sample_seconds: float = SAMPLE_SECONDS,
                  groups: Optional[List[List[str]]] = None, save_result: bool = True,
-                 spec_reader: Optional[Callable[[List[str]], object]] = None):
+                 spec_reader: Optional[Callable[[List[str]], object]] = None, deep: bool = False,
+                 rounds: Optional[int] = None):
         self._data_dir = Path(data_dir)
         self._config = config
+        self.deep = bool(deep)
+        self._rounds = max(1, int(rounds if rounds is not None else (DEEP_ROUNDS if self.deep else 1)))
+        if rest_seconds is None:
+            rest_seconds = DEEP_REST_SECONDS if self.deep else REST_SECONDS
         self.step_seconds = int(step_seconds)
         self._on_event = on_event or (lambda kind, payload: None)
         self._meter = meter if meter is not None else Meter()
@@ -1143,13 +1433,13 @@ class LoadTest:
 
         settings = self._config.settings
         groups = self._groups if self._groups is not None else volume_groups(self._config)
-        steps = plan_steps(settings, len(groups))
+        steps = plan_steps(settings, len(groups), deep=self.deep)
         result = TestResult(
             started_at=_utc_now(), host=socket.gethostname().split(".")[0], version=__version__,
             cores=os.cpu_count() or 0, volumes=len(groups), accounts=sum(len(items) for items in groups),
             step_seconds=self.step_seconds, engine=str(getattr(settings, "scan_engine", "python")),
             processes=bool(getattr(settings, "scan_in_processes", True)),
-            planned=[step.key for step in steps[1:]])
+            planned=[step.key for step in steps[1:]], deep=self.deep, rounds=self._rounds)
         result.spec = self._read_spec([path for items in groups for path in items])
         use_accounts = getattr(self._meter, "use_accounts", None)
         if use_accounts is not None:
@@ -1158,9 +1448,9 @@ class LoadTest:
             for name in step.names:
                 if name in PERIODS:
                     result.current[name] = step.key
-        extra = len(lane_counts(len(groups)))
+        extra = len(limit_counts(len(groups)) if self.deep else lane_counts(len(groups)))
         self._emit("plan", steps=steps, result=result, extra=extra,
-                   seconds=estimate_seconds(steps, self.step_seconds, extra))
+                   seconds=estimate_seconds(steps, self.step_seconds, extra, self._rest_seconds, self._rounds))
         if not groups:
             return self._finish(result, END_NO_ACCOUNTS, steps[1:])
         if self._scan_running():
@@ -1168,7 +1458,8 @@ class LoadTest:
         queues = [RootQueue(paths, self._lister) for paths in groups]
         try:
             self._emit("phase", index=0, key="base", phase="prepare", seconds=0)
-            pool = max([step.lanes for step in steps] + lane_counts(len(groups)))
+            pool = max([step.lanes for step in steps] + lane_counts(len(groups))
+                       + (limit_counts(len(groups)) if self.deep else []))
             lanes = self._lanes_factory(pool)
             with self._lanes_lock:
                 self._lanes = lanes
@@ -1186,6 +1477,8 @@ class LoadTest:
                 if measured.night == "busy":
                     busy_at, skipped = measured.requests, steps[index + 1:]
                     break
+            if self.deep:
+                return self._deep_tail(result, queues, settings, len(steps), len(groups), busy_at, skipped)
             # 볼륨 늘리기 - 한 갈래에서 알맞은 스레드로 갈래를 늘려 본다 (밤 · 주말 베스트를 위해)
             index = len(steps)
             for step in self._lane_steps(result, len(groups), busy_at):
@@ -1214,34 +1507,120 @@ class LoadTest:
                 except Exception:
                     logger.debug("부하 시험 갈래 정리 실패", exc_info=True)
 
-    def _one_step(self, index: int, step: Step, queues: List[RootQueue], settings, result: TestResult
-                  ) -> Tuple[Optional[str], Optional[StepResult]]:
-        """쉬고 · 걸고 · 남긴다. (멈출 까닭 또는 None, 잰 것 - 걸기 전에 멈췄으면 None)."""
+    def _deep_tail(self, result: TestResult, queues: List[RootQueue], settings, index: int, volumes: int,
+                   busy_at: Optional[int], skipped: List[Step]) -> TestResult:
+        """깊은 시험의 뒤 - 둘째 바퀴(첫 바퀴에서 괜찮던 것을 같은 차례로), 그다음 한계 찾기."""
+
+        for round_no in range(2, self._rounds + 1):
+            again = [Step(item.key, item.lanes, item.workers, tuple(item.names)) for item in result.steps
+                     if item.lanes and item.rate and not item.cut and item.night != "busy" and not item.limit]
+            if not again:
+                break
+            self._emit("round", index=index, round=round_no, steps=again)
+            for step in again:
+                end, measured = self._one_step(index, step, queues, settings, result, round_no=round_no)
+                if end is not None:
+                    return self._finish(result, end, skipped)
+                index += 1
+                if measured.night == "busy":
+                    # 둘째 바퀴에서 과부하 - 더 센 것은 다시 재지 않는다 (첫 바퀴 값만 남음)
+                    busy_at = measured.requests if busy_at is None else min(busy_at, measured.requests)
+                    break
+        if busy_at is None:
+            for step in self._limit_steps(result, volumes):
+                result.planned.append(step.key)
+                self._emit("added", index=index, step=step)
+                end, measured = self._one_step(index, step, queues, settings, result)
+                if end is not None:
+                    return self._finish(result, end, skipped)
+                index += 1
+                if measured.night == "busy":
+                    busy_at = measured.requests
+                    break
+        return self._finish(result, END_BUSY if busy_at is not None else END_DONE, skipped)
+
+    def _limit_steps(self, result: TestResult, volumes: int):
+        """한계 찾기 - 볼륨 수의 몇 배 갈래를 한 갈래에서 알맞은 스레드로, 하나씩 (앞의 것을 잰 뒤에)."""
+
+        workers = per_lane_workers(result.steps)
+        if workers is None:
+            return
+        for lanes in limit_counts(volumes):
+            key = f"{lanes}x{workers}"
+            if any(step.key == key for step in result.steps):
+                continue
+            best = best_rate_below(result.steps, lanes * workers)
+            yield Step(key, lanes, workers, ("limit",))
+            done = next((step for step in result.steps if step.key == key), None)
+            if done is None or done.cut or not done.rate or done.night == "busy":
+                return
+            if best and done.rate < best * SCALING_GAIN:
+                return     # 갈래를 늘려도 15% 안 빨라짐 - 여기가 이 장비 · 파일러의 한계 언저리
+
+    def _one_step(self, index: int, step: Step, queues: List[RootQueue], settings, result: TestResult,
+                  round_no: int = 1) -> Tuple[Optional[str], Optional[StepResult]]:
+        """쉬고(그동안 바로 앞 바탕을 재고) · 걸고 · 남긴다. (멈출 까닭 또는 None, 잰 것 - 걸기 전에
+        멈췄으면 None). 둘째 바퀴(`round_no` > 1)면 첫 바퀴 줄과 합쳐 그 자리에 둔다."""
 
         if self._stop.is_set():
             return END_STOPPED, None
         if self.scan_started or self._scan_running():
             return END_SCAN, None
-        self._emit("phase", index=index, key=step.key, phase="rest", seconds=self._rest_seconds)
-        self._wait_for(self._rest_seconds)
+        quiet = self._rest(index, step, settings)
         if self._stop.is_set():
             return END_STOPPED, None
         jobs = [LaneJob(queues[lane % len(queues)].batch(), step.workers, float(self.step_seconds), lane)
                 for lane in range(step.lanes)]
-        best_rate = best_rate_below(result.steps, step.lanes * step.workers)
+        previous = (next((item for item in result.steps if item.key == step.key), None)
+                    if round_no > 1 else None)
+        best_rate = best_rate_below([item for item in result.steps if item is not previous],
+                                    step.lanes * step.workers)
         measured = self._measure(index, step, jobs, self.step_seconds, settings,
-                                 baseline=result.baseline, best_rate=best_rate)
+                                 baseline=result.baseline, best_rate=best_rate, quiet=quiet)
+        measured.round = round_no
         again = [queues[lane % len(queues)].advance(used) for lane, used in enumerate(self._last_used)]
         if any(again):
             measured.rewalked = True
             measured.problems = problem_letters(measured, settings, result.baseline, best_rate)
-        result.steps.append(measured)
-        self._emit("step", index=index, step=measured)
+        if self.deep:
+            result.raw.append(measured)
+        if previous is None:
+            result.steps.append(measured)
+            shown = measured
+        elif measured.cut and not measured.braked:
+            shown = previous    # 둘째 바퀴가 멈춤 · 시간 넘김으로 끊겼다 - 첫 바퀴 값만 둔다
+        else:
+            shown = merge_rounds(previous, measured)
+            result.steps[result.steps.index(previous)] = shown
+        self._emit("step", index=index, step=shown)
         if self.scan_started:
             return END_SCAN, measured
         if self._stop.is_set():
             return END_STOPPED, measured
         return None, measured
+
+    def _rest(self, index: int, step: Step, settings) -> Optional[StepResult]:
+        """단계 사이에 쉰다 - 앞 1/3 은 왕복이 가라앉게 그냥, 나머지는 재서 '바로 앞 바탕' 으로."""
+
+        self._emit("phase", index=index, key=step.key, phase="rest", seconds=self._rest_seconds)
+        settle = self._rest_seconds / 3.0
+        self._wait_for(settle)
+        if self._stop.is_set():
+            return None
+        self._meter.prime()
+        samples: List[dict] = []
+        deadline = self._clock() + max(0.0, self._rest_seconds - settle)
+        while not self._stop.is_set():
+            remaining = deadline - self._clock()
+            if remaining <= 0.05:
+                break
+            self._wait(max(0.05, min(self._sample_seconds, remaining)))
+            if self._stop.is_set():
+                break
+            sample = self._meter.sample()
+            if sample:
+                samples.append(sample)
+        return summarize_step(BASE_STEP, samples, [], settings) if samples else None
 
     def _lane_steps(self, result: TestResult, volumes: int, busy_at: Optional[int]):
         """볼륨 늘리기 단계를 하나씩 - 앞 단계를 잰 뒤에 다음을 정한다."""
@@ -1274,8 +1653,11 @@ class LoadTest:
             self._wait(min(1.0, remaining))
 
     def _measure(self, index: int, step: Step, jobs: Optional[List[LaneJob]], seconds: float, settings,
-                 baseline: Optional[StepResult] = None, best_rate: Optional[float] = None) -> StepResult:
+                 baseline: Optional[StepResult] = None, best_rate: Optional[float] = None,
+                 quiet: Optional[StepResult] = None) -> StepResult:
         samples: List[dict] = []
+        overloaded_run = 0
+        braked = False
         self._last_used: List[int] = []
         self._meter.prime()
         started = self._clock()
@@ -1308,6 +1690,14 @@ class LoadTest:
             sample = self._meter.sample()
             if sample:
                 samples.append(sample)
+                if jobs and not braked:
+                    overloaded_run = overloaded_run + 1 if overloaded(settings, sample) else 0
+                    if overloaded_run >= BRAKE_SAMPLES:
+                        # 비상 멈춤 - 남이 잇달아 과부하다. 단계 끝을 기다리지 않는다.
+                        braked = cut = True
+                        self._lanes.stop()
+                        logger.warning("부하 시험 %s 비상 멈춤 - 표본 %d개가 잇달아 과부하", step.key,
+                                       overloaded_run)
             progress = None
             if seen is not None:
                 try:
@@ -1317,6 +1707,8 @@ class LoadTest:
             if sample or progress is not None:
                 self._emit("sample", index=index, key=step.key, sample=sample or {}, seen=progress,
                            elapsed=self._clock() - started, seconds=seconds)
+            if braked:
+                break
             if self._scan_running():
                 self.scan_started = True
                 cut = True
@@ -1326,7 +1718,8 @@ class LoadTest:
                     break
         lanes = self._lanes.results(LANE_GRACE_SECONDS) if jobs else []
         self._last_used = [lane.roots_used for lane in lanes]
-        return summarize_step(step, samples, lanes, settings, baseline=baseline, best_rate=best_rate, cut=cut)
+        return summarize_step(step, samples, lanes, settings, baseline=baseline, best_rate=best_rate, cut=cut,
+                              quiet=quiet, braked=braked)
 
     def _finish(self, result: TestResult, end: str, skipped: Sequence[Step]) -> TestResult:
         result.end = end
@@ -1348,6 +1741,8 @@ class LoadTest:
 _HEAD = re.compile(r"(?<![A-Za-z0-9])T\d{4}\.\d+(?![\d.])", re.IGNORECASE)
 _STEP = re.compile(r"(\d+)[xX×](\d+)((?:-[^-\s]*)*)")
 LEVEL_NAMES = {"o": "여유", "w": "주의", "b": "과부하"}
+_FLAGS = re.compile(r"[owbOWB]{2}[A-Za-z]*")
+_A = re.compile(r"\d+-\d+-\d+-[A-Za-z]\d(?:-[Gg]\d+)?(?:-[Tt][1-7]\d\d)?")
 _KEY = r"(?:\d+[xX×]\d+|[xX])"
 _S = re.compile(rf"({_KEY})-({_KEY})-({_KEY})-([\dxX.]+)-([\dxX.]+)-([\dxX.]+)")
 
@@ -1385,7 +1780,7 @@ def cpus_in(text: str) -> Optional[int]:
             threads = server_spec.threads_in(token[1:])
             if threads:
                 return threads
-        elif upper.startswith("A") and re.fullmatch(r"\d+-\d+-\d+-[A-Za-z]\d", token[1:]):
+        elif upper.startswith("A") and _A.fullmatch(token[1:]):
             found = found or int(token[1:].split("-")[0]) or None
     return found
 
@@ -1396,12 +1791,22 @@ def _describe_step(text: str, cpus: Optional[int] = None) -> List[str]:
         return [f"  {text}: ?"]
     lanes, workers = match.group(1), match.group(2)
     parts = match.group(3).split("-")[1:]
-    parts += [""] * (7 - len(parts))
-    rate, ours, rank, share, rtt, blocked, flags = parts[:7]
+    flags = parts.pop() if parts and _FLAGS.fullmatch(parts[-1]) else ""
+    parts += [""] * (9 - len(parts))
+    rate, ours, rank, share, rtt, blocked, queue, load, ref = parts[:9]
     line = (f"{lanes}갈래 x {workers}스레드 - 초당 {_value(rate, '천 항목')} · 우리 CPU {_value(ours, '%')}"
             f"{_machine_share(ours, cpus)}"
             f" · top {_value(rank, '위')} · 쓰이는 CPU 중 {_value(share, '%')}"
             f" · NFS 왕복 {_value(rtt, 'ms')} · 남 대기 {_value(blocked)}")
+    extra = []
+    if queue:
+        extra.append(f"이 장비 안 NFS 줄 {_value(queue, 'ms')}")
+    if load:
+        extra.append(f"load {_value(load)}" + (f" (논리 CPU {cpus}개)" if cpus else ""))
+    if ref:
+        extra.append(f"견준 바탕 왕복 {_value(ref, 'ms')}")
+    if extra:
+        line += " · " + " · ".join(extra)
     out = [line]
     flags = flags.lower()
     if len(flags) >= 2 and flags[0] in LEVEL_NAMES and flags[1] in LEVEL_NAMES:
@@ -1426,16 +1831,29 @@ def decode_code(text: str, cpus: Optional[int] = None) -> List[str]:
             out.append(f"{token}: 부하 시험 코드 - 판 20xx.{upper[1:3]}.{upper[3:5]}.{upper.split('.', 1)[1]}")
             continue
         letter, rest = upper[0], token[1:]
-        if letter == "A" and re.fullmatch(r"\d+-\d+-\d+-[A-Za-z]\d", rest):
-            cores, volumes, seconds, how = rest.split("-")
+        if letter == "A" and _A.fullmatch(rest):
+            cores, volumes, seconds, how = rest.split("-")[:4]
+            more = {part[0].lower(): part[1:] for part in rest.split("-")[4:]}
             engine = "du" if how[0].lower() == "d" else "python"
-            out.append(f"A 이 장비: 코어 {cores} · 볼륨 {volumes} · 단계마다 {seconds}초 · 엔진 {engine}"
-                       f" · {'볼륨마다 프로세스' if how[1] == '1' else '한 프로세스'}")
+            text = (f"A 이 장비: 코어 {cores} · 볼륨 {volumes} · 단계마다 {seconds}초 · 엔진 {engine}"
+                    f" · {'볼륨마다 프로세스' if how[1] == '1' else '한 프로세스'}")
+            if "g" in more:
+                text += f" · 깊은 시험 ({more['g']}번씩 재서 합침, 한계 찾기)"
+            if "t" in more:
+                day, hour = int(more["t"][0]), int(more["t"][1:])
+                shift = "낮" if 6 <= hour < 22 else "밤"
+                text += f" · {WEEKDAYS[day - 1]}요일 {hour}시에 걸음 ({shift}{' · 주말' if day >= 6 else ''})"
+            out.append(text)
             continue
-        if letter == "B" and re.fullmatch(r"[\dx.]+(-[\dx.]+){0,3}", rest, re.IGNORECASE):
-            values = rest.split("-") + [""] * 4
-            out.append(f"B 바탕 (안 걸었을 때): 남 CPU {_value(values[0], '%')} · NFS 왕복 "
-                       f"{_value(values[1], 'ms')} · 남 대기 {_value(values[2])} · 우리(창) {_value(values[3], '%')}")
+        if letter == "B" and re.fullmatch(r"[\dx.]+(-[\dx.]+){0,5}", rest, re.IGNORECASE):
+            values = rest.split("-") + [""] * 6
+            text = (f"B 바탕 (안 걸었을 때): 남 CPU {_value(values[0], '%')} · NFS 왕복 "
+                    f"{_value(values[1], 'ms')} · 남 대기 {_value(values[2])} · 우리(창) {_value(values[3], '%')}")
+            if values[4]:
+                text += f" · 이 장비 안 NFS 줄 {_value(values[4], 'ms')}"
+            if values[5]:
+                text += f" · load {_value(values[5])}"
+            out.append(text)
             continue
         if letter in ("D", "N") and (rest == "0" or _STEP.fullmatch(rest)):
             name = "낮 베스트" if letter == "D" else "밤 · 주말 베스트"
@@ -1492,6 +1910,8 @@ def sample_text(sample: dict) -> str:
         parts.append(f"남 CPU {sample['others']:.0f}%")
     if sample.get("rtt") is not None:
         parts.append(f"NFS 왕복 {sample['rtt']:.1f}ms")
+    if sample.get("queue") is not None:
+        parts.append(f"줄 {sample['queue']:.2f}ms")
     parts.append(f"남 대기 {sample.get('blocked_others') or 0}")
     if sample.get("load1") is not None:
         parts.append(f"load {sample['load1']:.1f}")
@@ -1537,6 +1957,8 @@ def best_text(best: Best, cpus: Optional[int] = None) -> str:
         if cpus:
             ours += f" (서버 논리 CPU {cpus}개의 {step.ours / cpus:.1f}%)"
         parts.append(ours)
+    if step.rounds > 1:
+        parts.append(f"{step.rounds}번 재서 합침")
     if step.rtt is not None:
         parts.append(f"NFS 왕복 {step.rtt:.1f}ms")
     rule = " (밤과 같은 기준)" if best.period == "weekend" else ""
@@ -1563,8 +1985,16 @@ def step_text(step: StepResult) -> str:
         parts.append(f"남 CPU {step.others:.0f}%")
     if step.rtt is not None:
         parts.append(f"NFS 왕복 {step.rtt:.1f}ms (최고 {step.rtt_peak or 0:.1f})")
+    if step.queue is not None:
+        parts.append(f"이 장비 안 NFS 줄 {step.queue:.2f}ms")
+    if step.ref_rtt is not None:
+        parts.append(f"견준 바탕 왕복 {step.ref_rtt:.1f}ms ({'바로 앞 쉼' if step.ref == 'quiet' else '첫 바탕'})")
     if step.blocked is not None:
         parts.append(f"남 대기 {step.blocked:.1f}")
+    if step.load is not None:
+        parts.append(f"load {step.load:.0f}")
+    if step.rounds > 1:
+        parts.append(f"{step.rounds}번 잼 (" + " / ".join(f"{_rate(rate)}천" for rate in step.rates) + ")")
     parts.append(f"낮 {level.get(step.day, step.day)} · 밤 {level.get(step.night, step.night)}")
     text = " · ".join(parts)
     if step.problems:

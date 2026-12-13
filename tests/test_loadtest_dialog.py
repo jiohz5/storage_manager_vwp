@@ -311,6 +311,64 @@ class LoadTestDialogTests(unittest.TestCase):
         self.assertFalse(dialog.code_lines[0].isHidden())
         self.assertFalse(dialog._tick_timer.isActive())
 
+    def test_the_deep_test_lays_out_the_grid_in_a_scroll_and_takes_90_seconds(self):
+        """2026-12-13 "낮에 더 세게 - 오래 걸려도 좋으니 세기를 다양하게, 부하도 훨씬 세게"."""
+
+        from smvwp.gui.loadtest_dialog import ROWS_MAX_HEIGHT
+
+        dialog = self.dialog()
+        quick = list(dialog.rows)
+        dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("deep"))
+        self.assertTrue(dialog.deep)
+        self.assertEqual(list(dialog.rows), [step.key for step in loadtest.plan_steps(
+            self.config.settings, 2, deep=True)])
+        self.assertIn("2x32", dialog.rows)
+        self.assertIn("깊게", dialog.rows["2x32"].label_chip.text())
+        self.assertEqual(dialog.seconds_combo.currentData(), loadtest.DEEP_STEP_SECONDS)
+        self.assertIn("깊게", dialog.plan_chip.text())
+        self.assertIn("× 2번", dialog.plan_chip.text())
+        self.assertIn("한계 찾기 3", dialog.plan_chip.text())       # 볼륨 2 -> 4 · 6 · 8 갈래
+        self.assertLessEqual(dialog.rows_scroll.height(), ROWS_MAX_HEIGHT)
+        with patch.object(scan_lock, "is_locked", return_value=False), \
+                patch.object(dialog._runner, "start") as started:
+            dialog.start()
+        self.assertEqual(started.call_args.args, (loadtest.DEEP_STEP_SECONDS, True))
+        self.assertFalse(dialog.mode_combo.isEnabled())
+        total = dialog._total_steps()
+        dialog._on_event("round", {"round": 2, "index": total + 1,
+                                   "steps": [loadtest.Step("1x8", 1, 8), loadtest.Step("1x16", 1, 16)]})
+        self.assertEqual(dialog._total_steps(), total + 2)
+        self.assertEqual(dialog.live.count_chip.text(), f"단계 {total + 1}/{total + 2}")
+        dialog._on_event("added", {"index": total + 3, "step": loadtest.Step("4x16", 4, 16, ("limit",))})
+        self.assertIn("한계 찾기", dialog.rows["4x16"].label_chip.text())
+        self.assertIn("설정으로는 못 쓰는", dialog.rows["4x16"].label_chip.toolTip())
+        dialog._runner.finished.emit(None)
+        dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("quick"))
+        self.assertEqual(list(dialog.rows), quick)
+        self.assertEqual(dialog.seconds_combo.currentData(), loadtest.DEFAULT_STEP_SECONDS)
+
+    def test_a_step_measured_twice_says_so_and_new_letters_have_chips(self):
+        dialog = self.dialog()
+        step = loadtest.StepResult(key="1x8", lanes=1, workers=8, names=["preset"], rate=13900.0, ours=80.0,
+                                   rtt=0.6, ref="quiet", ref_rtt=0.5, queue=0.03, cpu_count=32, day="ok",
+                                   night="ok", problems="qulhvz", rounds=2, rates=[13000.0, 14800.0],
+                                   rtts=[0.5, 0.6])
+        dialog.rows["1x8"].set_result(step, 0.6)
+        texts = dialog.rows["1x8"].values.texts()
+        self.assertIn("2번", texts)
+        chip = dialog.rows["1x8"].values.chips[texts.index("2번")]
+        self.assertIn("13k / 15k", chip.toolTip())
+        rtt = dialog.rows["1x8"].values.chips[texts.index("NFS 0.6ms")]
+        self.assertIn("바로 앞 쉼 0.5ms", rtt.toolTip())
+        self.assertIn("0.03ms", rtt.toolTip())
+        problems = dialog.rows["1x8"].problems.texts()
+        self.assertEqual(problems, ["NFS 줄↑", "서버 25%↑", "load > CPU", "비상 멈춤", "두 번 다름", "설정 밖"])
+        heavy = loadtest.StepResult(key="1x8", lanes=1, workers=8, rate=1.0, ours=900.0, cpu_count=32)
+        dialog.rows["1x8"].set_result(heavy, 0.6)
+        ours = dialog.rows["1x8"].values.chips[0 if not heavy.rate else 1]
+        self.assertEqual(ours.text(), "우리 900%")
+        self.assertEqual(ours.kind, "tier_warn")                  # 서버의 28% - 낮에는 많다
+
     def test_the_load_window_has_the_button(self):
         from smvwp.gui.load_dialog import LoadDialog
 

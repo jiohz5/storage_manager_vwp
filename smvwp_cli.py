@@ -9,6 +9,7 @@
     ./smvwp_cli.py scan --now --parallel 4 # 볼륨 4개 동시 - 부하 실측용
     ./smvwp_cli.py scan --now --engine du # 예전 du 방식으로 한 번만
     ./smvwp_cli.py loadtest                # 부하 시험 - 세기마다 잠깐씩 걸어 보고 낮 · 밤 추천
+    ./smvwp_cli.py loadtest --deep         # 깊은 시험 - 볼륨 x 스레드 격자를 두 번씩, 한계 찾기까지 (한 시간 남짓)
     ./smvwp_cli.py notify                  # 트레이 알림기 실행
     ./smvwp_cli.py notify --install-autostart
 
@@ -868,7 +869,7 @@ def command_loadtest(args) -> int:
 
     창의 '서버 부하 · 세기 > 부하 시험' 과 같은 것. 읽기만 한다. 3초마다 한 줄, 단계마다 한 줄,
     끝에 낮 · 밤 추천과 피드백 코드 세 줄(SM T… - 둘째 줄은 이 장비 사양). Ctrl+C 한 번이면 읽던
-    폴더를 마치고 멈춘다."""
+    폴더를 마치고 멈춘다. `--deep` 은 깊은 시험 (2026-12-13 - `loadtest` 문서의 '깊은 시험')."""
 
     import signal
 
@@ -880,12 +881,17 @@ def command_loadtest(args) -> int:
     except config_module.ConfigError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
+    deep = bool(getattr(args, "deep", False))
+    if args.seconds is None:
+        args.seconds = loadtest.DEEP_STEP_SECONDS if deep else loadtest.DEFAULT_STEP_SECONDS
     seconds = max(5, int(args.seconds))
 
     def say(kind, payload):
         if kind == "plan":
             steps = payload["steps"]
-            print(f"부하 시험 - {len(steps) - 1}단계 · 단계마다 {seconds}초 · 약 "
+            kind_text = "깊은 시험" if deep else "부하 시험"
+            more = (f" · 두 번씩 재서 합침 · 끝에 한계 찾기 {payload.get('extra') or 0}단계까지" if deep else "")
+            print(f"{kind_text} - {len(steps) - 1}단계 · 단계마다 {seconds}초{more} · 약 "
                   f"{payload['seconds'] // 60 + 1}분 (읽기만 합니다. Ctrl+C 로 멈춤)", flush=True)
             result = payload.get("result")
             spec = result.server() if result is not None else None
@@ -906,8 +912,16 @@ def command_loadtest(args) -> int:
             print(f"    {payload['elapsed']:4.0f}초  {line}", flush=True)
         elif kind == "step":
             print(f"  -> {loadtest.step_text(payload['step'])}", flush=True)
+        elif kind == "round":
+            print(f"둘째 바퀴 - 첫 바퀴에서 괜찮던 {len(payload.get('steps') or [])}단계를 한 번 더 "
+                  f"(남의 일이 오르내린 우연을 가리려고)", flush=True)
+        elif kind == "added":
+            step = payload.get("step")
+            if step is not None and step.limit:
+                print(f"한계 찾기 - {step.label} (볼륨보다 많은 갈래 - 설정으로는 못 쓰는 세기, 여유만 봄)",
+                      flush=True)
 
-    test = loadtest.LoadTest(data_dir, config, step_seconds=seconds, on_event=say)
+    test = loadtest.LoadTest(data_dir, config, step_seconds=seconds, on_event=say, deep=deep)
 
     def stop(_signum, _frame):
         print("\n멈춤 요청 - 읽던 폴더를 마치고 멈춥니다", flush=True)
@@ -1395,8 +1409,10 @@ def build_parser() -> argparse.ArgumentParser:
         "loadtest", help="부하 시험 - 우리 세기를 약한 것부터 잠깐씩 걸어 보고 낮 · 밤 추천 (읽기만)"
     )
     _add_data_dir(loadtest_parser)
-    loadtest_parser.add_argument("--seconds", type=int, default=40,
-                                 help="단계마다 몇 초 걸까 (기본 40 - 바탕은 그 절반)")
+    loadtest_parser.add_argument("--seconds", type=int, default=None,
+                                 help="단계마다 몇 초 걸까 (기본 40, 깊은 시험은 90 - 바탕은 그 절반)")
+    loadtest_parser.add_argument("--deep", action="store_true",
+                                 help="깊은 시험 - 볼륨 x 스레드 격자를 두 번씩 재서 합치고, 설정 밖 더 센 세기까지")
     loadtest_parser.set_defaults(func=command_loadtest)
 
     usage = sub.add_parser("usage", help="누가 이 도구를 얼마나 쓰는지")
