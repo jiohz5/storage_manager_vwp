@@ -496,10 +496,16 @@ def _night_order(report: Report, data_dir: Path, config, lines: List[str]) -> No
         lines.append(f"  {item.order:>3}. {item.name}  {_STATES.get(item.state, item.state)}"
                      f"  까닭={_REASONS.get(item.reason, item.reason)}"
                      f"  디렉터리 {item.done_dirs}/{item.total_dirs}{'(어림)' if item.estimated_total else ''}")
+    # 남은 것 중 백업 - 밤은 프로젝트 몫부터 돌므로(판 .13.1) 아침에 남은 것이 백업뿐인지 본다.
+    from . import health
+
+    by_id = {account.account_id: account for account in config.accounts}
+    backups_left = sum(1 for item in overview.remaining
+                       if item.account_id in by_id and health.looks_like_backup(by_id[item.account_id]))
     report.code("B", overview.count(scan_overview.DONE), len(overview.remaining),
-                overview.count(scan_overview.UNSEEN))
+                overview.count(scan_overview.UNSEEN), backups_left)
     report.note(f"스캔 바퀴: 끝 {overview.count(scan_overview.DONE)} / 남음 {len(overview.remaining)}"
-                f" / 못 봄 {overview.count(scan_overview.UNSEEN)}")
+                f" (그중 백업 {backups_left}) / 못 봄 {overview.count(scan_overview.UNSEEN)}")
 
 
 def _search(report: Report, data_dir: Path, config, lines: List[str]) -> None:
@@ -708,6 +714,7 @@ def _logs(report: Report, data_dir: Path, lines: List[str]) -> None:
         lines.append("logs/ 에 기록 없음")
         report.code("E", 0)
         report.code("Q", 0)
+        report.code("O", None)
         return
     errors = []
     for log in files:
@@ -727,6 +734,106 @@ def _logs(report: Report, data_dir: Path, lines: List[str]) -> None:
     _gui_speed(report, files, lines)
     _long_writes(report, files, lines)
     _night_guard(report, files, lines)
+    _shift_order(report, files, lines)
+
+
+# `nightly_scan.SHIFT_LOG` 줄 - "프로젝트 몫 5개 먼저, 그다음 백업 3개".
+_SHIFT = re.compile(r"(프로젝트|백업) 몫 (\d+)개 먼저, 그다음 (?:백업|프로젝트) (\d+)개")
+
+
+def _shift_order(report: Report, files, lines: List[str]) -> None:
+    """밤은 프로젝트 몫, 낮은 백업 몫부터 (판 .13.1) - 마지막 밤 · 낮의 두 몫 크기. 줄 앞 시각으로
+    가장 늦은 것. 한 몫뿐이면 그 줄을 남기지 않으므로 'x'."""
+
+    last = {}
+    for log in files:
+        for line in _tail_lines(log):
+            found = _SHIFT.search(line)
+            if found is None:
+                continue
+            first = found.group(1)
+            stamp = line[:23]
+            if first not in last or stamp >= last[first][0]:
+                last[first] = (stamp, int(found.group(2)), int(found.group(3)))
+    night, day = last.get("프로젝트"), last.get("백업")
+    if night is None and day is None:
+        report.code("O", None)
+    else:
+        report.code("O", *(night[1:] if night else (None, None)), *(day[1:] if day else (None, None)))
+    lines.append("")
+    lines.append("몫 순서 (밤은 프로젝트, 낮은 백업 먼저):")
+    for name, item, first, then in (("밤", night, "프로젝트", "백업"), ("낮", day, "백업", "프로젝트")):
+        lines.append(f"  {name}: " + (f"{item[0]} - {first} {item[1]}개 먼저, 그다음 {then} {item[2]}개"
+                                      if item else "로그에 없음 (한 몫뿐이었거나 아직 안 돎)"))
+
+
+def _memo_verify(report: Report, data_dir: Path, config, lines: List[str]) -> None:
+    """백업 계정의 폴더 기억(판 .13.3)과 검증별(판 .13.2) - 실기에서 도는지."""
+
+    from . import dir_memo, scan_store
+
+    names = {account.account_id: account.name for account in config.accounts}
+    folder = dir_memo.memo_dir(data_dir)
+    dbs = sorted(folder.glob("*.db")) if folder.is_dir() else []
+    size = 0
+    for item in folder.iterdir() if folder.is_dir() else []:
+        try:
+            size += item.stat().st_size
+        except OSError:
+            pass
+    read_total = reused_total = 0
+    counted = False
+    lines.append(f"폴더 기억: 계정 {len(dbs)}개 · {_mb(size)}")
+    for db in dbs:
+        name = names.get(db.stem, db.stem)
+        try:
+            with read_only(db) as conn:
+                row = conn.execute("SELECT generation, read_dirs, reused_dirs FROM passes "
+                                   "ORDER BY generation DESC LIMIT 1").fetchone()
+        except (sqlite3.Error, OSError) as exc:
+            lines.append(f"  {name}: 읽지 못함 ({exc})")
+            continue
+        if row is None:
+            lines.append(f"  {name}: 아직 바퀴 기록 없음")
+            continue
+        read, reused = int(row["read_dirs"]), int(row["reused_dirs"])
+        counted = True
+        read_total += read
+        reused_total += reused
+        share = f"{100.0 * reused / (read + reused):.0f}%" if read + reused else "-"
+        lines.append(f"  {name}: 바퀴 {row['generation']} - 다시 읽음 {read} · 그대로 {reused} ({share})")
+    share = 100.0 * reused_total / (read_total + reused_total) if read_total + reused_total else None
+    report.code("W", len(dbs), None if share is None else round(share), size / 1024 / 1024)
+    if counted:
+        lines.append(f"  합: 다시 읽음 {read_total} · 그대로 {reused_total}")
+    if dbs:
+        report.note(f"폴더 기억: 백업 계정 {len(dbs)}개, 마지막 바퀴 그대로 "
+                    + (f"{share:.0f}%" if share is not None else "-"))
+
+    logs = results = with_any = doing = 0
+    with read_only(scan_store.db_path(data_dir)) as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "baseline_verify_files" not in tables:
+            lines.append("검증별: 표가 아직 없음 (판 .13.2 뒤 첫 스캔 전)")
+            report.code("V", None)
+            return
+        states = scan_store.account_states(conn)
+        for account in config.accounts:
+            state = states.get(account.account_id)
+            last = state.last_completed_generation if state is not None else None
+            if last:
+                counts = {row[0]: row[1] for row in conn.execute(
+                    "SELECT role, COUNT(*) FROM baseline_verify_files WHERE account_id = ? AND generation = ? "
+                    "GROUP BY role", (account.account_id, last))}
+                logs += counts.get("log", 0)
+                results += counts.get("result", 0)
+                with_any += 1 if counts else 0
+            doing += conn.execute(
+                "SELECT COUNT(*) FROM baseline_verify_files WHERE account_id = ? AND generation > ?",
+                (account.account_id, last or 0)).fetchone()[0]
+    lines.append(f"검증별 (끝난 바퀴): 로그 {logs} · 결과 {results} · 있는 계정 {with_any}"
+                 f" · 하는 중 바퀴에서 모은 줄 {doing}")
+    report.code("V", logs, results, doing)
 
 
 def _night_guard(report: Report, files, lines: List[str]) -> None:
@@ -883,13 +990,20 @@ CODE_FIELDS: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
     "N": ("야간 마지막 실행", [("결과", "state"), ("걸린 시간 h", "n"), ("시간당 디렉터리", "n"),
                            ("CPU 평균 %", "n"), ("CPU 최고 %", "n")]),
     "Q": ("밤 부하로 낮춤 (로그)", [("번", "n"), ("가장 낮은 동시 볼륨 (0 = 모두 쉼)", "n")]),
-    "B": ("스캔 바퀴", [("끝", "n"), ("남음", "n"), ("못 봄", "n")]),
+    "B": ("스캔 바퀴", [("끝", "n"), ("남음", "n"), ("못 봄", "n"), ("남은 것 중 백업 계정", "n")]),
     "E": ("로그 ERROR 줄", [("개수", "n")]),
     "K": ("쓰기 잠금을 오래 쥠", [("번", "n"), ("가장 긴 초", "n"), ("자리 (합이 큰 차례)", "site"),
                               ("자리", "site")]),
     "M": ("화면 멈춤", [("번", "n"), ("가장 긴 초", "n"), ("자리 (합이 큰 차례)", "site"),
                      ("자리", "site")]),
     "G": ("이름 목록", [("켠 계정", "n"), ("목록 있음", "n"), ("크기 MB", "n"), ("잇기 합계 초", "n")]),
+    # 판 .13.1 ~ .13.3 을 실기에서 보려고 (2026-12-13) - 로그 · 폴더 기억 · 스캔 DB 에서.
+    "O": ("몫 순서 (로그의 마지막 밤 · 낮)", [("밤 - 프로젝트 먼저", "n"), ("밤 - 그다음 백업", "n"),
+                                       ("낮 - 백업 먼저", "n"), ("낮 - 그다음 프로젝트", "n")]),
+    "W": ("폴더 기억 (백업 계정)", [("기억 있는 계정", "n"), ("마지막 바퀴 그대로 % (다시 안 읽음)", "n"),
+                               ("크기 MB", "n")]),
+    "V": ("검증별 (DRC · LVS 로그와 결과)", [("끝난 바퀴 로그", "n"), ("끝난 바퀴 결과", "n"),
+                                       ("하는 중 바퀴에서 모은 줄", "n")]),
     "H": ("창의 홈 읽기", [("결과 파일에서 번", "n"), ("5초 넘게 DB 에서 번", "n")]),
     "A": ("창 시작", [("마지막 초", "n"), ("최근 6번 중 가장 긴 초", "n")]),
     "F": ("되나 (1 됨 · 0 안 됨 · ? 모름)", [("차례대로", "flags")]),
@@ -899,7 +1013,7 @@ CODE_FIELDS: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
     "R": ("읽지 못한 절", [("절 번호 (0 = 없음)", "parts")]),
 }
 # 앞 줄이 먼저 볼 것 - 둘 다 옮기기 어려우면 앞 줄만 받아도 된다.
-CODE_LINES = ("SCLNQBEKM", "GHAFUPTR")
+CODE_LINES = ("SCLNQBEKM", "GHAOWVFUPTR")
 FLAGS = [("df", "df 한 번 묻기"), ("home", "홈 결과 파일 정상"), ("home_read", "홈 파일 남이 읽기"),
          ("scan_view", "상세 스캔 결과 파일 정상"), ("cron_collect", "cron 수집"),
          ("cron_night", "cron 야간"), ("cron_day", "cron 낮"), ("xcb", "libxcb-cursor"),
@@ -1056,6 +1170,8 @@ def build(data_dir: Path, config, progress: Optional[Callable[[str], None]] = No
         ("홈 결과 파일", lambda lines: _home(report, data_dir, config, lines)),
         ("야간 스캔 - 최근 실행과 다음 순서",
          lambda lines: _night(report, data_dir, config, lines)),
+        ("폴더 기억 · 검증별 (백업 계정 · DRC/LVS)",
+         lambda lines: _memo_verify(report, data_dir, config, lines)),
         ("이름 목록 (이름 검색 - 크기 순회가 남김)",
          lambda lines: _search(report, data_dir, config, lines)),
         ("서버 부하 표본", lambda lines: _server_load(report, data_dir, lines)),

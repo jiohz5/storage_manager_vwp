@@ -266,10 +266,10 @@ class ProgressTests(_Case):
             text = field_check.build(self.data_dir, self.config, progress=said.append)
         starts = [line for line in said if line.endswith(" ...")]
         ends = [line for line in said if "초 (지금까지" in line]
-        self.assertEqual(len(starts), 13)
-        self.assertEqual(len(ends), 13)
-        self.assertTrue(starts[0].startswith("[ 1/13] 장비"))
-        self.assertTrue(said[-1].startswith("[13/13] 로그 - "))
+        self.assertEqual(len(starts), 14)
+        self.assertEqual(len(ends), 14)
+        self.assertTrue(starts[0].startswith("[ 1/14] 장비"))
+        self.assertTrue(said[-1].startswith("[14/14] 로그 - "))
         summary = text.split("== 요약 ==")[1].split("\n== ")[0]
         self.assertIn("점검 걸린 시간:", summary)
 
@@ -292,7 +292,7 @@ class ProgressTests(_Case):
         with patch("smvwp.field_check._home", side_effect=OSError("Stale file handle")), \
                 patch("subprocess.run", side_effect=_fake_run()):
             field_check.build(self.data_dir, self.config, progress=said.append)
-        self.assertTrue(any(line.startswith("[ 5/13] 홈 결과 파일 - ") and "(실패)" in line
+        self.assertTrue(any(line.startswith("[ 5/14] 홈 결과 파일 - ") and "(실패)" in line
                             for line in said), said)
 
     def test_a_broken_terminal_does_not_stop_the_report(self):
@@ -395,6 +395,79 @@ class DiagnosisCodeTests(_Case):
         self.assertIn("밤 부하로 2번 낮춤 (가장 낮게 동시 2)", text)
         self.assertIn("되돌림: 1번", text)
 
+    def test_the_shift_order_of_the_last_night_and_day_comes_from_the_log(self):
+        """밤은 프로젝트 몫, 낮은 백업 몫부터 (판 .13.1) - 마지막 밤 · 낮의 두 몫 크기 (O)."""
+
+        from smvwp import nightly_scan
+
+        self.fill()
+        self.assertEqual(self.fields()["O"], "x")
+        line = "2026-12-{} INFO smvwp.nightly_scan [MainThread] " + nightly_scan.SHIFT_LOG + "\n"
+        (self.data_dir / "logs" / "scan_cron.log").write_text(
+            line.format("11 22:00:02,001") % ("프로젝트", 4, "백업", 2)
+            + line.format("12 22:00:02,001") % ("프로젝트", 5, "백업", 3)
+            + line.format("12 11:00:01,500") % ("백업", 2, "프로젝트", 6), encoding="utf-8")
+        text = self.build()
+        self.assertEqual(self.fields(text)["O"], "5-3-2-6")
+        self.assertIn("밤: 2026-12-12 22:00:02,001 - 프로젝트 5개 먼저, 그다음 백업 3개", text)
+        (self.data_dir / "logs" / "scan_cron.log").write_text(
+            line.format("12 22:00:02,001") % ("프로젝트", 5, "백업", 3), encoding="utf-8")
+        self.assertEqual(self.fields()["O"], "5-3-x-x")
+
+    def test_folder_memory_says_how_much_of_the_last_pass_was_not_read_again(self):
+        """백업 계정의 폴더 기억 (판 .13.3) - 계정 수 · 마지막 바퀴 그대로 % · 크기 (W)."""
+
+        from smvwp import dir_memo
+
+        self.fill()
+        self.assertEqual(self.fields()["W"], "0-x-0")
+        for account_id, passes in (("b1", [(3, 900, 100), (4, 100, 900)]), ("b2", [(7, 100, 300)])):
+            with dir_memo.session(self.data_dir, account_id) as conn:
+                conn.executemany("INSERT INTO passes (generation, read_dirs, reused_dirs) VALUES (?, ?, ?)",
+                                 passes)
+                conn.commit()
+        text = self.build()
+        count, share, size = self.fields(text)["W"].split("-")
+        self.assertEqual((count, share), ("2", "86"))     # (900 + 300) / (200 + 1200)
+        self.assertRegex(size, r"^\d+(\.\d)?$")             # 작은 DB 둘이라 0 MB 언저리
+        self.assertIn("폴더 기억: 계정 2개 · ", text)
+        self.assertIn("바퀴 4 - 다시 읽음 100 · 그대로 900 (90%)", text)
+        self.assertIn("폴더 기억: 백업 계정 2개, 마지막 바퀴 그대로 86%", text)
+
+    def test_verify_rows_of_the_finished_pass_and_the_pass_under_way(self):
+        """검증별 (판 .13.2) - 끝난 바퀴의 로그 · 결과와 하는 중 바퀴에서 모은 줄 (V)."""
+
+        from smvwp import verify_files
+
+        self.fill()
+        self.assertEqual(self.fields()["V"], "0-0-0")
+        account_id = self.config.accounts[0].account_id
+        hits = [verify_files.Hit(f"/p/r{n}/drc_run.log", "DRC", verify_files.ROLE_LOG, 1, 1.0) for n in range(3)]
+        hits.append(verify_files.Hit("/p/r0/top.sum", "DRC", verify_files.ROLE_RESULT, 1, 1.0))
+        with scan_store.session(self.data_dir) as conn:
+            scan_store.save_verify_files(conn, account_id, 1, hits)
+            scan_store.save_verify_files(conn, account_id, 2, hits[:2])
+            scan_store.save_verify_files(conn, "other", 1, hits)
+            scan_store.get_account_state(conn, account_id)
+            conn.execute("UPDATE account_scan_state SET last_completed_generation = 1 WHERE account_id = ?",
+                         (account_id,))
+            conn.commit()
+        text = self.build()
+        self.assertEqual(self.fields(text)["V"], "3-1-2")
+        self.assertIn("검증별 (끝난 바퀴): 로그 3 · 결과 1 · 있는 계정 1 · 하는 중 바퀴에서 모은 줄 2", text)
+
+    def test_the_round_says_how_many_of_the_accounts_left_are_backups(self):
+        """밤은 프로젝트 몫부터 - 아침에 남은 것이 백업뿐인지 (B 의 넷째 값)."""
+
+        backup = self.root / "pd_backup"
+        backup.mkdir()
+        config_module.add_account(self.config, "pd_backup", str(backup), data_dir=self.data_dir)
+        config_module.save_config(self.data_dir, self.config)
+        self.fill()
+        fields = self.fields()
+        left = fields["B"].split("-")
+        self.assertEqual((left[1], left[3]), ("2", "1"))   # 남은 둘 가운데 백업 하나
+
     def test_fb_reads_it_back_even_typed_in_lowercase(self):
         self.fill()
         self.add_logs()
@@ -404,7 +477,7 @@ class DiagnosisCodeTests(_Case):
         self.assertIn("smvwp/scan_store/checkpoints.py:80", decoded)
         self.assertIn("smvwp/gui/scan_pages.py:1100", decoded)
         for title in ("쓰기 잠금을 오래 쥠", "화면 멈춤", "로그 ERROR", "창의 홈 읽기", "df 한 번 묻기: 됨",
-                      "결과: 끝"):
+                      "결과: 끝", "몫 순서", "폴더 기억", "검증별", "남은 것 중 백업 계정"):
             self.assertIn(title, decoded)
         self.assertNotIn(": ?", decoded)
         self.assertNotIn("못 찾음", decoded)
@@ -446,7 +519,7 @@ class CommandTests(_Case):
         self.assertIn("== 요약 ==", printed)
         self.assertIn(str(target), printed)
         self.assertNotIn("== 1.", printed)   # 화면에는 요약만
-        self.assertIn("[ 4/13] df 한 번 묻기", printed)   # 돌리는 동안 진행 줄
+        self.assertIn("[ 4/14] df 한 번 묻기", printed)   # 돌리는 동안 진행 줄
         self.assertIn("점검 끝 - ", printed)
         # 맨 끝은 진단 코드 띠 - 파일을 못 꺼내면 이 두 줄만 옮겨 친다
         tail = printed[printed.index(str(target)):]

@@ -338,6 +338,9 @@ def _drain_checkpoints(
     return DRAIN_INTERRUPTED if interrupted.is_set() else DRAIN_DONE
 
 
+# 두 몫을 차례로 돌 때 남기는 줄 - `diagnose` 가 진단 코드 O 칸으로 모은다 (`field_check._shift_order`).
+SHIFT_LOG = "%s 몫 %d개 먼저, 그다음 %s %d개 (남은 시간이 있으면)"
+
 DRAIN_DONE = "done"
 DRAIN_INTERRUPTED = "interrupted"
 DRAIN_FAILED = "error"
@@ -1751,8 +1754,7 @@ def _scan_under_lock(
     effective_parallel = max([plan[2] for plan in plans] or [1])
     any_parallel = any(plan[1] for plan in plans)
     if len(phases) > 1:
-        logger.info("%s 몫 %d개 먼저, 그다음 %s %d개 (남은 시간이 있으면)",
-                    "백업" if daytime else "프로젝트", len(phases[0]),
+        logger.info(SHIFT_LOG, "백업" if daytime else "프로젝트", len(phases[0]),
                     "프로젝트" if daytime else "백업", len(phases[1]))
 
     # 밤 안전장치 - 과부하가 이어지면 동시 볼륨을 한 단계씩 낮추고 되돌린다 (2026-12-07).
