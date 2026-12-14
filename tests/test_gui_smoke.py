@@ -184,6 +184,11 @@ class MainWindowSmokeTests(_GuiCase):
     def test_window_builds_with_both_tabs(self):
         self.assertEqual(self.window.tabs.count(), 2)
 
+    def test_home_and_the_scan_tab_share_one_backup_compare(self):
+        """2026-12-14 실기 - 홈과 상세 스캔 탭이 같은 백업 대조를 저마다 했다 (`health.check_all`)."""
+
+        self.assertIs(self.window._dashboard_worker._settled["health"], self.window._scan_tab.health_cache)
+
     def test_scan_page_is_findable(self):
         """`indexOf(self._scan_tab)` 가 -1 을 돌려주던 사건."""
 

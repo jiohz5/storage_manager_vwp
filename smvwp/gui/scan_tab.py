@@ -797,6 +797,12 @@ class ScanTab(QFrame):
         self._drawn_once = True
 
     # -- 백업 대조와 정리 지침 ---------------------------------------------
+    @property
+    def health_cache(self) -> dict:
+        """백업 대조의 기억 (`health.check_all` 의 cache) - 홈 읽기가 함께 쓴다 (`DashboardWorker`)."""
+
+        return self._health_cache
+
     def _refresh_health(self, snapshot) -> None:
         """끝난 세대나 계정 설정이 바뀌었으면 백업 대조를 다시 읽는다 (작업 스레드).
 

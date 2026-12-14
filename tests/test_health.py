@@ -620,3 +620,113 @@ class SaveOnlyWhatChangedTests(_ScannedPairCase):
         self.assertEqual((result.total, reads), (0, 0))
         self.assertEqual(self.rows(), {})
 
+
+
+class OneBackupSideForManyProjectsTests(_ScannedPairCase):
+    """2026-12-14 실기 - 홈의 백업 대조 338.7초, 그동안 화면 멈춤 11.6 · 16.1 · 18.9초 (다른 스레드는
+    `health._index_by_name` · `workflow.normalize`). 연결이 없는 프로젝트는 모두 같은 백업 쪽 계정
+    전부에서 찾는데, 프로젝트마다 그 경로 전부를 다시 합치고 이름으로 묶었다 (프로젝트 수 x 백업
+    경로 수). 같은 백업 쪽이면 한 번만 묶는다."""
+
+    def setUp(self):
+        from smvwp import config as config_module
+
+        super().setUp()
+        root = self.data_dir.parent
+        self.others = []
+        for number in range(3):
+            folder = root / f"proj{number}"
+            folder.mkdir()
+            account = config_module.add_account(
+                self.config, f"layout_proj{number}", str(folder), data_dir=self.data_dir,
+                kind=config_module.ACCOUNT_KIND_PROJECT,
+            )
+            self.complete(account.account_id, 1, {
+                f"/p{number}/과제A": 900 * GB,
+                f"/p{number}/과제A/LAYOUT": 800 * GB,
+                f"/p{number}/과제A/LAYOUT/01_run_0908": 700 * GB,
+                f"/p{number}/과제A/LAYOUT/01_run_0908/BACKUP": 700 * GB,
+            })
+            self.others.append(account)
+
+    def indexed(self, work):
+        from unittest.mock import patch
+
+        with patch.object(health, "_index_by_name", wraps=health._index_by_name) as index:
+            result = work()
+        return result, index.call_count
+
+    def test_the_backup_side_is_indexed_once_for_every_project_that_looks_there(self):
+        summary, built = self.indexed(lambda: health.check_all(self.data_dir, self.config))
+        self.assertEqual(built, 1, "프로젝트마다 백업 쪽을 다시 묶었다")
+        by_account = {item.account_id: item for item in summary.items}
+        self.assertEqual(set(by_account), {self.project.account_id} | {item.account_id for item in self.others})
+        for account in self.others:
+            item = by_account[account.account_id]
+            self.assertEqual(item.status, health.BACKED_UP, item.account_name)
+            self.assertEqual(item.mirror_account_id, self.backup.account_id)
+            self.assertEqual(item.mirror_path, "/bk/과제A/01_run_0908")
+        self.assertFalse(by_account[self.project.account_id].auto_link)      # 연결해 둔 것
+        self.assertTrue(all(by_account[item.account_id].auto_link for item in self.others))
+
+    def test_saving_after_a_scan_also_indexes_it_once(self):
+        result, built = self.indexed(lambda: health.save_results(self.data_dir, self.config))
+        self.assertEqual((result.total, result.compared), (4, 4))
+        self.assertEqual(built, 1)
+
+    def test_the_same_answer_as_comparing_each_project_on_its_own(self):
+        from dataclasses import asdict
+
+        together = [asdict(item) for item in health.check_all(self.data_dir, self.config).items]
+        alone = []
+        for plan in health.link_plan(self.config):
+            with self.scan_store.session(self.data_dir) as conn:
+                generations = health._generations(conn)
+                alone.extend(health._compare(conn, plan, generations, {}))
+        self.assertEqual(sorted(together, key=str), sorted((asdict(item) for item in alone), key=str))
+
+
+class OneCompareAtATimeTests(_ScannedPairCase):
+    """2026-12-14 실기 - 창의 홈(`DashboardWorker`)과 상세 스캔 탭(`_HealthWorker`)이 저마다의 기억으로
+    같은 대조를 함께 했다. 같은 기억을 나눠 쓰면 뒤에 온 것은 앞의 것이 끝나기를 기다려 그 답을 쓴다."""
+
+    def test_two_threads_with_one_memory_compare_once(self):
+        import threading
+        from unittest.mock import patch
+
+        cache = {}
+        second_started = threading.Event()
+        real = health._compare
+        compared = []
+
+        def slow_compare(*args, **kwargs):
+            compared.append(threading.current_thread().name)
+            second_started.wait(5)
+            # 둘째가 대조 안으로 들어올 틈 - 잠그지 않으면 여기서 함께 돈다
+            threading.Event().wait(0.3)
+            return real(*args, **kwargs)
+
+        answers = {}
+
+        def first():
+            answers["first"] = health.check_all(self.data_dir, self.config, cache=cache)
+
+        def second():
+            second_started.set()
+            answers["second"] = health.check_all(self.data_dir, self.config, cache=cache)
+
+        with patch.object(health, "_compare", side_effect=slow_compare):
+            one = threading.Thread(target=first, name="home")
+            one.start()
+            while not compared:
+                threading.Event().wait(0.01)
+            two = threading.Thread(target=second, name="scan-tab")
+            two.start()
+            one.join(10)
+            two.join(10)
+        self.assertEqual(compared, ["home"], "두 스레드가 같은 대조를 함께 했다")
+        self.assertIs(answers["second"], answers["first"])
+
+    def test_without_a_memory_nothing_is_held(self):
+        cache_free = health.check_all(self.data_dir, self.config)
+        self.assertTrue(cache_free.items)

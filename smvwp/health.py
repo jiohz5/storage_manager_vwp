@@ -216,6 +216,7 @@ def check_account(
     account_path: str,
     project_sizes: Dict[str, int],
     backup_sizes: Optional[Dict[str, int]],
+    mirror_index: Optional[Dict[str, List[str]]] = None,
 ) -> List[RunHealth]:
     """프로젝트 계정 하나를 대조한다.
 
@@ -223,10 +224,13 @@ def check_account(
     - `backup_sizes` - 연결된 백업 계정의 같은 것. **None 이면 연결이 없다**는
       뜻이고, 빈 사전이면 연결은 있는데 아직 스캔된 것이 없다는 뜻이다.
       둘은 다른 이야기라 갈라서 받는다.
+    - `mirror_index` - `backup_sizes` 의 `_index_by_name`. 같은 백업 쪽을 여러 프로젝트가
+      볼 때 한 번 만든 것을 넘긴다 (`_backup_side`). 없으면 여기서 만든다.
     """
 
     results: List[RunHealth] = []
-    mirror_index = _index_by_name(list(backup_sizes)) if backup_sizes else {}
+    if mirror_index is None:
+        mirror_index = _index_by_name(list(backup_sizes)) if backup_sizes else {}
     # 자식 줄이 하나라도 기록된 폴더들 - run 아래를 봤는지 (없으면 BACKUP 이 없다고 말할
     # 수 없다). 경로마다 run 을 훑지 않게 한 번에 모은다.
     has_inside = {workflow.normalize(path).rsplit("/", 1)[0] for path in project_sizes}
@@ -484,9 +488,20 @@ def check_all(data_dir, config, cache: Optional[dict] = None) -> HealthSummary:
     - 야간 스캔이 끝날 때 남긴 결과(`save_results`)가 있고 그 입력(세대·연결·
       이름·경로)이 지금과 같으면 그것을 쓴다. 창을 열 때마다 하던 대조가 없어진다.
     - `cache` 를 주면 세대와 계정 설정이 그대로인 동안 지난 답을 돌려준다 (홈은
-      15분마다 부른다).
+      15분마다 부른다). 같은 `cache` 로 두 스레드가 부르면 차례로 - 뒤의 것은 앞의 답을 쓴다.
+      창의 홈과 상세 스캔 탭이 한 `cache` 를 나눠 쓴다 (2026-12-14 실기: 두 작업 스레드가 같은
+      대조를 함께 해 CPU 와 GIL 을 두 배로 쥐었다).
     """
 
+    if cache is None:
+        return _check_all(data_dir, config, None)
+    import threading
+
+    with cache.setdefault("lock", threading.Lock()):
+        return _check_all(data_dir, config, cache)
+
+
+def _check_all(data_dir, config, cache: Optional[dict]) -> HealthSummary:
     from . import config as config_module
     from . import scan_store
 
@@ -668,9 +683,41 @@ def _each_project(conn, config, generations, stored, sized=None):
         yield plan, (remembered if remembered is not None else _compare(conn, plan, generations, sized))
 
 
+class _BackupSide(NamedTuple):
+    """백업 쪽 계정들을 합친 것 - 경로 `{경로: KB}`, 경로마다 어느 계정인가, 이름 색인."""
+
+    sizes: Dict[str, int]
+    owner: Dict[str, str]
+    index: Dict[str, List[str]]
+
+
+def _backup_side(conn, backup_ids: Sequence[str], generations, sized) -> _BackupSide:
+    """백업 쪽 계정들을 한 번만 합치고 색인한다 - `sized` 에 `("backup side", id...)` 로 둔다.
+
+    연결이 없는 프로젝트는 모두 **같은** 백업 쪽 계정 전부에서 찾는다 (`link_plan`). 예전에는
+    프로젝트마다 그 경로 전부를 다시 합치고 이름으로 묶었다 (프로젝트 수 x 백업 경로 수). 백업
+    경로가 수백만이면 계정 하나에 몇 초씩이고, 창의 작업 스레드가 그동안 GIL 을 쥐어 화면이
+    멈췄다 (2026-12-14 실기 - 홈의 백업 대조 338.7초, 화면 멈춤 18.9초 · 다른 스레드는
+    `_index_by_name`)."""
+
+    key = ("backup side",) + tuple(backup_ids)
+    side = sized.get(key)
+    if side is None:
+        merged: Dict[str, int] = {}
+        owner: Dict[str, str] = {}
+        for backup_id in backup_ids:
+            for path, size_kb in (_read_sizes(conn, sized, generations, backup_id) or {}).items():
+                merged[path] = size_kb
+                owner[workflow.normalize(path)] = backup_id
+        side = _BackupSide(merged, owner, _index_by_name(list(merged)) if merged else {})
+        sized[key] = side
+    return side
+
+
 def _compare(conn, plan: LinkPlan, generations, sized) -> List[RunHealth]:
     """계정 하나를 디렉터리를 읽어 대조한다. 연결된 백업 계정은 설정에 없어도 id 로 스캔 DB 에서
-    읽는다. 읽은 디렉터리는 `sized` 에 두어 같은 부름 안에서 다시 읽지 않는다."""
+    읽는다. 읽은 디렉터리와 합친 백업 쪽(`_backup_side`)은 `sized` 에 두어 같은 부름 안에서 다시
+    읽거나 묶지 않는다."""
 
     account = plan.account
     project_sizes = _read_sizes(conn, sized, generations, account.account_id)
@@ -679,19 +726,18 @@ def _compare(conn, plan: LinkPlan, generations, sized) -> List[RunHealth]:
 
     backup_sizes: Optional[Dict[str, int]] = None
     owner: Dict[str, str] = {}
+    index: Optional[Dict[str, List[str]]] = None
     if plan.backup_ids:
-        merged: Dict[str, int] = {}
-        for backup_id in plan.backup_ids:
-            for path, size_kb in (_read_sizes(conn, sized, generations, backup_id) or {}).items():
-                merged[path] = size_kb
-                owner[workflow.normalize(path)] = backup_id
+        side = _backup_side(conn, plan.backup_ids, generations, sized)
+        owner, index = side.owner, side.index
         # 연결은 있는데 아직 스캔이 없으면 **빈 사전**이다 (연결이 없는 것과 달라야
         # 판정 문구가 갈린다). 저절로 찾는데 찾을 곳이 한 번도 안 돌았으면 '연결
         # 없음' 과 같다 - '안 보임' 이라고 겁주지 않는다.
-        backup_sizes = merged if (merged or not plan.auto) else None
+        backup_sizes = side.sizes if (side.sizes or not plan.auto) else None
 
     items = check_account(
         account.account_id, account.name, account.path, project_sizes, backup_sizes,
+        mirror_index=index if backup_sizes else None,
     )
     for item in items:
         item.mirror_account_id = owner.get(item.mirror_path, "")

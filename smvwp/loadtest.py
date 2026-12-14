@@ -682,8 +682,10 @@ class Meter:
         keep = self._account_mounts()
         active = [item for item in deltas.values()
                   if item.total_ops > 0 and (keep is None or item.mount_point in keep)]
-        timed = [item for item in active if item.avg_rtt_ms is not None]
-        slowest = max(timed, key=lambda item: item.avg_rtt_ms) if timed else None
+        # 왕복은 메타데이터 op 만으로 (`nfsstat.meta_rtt`) - 쉬는 동안 남의 큰 READ · WRITE 가 바탕을
+        # 부풀려 우리가 올린 왕복을 가리지 않게. 마운트 가운데 가장 느린 것, 무게는 그 op 수.
+        timed = [pair for pair in (nfsstat.meta_rtt(item) for item in active) if pair[0] is not None]
+        slowest = max(timed, key=lambda pair: pair[0]) if timed else None
         # 보내기 전에 이 장비 안에서 기다린 시간 - 계정 마운트들의 op 무게 평균 (전송은 마운트들이 나눠 쓴다)
         queued = [item for item in active if item.avg_queue_ms is not None]
         queue_ops = sum(item.total_ops for item in queued)
@@ -701,8 +703,8 @@ class Meter:
             "top": ranking["top"],
             "blocked_others": sum(1 for item in loads if item.state == "D" and not item.is_ours),
             "blocked_ours": sum(1 for item in loads if item.state == "D" and item.is_ours),
-            "rtt": slowest.avg_rtt_ms if slowest is not None else None,
-            "rtt_ops": slowest.total_ops if slowest is not None else None,   # 단계 평균의 무게
+            "rtt": slowest[0] if slowest is not None else None,
+            "rtt_ops": slowest[1] if slowest is not None else None,   # 단계 평균의 무게
             "nfs_ops": sum(item.ops_per_second for item in active),
             "queue": queue, "queue_ops": queue_ops or None,
             "memory": procstat.read_memory().used_percent,

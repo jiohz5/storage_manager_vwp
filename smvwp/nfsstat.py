@@ -34,7 +34,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 MOUNTSTATS = Path("/proc/self/mountstats")
 
@@ -52,6 +52,10 @@ EVENT_FIELDS = {
 # `per-op statistics` 에서 남길 연산. 순회가 만드는 것과, 그 옆에서 다른
 # 사람이 만들었을 읽기/쓰기를 함께 본다.
 TRACKED_OPS = ("GETATTR", "LOOKUP", "ACCESS", "READDIR", "READDIRPLUS", "READ", "WRITE")
+# 그 가운데 메타데이터 - 폴더 읽기 · 속성 · 이름 찾기. 우리 순회가 내는 것이고, 남이 ls · find ·
+# make 에서 느끼는 것이다. READ · WRITE 는 크기(64K 덩어리)에 따라 한 번에 수십 ms 라 섞으면
+# 'op 하나 왕복' 이 누가 큰 파일을 쓰는지에 따라 오르내린다 (`meta_rtt`).
+META_OPS = ("GETATTR", "LOOKUP", "ACCESS", "READDIR", "READDIRPLUS")
 
 
 @dataclass
@@ -329,6 +333,22 @@ def delta(
             item.events[name] = max(0, value - was.events.get(name, 0))
         result[mount_point] = item
     return result
+
+
+def meta_rtt(mount: "MountDelta") -> Tuple[Optional[float], int]:
+    """이 마운트의 메타데이터 op(`META_OPS`) 만의 구간 평균 왕복과 그 op 수. 없으면 `(None, 0)`.
+
+    부하 시험은 쉬는 동안(바탕)과 거는 동안을 견준다. 쉬는 동안의 op 는 남의 것이라 큰 READ ·
+    WRITE 가 섞이기 쉽고, 거는 동안은 우리 순회의 메타데이터 op 가 거의 전부다 - 둘을 섞은 평균으로
+    견주면 바탕이 부풀어 우리가 올린 왕복이 가려진다 (2026-12-14 실기 T1213.8: 첫 바탕 0.8ms 인데
+    4x32 의 '바로 앞 바탕' 이 8.3ms 라 8.2ms 를 '안 늘었다' 로 보고 낮 베스트로 골랐다)."""
+
+    timed = [item for name, item in mount.ops.items()
+             if name in META_OPS and item.ops and item.avg_rtt_ms is not None]
+    total = sum(item.ops for item in timed)
+    if not total:
+        return None, 0
+    return sum(item.avg_rtt_ms * item.ops for item in timed) / total, total
 
 
 def available() -> bool:

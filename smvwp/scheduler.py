@@ -335,13 +335,15 @@ class DashboardWorker(ThreadWorker):
     # 읽는 단계 `(번호, 전체, 단계 키)` - 화면이 진행 줄로 보여 준다.
     progress = pyqtSignal(int, int, str)
 
-    def __init__(self, data_dir: Path, get_config, parent: QObject = None):
+    def __init__(self, data_dir: Path, get_config, parent: QObject = None,
+                 health_cache: Optional[dict] = None):
         super().__init__(parent)
         self._data_dir = data_dir
         self._get_config = get_config
         # 세대가 바뀌어야 달라지는 것 (`dashboard.read_dashboard` 의 cache).
-        # 이 작업자만 쓴다 - 한 번에 하나만 돈다.
-        self._settled: dict = {}
+        # 이 작업자만 쓴다 - 한 번에 하나만 돈다. 백업 대조(`"health"`)만은 상세 스캔 탭과
+        # 나눠 쓸 수 있다 (`health_cache` - `health.check_all` 이 차례로 돌린다).
+        self._settled: dict = {} if health_cache is None else {"health": health_cache}
         # 창이 이미 아는 가장 새 표본 시각 - 결과 파일이 그보다 옛것이면 DB 에서 읽는다
         # (`home_view.load` 의 at_least). 읽을 때마다 창이 알려 준다.
         self.at_least: Optional[str] = None

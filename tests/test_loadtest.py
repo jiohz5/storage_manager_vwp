@@ -186,6 +186,25 @@ class SlowOpTests(unittest.TestCase):
         self.assertAlmostEqual(found["nfs_ops"], 4000.0)          # 남 마운트의 op 는 빼고
         self.assertEqual(picked.call_args.args[0], ["/proj/abc/u1"])
 
+    def test_big_reads_and_writes_of_others_do_not_swell_the_round_trip(self):
+        """2026-12-14 실기 T1213.8 - 첫 바탕 0.8ms 인데 4x32 의 '바로 앞 바탕' 이 8.3ms 라, 우리 순회가
+        낸 8.2ms 를 '안 늘었다' 로 보고 낮 베스트로 골랐다. 쉬는 동안의 op 는 남의 것이라 64K READ ·
+        WRITE 가 섞이고, 거는 동안은 우리 메타데이터 op 가 거의 전부다 - 왕복은 메타데이터 op 만으로."""
+
+        from smvwp import nfsstat
+        from tests.test_server_samples import mount
+
+        resting = mount("/proj/abc", ops=200, rtt=0.8)
+        resting.ops["WRITE"] = nfsstat.OpDelta(name="WRITE", ops=500, avg_rtt_ms=25.0, avg_queue_ms=0.1)
+        resting.total_ops = 700
+        writing_only = mount("/proj/efg", ops=0, rtt=0.0)
+        writing_only.ops = {"READ": nfsstat.OpDelta(name="READ", ops=300, avg_rtt_ms=40.0, avg_queue_ms=0.1)}
+        writing_only.total_ops = 300
+        found, _picked = self.meter_sample({"/proj/abc": resting}, ["/proj/abc/u1"])
+        self.assertAlmostEqual(found["rtt"], 0.8)        # 예전: (200 x 0.8 + 500 x 25) / 700 = 18.1
+        self.assertEqual(found["rtt_ops"], 200)
+        self.assertEqual(nfsstat.meta_rtt(writing_only), (None, 0), "READ 만 오간 마운트는 왕복을 내지 않는다")
+
     def test_without_accounts_every_mount_is_timed_as_before(self):
         from tests.test_server_samples import mount
 

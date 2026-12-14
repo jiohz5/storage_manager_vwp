@@ -387,8 +387,10 @@ class MainWindow(QMainWindow):
         # 표본 읽기와 FULL 예측은 **GUI 스레드에서 하지 않는다.** 예측은
         # 계정마다 이력을 다시 훑으므로, 데이터 디렉터리가 NFS 위면 그동안
         # 창이 멈춘다 (스캔 상태 쪽은 이미 같은 이유로 스레드에 있다).
+        # 백업 대조는 상세 스캔 탭과 한 기억을 쓴다 - 둘이 같은 대조를 따로 하지 않게.
         self._dashboard_worker = DashboardWorker(
-            data_dir, get_config=lambda: self._config, parent=self
+            data_dir, get_config=lambda: self._config, parent=self,
+            health_cache=self._scan_tab.health_cache,
         )
         self._dashboard_worker.finished.connect(self._on_dashboard_ready)
         self._dashboard_worker.failed.connect(self._on_dashboard_failed)
