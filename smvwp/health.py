@@ -35,9 +35,12 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, NamedTuple, Optional, Sequence, Set
+
+logger = logging.getLogger(__name__)
 
 from . import workflow
 
@@ -478,7 +481,7 @@ def _sizes_for(conn, account_id: str, generation) -> Optional[Dict[str, int]]:
 STORED_FORMAT = 3
 
 
-def check_all(data_dir, config, cache: Optional[dict] = None) -> HealthSummary:
+def check_all(data_dir, config, cache: Optional[dict] = None, apart: bool = False) -> HealthSummary:
     """설정에 있는 프로젝트 계정들을 한 번에 대조한다 (읽기만 한다).
 
     파일시스템을 다시 뒤지지 않는다 - 야간 스캔이 남긴 기록끼리 맞춘다. 다만
@@ -491,20 +494,26 @@ def check_all(data_dir, config, cache: Optional[dict] = None) -> HealthSummary:
       15분마다 부른다). 같은 `cache` 로 두 스레드가 부르면 차례로 - 뒤의 것은 앞의 답을 쓴다.
       창의 홈과 상세 스캔 탭이 한 `cache` 를 나눠 쓴다 (2026-12-14 실기: 두 작업 스레드가 같은
       대조를 함께 해 CPU 와 GIL 을 두 배로 쥐었다).
+
+    `apart` - 창에서 부를 때. 다시 대조할 계정이 하나라도 있으면 그 대조를 **자식 프로세스**에서
+    한다 (`_compare_apart`). 창의 작업 스레드에서 하면 경로 수백만을 묶는 동안 GIL 을 쥐어 화면이
+    멈췄다 (2026-12-14 실기 V1214.1 - 백업 대조를 한 번으로 줄인 뒤에도 `_index_by_name` ·
+    `tree_entries` 에서 멈춤). 남겨 둔 결과만 읽으면 되는 때는 그대로 이 프로세스에서.
     """
 
     if cache is None:
-        return _check_all(data_dir, config, None)
+        return _check_all(data_dir, config, None, apart)
     import threading
 
     with cache.setdefault("lock", threading.Lock()):
-        return _check_all(data_dir, config, cache)
+        return _check_all(data_dir, config, cache, apart)
 
 
-def _check_all(data_dir, config, cache: Optional[dict]) -> HealthSummary:
+def _check_all(data_dir, config, cache: Optional[dict], apart: bool = False) -> HealthSummary:
     from . import config as config_module
     from . import scan_store
 
+    summary: Optional[HealthSummary] = None
     with scan_store.session(data_dir) as conn:
         generations = _generations(conn)
         if cache is not None:
@@ -515,10 +524,74 @@ def _check_all(data_dir, config, cache: Optional[dict]) -> HealthSummary:
             row["account_id"]: row
             for row in conn.execute("SELECT account_id, input_key, items FROM health_results")
         }
-        summary = summarize([items for _plan, items in _each_project(conn, config, generations, stored)])
+        if not (apart and _needs_compare(config, generations, stored)):
+            summary = summarize([items for _plan, items in _each_project(conn, config, generations, stored)])
+    if summary is None:
+        # DB 는 닫고서 - 자식이 대조하는 동안 이 프로세스는 기다리기만 한다 (GIL 을 쥐지 않는다)
+        summary = _compare_apart(data_dir, config)
     if cache is not None:
         cache["key"], cache["summary"] = key, summary
     return summary
+
+
+def _needs_compare(config, generations, stored) -> bool:
+    """남겨 둔 결과의 입력이 지금과 다른 계정이 있나 - 있으면 디렉터리를 읽어 대조해야 한다."""
+
+    for plan in link_plan(config):
+        row = stored.get(plan.account.account_id)
+        if row is None or row["input_key"] != _input_key(plan, generations):
+            return True
+    return False
+
+
+def _compare_apart(data_dir, config) -> HealthSummary:
+    """`_check_all` 을 자식 프로세스(spawn)에서 - 창 프로세스는 답을 받기만 한다.
+
+    자식은 데몬이라 창을 닫으면 함께 끝난다. 자식을 못 띄우면(OSError) 예전처럼 이 프로세스에서.
+    자식 안에서 난 오류는 여기서 다시 낸다 (부르는 쪽이 '헬스체크 실패' 로 남긴다)."""
+
+    import multiprocessing
+
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    try:
+        child = context.Process(target=_check_all_entry, args=(str(data_dir), config, sender),
+                                name="smvwp-health", daemon=True)
+        child.start()
+    except OSError as exc:
+        receiver.close()
+        sender.close()
+        logger.warning("백업 대조를 자식 프로세스로 못 띄워 여기서 합니다: %s", exc)
+        return _check_all(data_dir, config, None)
+    sender.close()
+    try:
+        kind, value = receiver.recv()
+    except EOFError:
+        raise RuntimeError(f"백업 대조 프로세스가 답 없이 끝났습니다 (끝 코드 {child.exitcode})") from None
+    finally:
+        receiver.close()
+        child.join(5)
+    if kind == "error":
+        raise value
+    return value
+
+
+def _check_all_entry(data_dir: str, config, sender) -> None:
+    """자식 프로세스에서 - 모듈 맨 위 함수여야 한다 (spawn 이 이름으로 찾는다)."""
+
+    from pathlib import Path
+
+    try:
+        try:
+            answer = ("ok", _check_all(Path(data_dir), config, None))
+        except Exception as exc:  # 창 쪽에서 다시 낸다
+            answer = ("error", exc)
+        try:
+            sender.send(answer)
+        except Exception as exc:  # 오류가 피클로 안 넘어가면 글로
+            sender.send(("error", RuntimeError(f"{type(exc).__name__}: {exc}")))
+    finally:
+        sender.close()
 
 
 class SavedCount(NamedTuple):

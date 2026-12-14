@@ -111,8 +111,18 @@ WAIT_TIMEOUT_SECONDS = 0.05
 # 기다렸다 (2026-12-10 사용자 "셋업크론이 15분까지 보통 계속 기다리게 하네").
 STOP_CHECK_SECONDS = 5.0
 
+# 멈춤(`stop` · 안전 중지 물음)이 선 뒤에는 읽던 폴더도 이만큼 항목마다 보고 버린다. 폴더 사이에서만
+# 보면 파일이 수십만인 폴더 하나를 다 읽어야 나왔다 - 부하 시험 갈래가 단계 끝 뒤 30초 안에 못
+# 돌아와 7갈래 · 32스레드 단계가 모두 '끊김' 이 되었다 (2026-12-14 실기 T1214.1). 버린 폴더는 끝나지
+# 않은 폴더라 결과에 들지 않는다 (시간이 다 된 것과 같다).
+STOP_ENTRY_MASK = 0xFF
+
 
 DAY = 86400
+
+
+class _Abandoned(Exception):
+    """멈춤이 서서 읽던 폴더를 버린다 - `_worker` 가 받아 나온다."""
 
 
 def _merge_owners(node, owners: dict) -> None:
@@ -374,9 +384,10 @@ class ParallelWalker:
             self._cond.notify_all()
 
     def stop(self) -> None:
-        """밖에서 멈춘다 - 스레드마다 지금 읽던 폴더를 마치고 나온다 (부하 시험의 '멈춤').
+        """밖에서 멈춘다 - 스레드마다 지금 읽던 폴더를 버리고 나온다 (부하 시험의 '멈춤' · 단계 끝).
 
-        시간이 다 된 것과 같은 길이라, 끝나지 않은 폴더는 결과에 들지 않는다."""
+        시간이 다 된 것과 같은 길이라, 끝나지 않은 폴더는 결과에 들지 않는다. 큰 폴더는
+        `STOP_ENTRY_MASK` 항목마다 보고 버린다."""
 
         self._stopped = True
         self._stop.set()
@@ -521,7 +532,9 @@ class ParallelWalker:
         try:
             # 기억을 쓴 폴더는 읽지 않는다 - 빈 목록을 돈다.
             with (nullcontext(()) if kept is not None else os.scandir(node.path)) as entries:
-                for entry in entries:
+                for count, entry in enumerate(entries, 1):
+                    if not count & STOP_ENTRY_MASK and self._stopped:
+                        raise _Abandoned(node.path)
                     try:
                         if entry.is_dir(follow_symlinks=False):
                             if subdir_names is not None:
@@ -753,6 +766,8 @@ class ParallelWalker:
                     files += found
                     dirs += scanned
                     unreadable += failed
+                except _Abandoned:
+                    return     # 이 폴더는 끝나지 않았다 - 세지 않고 큐만 반납한다 (아래 finally)
                 finally:
                     # 무슨 일이 있어도 큐를 반납한다. 안 하면 `_busy` 가 남아
                     # 순회가 끝나지 않는다.

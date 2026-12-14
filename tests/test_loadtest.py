@@ -574,6 +574,62 @@ class RunTests(unittest.TestCase):
         self.assertTrue(result.steps[-1].cut)
         self.assertTrue(made[0].stopped)
 
+    def test_lanes_still_in_a_big_folder_at_the_end_are_stopped_and_measured_at_the_end(self):
+        """2026-12-14 실기 T1214.1 - 7갈래 · 32스레드 단계가 모두 '끊김(x)' 이라 베스트에서 빠졌다. 갈래는
+        끝을 스스로 알아 읽던 폴더를 마치고 돌아오는데, 큰 폴더 하나에 30초를 넘기면 단계가 끊김이
+        되었다. 이제 단계 끝에 갈래 판에서 읽은 수로 재고 갈래를 바로 멈춘다 - 늦게 와도 끊김이 아니다."""
+
+        world = World()
+
+        class BigFolderLanes(FakeLanes):
+            """스스로는 끝나지 않는다 - 멈춰야 나오고, 나올 때는 늦다 (읽던 큰 폴더). 판에는 갈래마다
+            초당 1000, 갈래 결과는 늦게 온 만큼 덜 쳐 준다."""
+
+            def start(self, jobs):
+                super().start(jobs)
+                self.stopped = False
+                self.stops = getattr(self, "stops", 0)
+
+            def done(self):
+                return self.stopped
+
+            def seen(self):
+                return int((self.world.now - self.started) * 1000 * len(self.jobs)), 0, 0
+
+            def results(self, timeout):
+                seconds = self.world.now - self.started + 40.0
+                out = [loadtest.LaneResult(items=int(300 * seconds), roots_used=2, seconds=seconds,
+                                           stopped=self.stopped) for _ in self.jobs]
+                self.world.lanes = self.world.workers = 0
+                return out
+
+            def stop(self):
+                self.stopped = True
+                self.stops += 1
+
+        made = []
+
+        def lanes_factory(count):
+            made.append(BigFolderLanes(world))
+            return made[-1]
+
+        config = config_module.AppConfig(settings=settings(), accounts=[])
+        test = loadtest.LoadTest(
+            self.data_dir, config, step_seconds=20, meter=FakeMeter(world), lanes_factory=lanes_factory,
+            scan_running=lambda: False,
+            lister=lambda path: [f"{path}/{n}" for n in range(20)] if path.count("/") < 2 else [],
+            clock=world.clock, wait=world.wait, groups=[["/a", "/b"], ["/c"]], save_result=False)
+        result = test.run()
+        self.assertEqual(result.end, loadtest.END_DONE)
+        self.assertTrue(result.steps)
+        for step in result.steps:
+            self.assertFalse(step.cut, step.key)
+            self.assertNotIn("x", step.problems, step.key)
+            # 판에서 읽은 갈래마다 초당 1000 - 늦게 온 갈래 결과(초당 300 남짓)가 아니다
+            self.assertAlmostEqual(step.rate, 1000.0 * step.lanes, delta=1.0)
+        self.assertEqual(made[0].stops, len(result.steps), "단계마다 끝에 멈췄다")
+        self.assertIsNotNone(result.night)
+
     def test_nothing_runs_while_a_scan_holds_the_lock_or_without_accounts(self):
         world = World()
         world.scan = True

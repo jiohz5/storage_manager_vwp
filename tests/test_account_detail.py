@@ -224,8 +224,13 @@ class ReadsOnlyThisAccountTests(unittest.TestCase):
     def test_only_this_account_and_its_backup_are_read(self):
         from smvwp import scan_store
 
+        from smvwp import health
+
+        # 창에서는 대조를 자식 프로세스에서 한다 (2026-12-14) - 무엇을 읽는지 보려고 여기서 하게 한다
         with patch("smvwp.store.trend_samples_since", wraps=store.trend_samples_since) as samples, \
-                patch("smvwp.scan_store.tree_entries", wraps=scan_store.tree_entries) as trees:
+                patch("smvwp.scan_store.tree_entries", wraps=scan_store.tree_entries) as trees, \
+                patch.object(health, "_compare_apart", lambda data_dir, config: health._check_all(
+                    data_dir, config, None)):
             detail = account_detail.read(self.data_dir, self.config, self.accounts["proj"].account_id)
         self.assertEqual(detail.failures, [])
         self.assertEqual(

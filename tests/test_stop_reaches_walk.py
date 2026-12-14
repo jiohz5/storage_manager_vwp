@@ -222,5 +222,59 @@ class ScanStopsMidFolderTests(unittest.TestCase):
         self.assertGreater(waiting, 0, "남은 하위 폴더는 다음 실행이 잇는다")
 
 
+class StopInsideABigFolderTests(unittest.TestCase):
+    """2026-12-14 실기 T1214.1 - 부하 시험의 7갈래 · 32스레드 단계가 모두 '끊김(x)'. 멈춤은 폴더 사이에서만
+    들어, 파일이 많은 폴더 하나를 읽던 스레드는 그 폴더를 다 읽고서야 나왔다 (단계 끝 뒤 30초를 넘김).
+    이제 멈춤이 서면 읽던 폴더도 `STOP_ENTRY_MASK` 항목마다 보고 버린다 - 끝나지 않은 폴더라 세지 않는다."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name) / "acct"
+        big = self.root / "big"
+        big.mkdir(parents=True)
+        for index in range(1500):
+            (big / f"f{index:05d}").write_bytes(b"")
+
+    def test_a_stop_leaves_the_big_folder_it_was_reading(self):
+        walk = walker.ParallelWalker(str(self.root), max_depth=1, workers=1)
+        real = walker.os.scandir
+        read = []
+
+        class Reading:
+            """큰 폴더를 읽는 도중(300째)에 밖에서 멈춘다 - 부하 시험의 단계 끝."""
+
+            def __init__(self, path):
+                self.path = path
+                self.entries = real(path)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.entries.close()
+
+            def __iter__(self):
+                for entry in self.entries:
+                    if self.path.endswith("big"):
+                        read.append(entry.name)
+                        if len(read) == 300:
+                            walk.stop()
+                    yield entry
+
+        with patch.object(walker.os, "scandir", Reading):
+            outcome = walk.run()
+        self.assertLess(len(read), 1500, "옛 코드는 큰 폴더를 끝까지 읽고서야 나왔다")
+        self.assertFalse(outcome.completed)
+        self.assertTrue(outcome.stopped)
+        self.assertNotIn(str(self.root / "big"), dict(outcome.entries), "버린 폴더는 결과에 들지 않는다")
+        self.assertEqual(walk.seen()[0], 0, "버린 폴더의 파일은 세지 않는다")
+
+    def test_without_a_stop_the_big_folder_is_read_whole(self):
+        outcome = walker.ParallelWalker(str(self.root), max_depth=1, workers=1).run()
+        self.assertTrue(outcome.completed)
+        self.assertEqual(outcome.file_count, 1500)
+
+
 if __name__ == "__main__":
     unittest.main()

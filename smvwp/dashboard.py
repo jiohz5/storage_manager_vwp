@@ -298,8 +298,10 @@ def _read_plan(data_dir, config, samples, cache=None, step=lambda _key: None):
 
     step("dashboard.step.health")
     try:
+        # 캐시를 주는 것은 창(홈) - 다시 대조할 것이 있으면 자식 프로세스에서 (화면이 멈추지 않게)
         summary = health.check_all(
-            data_dir, config, cache=cache.setdefault("health", {}) if cache is not None else None
+            data_dir, config, cache=cache.setdefault("health", {}) if cache is not None else None,
+            apart=cache is not None,
         )
     except Exception:
         logger.exception("헬스체크 실패 (대시보드는 계속합니다)")

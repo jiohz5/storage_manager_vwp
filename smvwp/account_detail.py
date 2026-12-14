@@ -220,7 +220,8 @@ def _read_health(detail, data_dir, config, account_id) -> None:
     그것은 계정 id 로 스캔 DB 에서 읽으므로 설정에 백업 계정이 없어도 된다."""
 
     try:
-        summary = health.check_all(data_dir, config)
+        # 창(계정 상세)에서 부른다 - 다시 대조할 것이 있으면 자식 프로세스에서
+        summary = health.check_all(data_dir, config, apart=True)
         detail.health = [
             item for item in summary.items if item.account_id == account_id
         ]

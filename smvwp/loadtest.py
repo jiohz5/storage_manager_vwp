@@ -95,7 +95,7 @@ MAX_LANES = 16
 LANE_STEPS = (2, 4, 8, 16)
 # 계정 바로 아래 폴더가 이보다 적으면 한 층 더 내려가 나눈다 (한 단계가 한 폴더에 갇히지 않게).
 MIN_ROOTS_PER_ACCOUNT = 16
-# 시간이 다 된 뒤에도 갈래가 안 돌아오면 이만큼 더 기다리고 버린다 (NFS 가 멈춘 경우).
+# 단계 끝에 갈래를 멈춘 뒤에도 안 돌아오면 이만큼 기다리고 버린다 (NFS op 하나가 멈춘 경우 - 'x').
 LANE_GRACE_SECONDS = 30.0
 # 계정이 올라탄 마운트를 다시 고르는 간격 (`servermon.KEEP_TTL_SECONDS` 와 같은 1분)
 MOUNTS_TTL_SECONDS = 60.0
@@ -155,7 +155,7 @@ PROBLEMS = (
     ("m", "메모리 90% 넘음"),
     ("l", "load 평균이 논리 CPU 수를 넘음 - top 에서 바빠 보임 (NFS 를 기다리는 스레드도 load 에 듦)"),
     ("k", "같은 폴더를 다시 걸음 - NFS 캐시가 데워져 가볍게 보일 수 있음"),
-    ("x", "중간에 끊김 (멈춤 · 시간 넘김 · 오류)"),
+    ("x", "중간에 끊김 (멈춤 · 스캔 · 멈춘 뒤 30초 안에 안 돌아온 갈래) - 12.14.2 전 코드는 큰 폴더 하나를 읽느라 늦게 돌아온 것도"),
     ("h", "비상 멈춤 - 잇달아 과부하라 단계 끝을 기다리지 않고 멈춤"),
     ("v", "두 번 잰 값이 크게 다름 (빠르기 25% 넘게 또는 낮 판정이 갈림) - 남의 일이 오르내린 때"),
     ("z", "한계 찾기 - 볼륨보다 많은 갈래라 설정으로는 못 쓰는 세기 (여유만 봄)"),
@@ -894,9 +894,14 @@ def judge_sample(settings, sample: dict) -> Tuple[str, str, List[str]]:
 def summarize_step(step: Step, samples: Sequence[dict], lanes: Sequence[LaneResult], settings,
                    baseline: Optional[StepResult] = None, best_rate: Optional[float] = None,
                    rewalked: bool = False, cut: bool = False, quiet: Optional[StepResult] = None,
-                   braked: bool = False) -> StepResult:
+                   braked: bool = False, at_end: Optional[Tuple[int, float]] = None) -> StepResult:
     """몇 초마다 잰 것과 갈래 결과를 한 줄로 - 평균 · 가장 높을 때 · 판정 · 문제 글자. `quiet` 는 이
-    단계 바로 앞 쉼에서 잰 것 (r · q · d 가 견줄 바탕 - `reference`), `braked` 는 비상 멈춤."""
+    단계 바로 앞 쉼에서 잰 것 (r · q · d 가 견줄 바탕 - `reference`), `braked` 는 비상 멈춤.
+
+    `at_end` 는 단계 끝에 갈래 판에서 읽은 `(항목 수, 걸고 지난 초)` - 있으면 빠르기는 이것으로 잰다.
+    그때 우리가 갈래를 멈췄으므로 갈래의 '멈춤으로 나옴' 은 끊김이 아니다. 예전에는 갈래가 끝을
+    스스로 알아 읽던 폴더를 마치고 돌아오기를 30초까지 기다렸고, 큰 폴더 하나에 늦으면 단계가
+    '끊김' 이 되어 베스트에서 빠졌다 (2026-12-14 실기 T1214.1 - 7갈래 · 32스레드 단계 모두)."""
 
     ours, rtts, blocked = _values(samples, "ours"), _values(samples, "rtt"), _values(samples, "blocked_others")
     memory = _values(samples, "memory")
@@ -923,9 +928,11 @@ def summarize_step(step: Step, samples: Sequence[dict], lanes: Sequence[LaneResu
         result.unreadable = sum(lane.unreadable for lane in lanes)
         lane_seconds = max((lane.seconds for lane in lanes), default=0.0)
         result.rate = result.items / lane_seconds if lane_seconds > 0 else None
+        if at_end is not None and at_end[0] > 0 and at_end[1] > 0:
+            result.rate = at_end[0] / at_end[1]
         errors = [lane.error for lane in lanes if lane.error]
         result.error = errors[0] if errors else ""
-        result.cut = result.cut or any(lane.hung or lane.stopped for lane in lanes)
+        result.cut = result.cut or any(lane.hung or (lane.stopped and at_end is None) for lane in lanes)
     day = _judge(settings, result.others, result.blocked, result.rtt, result.memory, night=False)
     night = _judge(settings, result.others, result.blocked, result.rtt, result.memory, night=True)
     result.day, result.night = day.level, night.level
@@ -1759,6 +1766,7 @@ class LoadTest:
         seen = getattr(self._lanes, "seen", None) if jobs else None
         self._emit("phase", index=index, key=step.key, phase="measure", seconds=seconds)
         cut = False
+        at_end: Optional[Tuple[int, float]] = None
         while True:
             elapsed = self._clock() - started
             if self._stop.is_set():
@@ -1767,8 +1775,10 @@ class LoadTest:
             if jobs:
                 if self._lanes.done():
                     break
-                if elapsed >= seconds + LANE_GRACE_SECONDS:
-                    cut = True
+                if elapsed >= seconds:
+                    # 단계 끝 - 지금까지 읽은 것을 판에서 읽고, 갈래를 바로 멈춘다 (큰 폴더를 읽던
+                    # 갈래도 그 폴더를 버리고 나온다 - `walker.STOP_ENTRY_MASK`). 판이 없으면 갈래 결과로.
+                    at_end = self._read_seen(seen, elapsed)
                     self._lanes.stop()
                     break
             elif elapsed >= seconds:
@@ -1809,7 +1819,20 @@ class LoadTest:
         lanes = self._lanes.results(LANE_GRACE_SECONDS) if jobs else []
         self._last_used = [lane.roots_used for lane in lanes]
         return summarize_step(step, samples, lanes, settings, baseline=baseline, best_rate=best_rate, cut=cut,
-                              quiet=quiet, braked=braked)
+                              quiet=quiet, braked=braked, at_end=at_end)
+
+    @staticmethod
+    def _read_seen(seen, elapsed: float) -> Optional[Tuple[int, float]]:
+        """단계 끝의 `(항목 수, 초)` - 갈래 판(`seen`)의 파일 + 폴더. 판이 없거나 못 읽으면 None."""
+
+        if seen is None:
+            return None
+        try:
+            files, folders, _kb = seen()
+        except Exception:  # 판을 못 읽으면 갈래 결과로 잰다
+            logger.debug("단계 끝 갈래 판 읽기 실패", exc_info=True)
+            return None
+        return int(files) + int(folders), float(elapsed)
 
     def _finish(self, result: TestResult, end: str, skipped: Sequence[Step]) -> TestResult:
         result.end = end

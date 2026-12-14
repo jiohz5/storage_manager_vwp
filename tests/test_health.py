@@ -730,3 +730,44 @@ class OneCompareAtATimeTests(_ScannedPairCase):
     def test_without_a_memory_nothing_is_held(self):
         cache_free = health.check_all(self.data_dir, self.config)
         self.assertTrue(cache_free.items)
+
+
+class CompareApartTests(_ScannedPairCase):
+    """2026-12-14 실기 V1214.1 - 백업 대조를 한 번으로 줄인 뒤에도 창의 작업 스레드가 `_index_by_name` ·
+    `tree_entries` 를 도는 동안 GIL 을 쥐어 화면이 멈췄다. 창(`apart`)에서는 다시 대조할 것이 있으면
+    자식 프로세스에서 하고, 창 프로세스는 답만 받는다."""
+
+    def test_the_window_compares_in_a_child_and_gets_the_same_answer(self):
+        from unittest.mock import patch
+
+        here = health.check_all(self.data_dir, self.config)
+        # 창 프로세스에서 대조하면 터진다 - 자식은 이 바꿔치기를 모른다
+        with patch.object(health, "_compare", side_effect=AssertionError("창 프로세스에서 대조")):
+            apart = health.check_all(self.data_dir, self.config, cache={}, apart=True)
+        self.assertEqual(apart.items, here.items)
+        self.assertTrue(apart.items)
+
+    def test_saved_results_are_read_here_without_a_child(self):
+        from unittest.mock import patch
+
+        health.save_results(self.data_dir, self.config)
+        with patch.object(health, "_compare_apart", side_effect=AssertionError("자식을 띄웠다")):
+            summary = health.check_all(self.data_dir, self.config, cache={}, apart=True)
+        self.assertTrue(summary.items)
+
+    def test_when_no_child_can_start_it_compares_here(self):
+        import multiprocessing
+        from unittest.mock import patch
+
+        context = multiprocessing.get_context("spawn")
+        with patch.object(type(context), "Process", side_effect=OSError("못 띄움")):
+            with patch.object(multiprocessing, "get_context", return_value=context):
+                summary = health.check_all(self.data_dir, self.config, apart=True)
+        self.assertTrue(summary.items)
+
+    def test_an_error_in_the_child_comes_back_to_the_caller(self):
+        not_a_folder = self.data_dir.parent / "not_a_folder"
+        not_a_folder.write_text("x", encoding="utf-8")       # 데이터 폴더 자리에 파일 - DB 를 못 연다
+        with self.assertRaises(Exception) as caught:
+            health._compare_apart(not_a_folder, self.config)
+        self.assertNotIsInstance(caught.exception, AssertionError)

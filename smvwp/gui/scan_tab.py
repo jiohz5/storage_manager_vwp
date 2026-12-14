@@ -90,7 +90,8 @@ class _HealthWorker(ThreadWorker):
     """백업 대조(`health.check_all`)를 작업 스레드에서 - 정리 지침과 run 폴더의 백업 칸이 쓴다.
 
     야간 스캔이 남긴 결과가 입력과 같으면 그것을 읽을 뿐이지만, 어긋나면 두 계정의 기록을
-    전부 읽는다 (NFS 에서 수 MB). 창이 굳지 않게 스레드에서."""
+    전부 읽는다 (NFS 에서 수 MB). 창이 굳지 않게 스레드에서, 다시 대조할 것이 있으면 그 대조는 자식
+    프로세스에서 (`apart` - 2026-12-14, 스레드여도 GIL 을 쥐어 화면이 멈췄다)."""
 
     THREAD_NAME = "smvwp-health"
     COALESCE = True
@@ -99,7 +100,7 @@ class _HealthWorker(ThreadWorker):
     def _work(self, data_dir, config, cache):
         from .. import health
 
-        return health.check_all(data_dir, config, cache=cache)
+        return health.check_all(data_dir, config, cache=cache, apart=True)
 
 
 class _RunInsideWorker(ThreadWorker):
