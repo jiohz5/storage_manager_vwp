@@ -2,14 +2,15 @@
 
 한 줄에 하나씩: 계정 안 동시 작업(4·8·16·32 단추), 평일·주말 밤 동시 볼륨, 낮 볼륨·스레드,
 볼륨마다 프로세스. 위에는 이 장비 코어·계정·볼륨 알약, 값 옆에는 그 값이 만드는 '동시 요청'
-어림 알약. 맨 아래는 8·16·32 로 재 보는 명령(읽기만)과 복사. 설명은 툴팁에 둔다.
+어림 알약. 그 아래 부하 안전장치가 이레 동안 한 일 (낮 · 밤 · 주말마다 멈춤 · 낮춤 · 가장 낮게 - `loadguard`
+기록 파일), 맨 아래는 8·16·32 로 재 보는 명령(읽기만)과 복사. 설명은 툴팁에 둔다.
 """
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from ..qt.QtCore import Qt
 from ..qt.QtWidgets import (
@@ -28,7 +29,7 @@ from ..qt.QtWidgets import (
 )
 
 from .. import config as config_module
-from .. import i18n, scan_speed
+from .. import i18n, loadguard, scan_speed
 from . import icons, theme
 from .overview_widgets import Chip
 
@@ -40,6 +41,9 @@ ROWS = (
     ("daytime_parallel_volumes", "day"),
     ("daytime_walk_workers", "day"),
 )
+# 안전장치 기록을 며칠 치 보이나.
+GUARD_DAYS = 7
+GUARD_MODES = ("day", "night", "weekend")
 REACH_PARTS = {
     "night": ("nightly_parallel_accounts", "checkpoint_workers"),
     "weekend": ("weekend_parallel_accounts", "checkpoint_workers"),
@@ -127,6 +131,23 @@ class SpeedDialog(QDialog):
         grid.setColumnStretch(2, 1)
         root.addWidget(card)
 
+        # 부하 안전장치가 한 일 - 자주 멈추거나 낮췄으면 그 세기를 처음부터 낮춰 두는 편이 낫다 (2026-12-16)
+        guard_row = QHBoxLayout()
+        guard_row.setSpacing(6)
+        guard_head = QLabel(i18n.t("speed.guard.head", days=GUARD_DAYS))
+        guard_head.setObjectName("statLabel")
+        guard_head.setToolTip(i18n.t("speed.guard.tip"))
+        guard_row.addWidget(guard_head)
+        try:
+            events = loadguard.read_events(self._data_dir, days=GUARD_DAYS)
+        except Exception:  # pragma: no cover - 기록을 못 읽어도 창은 뜬다
+            events = []
+        self.guard_chips = guard_chips(events)
+        for chip in self.guard_chips:
+            guard_row.addWidget(chip)
+        guard_row.addStretch(1)
+        root.addLayout(guard_row)
+
         # 재 보기 - 8·16·32 로 (읽기만)
         probe_head = QLabel(i18n.t("speed.probe"))
         probe_head.setObjectName("statLabel")
@@ -202,3 +223,28 @@ class SpeedDialog(QDialog):
     def _save_and_close(self) -> None:
         if self.save():
             self.accept()
+
+
+def guard_chips(events) -> List[Chip]:
+    """낮 · 밤 · 주말마다 알약 하나 - 멈춤 · 낮춤 · 가장 낮게. 낮췄으면 주황, 멈추기만 했으면 옅게. 기록이 없으면
+    '멈춘 적 없음' 하나. 툴팁은 그때의 마지막 몇 줄 (`loadguard.event_text`)."""
+
+    tallies = loadguard.tally(events)
+    chips: List[Chip] = []
+    for mode in GUARD_MODES:
+        item = tallies.get(mode)
+        if item is None or not (item.holds or item.downs or item.waits):
+            continue
+        text = i18n.t("speed.guard.chip", mode=loadguard.MODE_NAMES[mode], holds=item.holds, downs=item.downs)
+        if item.lowest:
+            text += i18n.t("speed.guard.lowest", level=item.lowest)
+        chip = Chip(text, "tier_warn" if item.downs else "soft")
+        mine = [event for event in events if event.get("mode") == mode]
+        chip.setToolTip("\n".join([i18n.t("speed.guard.chip_tip", top=item.top or "?")]
+                                  + [loadguard.event_text(event) for event in mine[-6:]]))
+        chips.append(chip)
+    if not chips:
+        chip = Chip(i18n.t("speed.guard.none"), "done")
+        chip.setToolTip(i18n.t("speed.guard.tip"))
+        chips.append(chip)
+    return chips

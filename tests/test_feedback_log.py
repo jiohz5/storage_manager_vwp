@@ -58,6 +58,27 @@ class FeedbackLogTests(unittest.TestCase):
         self.assertIn(f"[SM {feedback.code_for(record())}] 스캔 DB 가 잠겨 있습니다", text)
         self.assertIn("저장 실패", text)
 
+    def test_the_detail_copy_keeps_numbers_times_and_whole_messages(self):
+        """오류 보고의 '자세히 복사' (2026-12-16) - 한 줄이 떼는 숫자 · 시각 · 말, 되풀이까지 센 수."""
+
+        long_message = "스캔 DB 가 잠겨 있습니다 " + "가" * 300
+        self.log.handle(record(msg=long_message))
+        self.clock.now += 10
+        self.log.handle(record(msg=long_message))      # 1분 안 되풀이 - 줄에는 안 남지만 센다
+        self.log.handle(record(logging.ERROR, "저장 실패 %s", args=("/data/a",), line=200))
+        lines = feedback.detail_lines(self.log, "SM V1216.1 한 줄",
+                                      [("부하 안전장치 7일", ["12-16 10:42:00 낮 멈춤 7x8"]), ("빈 절", [])])
+        text = "\n".join(lines)
+        self.assertTrue(lines[0].startswith("SM V"), lines[0])
+        self.assertIn("오류 1 · 경고 2", lines[0])
+        self.assertIn("한 줄: SM V1216.1 한 줄", text)
+        self.assertIn(f"{feedback.code_for(record())} x2", text)
+        self.assertIn("가" * 300, text, "말을 110자에서 자르지 않는다")
+        self.assertIn("저장 실패 /data/a", text)
+        self.assertIn("== 부하 안전장치 7일", text)
+        self.assertNotIn("== 빈 절", text)
+        self.assertLess(len(lines[1]), 200)
+
     def test_ordinary_lines_are_not_reported(self):
         self.log.handle(record(logging.INFO, "창 시작 뒤 홈까지 1.2초"))
         self.assertEqual(self.log.reported, 0)
@@ -249,6 +270,31 @@ class SidebarReportTests(_gui_case()):
         dialog.copy_btn.click()
         self.assertEqual(QApplication.clipboard().text(), feedback.hand_over_text(self.log))
         self.assertNotIn("넘길 것", dialog.line.text())
+
+    def test_the_detail_button_copies_more_than_the_line_with_the_guard_records(self):
+        from smvwp import loadguard
+        from smvwp.qt.QtWidgets import QApplication
+
+        from smvwp.gui.report_issue import ReportIssueDialog
+
+        journal = loadguard.Journal(self.data_dir, "r1", host="m1")
+        journal.write({"kind": "hold", "mode": "day", "level": "7x8", "top": "7x8",
+                       "reasons": ["NFS 왕복 3.2ms (쉴 때 0.6ms)"]})
+        journal.write({"kind": "down", "mode": "day", "from": "7x8", "to": "4x8", "top": "7x8"})
+        logging.getLogger("smvwp.test_feedback_log").warning("자세히 볼 것 %d", 42)
+        QApplication.processEvents()
+        with patch.object(ReportIssueDialog, "exec", lambda self: 0):
+            dialog = self.window._open_report_issue()
+        self.assertTrue(dialog.line.text().endswith(" G1-1-4x8"), dialog.line.text())
+        decoded = feedback.decode(dialog.line.text(), {})
+        self.assertTrue(any("멈춤 1번 · 낮춤 1번 · 가장 낮게 4x8" in line for line in decoded), decoded)
+        dialog.detail_btn.click()
+        copied = QApplication.clipboard().text()
+        self.assertIn("자세히 볼 것 42", copied)
+        self.assertIn("낮 멈춤 7x8 - NFS 왕복 3.2ms", copied)
+        self.assertIn("낮 낮춤 7x8 -> 4x8", copied)
+        self.assertGreater(len(copied.splitlines()), 4)
+        self.assertIn(str(len(copied.splitlines())), dialog.detail_btn.text())
 
     def test_with_nothing_logged_it_says_there_is_nothing(self):
         from smvwp import i18n

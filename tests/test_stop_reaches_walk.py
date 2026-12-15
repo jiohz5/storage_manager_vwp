@@ -139,7 +139,7 @@ class RawStopTests(unittest.TestCase):
 
     def test_the_gated_question_hands_its_plain_question_to_the_walk(self):
         waited = []
-        gate = type("Gate", (), {"wait": lambda self: waited.append(1)})()
+        gate = type("Gate", (), {"wait": lambda self: waited.append(1), "permit": lambda self: 1})()
         plain = lambda: False  # noqa: E731
         ask = nightly_scan._gated(gate, plain)
         self.assertIs(nightly_scan.raw_stop(ask), plain)
@@ -198,14 +198,14 @@ class ScanStopsMidFolderTests(unittest.TestCase):
         original = walker.ParallelWalker._scan_one
         lock = threading.Lock()
 
-        def counting(made, node):
+        def counting(made, node, *rest):
             with lock:
                 reads["n"] += 1
                 if reads["n"] == 10 and reads["at_stop"] is None:
                     info = scan_lock.read_lock(data_dir)
                     scan_lock.request_stop(data_dir, info.run_id)
                     reads["at_stop"] = reads["n"]
-            return original(made, node)
+            return original(made, node, *rest)
 
         with patch.object(walker.ParallelWalker, "_scan_one", counting), \
                 patch.object(walker, "STOP_CHECK_SECONDS", 0.0):

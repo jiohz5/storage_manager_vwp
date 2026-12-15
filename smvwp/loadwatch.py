@@ -1,4 +1,5 @@
-"""스캔이 도는 동안의 부하 한 줄과 판정 - 터미널·로그에 찍고, 낮 실행이 쉴지 정한다.
+"""스캔이 도는 동안의 부하 한 줄과 판정 - 터미널·로그에 찍는다. 세기를 낮추고 멈추는 것은
+`loadguard` (부하 안전장치) 가 하고, 묶음들이 그것을 듣는 차례는 여기 `VolumeGate` 다.
 
 ## 무엇을 보나
 
@@ -11,16 +12,20 @@
 
 그리고 이 장비 자체의 여유 - 남이 쓰는 CPU(우리 몫을 뺀 것)와 메모리.
 
-## 판정 셋
+## 판정 셋 (1분 줄)
 
 - 여유: 문턱의 절반 아래.
-- 주의: 절반을 넘었다 - 낮 실행은 그대로 돌되 줄에 까닭을 남긴다.
-- 과부하: 문턱을 넘었다 - 낮 실행은 잦아들 때까지 쉰다 (`DayGate`). 밤 실행은 3분 이어지면
-  동시 볼륨을 한 단계씩 낮추고, 여유가 15분 이어지면 되돌린다 (`NightGovernor`, 2026-12-07).
+- 주의: 절반을 넘었다 - 줄에 까닭을 남긴다.
+- 과부하: 문턱을 넘었다.
 
 문턱은 설정(`daytime_max_*`)이다. 밤 판정은 **우리가 남에게 주는 영향만** 본다 - NFS 왕복 ·
-남 대기 · 메모리 (`judge(night=True)`). 밤의 남 CPU 는 남의 회귀 시험·배치라 우리 탓이 아니어서
+남 대기 · 메모리 (`judge(night=True)`). 밤의 남 CPU 는 남의 배치라 우리 탓이 아니어서
 판정에서 빼고 줄에만 찍는다.
+
+예전(2026-12-07 ~ 12-15)에는 이 1분 판정으로 낮은 폴더 사이에서 쉬고(`DayGate`), 밤은 3분 과부하면
+동시 볼륨을 낮췄다(`NightGovernor`). 폴더 하나가 5 · 15분이라 그만큼 늦게 들었고, 판정도 부하 시험과
+달리 고정 문턱(왕복 20ms)이라 바탕 0.6ms 인 파일러에서는 거의 걸리지 않았다 - 이제 `loadguard` 가
+10초마다 부하 시험과 같은 기준으로 재고, 순회 스레드가 1초 안에 선다 (2026-12-16).
 """
 
 from __future__ import annotations
@@ -141,8 +146,7 @@ def line(sample, verdict: Verdict, running: int = 0, done: int = 0, total: int =
 class Watch:
     """서버 표본이 날 때마다 판정하고 한 줄을 찍고, 마지막 판정을 들고 있는다.
 
-    `Recorder` 가 표본을 뜨는 스레드에서 부른다 (`on_server_sample`). 낮 실행의 쉬기
-    (`DayGate`)는 여기 남은 마지막 판정을 읽는다."""
+    `Recorder` 가 표본을 뜨는 스레드에서 부른다 (`on_server_sample`). 진행 보기가 마지막 판정을 싣는다."""
 
     def __init__(self, settings, progress: Optional[Callable[[], "tuple[int, int, int]"]] = None,
                  mode: str = "", emit: Optional[Callable[[str], None]] = None,
@@ -152,7 +156,7 @@ class Watch:
         self._mode = mode
         self._emit = emit or logger.info
         self._night = night
-        self._note = note   # 줄 끝에 덧붙일 말 (밤에 낮췄으면 `허용 4/8`)
+        self._note = note   # 줄 끝에 덧붙일 말 (안전장치가 낮췄으면 `안전장치 4x8/7x8`)
         self._lock = threading.Lock()
         self.last: Optional[Verdict] = None
         self.last_line: Optional[str] = None
@@ -178,151 +182,36 @@ class Watch:
             return self.last
 
 
-class DayGate:
-    """낮 실행이 다음 폴더로 가기 전에 묻는다 - 과부하면 잦아들 때까지 기다린다.
-
-    쉬는 동안 하는 일은 없다 (판정은 `Watch` 가 1분마다 새로 낸다). 멈춤 요청·시간창이
-    오면 바로 돌아온다. 오래 쉬어도 잃는 것은 없다 - 끝난 폴더는 이미 저장돼 있다."""
-
-    POLL_SECONDS = 15.0
-
-    def __init__(self, watch: Watch, should_stop: Callable[[], bool],
-                 deadline_reached: Callable[[], bool], sleep=time.sleep):
-        self._watch = watch
-        self._should_stop = should_stop
-        self._deadline = deadline_reached
-        self._sleep = sleep
-        self.paused_seconds = 0.0
-        self.pauses = 0
-
-    def wait(self) -> None:
-        verdict = self._watch.verdict()
-        if verdict is None or verdict.level != LEVEL_BUSY:
-            return
-        self.pauses += 1
-        logger.info("낮 실행 쉼 - %s. 잦아들면 이어 갑니다", ", ".join(verdict.reasons))
-        started = time.monotonic()
-        while not (self._should_stop() or self._deadline()):
-            verdict = self._watch.verdict()
-            if verdict is None or verdict.level != LEVEL_BUSY:
-                break
-            self._sleep(self.POLL_SECONDS)
-        waited = time.monotonic() - started
-        self.paused_seconds += waited
-        logger.info("낮 실행 다시 - %.0f초 쉬었습니다", waited)
-
-
-# -- 밤: 과부하면 한 단계씩 낮추고, 여유가 이어지면 되돌린다 (2026-12-07) ------------------
-#
-# 낮은 쉬고(`DayGate`) 밤은 세기를 낮춘다 - 동시에 일하는 볼륨 묶음 수를 8 -> 4 -> 2 -> 1 ->
-# 0 (모두 쉼). 사용자 결정 (2026-12-07): '한 단계씩 낮추고 되돌림', 밤 판정은 '우리가 남에게
-# 주는 영향만'. 낮추는 것은 폴더와 폴더 사이에서만 듣는다 (`VolumeGate`) - 재던 폴더는 마저 잰다.
-
-# 과부하 판정이 이만큼 이어지면 (표본은 1분마다 - 3분) 한 단계 낮춘다. 메모리는 바로 1 까지.
-NIGHT_DOWN_SAMPLES = 3
-# 여유(문턱 절반 아래)가 이만큼 이어지면 (15분) 한 단계 되돌린다. 주의(절반~문턱)는 지금 단계 그대로.
-NIGHT_UP_SAMPLES = 15
-# 로그의 머리말 - diagnose 가 센다 (`field_check._night_guard`).
-NIGHT_DOWN_PREFIX = "밤 부하 줄임 - "
-NIGHT_UP_PREFIX = "밤 부하 되돌림 - "
-
-
-def step_down(level: int) -> int:
-    """8 -> 4 -> 2 -> 1 -> 0 (0 = 모두 쉼)."""
-
-    return level // 2 if level > 1 else 0
-
-
-def step_up(level: int, top: int) -> int:
-    """0 -> 1 -> 2 -> 4 -> ... -> top."""
-
-    return min(top, max(1, level * 2))
-
-
-class NightGovernor:
-    """밤 실행의 세기 - 동시에 일해도 되는 볼륨 묶음 수 (`level`, 0 = 모두 쉼).
-
-    판정이 날 때마다 (`observe`, 1분마다) 센다. 바뀌면 로그 한 줄 (낮출 때는 경고 - 터미널에
-    `[SM W-…]`) 과 `on_change(level)` - 부르는 쪽이 묶음들이 보는 허용 수를 고친다."""
-
-    def __init__(self, top: int, on_change: Optional[Callable[[int], None]] = None,
-                 down_samples: int = NIGHT_DOWN_SAMPLES, up_samples: int = NIGHT_UP_SAMPLES):
-        self.top = max(1, int(top))
-        self.level = self.top
-        self.lowest = self.top
-        self.steps_down = 0
-        self._busy = 0
-        self._calm = 0
-        self._down_samples = max(1, int(down_samples))
-        self._up_samples = max(1, int(up_samples))
-        self._on_change = on_change
-        self._lock = threading.Lock()
-
-    def observe(self, verdict: Optional[Verdict]) -> None:
-        if verdict is None:
-            return
-        with self._lock:
-            before = self.level
-            if verdict.level == LEVEL_BUSY:
-                self._calm = 0
-                self._busy += 1
-                memory = any(reason.startswith(MEMORY_REASON) for reason in verdict.reasons)
-                if memory and self.level > 1:
-                    self.level = 1
-                elif self._busy >= self._down_samples and self.level > 0:
-                    self.level = step_down(self.level)
-            elif verdict.level == LEVEL_OK:
-                self._busy = 0
-                self._calm += 1
-                if self._calm >= self._up_samples and self.level < self.top:
-                    self.level = step_up(self.level, self.top)
-            else:   # 주의 - 지금 단계를 지킨다
-                self._busy = self._calm = 0
-            level = self.level
-            if level != before:
-                self._busy = self._calm = 0
-                if level < before:
-                    self.steps_down += 1
-                    self.lowest = min(self.lowest, level)
-        if level == before:
-            return
-        if level < before:
-            logger.warning("%s동시 볼륨 %d -> %d%s (%s). 여유가 %d분 이어지면 한 단계씩 되돌립니다",
-                           NIGHT_DOWN_PREFIX, before, level, " - 모두 쉼" if level == 0 else "",
-                           ", ".join(verdict.reasons), self._up_samples)
-        else:
-            logger.info("%s동시 볼륨 %d -> %d", NIGHT_UP_PREFIX, before, level)
-        if self._on_change is not None:
-            self._on_change(level)
-
-    def note(self) -> str:
-        """1분 줄 끝에 - 낮춘 동안만 (`허용 4/8`)."""
-
-        level = self.level
-        if level >= self.top:
-            return ""
-        return f"허용 {level}/{self.top}" + (" (모두 쉼)" if level == 0 else "")
+# `VolumeGate.permit` 이 '그만 걸어라' 로 내는 값 (`walker.HOLD_GIVE_UP` 과 같다 - 서로 부르지 않게 따로).
+GIVE_UP = -1
+# 스레드 수를 따로 정하지 않았을 때 `permit` 이 내는 값 - 순회 스레드 수보다 크면 된다.
+ALL_THREADS = 1 << 16
 
 
 class VolumeGate:
-    """볼륨 묶음 하나가 폴더로 가기 전에 묻는다 - 지금 일해도 되나 (밤, `NightGovernor`).
+    """볼륨 묶음 하나가 일해도 되나 - 부하 안전장치(`loadguard`)가 정한 허용 수를 듣는다.
 
     동시에 일하는 묶음 수(`working`)가 허용 수(`allowed`)를 넘지 않게 차례를 잡는다. 허용 수가
-    줄면 넘치는 묶음이 다음 폴더 앞에서 차례를 내놓고 기다리고, 늘면 기다리던 묶음이 잡는다.
-    먼저 끝난 묶음이 내놓은 차례는 기다리던 묶음이 이어 쓴다 - 몇째 묶음인지로 정하지 않는다.
-    묶음 안의 순회 스레드들은 차례 하나를 함께 쓴다.
+    줄면 넘치는 묶음이 차례를 내놓고 기다리고, 늘면 기다리던 묶음이 잡는다. 먼저 끝난 묶음이
+    내놓은 차례는 기다리던 묶음이 이어 쓴다 - 몇째 묶음인지로 정하지 않는다. 묶음 안의 순회
+    스레드들은 차례 하나를 함께 쓰고, 그 가운데 몇이 일할지는 `threads` 다.
 
-    `allowed` · `working` 은 `.value` 가 있는 것 (프로세스끼리는 `multiprocessing.Value`),
-    `lock` 은 그 둘을 함께 지키는 잠금. 쉬는 동안 멈춤 요청 · 시간창이 오면 바로 돌아온다."""
+    두 곳에서 묻는다 - 폴더로 가기 전 (`wait`, 차례가 올 때까지 잔다) 과 걷는 중 (`permit`, 순회가
+    1초마다 - 차례를 잃었으면 읽던 자리에서 선다). 예전에는 앞의 것뿐이라 폴더 하나(최대 15분)를 다
+    걷고서야 들었다.
+
+    `allowed` · `working` · `threads` 는 `.value` 가 있는 것 (프로세스끼리는 `multiprocessing.Value`),
+    `lock` 은 그것들을 함께 지키는 잠금. 쉬는 동안 멈춤 요청 · 시간창이 오면 바로 돌아온다."""
 
     POLL_SECONDS = 15.0
 
     def __init__(self, name: str, allowed, working, lock, should_stop: Callable[[], bool],
-                 deadline_reached: Callable[[], bool], sleep=time.sleep):
+                 deadline_reached: Callable[[], bool], sleep=time.sleep, threads=None):
         self._name = name
         self._allowed = allowed
         self._working = working
         self._lock = lock
+        self._threads = threads
         self._should_stop = should_stop
         self._deadline = deadline_reached
         self._sleep = sleep
@@ -359,13 +248,34 @@ class VolumeGate:
             if self._since is None:
                 self._since = time.monotonic()
                 self.pauses += 1
-                logger.info("%s 쉼 - 밤 부하로 동시 %d 묶음만", self._name, self._allowed.value)
+                logger.info("%s 쉼 - 부하 안전장치로 동시 %d 묶음만", self._name, self._allowed.value)
         while not (self._should_stop() or self._deadline()):
             self._sleep(self.POLL_SECONDS)
             with self._local:
                 if self._settle():
                     self._resumed()
                     return
+
+    def permit(self) -> int:
+        """걷는 중에 (`walker` 의 `hold`, 1초마다) - 이 묶음의 순회 스레드 몇이 일해도 되나.
+
+        차례를 잃었으면 0 (모두 그 자리에 선다). 선 채로 시간창이 끝났으면 `GIVE_UP` - 일하던
+        묶음은 예전처럼 읽던 폴더를 마저 걷는다 (시간창 끝은 폴더 사이에서 듣는다). 공유 값만 본다."""
+
+        with self._local:
+            holding = self._settle()
+            if holding:
+                self._resumed()
+            elif self._since is None:
+                self._since = time.monotonic()
+                self.pauses += 1
+                logger.info("%s 쉼 - 부하 안전장치로 동시 %d 묶음만 (걷던 자리에서)",
+                            self._name, self._allowed.value)
+        if not holding:
+            return GIVE_UP if self._deadline() else 0
+        if self._threads is None:
+            return ALL_THREADS
+        return max(1, int(self._threads.value))
 
     def release(self) -> None:
         """묶음이 끝났다 - 쥔 차례를 내놓는다 (기다리던 묶음이 잡는다)."""

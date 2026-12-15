@@ -55,33 +55,6 @@ class JudgeTests(unittest.TestCase):
             self.assertIn(part, text)
 
 
-class DayGateTests(unittest.TestCase):
-    def watch_with(self, levels):
-        watch = loadwatch.Watch(config_module.Settings(), emit=lambda text: None)
-        seq = iter(levels)
-        watch.verdict = lambda: loadwatch.Verdict(next(seq, loadwatch.LEVEL_OK), ["남 CPU 90%"])
-        return watch
-
-    def test_waits_while_busy_and_goes_on_when_it_settles(self):
-        naps = []
-        gate = loadwatch.DayGate(self.watch_with(["busy", "busy", "busy", "ok"]),
-                                 lambda: False, lambda: False, sleep=naps.append)
-        gate.wait()
-        self.assertEqual(gate.pauses, 1)
-        self.assertEqual(len(naps), 2)
-
-    def test_a_stop_ends_the_wait(self):
-        gate = loadwatch.DayGate(self.watch_with(["busy"] * 50), lambda: True, lambda: False,
-                                 sleep=lambda s: self.fail("멈춤 요청이 오면 더 자지 않는다"))
-        gate.wait()
-
-    def test_no_sample_yet_means_go(self):
-        watch = loadwatch.Watch(config_module.Settings(), emit=lambda text: None)
-        gate = loadwatch.DayGate(watch, lambda: False, lambda: False, sleep=lambda s: self.fail())
-        gate.wait()
-        self.assertEqual(gate.pauses, 0)
-
-
 class RecorderHookTests(unittest.TestCase):
     def test_every_server_sample_reaches_the_hook_and_is_saved_once(self):
         seen = []
@@ -135,9 +108,6 @@ class DaytimeRunTests(_ScanHarness, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.config.settings.detail_scan_weekend_through = False
-        patcher = patch.object(loadwatch.DayGate, "POLL_SECONDS", 0.0)
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def test_daytime_runs_gently(self):
         used = []
@@ -157,19 +127,6 @@ class DaytimeRunTests(_ScanHarness, unittest.TestCase):
         summary = self._run(now=self.MONDAY_NOON, full_power=True, parallel_accounts=3)
         self.assertFalse(summary.daytime)
         self.assertEqual(summary.parallel_accounts, 3)
-
-    def test_daytime_pauses_while_the_server_is_busy(self):
-        calls = {"n": 0}
-
-        def verdict(watch):
-            calls["n"] += 1
-            level = loadwatch.LEVEL_BUSY if calls["n"] <= 3 else loadwatch.LEVEL_OK
-            return loadwatch.Verdict(level, ["NFS 왕복 30.0ms (문턱 20ms)"])
-
-        with patch.object(loadwatch.Watch, "verdict", verdict):
-            summary = self._run(now=self.MONDAY_NOON)
-        self.assertEqual(summary.status, nightly_scan.STATUS_COMPLETED)
-        self.assertGreaterEqual(summary.day_pauses, 1)
 
     def test_the_daytime_cron_run_only_picks_up_what_tonight_left(self):
         # 밤(새벽 3시)에 a 만 끝냈다고 친다.

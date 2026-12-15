@@ -117,6 +117,14 @@ STOP_CHECK_SECONDS = 5.0
 # 않은 폴더라 결과에 들지 않는다 (시간이 다 된 것과 같다).
 STOP_ENTRY_MASK = 0xFF
 
+# 부하 안전장치가 '지금 몇 스레드가 일해도 되나' (`hold`) 를 이 간격에 한 스레드가 묻는다. 묻는 것은
+# 공유 값 몇 개라 NFS 를 타지 않는다 - 멈춤이 1초 안에 듣게 (2026-12-16 사용자 "잘못 걸었다 싶으면 즉시
+# 안전장치 발동해서 중지"). 쉬는 스레드는 `PARK_SECONDS` 마다 다시 본다.
+HOLD_CHECK_SECONDS = 1.0
+PARK_SECONDS = 0.2
+# `hold` 가 이 값을 내면 그만 걷는다 (시간창이 끝났다 - 쉬던 자리에서 시간이 다 된 것처럼 접는다).
+HOLD_GIVE_UP = -1
+
 
 DAY = 86400
 
@@ -240,8 +248,18 @@ class ParallelWalker:
         should_stop: Optional[Callable[[], bool]] = None,
         verify=None,
         memo=None,
+        hold: Optional[Callable[[], int]] = None,
     ):
         self.root = root.rstrip("/") or root
+        # 부하 안전장치 (`loadguard`) - 지금 일해도 되는 스레드 수. 그보다 뒤 번호의 스레드는 다음 폴더
+        # 앞에서, 큰 폴더를 읽던 스레드는 `STOP_ENTRY_MASK` 항목마다 제자리에 선다 (읽던 것은 버리지
+        # 않는다). 0 이면 모두 서고, 모두 선 동안은 폴더 예산(`timeout_seconds`)이 흐르지 않는다.
+        self._hold = hold
+        self._allowed: Optional[int] = None
+        self._held_at: Optional[float] = None
+        self._parked_since: Optional[float] = None
+        self._hold_lock = threading.Lock()
+        self.parked_seconds = 0.0
         # 폴더 기억 (`dir_memo.Memo`, 백업 계정) - 폴더 시각이 지난번 읽었을 때와 같으면 다시 읽지
         # 않고 기억을 쓴다. 다시 읽은 폴더는 기억에 넘긴다.
         self._memo = memo
@@ -293,6 +311,8 @@ class ParallelWalker:
         self._busy = 0
         self._deadline: Optional[float] = None
         self._stop = threading.Event()
+        # 다 걸었다 (큐가 비고 아무도 일하지 않는다) - 안전장치로 서 있던 스레드도 나온다.
+        self._finished = threading.Event()
 
         self._root_node = _Node(path=self.root, depth=0, parent=None, kept=True)
         # **결과로 낼 깊이까지의** 노드. 결과를 낼 때 한 번 훑으면 되므로 목록이면
@@ -367,6 +387,7 @@ class ParallelWalker:
                     # 끝내 가고, 줄에는 지금 내려가는 길의 형제들만 선다.
                     return self._queue.pop()
                 if self._busy == 0:
+                    self._finished.set()
                     self._cond.notify_all()
                     return None
                 self._cond.wait(timeout=WAIT_TIMEOUT_SECONDS)
@@ -393,9 +414,6 @@ class ParallelWalker:
         self._stop.set()
         self._wake_all()
 
-    def _expired(self) -> bool:
-        return self._deadline is not None and time.monotonic() >= self._deadline
-
     def _asked_to_stop(self) -> bool:
         """`STOP_CHECK_SECONDS` 마다 한 스레드만 `should_stop` 을 묻는다. 묻다 실패하면 '아니'."""
 
@@ -414,6 +432,57 @@ class ParallelWalker:
         if asked:
             self._stopped = True
         return asked
+
+    def _allowed_now(self) -> int:
+        """지금 일해도 되는 스레드 수 - `HOLD_CHECK_SECONDS` 마다 한 스레드만 `hold` 를 묻는다."""
+
+        now = time.monotonic()
+        with self._hold_lock:
+            if self._allowed is not None and self._held_at is not None \
+                    and now - self._held_at < HOLD_CHECK_SECONDS:
+                return self._allowed
+            self._held_at = now
+        try:
+            allowed = int(self._hold())
+        except Exception:  # 묻다 실패하면 막지 않는다 - 안전장치 때문에 스캔이 서면 안 된다
+            logger.debug("걷는 중 '몇 스레드?' 묻기 실패: %s", self.root, exc_info=True)
+            allowed = self.workers
+        with self._hold_lock:
+            self._allowed = allowed
+            if allowed == 0 and self._parked_since is None:
+                self._parked_since = now
+            elif allowed != 0 and self._parked_since is not None:
+                # 모두 선 동안은 폴더 예산을 쓰지 않았다 - 끝 시각을 그만큼 민다.
+                waited = now - self._parked_since
+                self.parked_seconds += waited
+                if self._deadline is not None:
+                    self._deadline += waited
+                self._parked_since = None
+        return allowed
+
+    def _wait_turn(self, index: int) -> bool:
+        """이 스레드(`index` 번째)가 일해도 되나 - 안 되면 될 때까지 선다. 멈춤 · 시간이면 False."""
+
+        if self._hold is None:
+            return True
+        while True:
+            allowed = self._allowed_now()
+            if allowed == HOLD_GIVE_UP:
+                return False
+            if index < allowed:
+                return True
+            if (self._finished.is_set() or self._stop.is_set() or self._stopped or self._expired()
+                    or self._asked_to_stop()):
+                return False
+            time.sleep(PARK_SECONDS)
+
+    def _expired(self) -> bool:
+        if self._deadline is None:
+            return False
+        with self._hold_lock:
+            if self._parked_since is not None:
+                return False      # 모두 서 있다 - 예산이 흐르지 않는다
+        return time.monotonic() >= self._deadline
 
     # -- 완료 전파 ----------------------------------------------------
     def _settle(self, node: _Node) -> None:
@@ -449,7 +518,7 @@ class ParallelWalker:
             current = parent
 
     # -- 작업자 -------------------------------------------------------
-    def _scan_one(self, node: _Node) -> tuple:
+    def _scan_one(self, node: _Node, index: int = 0) -> tuple:
         """디렉터리 하나를 읽는다. `(파일 수, 디렉터리 수, 못 읽은 수, 자식들)`.
 
         **큐는 건드리지 않는다.** 큐 반납은 호출자가 `finally`에서 하므로,
@@ -533,8 +602,13 @@ class ParallelWalker:
             # 기억을 쓴 폴더는 읽지 않는다 - 빈 목록을 돈다.
             with (nullcontext(()) if kept is not None else os.scandir(node.path)) as entries:
                 for count, entry in enumerate(entries, 1):
-                    if not count & STOP_ENTRY_MASK and self._stopped:
-                        raise _Abandoned(node.path)
+                    if not count & STOP_ENTRY_MASK:
+                        if self._stopped:
+                            raise _Abandoned(node.path)
+                        # 안전장치가 세웠으면 읽던 자리에서 선다 - 풀리면 이어 읽는다
+                        if self._hold is not None and not self._wait_turn(index):
+                            self._stop.set()
+                            raise _Abandoned(node.path)
                     try:
                         if entry.is_dir(follow_symlinks=False):
                             if subdir_names is not None:
@@ -749,11 +823,13 @@ class ParallelWalker:
         elif candidate[0] > self._largest_dirs[0][0]:
             heapq.heapreplace(self._largest_dirs, candidate)
 
-    def _worker(self) -> None:
+    def _worker(self, index: int = 0) -> None:
         files = dirs = unreadable = 0
         try:
             while True:
-                if self._expired() or self._asked_to_stop():
+                if self._expired() or self._asked_to_stop() or not self._wait_turn(index):
+                    if self._finished.is_set():
+                        return     # 서 있는 동안 동료들이 다 걸었다
                     self._stop.set()
                     self._wake_all()   # 자고 있는 동료들도 내보낸다
                     return
@@ -762,7 +838,7 @@ class ParallelWalker:
                     return
                 children: List[_Node] = []
                 try:
-                    found, scanned, failed, children = self._scan_one(node)
+                    found, scanned, failed, children = self._scan_one(node, index)
                     files += found
                     dirs += scanned
                     unreadable += failed
@@ -795,7 +871,7 @@ class ParallelWalker:
             else:
                 threads = [
                     threading.Thread(
-                        target=self._worker, name=f"smvwp-walk-{index}", daemon=True
+                        target=self._worker, args=(index,), name=f"smvwp-walk-{index}", daemon=True
                     )
                     for index in range(self.workers)
                 ]
@@ -878,6 +954,7 @@ def walk_tree(
     should_stop: Optional[Callable[[], bool]] = None,
     verify=None,
     memo=None,
+    hold: Optional[Callable[[], int]] = None,
 ) -> WalkOutcome:
     """`du -k --max-depth=N` 자리에 그대로 쓸 수 있는 순회. `names` 가 있으면 본 이름도 넘긴다.
 
@@ -899,4 +976,5 @@ def walk_tree(
         should_stop=should_stop,
         verify=verify,
         memo=memo,
+        hold=hold,
     ).run()

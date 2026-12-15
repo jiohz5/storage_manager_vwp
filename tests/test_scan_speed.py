@@ -152,6 +152,19 @@ class SpeedDialogTests(_gui_case()):
         dialog.copy_btn.click()
         self.assertEqual(QApplication.clipboard().text(), dialog.probe_line.text())
 
+    def test_the_load_guard_row_says_what_it_did_this_week(self):
+        """부하 안전장치가 이레 동안 한 일 - 때마다 알약 하나 (`loadguard` 기록 파일)."""
+
+        from smvwp import loadguard
+
+        self.assertEqual([chip.text() for chip in self.dialog().guard_chips], ["멈춘 적 없음"])
+        journal = loadguard.Journal(self.data_dir, "r1", host="m1")
+        journal.write({"kind": "hold", "mode": "night", "level": "7x16", "top": "7x16"})
+        journal.write({"kind": "down", "mode": "night", "from": "7x16", "to": "4x16", "top": "7x16"})
+        journal.write({"kind": "hold", "mode": "day", "level": "4x8", "top": "4x8"})
+        texts = [chip.text() for chip in self.dialog().guard_chips]
+        self.assertEqual(texts, ["낮 멈춤 1 · 낮춤 0", "밤 멈춤 1 · 낮춤 1 · 4x16까지"])
+
     def test_view_only_cannot_save(self):
         dialog = self.dialog(view_only=True)
         self.assertFalse(dialog.save_btn.isEnabled())

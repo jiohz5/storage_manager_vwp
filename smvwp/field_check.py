@@ -50,6 +50,8 @@ from . import __version__, feedback
 
 # 로그에서 볼 꼬리 (파일마다). cron 로그는 덧붙이기만 해서 클 수 있다.
 LOG_TAIL_BYTES = 2 * 1024 * 1024
+# 부하 안전장치 기록을 며칠 치 보나 (`_load_guard`).
+GUARD_DAYS = 7
 # 바깥 명령의 제한 시간 - NFS 가 답하지 않으면 df 가 멈춘다.
 COMMAND_TIMEOUT = 15
 # 보고서에 싣는 최근 야간 실행 수와 밤 순서 줄 수.
@@ -733,7 +735,7 @@ def _logs(report: Report, data_dir: Path, lines: List[str]) -> None:
     report.code("E", len(errors))
     _gui_speed(report, files, lines)
     _long_writes(report, files, lines)
-    _night_guard(report, files, lines)
+    _load_guard(report, data_dir, lines)
     _shift_order(report, files, lines)
 
 
@@ -836,35 +838,32 @@ def _memo_verify(report: Report, data_dir: Path, config, lines: List[str]) -> No
     report.code("V", logs, results, doing)
 
 
-def _night_guard(report: Report, files, lines: List[str]) -> None:
-    """밤 안전장치가 동시 볼륨을 낮춘 줄 (`loadwatch.NIGHT_DOWN_PREFIX`) - 몇 번, 가장 낮게 몇까지.
+def _load_guard(report: Report, data_dir: Path, lines: List[str]) -> None:
+    """부하 안전장치가 한 일 (`loadguard` 기록 파일, 모든 장비, 7일) - 멈춤 · 낮춤 · 가장 낮게 · 남의 부하로 쉼.
 
-    밤에 8 볼륨을 동시에 돌린 것이 파일러에 무거웠는지를 본다 - 자주 낮췄으면 밤 동시 수를
-    처음부터 낮춰 두는 편이 낫다."""
+    자주 멈추거나 낮췄으면 세기를 처음부터 낮춰 두는 편이 낫다 (세기 창)."""
 
-    from .loadwatch import NIGHT_DOWN_PREFIX, NIGHT_UP_PREFIX
+    from . import loadguard
 
-    downs: List[Tuple[int, int, str]] = []
-    ups = 0
-    for log in files:
-        for line in _tail_lines(log):
-            if NIGHT_UP_PREFIX in line:
-                ups += 1
-                continue
-            if NIGHT_DOWN_PREFIX not in line:
-                continue
-            found = re.search(r"동시 볼륨 (\d+) -> (\d+)", line)
-            if found:
-                downs.append((int(found.group(1)), int(found.group(2)), line))
+    events = loadguard.read_events(data_dir, days=GUARD_DAYS)
+    tallies = loadguard.tally(events)
+    holds = sum(item.holds for item in tallies.values())
+    downs = sum(item.downs for item in tallies.values())
+    waits = sum(item.waits for item in tallies.values())
+    lowest = min((item.lowest for item in tallies.values() if item.lowest), key=loadguard.weight, default="")
     lines.append("")
-    lines.append(f"밤 부하로 동시 볼륨을 낮춤: {len(downs)}번, 되돌림: {ups}번")
-    for _before, _after, line in downs[-6:]:
-        lines.append(f"  {line[:240]}")
-    lowest = min(after for _before, after, _line in downs) if downs else None
-    report.code("Q", len(downs), *([lowest] if downs else []))
-    if downs:
-        report.note(f"밤 부하로 {len(downs)}번 낮춤 (가장 낮게 동시 {lowest}"
-                    f"{' - 모두 쉼' if lowest == 0 else ''})")
+    lines.append(f"부하 안전장치 {GUARD_DAYS}일: 멈춤 {holds}번 · 낮춤 {downs}번 · 남의 부하로 쉼 {waits}번"
+                 + (f" · 가장 낮게 {lowest}" if lowest else ""))
+    for mode, item in sorted(tallies.items()):
+        name = loadguard.MODE_NAMES.get(mode, mode)
+        lines.append(f"  {name}: 멈춤 {item.holds} · 낮춤 {item.downs} · 처음 {item.top or '?'}"
+                     + (f" · 가장 낮게 {item.lowest}" if item.lowest else ""))
+    for event in events[-8:]:
+        lines.append(f"  {loadguard.event_text(event)[:240]}")
+    report.code("Q", holds, downs, lowest or None, waits)
+    if holds or downs:
+        report.note(f"부하 안전장치 {GUARD_DAYS}일 - 멈춤 {holds}번 · 낮춤 {downs}번"
+                    + (f" (가장 낮게 {lowest})" if lowest else ""))
 
 
 # `diagnose` 에서 묶은 읽기가 쥔 자리 앞에 붙는 말 (`sqlite_db.LONG_READ_PREFIX`).
@@ -989,7 +988,8 @@ CODE_FIELDS: Dict[str, Tuple[str, List[Tuple[str, str]]]] = {
                               ("마지막 표본 몇 시간 전", "n")]),
     "N": ("야간 마지막 실행", [("결과", "state"), ("걸린 시간 h", "n"), ("시간당 디렉터리", "n"),
                            ("CPU 평균 %", "n"), ("CPU 최고 %", "n")]),
-    "Q": ("밤 부하로 낮춤 (로그)", [("번", "n"), ("가장 낮은 동시 볼륨 (0 = 모두 쉼)", "n")]),
+    "Q": ("부하 안전장치 7일 (기록 파일)", [("멈춤 번", "n"), ("낮춤 번", "n"), ("가장 낮게 (갈래x스레드)", "n"),
+                                      ("남의 부하로 쉼 번", "n")]),
     "B": ("스캔 바퀴", [("끝", "n"), ("남음", "n"), ("못 봄", "n"), ("남은 것 중 백업 계정", "n")]),
     "E": ("로그 ERROR 줄", [("개수", "n")]),
     "K": ("쓰기 잠금을 오래 쥠", [("번", "n"), ("가장 긴 초", "n"), ("자리 (합이 큰 차례)", "site"),

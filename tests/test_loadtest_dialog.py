@@ -101,6 +101,27 @@ class LoadTestDialogTests(unittest.TestCase):
             "daytime_parallel_volumes": 1, "daytime_walk_workers": 8, "nightly_parallel_accounts": 2,
             "weekend_parallel_accounts": 2, "checkpoint_workers": 16})
 
+    def test_the_detail_copy_names_every_number_of_every_step(self):
+        """부하 시험 창의 '자세히 복사' (2026-12-16) - 코드 세 줄이 줄인 숫자를 이름을 붙여 모두."""
+
+        from smvwp.qt.QtWidgets import QApplication
+
+        dialog = self.dialog()
+        self.assertFalse(dialog.detail_btn.isVisibleTo(dialog), "결과가 없으면 숨긴다")
+        result = finished_result()
+        result.steps[0].ref_rtt, result.steps[0].ref, result.steps[0].ops = 1.24, "quiet", 4200
+        with patch.object(feedback, "note_codes"):
+            dialog._on_done(result)
+        self.assertTrue(dialog.detail_btn.isVisibleTo(dialog))
+        dialog.detail_btn.click()
+        copied = QApplication.clipboard().text()
+        for words in ("자세히", "== 코드", result.code_lines()[0], "== 단계마다",
+                      "1x8 · 초당 2,345 · 우리 CPU 85%", "NFS 왕복 3.14ms (바탕 1.24 (quiet), op 4200)",
+                      "2x16 · 초당 12,500", "건너뜀 1x32", "베스트 낮: 1x8", "== 문제 글자", "r = "):
+            self.assertIn(words, copied)
+        self.assertNotIn("None", copied)
+        self.assertIn(str(len(copied.splitlines())), dialog.detail_btn.text())
+
     def test_the_last_test_is_shown_when_the_window_opens(self):
         result = finished_result()
         result.host = "vwp01"

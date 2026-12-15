@@ -936,7 +936,18 @@ class LoadTestDialog(QDialog):
         self.copy_btn = QPushButton(i18n.t("loadtest.copy"))
         self.copy_btn.setIcon(icons.icon("copy", theme.TEXT_MUTED))
         self.copy_btn.clicked.connect(self.copy_code)
-        code_row.addWidget(self.copy_btn)
+        # 자세히 - 코드 세 줄이 줄인 숫자까지 단계마다 이름을 붙여 (`TestResult.detail_lines`)
+        self.detail_btn = QPushButton(i18n.t("loadtest.detail"))
+        self.detail_btn.setIcon(icons.icon("copy", theme.TEXT_MUTED))
+        self.detail_btn.setToolTip(i18n.t("loadtest.detail_tip"))
+        self.detail_btn.clicked.connect(self.copy_detail)
+        self.detail_btn.setVisible(False)       # 결과가 있어야 (`_show_result`)
+        buttons = QVBoxLayout()
+        buttons.setSpacing(4)
+        buttons.addWidget(self.copy_btn)
+        buttons.addWidget(self.detail_btn)
+        buttons.addStretch(1)
+        code_row.addLayout(buttons)
         root.addLayout(code_row)
 
         bottom = QHBoxLayout()
@@ -1081,6 +1092,8 @@ class LoadTestDialog(QDialog):
             edit.setVisible(index < len(lines))
         self.code_head.setVisible(True)
         self.copy_btn.setVisible(True)
+        self.detail_btn.setVisible(True)
+        self.detail_btn.setText(i18n.t("loadtest.detail"))
         self._show_picks(result)
         if last_run:
             when = formatting.local_minute_text(result.finished_at or result.started_at)
@@ -1137,6 +1150,7 @@ class LoadTestDialog(QDialog):
             edit.setVisible(False)
         self.code_head.setVisible(False)
         self.copy_btn.setVisible(False)
+        self.detail_btn.setVisible(False)
         self.result = None
         self._baseline_rtt = None
         self._show_picks(None)
@@ -1318,6 +1332,13 @@ class LoadTestDialog(QDialog):
             return
         QApplication.clipboard().setText(text)
         self.copy_btn.setText(i18n.t("loadtest.copied"))
+
+    def copy_detail(self) -> None:
+        if self.result is None:
+            return
+        lines = self.result.detail_lines()
+        QApplication.clipboard().setText("\n".join(lines))
+        self.detail_btn.setText(i18n.t("loadtest.detail_copied", lines=len(lines)))
 
     def suggested_values(self) -> Dict[str, int]:
         """추천을 세기 창 칸으로 - 밤 추천은 주말 밤에도 (계정 안 동시가 밤 · 주말이 같은 칸이라)."""

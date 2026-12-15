@@ -377,23 +377,27 @@ class DiagnosisCodeTests(_Case):
         self.assertEqual(fields["M"], "2-3.2-" + feedback.site_code("smvwp/gui/scan_pages.py", 1100))
         self.assertEqual(fields["A"], "9.8-9.8")
 
-    def test_night_steps_down_are_counted_from_the_log(self):
-        """밤 안전장치가 낮춘 줄 (`loadwatch.NIGHT_DOWN_PREFIX`) - 몇 번, 가장 낮게 몇까지 (Q)."""
+    def test_the_load_guard_is_counted_from_its_journal(self):
+        """부하 안전장치 기록 파일 (`loadguard.Journal`, 장비마다 · 모든 장비를 함께) - 멈춤 · 낮춤 · 가장 낮게 ·
+        남의 부하로 쉼 (Q). 예전(.12.15 까지)에는 밤 안전장치가 낮춘 로그 줄만 셌다."""
 
-        from smvwp import loadwatch
+        from smvwp import loadguard
 
         self.fill()
-        self.assertEqual(self.fields()["Q"], "0")
-        stamp = "2026-12-07 02:1{} WARNING smvwp.loadwatch [m] "
-        (self.data_dir / "logs" / "scan_cron.log").write_text(
-            stamp.format(0) + loadwatch.NIGHT_DOWN_PREFIX + "동시 볼륨 8 -> 4 (NFS 왕복 31.0ms)\n"
-            + stamp.format(3) + loadwatch.NIGHT_DOWN_PREFIX + "동시 볼륨 4 -> 2 (NFS 왕복 33.0ms)\n"
-            + stamp.format(9).replace("WARNING", "INFO") + loadwatch.NIGHT_UP_PREFIX
-            + "동시 볼륨 2 -> 4\n", encoding="utf-8")
+        self.assertEqual(self.fields()["Q"], "0-0-x-0")
+        day = loadguard.Journal(self.data_dir, "r1", host="m1")
+        day.write({"kind": "hold", "mode": "day", "level": "7x8", "top": "7x8",
+                   "reasons": ["NFS 왕복 3.2ms (쉴 때 0.6ms)"]})
+        day.write({"kind": "down", "mode": "day", "from": "7x8", "to": "2x8", "top": "7x8"})
+        night = loadguard.Journal(self.data_dir, "r2", host="m2")
+        night.write({"kind": "hold", "mode": "night", "level": "7x16", "top": "7x16"})
+        night.write({"kind": "down", "mode": "night", "from": "7x16", "to": "4x16", "top": "7x16"})
+        night.write({"kind": "wait", "mode": "night", "level": "4x16", "top": "7x16"})
         text = self.build()
-        self.assertEqual(self.fields(text)["Q"], "2-2")
-        self.assertIn("밤 부하로 2번 낮춤 (가장 낮게 동시 2)", text)
-        self.assertIn("되돌림: 1번", text)
+        self.assertEqual(self.fields(text)["Q"], "2-2-2x8-1")
+        self.assertIn("부하 안전장치 7일: 멈춤 2번 · 낮춤 2번 · 남의 부하로 쉼 1번 · 가장 낮게 2x8", text)
+        self.assertIn("낮: 멈춤 1 · 낮춤 1 · 처음 7x8 · 가장 낮게 2x8", text)
+        self.assertIn("NFS 왕복 3.2ms (쉴 때 0.6ms)", text)
 
     def test_the_shift_order_of_the_last_night_and_day_comes_from_the_log(self):
         """밤은 프로젝트 몫, 낮은 백업 몫부터 (판 .13.1) - 마지막 밤 · 낮의 두 몫 크기 (O)."""

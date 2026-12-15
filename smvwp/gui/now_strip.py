@@ -76,9 +76,10 @@ def strength_chips(now: "scan_now.Now") -> List[ChipSpec]:
         chips.append((i18n.t("now.chip.started", time=formatting.local_minute_text(started)[-5:],
                              host=now.host or "?"), "soft", formatting.local_minute_text(started)))
     volumes = int(info.get("volumes") or 0)
+    guard = info.get("guard") or {}
     if volumes:
         allowed = info.get("allowed")
-        if allowed is not None and int(allowed) < volumes:
+        if not guard and allowed is not None and int(allowed) < volumes:   # 안전장치 전 판의 스캔
             chips.append((i18n.t("now.chip.volumes_allowed", allowed=int(allowed), count=volumes),
                           "tier_warn", i18n.t("now.chip.volumes_allowed_tip")))
         else:
@@ -90,7 +91,28 @@ def strength_chips(now: "scan_now.Now") -> List[ChipSpec]:
                       i18n.t("now.chip.workers_tip", engine=info.get("engine") or "-")))
     if info.get("processes"):
         chips.append((i18n.t("now.chip.processes"), "soft", i18n.t("now.chip.processes_tip")))
+    chips.extend(guard_chips(guard))
     return chips
+
+
+def guard_chips(guard: dict) -> List[ChipSpec]:
+    """부하 안전장치 (`loadguard`) - 멈춰 지켜보는 중 · 남의 부하로 쉬는 중 · 낮춘 세기. 처음 세기로 걷는 동안은 없다."""
+
+    if not guard:
+        return []
+    state = guard.get("state")
+    since = formatting.local_minute_text(guard.get("since"))[-5:] if guard.get("since") else "?"
+    tip = i18n.t("now.chip.guard_tip", reason=guard.get("reason") or "-", since=since,
+                 holds=guard.get("holds") or 0, top=guard.get("top") or "?",
+                 lowest=guard.get("lowest") or "?")
+    if state == "hold":
+        return [(i18n.t("now.chip.guard_hold", level=guard.get("level") or "?"), "tier_alert", tip)]
+    if state == "wait":
+        return [(i18n.t("now.chip.guard_wait"), "tier_alert", tip)]
+    if guard.get("level") and guard.get("level") != guard.get("top"):
+        return [(i18n.t("now.chip.guard_lowered", level=guard.get("level"), top=guard.get("top")),
+                 "tier_warn", tip)]
+    return []
 
 
 def load_chips(now: "scan_now.Now", clock: Optional[datetime] = None) -> List[ChipSpec]:

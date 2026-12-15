@@ -654,6 +654,12 @@ class Meter:
 
         return procstat.available()
 
+    def watches_nfs(self) -> bool:
+        """계정이 올라탄 NFS 마운트가 있나 (모르면 있다고) - 없으면 '쉴 때' 왕복을 잴 것이 없다 (`loadguard`)."""
+
+        keep = self._account_mounts()
+        return keep is None or bool(keep)
+
     def _read(self):
         from . import nfsstat, procstat
 
@@ -1229,6 +1235,66 @@ def step_fields(step: StepResult) -> str:
     return "-".join(_trimmed(fields, 7))
 
 
+def _fixed(value, digits: int = 1, unit: str = "") -> str:
+    return "?" if value is None else f"{float(value):.{digits}f}{unit}"
+
+
+def step_detail(step: StepResult) -> str:
+    """'자세히 복사' 의 단계 한 줄 - 코드 칸(`step_fields`)이 줄인 것까지 이름을 붙여 모두."""
+
+    head = step.label
+    names = [STEP_NAMES.get(name, name) for name in step.names or [] if name != "base"]
+    if names:
+        head += f" [{', '.join(names)}]"
+    parts = [head]
+    if step.rate is not None:
+        parts.append(f"초당 {step.rate:,.0f}")
+    if step.ours is not None:
+        share = step.server_share
+        parts.append(f"우리 CPU {step.ours:.0f}%"
+                     + (f" (최고 {step.ours_peak:.0f}%)" if step.ours_peak is not None else "")
+                     + (f" = 서버 {share:.1f}%" if share is not None else ""))
+    if step.rank is not None:
+        parts.append(f"top {step.rank}위 · 쓰이는 CPU 중 {_fixed(step.share, 0)}%")
+    if step.others is not None:
+        parts.append(f"남 CPU {step.others:.0f}%" + (f" · 서버 바쁨 {step.busy:.0f}%" if step.busy is not None else ""))
+    if step.rtt is not None:
+        extra = [f"최고 {step.rtt_peak:.1f}"] if step.rtt_peak is not None else []
+        if step.lanes and step.ref_rtt is not None:
+            extra.append(f"바탕 {step.ref_rtt:.2f} ({step.ref or '?'})")
+        extra.append(f"op {step.ops}")
+        parts.append(f"NFS 왕복 {step.rtt:.2f}ms ({', '.join(extra)})")
+    if step.queue is not None:
+        parts.append(f"NFS 줄 {step.queue:.2f}ms"
+                     + (f" (바탕 {step.ref_queue:.2f})" if step.lanes and step.ref_queue is not None else ""))
+    if step.blocked is not None:
+        extra = [f"최고 {step.blocked_peak}"] if step.blocked_peak is not None else []
+        if step.lanes and step.ref_blocked is not None:
+            extra.append(f"바탕 {step.ref_blocked:.1f}")
+        parts.append(f"남 D 대기 {step.blocked:.1f}" + (f" ({', '.join(extra)})" if extra else ""))
+    if step.load is not None:
+        parts.append(f"load {step.load:.0f}/{step.cpu_count or '?'}")
+    if step.memory is not None:
+        parts.append(f"메모리 {step.memory:.0f}%")
+    parts.append(f"판정 낮 {LEVEL_NAMES.get(LEVEL_CHARS.get(step.day, 'o'), step.day)}"
+                 f" · 밤 {LEVEL_NAMES.get(LEVEL_CHARS.get(step.night, 'o'), step.night)}")
+    if step.problems:
+        parts.append(f"문제 {step.problems}")
+    if step.files or step.kb:
+        parts.append(f"파일 {step.files:,} · {step.kb / 1024 / 1024:.1f}GB")
+    parts.append(f"{step.seconds:.0f}초 · 표본 {step.samples}")
+    if step.rounds > 1:
+        parts.append(f"{step.rounds}바퀴 빠르기 " + "/".join(f"{rate:,.0f}" for rate in step.rates)
+                     + " · 왕복 " + "/".join(f"{rtt:.2f}" for rtt in step.rtts))
+    if step.unreadable:
+        parts.append(f"못 읽음 {step.unreadable}")
+    if step.error:
+        parts.append(f"오류 {step.error}")
+    if step.reasons:
+        parts.append(f"까닭: {', '.join(step.reasons)}")
+    return " · ".join(parts)
+
+
 @dataclass
 class TestResult:
     started_at: str = ""
@@ -1306,6 +1372,55 @@ class TestResult:
 
             lines.append(" ".join([head] + server_spec.code_fields(server)))
         lines.append(" ".join(steps))
+        return lines
+
+    def detail_lines(self, version_code: Optional[str] = None) -> List[str]:
+        """부하 시험 창의 '자세히 복사' (2026-12-16 사용자 "부하 내역 복사에 좀 더 자세한 복사 버튼도") - 코드 세
+        줄은 칸마다 숫자 몇 개로 줄였다. 여기는 단계마다 잰 것을 이름을 붙여 모두, 베스트 · 지금 설정, 바퀴마다
+        그대로 (깊은 시험), 나온 문제 글자의 뜻."""
+
+        codes = self.code_lines(version_code)
+        when = started_local(self.started_at)
+        until = started_local(self.finished_at)
+        span = (when.strftime("%Y-%m-%d") + f"({WEEKDAYS[when.weekday()]}) " + when.strftime("%H:%M")
+                if when is not None else "?")
+        if until is not None:
+            span += until.strftime(" ~ %H:%M")
+        kind = f"깊은 시험 {self.rounds}바퀴" if self.deep else "시험"
+        lines = [f"{codes[0].split(' ')[0]} {codes[0].split(' ')[1]} 자세히 · {self.host or '?'} · {span} · {kind}"
+                 f" · 단계 {self.step_seconds}초 · 갈래 {'프로세스' if self.processes else '스레드'}"
+                 f" · 엔진 {self.engine} · 논리 CPU {self.cores} · 볼륨 {self.volumes} · 계정 {self.accounts}"
+                 + (f" · 판 {self.version}" if self.version else "")]
+        lines.append("== 코드")
+        lines += codes
+        end = END_NAMES.get(END_CHARS.get(self.end, "e"), self.end)
+        lines.append(f"끝: {end} · 단계 {len(self.steps)}/{len(self.planned)}"
+                     + (f" · 건너뜀 {', '.join(self.skipped)}" if self.skipped else "")
+                     + (f" · 오류 {self.error}" if self.error else ""))
+        if self.current:
+            lines.append("지금 설정: " + " · ".join(f"{PERIOD_NAMES.get(period, period)} {key}"
+                                               for period, key in self.current.items()))
+        for best in best_values(self):
+            if best.step is None:
+                lines.append(f"베스트 {PERIOD_NAMES[best.period]}: 없음")
+                continue
+            gain = best.gain
+            lines.append(f"베스트 {PERIOD_NAMES[best.period]}: {best.step.label}"
+                         + (f" (초당 {best.step.rate:,.0f})" if best.step.rate else "")
+                         + (" - 지금 설정과 같음" if best.same else "")
+                         + (f" - 지금 설정({best.current_key})의 {gain:.1f}배" if gain and not best.same else "")
+                         + (" - 지금 설정은 과부하 뒤라 걸지 않음" if best.current_skipped else ""))
+        if self.baseline is not None:
+            lines.append("바탕: " + step_detail(self.baseline))
+        lines.append("== 단계마다")
+        lines += [step_detail(step) for step in self.steps]
+        if self.raw:
+            lines.append("== 바퀴마다 그대로")
+            lines += [f"{step.round}바퀴 " + step_detail(step) for step in self.raw]
+        used = _ordered("".join(step.problems for step in list(self.steps) + list(self.raw)))
+        if used:
+            lines.append("== 문제 글자")
+            lines += [f"{letter} = {PROBLEM_NAMES[letter]}" for letter in used]
         return lines
 
     def to_dict(self) -> dict:

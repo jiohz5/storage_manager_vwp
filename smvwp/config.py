@@ -315,13 +315,14 @@ class Settings:
     daytime_scan: bool = True
     daytime_parallel_volumes: int = 1
     daytime_walk_workers: int = 2
-    # 과부하 문턱 - 하나라도 넘으면 낮 실행은 쉰다. 밤에도 터미널 줄의 판정은 같은 문턱으로.
+    # 과부하 문턱 - 터미널 1분 줄의 판정. 부하 안전장치(`loadguard`)는 쉴 때와 견주고, 이 문턱은 '쉴 때도
+    # 무거운가(남의 부하)' 와 왕복 문턱의 절반(쉴 때를 모를 때)에 쓴다. 낮에는 남 CPU 도.
     daytime_max_others_cpu_pct: int = 60
     daytime_max_blocked_others: int = 4
     daytime_max_nfs_rtt_ms: int = 20
-    # 밤 안전장치 (2026-12-07): 밤에 과부하(NFS 왕복 · 남 대기 · 메모리 - 위 문턱, 남 CPU 는 뺌)가
-    # 3분 이어지면 동시 볼륨을 한 단계씩 낮추고 (8 -> 4 -> 2 -> 1 -> 0 쉼), 여유가 15분 이어지면
-    # 한 단계씩 되돌린다 (`loadwatch.NightGovernor`). 끄면 예전처럼 판정을 줄에 찍기만 한다.
+    # 밤 · 주말에도 부하 안전장치를 세우나 (`loadguard`, 2026-12-16 - 낮은 늘). 10초마다 부하 시험과 같은
+    # 기준으로 재고 30초 걸리면 바로 멈춰 1분 지켜본 뒤 낮춰 다시 건다. 끄면 판정을 줄에 찍기만 한다.
+    # (2026-12-07 ~ 12-15 에는 1분 판정 3분이면 동시 볼륨만 낮추던 `NightGovernor` 였다.)
     night_load_guard: bool = True
     # 상세 스캔을 무엇으로 재는가 ("python" | "du"). 위 상수의 주석 참고.
     scan_engine: str = DEFAULT_SCAN_ENGINE

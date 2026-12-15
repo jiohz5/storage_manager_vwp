@@ -172,6 +172,17 @@ def code_for(record: logging.LogRecord, with_numbers: bool = True) -> str:
     return "-".join(parts)
 
 
+def _long_message(record: logging.LogRecord) -> str:
+    try:
+        text = record.getMessage()
+    except Exception:  # pragma: no cover - 형식이 틀린 기록
+        text = str(record.msg)
+    text = " ".join(text.split())
+    if len(text) > DETAIL_MESSAGE_CHARS:
+        text = text[: DETAIL_MESSAGE_CHARS - 1] + "…"
+    return text
+
+
 def _message(record: logging.LogRecord) -> str:
     try:
         text = record.getMessage()
@@ -339,6 +350,8 @@ LOG_MAX_BYTES = 1_000_000
 LOG_BACKUP_COUNT = 2
 # 창이 들고 있는 최근 줄 (파일에는 모두).
 KEEP_ENTRIES = 200
+# '자세히 복사' 에 싣는 말 길이 - 한 줄 복사 · 파일 줄의 것(`MESSAGE_CHARS`)보다 길게.
+DETAIL_MESSAGE_CHARS = 500
 
 
 def log_path(data_dir: Path) -> Path:
@@ -365,7 +378,11 @@ class FeedbackLog(logging.Handler):
         self.counts = {"W": 0, "E": 0}
         self.reported = 0
         self.slow = 0
-        self.entries: List[Tuple[float, str, str]] = []   # (시각, 코드, 말)
+        self.started = time.time()
+        # (시각, 코드 - 숫자까지, 말 - `DETAIL_MESSAGE_CHARS` 까지) - '자세히 복사' 가 쓴다
+        self.entries: List[Tuple[float, str, str]] = []
+        # 코드(숫자 뺀 것)마다 [몇 번 - 되풀이까지, 처음 시각, 마지막 시각]
+        self.tally: Dict[str, list] = {}
         self._seen: Dict[str, None] = {}
         self._last: Dict[str, float] = {}
         self._held: Dict[str, int] = {}
@@ -397,6 +414,9 @@ class FeedbackLog(logging.Handler):
             with self._mutex:
                 self.counts[letter] += 1
                 self._seen.setdefault(key, None)
+                tally = self.tally.setdefault(key, [0, record.created, record.created])
+                tally[0] += 1
+                tally[2] = record.created
                 last = self._last.get(key)
                 if last is not None and now - last < REPEAT_SECONDS:
                     self._held[key] = self._held.get(key, 0) + 1
@@ -408,7 +428,8 @@ class FeedbackLog(logging.Handler):
                     self.slow += 1
                 code = code_for(record)
                 message = _message(record) + (f" (+{held})" if held else "")
-                self.entries.append((record.created, code, message))
+                self.entries.append((record.created, code, _long_message(record)
+                                     + (f" (+{held})" if held else "")))
                 del self.entries[:-KEEP_ENTRIES]
                 listeners = list(self._listeners)
                 head = not self._headed
@@ -447,6 +468,44 @@ class FeedbackLog(logging.Handler):
             self._file.close()
             self._file = None
         super().close()
+
+
+def detail_lines(log: FeedbackLog, line: str = "",
+                 sections: Sequence[Tuple[str, Sequence[str]]] = ()) -> List[str]:
+    """오류 보고의 '자세히 복사' (2026-12-16) - 한 줄(`hand_over_text`)은 숫자를 떼고 여섯 가지에서 자른다.
+    여기는 코드마다 몇 번 · 처음 · 마지막, 숫자까지 붙은 줄 (최근 `KEEP_ENTRIES`, 시각 · 말 그대로), 이 창에서
+    띠로 남긴 코드 (부하 시험), 그리고 부르는 쪽이 덧붙이는 절 (`sections` - 부하 안전장치 기록)."""
+
+    host = socket.gethostname().split(".")[0]
+    with log._mutex:
+        entries = list(log.entries)
+        tally = {key: list(value) for key, value in log.tally.items()}
+        counts = dict(log.counts)
+        slow = log.slow
+        started = log.started
+
+    def stamp(moment: float, full: bool = True) -> str:
+        return datetime.fromtimestamp(moment).strftime("%m-%d %H:%M:%S" if full else "%H:%M:%S")
+
+    out = [f"SM V{version_code()} 자세히 · {host} · 창 연 때 {stamp(started)} · 오류 {counts.get('E', 0)}"
+           f" · 경고 {counts.get('W', 0)} · 느림 {slow}"]
+    if line:
+        out.append(f"한 줄: {line}")
+    if tally:
+        out.append("== 코드마다 (몇 번 - 되풀이까지 · 처음 ~ 마지막)")
+        for key, (count, first, last) in sorted(tally.items(), key=lambda item: item[1][1]):
+            out.append(f"{key} x{count} · {stamp(first)} ~ {stamp(last, full=False)}")
+    if entries:
+        out.append(f"== 줄 (최근 {KEEP_ENTRIES}까지 - 숫자 · 말 그대로)")
+        out += [f"{stamp(moment)} {code} {message}" for moment, code, message in entries]
+    for title, lines in noted_codes():
+        out.append(f"== {title}")
+        out += list(lines)
+    for title, lines in sections:
+        if lines:
+            out.append(f"== {title}")
+            out += list(lines)
+    return out
 
 
 _LOG: Optional[FeedbackLog] = None
@@ -737,10 +796,20 @@ def decode(text: str, sources: Mapping[str, List[str]]) -> List[str]:
     return out
 
 
+# 오류 보고 한 줄 끝의 부하 안전장치 (`loadguard.code_token`) - `G<멈춤>-<낮춤>-<가장 낮게>`.
+_GUARD = re.compile(r"(?<![A-Za-z0-9])G(\d+)-(\d+)-(\d+[xX]\d+|[xX])(?![A-Za-z0-9])")
+
+
 def _decode_feedback(text: str, index: Mapping[str, List[Tuple[str, int, str]]]) -> List[str]:
     types = _known_types()
 
     out: List[str] = []
+    guards = []
+    for found in _GUARD.finditer(text):
+        lowest = found.group(3)
+        guards.append(f"G: 부하 안전장치 (창을 연 때까지 하루) - 멈춤 {found.group(1)}번 · 낮춤 {found.group(2)}번"
+                      + (f" · 가장 낮게 {lowest.lower()}" if lowest.lower() != "x" else " · 낮춘 적 없음"))
+    text = _GUARD.sub(" ", text)
     after_z = False
     for token in re.split(r"[\s\[\]\-,]+", text):
         if not token or token.upper() == "SM" or not re.search(r"[A-Za-z0-9]", token):
@@ -771,4 +840,4 @@ def _decode_feedback(text: str, index: Mapping[str, List[Tuple[str, int, str]]])
             out.append(f"  {upper}: 예외 종류 머리글자 ({names})")
             continue
         out.append(f"  {token}: ?")
-    return out
+    return out + guards

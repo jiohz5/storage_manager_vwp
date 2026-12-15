@@ -294,11 +294,13 @@ def measure_tree(
     stop=None,
     verify=None,
     memo=None,
+    hold=None,
 ) -> DuTreeOutcome:
     """서브트리 하나를 잰다. 결과 모양은 엔진과 무관하게 같다.
 
     `stop` ('멈출까?') 은 순회 엔진만 걷는 중에 몇 초마다 묻는다 (`walker.STOP_CHECK_SECONDS`).
-    `du` 는 폴더를 다 잰 뒤 폴더 사이에서만 멈춘다.
+    `du` 는 폴더를 다 잰 뒤 폴더 사이에서만 멈춘다. 부하 안전장치의 `hold` ('지금 몇 스레드?',
+    `loadguard`) 도 순회 엔진만 1초마다 듣는다 - `du` 는 폴더 사이에서만 (`loadwatch.VolumeGate`).
 
     `names` (`search_index.Chunk`) 는 순회 엔진만 듣는다 - 읽은 디렉터리의 이름을 넘긴다.
     `memo` (`dir_memo.Memo`, 백업 계정) 도 순회 엔진만 - 시각이 그대로인 폴더는 다시 읽지 않는다.
@@ -337,6 +339,7 @@ def measure_tree(
             should_stop=stop,
             verify=verify,
             memo=memo,
+            hold=hold,
         )
         return DuTreeOutcome(
             details=outcome.details,
@@ -427,6 +430,7 @@ def process_one_checkpoint(
     stop=None,
     verify=None,
     memo=None,
+    hold=None,
 ) -> str:
     """체크포인트 하나(서브트리 하나)를 처리하고 상태 문자열을 반환한다.
 
@@ -465,7 +469,7 @@ def process_one_checkpoint(
             cold_days=cold_days, deep_min_kb=deep_min_kb,
             run_min_kb=run_min_kb, watch_names=watch_names, names=chunk, stop=stop,
             verify=verify if engine == ENGINE_PYTHON else None,
-            memo=walk_memo,
+            memo=walk_memo, hold=hold if engine == ENGINE_PYTHON else None,
         )
     except BaseException:
         if chunk is not None:

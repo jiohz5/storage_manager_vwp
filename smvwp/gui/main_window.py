@@ -2558,7 +2558,7 @@ class MainWindow(QMainWindow):
 
         from .report_issue import ReportIssueDialog
 
-        dialog = ReportIssueDialog(self._feedback_log, self)
+        dialog = ReportIssueDialog(self._feedback_log, self, data_dir=self._data_dir)
         dialog.exec()
         return dialog
 

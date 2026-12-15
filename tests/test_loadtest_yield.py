@@ -296,7 +296,7 @@ class DayCronStepsAsideTests(_ScanHarness, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.config.settings.detail_scan_weekend_through = False
-        patcher = patch.object(loadwatch.DayGate, "POLL_SECONDS", 0.0)
+        patcher = patch.object(loadwatch.VolumeGate, "POLL_SECONDS", 0.0)
         patcher.start()
         self.addCleanup(patcher.stop)
 

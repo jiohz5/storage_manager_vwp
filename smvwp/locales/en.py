@@ -507,6 +507,12 @@ STRINGS = {
     "speed.probe_tip": "Run it in a terminal: it walks the same folder with 1·2·4·8·16·32 threads and 1·2·4·8 processes\nand sums up, in a short code, from which value it stops getting faster. It only reads files.",
     "speed.copy": "Copy command",
     "speed.copied": "Copied",
+    "speed.guard.head": "Guard, {days} days",
+    "speed.guard.tip": "Load guard - while a scan runs it measures every 10 seconds with the load test's rules and stops at once after 30 seconds of it.\nAfter a quiet minute without us it starts one step lower if it was us (7x8 -> 4x8 -> 2x8 -> 1x8 -> 1x4 ...).\nIf it stops or lowers often here, set that strength lower from the start.",
+    "speed.guard.chip": "{mode} stops {holds} · lowered {downs}",
+    "speed.guard.lowest": " · down to {level}",
+    "speed.guard.chip_tip": "Started at {top} - last records:",
+    "speed.guard.none": "Never stopped",
     "speed.save": "Save",
     "speed.when": "Used from the next scan",
     "speed.view_only": "View only - cannot save",
@@ -630,6 +636,9 @@ STRINGS = {
     "loadtest.code_tip": "If copying is not possible, type these three lines (SM T…) - or just the first two (the second is this server's spec).\nThe terminal shows the same band, and again when the window closes.",
     "loadtest.copy": "Copy",
     "loadtest.copied": "Copied",
+    "loadtest.detail": "Copy details",
+    "loadtest.detail_tip": "Everything the three code lines shorten - for each step: items per second, our CPU, top, NFS round trip (quiet), queue, others waiting, load,\nverdicts, problems and reasons; the best values and current settings, each round as measured (deep test) and what the problem letters mean.",
+    "loadtest.detail_copied": "Copied ({lines} lines)",
     "loadtest.band_title": "★ Load test code ★  Hand all these lines (SM T…) to Claude - or just the first two",
     "loadtest.end.done": "Done - all {count} steps",
     "loadtest.end.stopped": "Stopped - after {count} steps",
@@ -1337,7 +1346,7 @@ STRINGS = {
     "plan.night_missing": "Night without cron",
     "plan.parallel": "{volumes} volumes × {threads} threads",
     "plan.parallel_weekend": "(weekend {volumes})",
-    "plan.guard": "Eases off under load",
+    "plan.guard": "Stops and lowers under load",
     "plan.next": "Next night scan",
     "plan.open": "Night scan window",
     "plan.next_value": "{when} · in {left}",
@@ -1416,13 +1425,15 @@ STRINGS = {
         "others waiting and memory count (others' CPU at night is their batch work, not us). "
         "The verdict in the per-minute terminal line uses the same limits."
     ),
-    "accounts.night_guard": "Ease off at night under load",
+    "accounts.night_guard": "Load guard at night too (always by day)",
     "accounts.night_guard_hint": (
-        "When the night run overloads (NFS round trip, others waiting or memory over the "
-        "limit) for 3 minutes, concurrent volumes step down one level (8 -> 4 -> 2 -> 1 -> "
-        "all rest); memory over the limit drops straight to 1. After 15 calm minutes it steps "
-        "back up one level at a time. Steps apply between folders - a folder being measured "
-        "is finished. Off: the verdict is only printed."
+        "While a scan runs it measures every 10 seconds with the load test's rules - NFS round "
+        "trip, NFS queue or others waiting in D state rising over the quiet value, memory 90%. "
+        "After 30 seconds of it the scan stops at once (where the walk is, nothing read is lost) "
+        "and watches a minute without us. If it was us it starts one step lower (7x16 -> 4x16 -> "
+        "2x16 -> 1x16 -> 1x8 ...), otherwise at the same strength; one step back up after 15 "
+        "calm minutes. Records go to logs/loadguard-<host>.jsonl, the progress view, the strength "
+        "window and the issue report. Always on by day; off means nights and weekends only print the verdict."
     ),
     "accounts.checkpoint_workers": "Concurrent folders per account",
     "accounts.checkpoint_workers_hint": (
@@ -1943,6 +1954,13 @@ STRINGS = {
     "report_issue.chip.error": "Errors {count}",
     "report_issue.chip.warn": "Warnings {count}",
     "report_issue.chip.slow": "Slow {count}",
+    "report_issue.chip.guard": "Guard {count}",
+    "report_issue.chip.guard_tip": "How often the load guard stopped a scan in the last day - goes to the end of the line as G<stops>-<lowered>-<lowest>.",
+    "report_issue.detail": "Copy details",
+    "report_issue.detail_tip": "When one line is not enough - the lines with numbers, times and messages (last 200), how often each code came,\nthe load test codes and 7 days of load guard records.",
+    "report_issue.detail_note": "When one line is not enough - with numbers and times",
+    "report_issue.detail_copied": "Copied ({lines} lines)",
+    "report_issue.detail_guard": "Load guard, {days} days (all machines)",
     "report_issue.file": "Log file: {path}",
     "report_issue.no_file": "Counting in this window only, no log file",
     "report_issue.file_tip": "Each line has the time, the [SM code] and the message (one file per host, up to three of 1 MB).\nA repeat from the same place is written once a minute with (+N).",
@@ -1972,12 +1990,16 @@ STRINGS = {
     "now.measured_ago": "measured · {ago}",
     "now.chip.kind_tip": "Night scan is cron (from 22:00), day scan is cron's day line (hourly 06-21), window/terminal scans were started by a person.",
     "now.chip.day_mode": "Day mode",
-    "now.chip.day_mode_tip": "Outside the window (people are working): runs with day strength and rests while the load is high.",
+    "now.chip.day_mode_tip": "Outside the window (people are working): runs with day strength, always under the load guard - it stops at once when others would feel it, watches for a minute and starts again lower.",
     "now.chip.started": "Started {time} · {host}",
     "now.chip.volumes": "{count} volumes at once",
     "now.chip.volumes_tip": "One account per volume (file server group) at a time; accounts on the same volume go in turn.",
     "now.chip.volumes_allowed": "{allowed}/{count} volumes at once",
     "now.chip.volumes_allowed_tip": "Lowered by the night guard - one step down after 3 minutes of overload, back up after 15 minutes of room.",
+    "now.chip.guard_hold": "Guard stopped · at {level}",
+    "now.chip.guard_wait": "Guard resting · others' load",
+    "now.chip.guard_lowered": "Guard {level}/{top}",
+    "now.chip.guard_tip": "Load guard - measures every 10 seconds with the load test's rules (NFS round trip, NFS queue, others waiting in D state rising over the quiet value; memory)\nand stops at once after 30 seconds of it (where the walk is). After a quiet minute without us it starts one step lower if it was us,\notherwise at the same strength. One step back up after 15 calm minutes.\n\nWhy: {reason}\nChanged: {since} · stops in this run {holds} · started {top} · lowest {lowest}",
     "now.chip.workers": "{count} at once per account",
     "now.chip.workers_tip": "How many run at once inside one account (engine {engine} - folders for du, threads for the python walk).",
     "now.chip.processes": "A process per volume",

@@ -1218,13 +1218,16 @@ def command_scan(args) -> int:
     # 동시 계정 수가 왜 그 값인지를 같이 적는다 - 숫자만 보면 주말이라 3인
     # 것인지 설정이 잘못된 것인지 구분이 안 된다.
     if summary.daytime:
-        night = f"낮 방식 · 부하로 {summary.day_pauses}번 쉼 ({summary.day_paused_seconds / 60:.0f}분)"
+        night = "낮 방식"
     else:
         night = "주말 밤" if summary.weekend_night else "평일 밤"
-        if summary.night_steps_down:
-            night += (f" · 부하로 {summary.night_steps_down}번 낮춤 "
-                      f"(가장 낮게 동시 {summary.night_lowest}"
-                      f"{' - 모두 쉼' if summary.night_lowest == 0 else ''})")
+    # 부하 안전장치 (`loadguard`) - 멈춘 수 · 쉰 시간 · 낮춘 수 (처음 세기 -> 가장 낮게)
+    if summary.guard_holds:
+        night += (f" · 부하 안전장치 {summary.guard_holds}번 멈춤 "
+                  f"({summary.guard_held_seconds / 60:.0f}분 쉼)")
+    if summary.guard_steps_down:
+        night += (f" · {summary.guard_steps_down}번 낮춤 "
+                  f"({summary.guard_top} -> 가장 낮게 {summary.guard_lowest})")
     print(
         f"상세 스캔 종료 (run_id={summary.run_id}, 상태={summary.status}, "
         f"{night} · 동시 볼륨={summary.parallel_accounts} · "

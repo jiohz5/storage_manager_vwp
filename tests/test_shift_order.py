@@ -64,7 +64,7 @@ class _KindHarness(_ScanHarness):
         for account in self.accounts:
             account.kind = config_module.ACCOUNT_KIND_PROJECT
         self.accounts[2].kind = config_module.ACCOUNT_KIND_BACKUP
-        patcher = patch.object(loadwatch.DayGate, "POLL_SECONDS", 0.0)
+        patcher = patch.object(loadwatch.VolumeGate, "POLL_SECONDS", 0.0)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.events = []

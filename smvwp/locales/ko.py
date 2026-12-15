@@ -529,6 +529,12 @@ STRINGS = {
     "speed.probe_tip": "터미널에서 돌리면 스레드 1·2·4·8·16·32, 프로세스 1·2·4·8 로 같은 폴더를 재고\n어느 값부터 더 빨라지지 않는지 짧은 코드로 요약합니다. 파일은 읽기만 합니다.",
     "speed.copy": "명령 복사",
     "speed.copied": "복사했습니다",
+    "speed.guard.head": "안전장치 {days}일",
+    "speed.guard.tip": "부하 안전장치 - 스캔이 도는 동안 10초마다 부하 시험과 같은 기준으로 재고, 30초 잇달아 걸리면 바로 멈춥니다.\n우리 없이 1분 지켜본 뒤 우리 탓이면 한 단계 낮춰 다시 겁니다 (7x8 -> 4x8 -> 2x8 -> 1x8 -> 1x4 …).\n여기 자주 멈추거나 낮춘 때가 보이면 그 세기를 처음부터 낮춰 두는 편이 낫습니다.",
+    "speed.guard.chip": "{mode} 멈춤 {holds} · 낮춤 {downs}",
+    "speed.guard.lowest": " · {level}까지",
+    "speed.guard.chip_tip": "처음 세기 {top} - 마지막 기록:",
+    "speed.guard.none": "멈춘 적 없음",
     "speed.save": "저장",
     "speed.when": "다음 스캔부터 씁니다",
     "speed.view_only": "보기 전용 - 저장할 수 없습니다",
@@ -652,6 +658,9 @@ STRINGS = {
     "loadtest.code_tip": "폐쇄망이라 복사가 안 되면 이 세 줄(SM T…)을 옮겨 쳐 주세요 - 어려우면 첫 줄과 둘째 줄(이 장비 사양)만.\n터미널에도 같은 띠가 찍히고, 창을 닫을 때 한 번 더 보입니다.",
     "loadtest.copy": "복사",
     "loadtest.copied": "복사했습니다",
+    "loadtest.detail": "자세히 복사",
+    "loadtest.detail_tip": "코드 세 줄이 줄인 숫자까지 - 단계마다 초당 · 우리 CPU · top · NFS 왕복(바탕) · 줄 · 남 대기 · load ·\n판정 · 문제와 까닭, 베스트와 지금 설정, 바퀴마다 그대로(깊은 시험), 문제 글자의 뜻을 이름을 붙여 복사합니다.",
+    "loadtest.detail_copied": "복사했습니다 ({lines}줄)",
     "loadtest.band_title": "★ 부하 시험 코드 ★  아래 줄(SM T…)을 모두 Claude 에게 넘겨 주세요 - 어려우면 첫 줄과 둘째 줄만",
     "loadtest.end.done": "끝 - {count}단계를 다 걸었습니다",
     "loadtest.end.stopped": "멈췄습니다 - {count}단계까지",
@@ -1350,7 +1359,7 @@ STRINGS = {
     "plan.night_missing": "밤인데 cron 없음",
     "plan.parallel": "볼륨 {volumes} × {threads}스레드",
     "plan.parallel_weekend": "(주말 볼륨 {volumes})",
-    "plan.guard": "과부하면 낮춤",
+    "plan.guard": "과부하면 멈추고 낮춤",
     "plan.next": "다음 밤 스캔",
     "plan.open": "밤 스캔 시간",
     "plan.next_value": "{when} · {left} 뒤",
@@ -1437,12 +1446,14 @@ STRINGS = {
         "느려집니다. 밤에는 NFS 왕복 · 남 대기 · 메모리만 봅니다 (밤의 남 CPU 는 남의 "
         "배치라 우리 탓이 아닙니다). 스캔 중 터미널에 1분마다 찍히는 줄의 '판정' 도 이 문턱입니다."
     ),
-    "accounts.night_guard": "밤에 부하가 높으면 낮추기",
+    "accounts.night_guard": "밤에도 부하 안전장치 (낮은 늘)",
     "accounts.night_guard_hint": (
-        "밤에 과부하(NFS 왕복 · 남 대기 · 메모리가 문턱을 넘음)가 3분 이어지면 동시 볼륨을 "
-        "한 단계씩 낮춥니다 (8 -> 4 -> 2 -> 1 -> 모두 쉼). 메모리가 넘치면 바로 1 까지. "
-        "여유가 15분 이어지면 한 단계씩 원래 수치로 되돌립니다. 낮추는 것은 폴더와 폴더 "
-        "사이에서 - 재던 폴더는 마저 잽니다. 끄면 판정을 줄에 찍기만 합니다."
+        "스캔이 도는 동안 10초마다 부하 시험과 같은 기준으로 잽니다 - 쉴 때보다 NFS 왕복 · NFS 줄 · "
+        "남 D 대기가 오름, 메모리 90%. 30초 잇달아 걸리면 바로 멈추고 (걷던 자리에서, 읽던 것은 "
+        "버리지 않음), 우리 없이 1분 지켜봅니다. 우리 탓이면 한 단계 낮춰 다시 겁니다 (7x16 -> 4x16 -> "
+        "2x16 -> 1x16 -> 1x8 …), 남의 부하였으면 같은 세기로. 15분 여유면 한 단계씩 되돌립니다. "
+        "한 일은 기록 파일(logs/loadguard-<장비>.jsonl) · 진행 보기 · 세기 창 · 오류 보고에 남습니다. "
+        "낮에는 늘 켜져 있고, 끄면 밤 · 주말에 판정을 줄에 찍기만 합니다."
     ),
     "accounts.checkpoint_workers": "계정 안 동시 작업",
     "accounts.checkpoint_workers_hint": (
@@ -1948,6 +1959,13 @@ STRINGS = {
     "report_issue.chip.error": "오류 {count}",
     "report_issue.chip.warn": "경고 {count}",
     "report_issue.chip.slow": "느림 {count}",
+    "report_issue.chip.guard": "안전장치 {count}",
+    "report_issue.chip.guard_tip": "하루 동안 부하 안전장치가 스캔을 멈춘 수 - 한 줄 끝 G<멈춤>-<낮춤>-<가장 낮게> 로 넘어갑니다.",
+    "report_issue.detail": "자세히 복사",
+    "report_issue.detail_tip": "한 줄로 모자랄 때 - 숫자 · 시각 · 말이 그대로인 줄(최근 200), 코드마다 몇 번,\n부하 시험 코드, 부하 안전장치 7일 기록을 함께 복사합니다.",
+    "report_issue.detail_note": "한 줄로 모자라면 - 숫자 · 시각까지 모두",
+    "report_issue.detail_copied": "복사했습니다 ({lines}줄)",
+    "report_issue.detail_guard": "부하 안전장치 {days}일 (모든 장비)",
     "report_issue.file": "기록 파일: {path}",
     "report_issue.no_file": "기록 파일 없이 이 창에서만 셉니다",
     "report_issue.file_tip": "줄마다 시각 · [SM 코드] · 말이 남습니다 (호스트마다 따로, 1MB 씩 셋까지).\n같은 자리의 되풀이는 1분에 한 번만 적고 (+N) 으로 붙입니다.",
@@ -1977,12 +1995,16 @@ STRINGS = {
     "now.measured_ago": "잰 때 · {ago}",
     "now.chip.kind_tip": "밤 스캔은 cron(22시~), 낮 스캔은 cron 의 낮 줄(06~21시 매시), 창·터미널에서 연 스캔은 사람이 누른 것입니다.",
     "now.chip.day_mode": "낮 방식",
-    "now.chip.day_mode_tip": "시간창 밖(사람이 일하는 때)이라 낮 세기(묶음·스레드)로 돌고, 부하가 높으면 잦아들 때까지 쉽니다.",
+    "now.chip.day_mode_tip": "시간창 밖(사람이 일하는 때)이라 낮 세기(묶음·스레드)로 돌고, 부하 안전장치가 늘 섭니다 - 남이 느낄 부하가 오르면 바로 멈추고 1분 지켜본 뒤 낮춰 다시 겁니다.",
     "now.chip.started": "시작 {time} · {host}",
     "now.chip.volumes": "동시 볼륨 {count}",
     "now.chip.volumes_tip": "볼륨(파일서버 묶음)마다 하나씩 동시에 잽니다. 같은 볼륨의 계정은 차례로 - 같은 볼륨을 동시에 두들기면 서로 방해합니다.",
     "now.chip.volumes_allowed": "동시 볼륨 {allowed}/{count}",
     "now.chip.volumes_allowed_tip": "밤 안전장치가 낮췄습니다 - 과부하가 3분 이어지면 한 단계씩 낮추고, 15분 여유면 되돌립니다.",
+    "now.chip.guard_hold": "안전장치 멈춤 · {level} 에서",
+    "now.chip.guard_wait": "안전장치 쉼 · 남의 부하",
+    "now.chip.guard_lowered": "안전장치 {level}/{top}",
+    "now.chip.guard_tip": "부하 안전장치 - 10초마다 부하 시험과 같은 기준(쉴 때보다 NFS 왕복 · NFS 줄 · 남 D 대기가 오름, 메모리)으로 재고,\n30초 잇달아 걸리면 바로 멈춥니다 (걷던 자리에서). 우리 없이 1분 지켜본 뒤 우리 탓이면 한 단계 낮춰,\n아니면 같은 세기로 다시 겁니다. 15분 여유면 한 단계씩 되돌립니다.\n\n까닭: {reason}\n바뀐 때: {since} · 이 실행에서 멈춤 {holds}번 · 처음 {top} · 가장 낮게 {lowest}",
     "now.chip.workers": "계정 안 동시 {count}",
     "now.chip.workers_tip": "한 계정 안에서 동시에 재는 수 (엔진 {engine} - du 는 폴더 수, 파이썬 순회는 스레드 수).",
     "now.chip.processes": "볼륨마다 프로세스",

@@ -53,6 +53,8 @@ from . import (
     detail_scan,
     dir_memo,
     health,
+    loadguard,
+    loadtest,
     loadtest_mark,
     loadwatch,
     notable,
@@ -133,20 +135,27 @@ class RunSummary:
     # 그 값이 주말 밤이라서 정해졌는가. 숫자만 보면 "왜 오늘은 3이지"를 알 수
     # 없어 설정이 잘못된 줄 안다.
     weekend_night: bool = False
-    # 낮 방식으로 돌았나, 부하 때문에 몇 번·몇 초 쉬었나 (`loadwatch.DayGate`).
+    # 낮 방식으로 돌았나.
     daytime: bool = False
-    day_pauses: int = 0
-    day_paused_seconds: float = 0.0
-    # 밤 안전장치가 몇 번 낮췄나, 가장 낮게 몇 묶음까지 (0 = 모두 쉼) - `loadwatch.NightGovernor`.
-    # 끈 실행 · 낮 실행이면 None.
-    night_steps_down: int = 0
-    night_lowest: Optional[int] = None
+    # 부하 안전장치 (`loadguard`) - 몇 번 멈췄나 · 몇 초 쉬었나 · 몇 번 낮췄나 · 가장 낮게 (`4x8`) · 처음 세기.
+    # 안전장치를 세우지 않은 실행(밤에 끔)이면 `guard_top` 이 "".
+    guard_holds: int = 0
+    guard_held_seconds: float = 0.0
+    guard_steps_down: int = 0
+    guard_lowest: str = ""
+    guard_top: str = ""
 
 
 # 스캔 시작 전 기준값을 잡을 때 두 번 재는 사이의 간격. CPU 사용률은 두 시점의
 # 차이로만 구할 수 있어 최소한의 대기가 필요하다. 테스트는 이 값을 0으로 낮춰
 # 부른다 (모듈 상수로 둔 것은 그래서다).
 BASELINE_WARMUP_SECONDS = 1.0
+
+
+def _new_guard_meter(account_paths):
+    """안전장치가 10초마다 읽는 것 - 부하 시험과 같은 `loadtest.Meter` (계정 마운트만). 시험이 바꿔 낀다."""
+
+    return loadtest.Meter(account_paths)
 
 # 잠금이 이미 잡혀 있을 때 얼마나 기다렸다 포기하는가.
 #
@@ -589,6 +598,8 @@ def _process_baseline(
     verify = verify_files.matcher_for(settings)
     # 걷는 중에도 묻는다 - 큰 폴더 하나(최대 15분)를 다 걷고서야 멈추지 않게 (게이트 없이)
     stop = raw_stop(should_stop)
+    # 부하 안전장치가 세우면 걷던 자리에서 1초 안에 선다 (`loadwatch.VolumeGate.permit`)
+    hold = getattr(should_stop, "hold", None)
 
     def handle(worker_conn, checkpoint):
         detail_scan.process_one_checkpoint(
@@ -607,6 +618,7 @@ def _process_baseline(
             stop=stop,
             verify=verify,
             memo=memo,
+            hold=hold,
         )
 
     drained = _drain_checkpoints(
@@ -958,7 +970,7 @@ def _run_accounts_parallel(
         볼륨끼리의 동시성은 바깥 풀이 낸다."""
 
         produced: List[AccountOutcome] = []
-        # 밤 안전장치 - 허용 수가 줄면 폴더 사이에서 기다린다 (`loadwatch.VolumeGate`).
+        # 부하 안전장치 - 허용 수가 줄면 기다린다 (폴더 사이 · 걷던 자리, `loadwatch.VolumeGate`).
         gate = throttle.gate(_group_name(group), should_stop, deadline_reached) if throttle else None
         ask = _gated(gate, should_stop)
         with scan_store.session(data_dir) as worker_conn:
@@ -1046,7 +1058,9 @@ def raw_stop(should_stop):
 
 
 def _gated(gate, should_stop):
-    """폴더로 가기 전 '멈출까?' 를 묻기 전에 차례부터 (`loadwatch.VolumeGate`). 없으면 그대로."""
+    """폴더로 가기 전 '멈출까?' 를 묻기 전에 차례부터 (`loadwatch.VolumeGate`). 없으면 그대로.
+
+    걷는 중에 물을 '지금 몇 스레드?' (`hold` - 차례를 잃었으면 0) 도 달아 준다 (`_process_baseline`)."""
 
     if gate is None:
         return should_stop
@@ -1056,6 +1070,7 @@ def _gated(gate, should_stop):
         return should_stop()
 
     ask.raw_stop = raw_stop(should_stop)
+    ask.hold = gate.permit
     return ask
 
 
@@ -1067,43 +1082,51 @@ class _Count:
 
 
 class _Throttle:
-    """밤 세기를 묶음들에게 - 허용 수 · 일하는 수 · 잠금 (`loadwatch.VolumeGate`).
+    """세기를 묶음들에게 - 허용 묶음 수 · 일하는 수 · 묶음마다 순회 스레드 수 · 잠금 (`loadwatch.VolumeGate`).
 
-    묶음이 프로세스로 돌면 `multiprocessing` 공유 값이고, 자식에게는 풀을 만들 때
-    (`initializer`) 넘긴다 - spawn 은 공유 값을 그때만 넘길 수 있다."""
+    부하 안전장치(`loadguard`)가 고친다 (`set_level` - 묶음 0 이면 모두 선다). 묶음이 프로세스로 돌면
+    `multiprocessing` 공유 값이고, 자식에게는 풀을 만들 때 (`initializer`) 넘긴다 - spawn 은 공유 값을 그때만
+    넘길 수 있다."""
 
-    def __init__(self, top: int, processes: bool = False):
+    def __init__(self, top: int, processes: bool = False, threads: int = loadwatch.ALL_THREADS):
         if processes:
             import multiprocessing
 
             context = multiprocessing.get_context("spawn")
             self.allowed = context.Value("i", top, lock=False)
             self.working = context.Value("i", 0, lock=False)
+            self.threads = context.Value("i", int(threads), lock=False)
             self.lock = context.Lock()
         else:
             self.allowed = _Count(top)
             self.working = _Count(0)
+            self.threads = _Count(int(threads))
             self.lock = threading.Lock()
 
     def set_allowed(self, level: int) -> None:
         with self.lock:
             self.allowed.value = int(level)
 
+    def set_level(self, lanes: int, threads: int) -> None:
+        with self.lock:
+            self.allowed.value = int(lanes)
+            self.threads.value = max(1, int(threads))
+
     def gate(self, name: str, should_stop, deadline_reached) -> "loadwatch.VolumeGate":
         return loadwatch.VolumeGate(name, self.allowed, self.working, self.lock,
-                                    should_stop, deadline_reached)
+                                    should_stop, deadline_reached, threads=self.threads)
 
     def shared(self) -> tuple:
-        return (self.allowed, self.working, self.lock)
+        return (self.allowed, self.working, self.lock, self.threads)
 
 
-# 자식 프로세스가 받은 밤 세기 (`_child_init`) - 없으면 차례 없이 돈다.
+# 자식 프로세스가 받은 세기 (`_child_init`) - 없으면 차례 없이 돈다.
 _CHILD_THROTTLE: Optional[tuple] = None
 
 
-def _child_init(allowed, working, lock) -> None:
+def _child_init(allowed, working, lock, threads=None) -> None:
     global _CHILD_THROTTLE
-    _CHILD_THROTTLE = (allowed, working, lock)
+    _CHILD_THROTTLE = (allowed, working, lock, threads)
 
 
 @dataclass
@@ -1173,9 +1196,9 @@ def _run_group_job(job: _GroupJob) -> List[AccountOutcome]:
 
     gate = None
     if _CHILD_THROTTLE is not None:
-        allowed, working, lock = _CHILD_THROTTLE
+        allowed, working, lock, threads = _CHILD_THROTTLE
         gate = loadwatch.VolumeGate(_group_name(job.accounts), allowed, working, lock,
-                                    should_stop, deadline_reached)
+                                    should_stop, deadline_reached, threads=threads)
     ask = _gated(gate, should_stop)
     produced: List[AccountOutcome] = []
     load = loadstat.Accumulator()
@@ -1331,8 +1354,8 @@ def run_nightly_scan(
     올 때까지 계속 처리한다.
 
     시간창 밖(낮)에 도는 실행은 **낮 방식**이다 (`full_power` 가 아니면): 묶음
-    `daytime_parallel_volumes` 개, 순회 `daytime_walk_workers` 스레드, 폴더 예산 5분, 그리고
-    폴더마다 부하를 보고 과부하면 잦아들 때까지 쉰다 (`loadwatch.DayGate`). 22시가 되면 밤
+    `daytime_parallel_volumes` 개, 순회 `daytime_walk_workers` 스레드, 폴더 예산 5분, 그리고 부하
+    안전장치가 늘 선다 (`loadguard` - 걸리면 바로 멈추고 지켜본 뒤 낮춰 다시). 22시가 되면 밤
     실행에 넘긴다. 낮 cron 실행(`triggered_by="daytime"`)은 이번 하루에 이미 잰 계정을 건너뛴다.
 
     `clock`/`top_level_lister`를 주입할 수 있게 해서, 테스트가 실제 벽시계나
@@ -1375,7 +1398,10 @@ def run_nightly_scan(
     if daytime:
         settings = day_settings(settings)
         config = config_module.AppConfig(settings=settings, accounts=config.accounts)
-        in_processes = False   # 쉬기(DayGate)가 한 곳에서 듣게
+        # 낮도 묶음마다 프로세스로 (`scan_in_processes`) - 부하 시험이 잰 세기(갈래 = 프로세스)와 같게.
+        # 예전에는 쉬기(`DayGate`)가 한 프로세스에서만 들어 낮은 늘 한 프로세스였다 - 낮 7x8 이 시험의
+        # 7프로세스가 아니라 한 프로세스 56스레드(GIL - 1코어 남짓)로 돌았다. 이제 안전장치는 공유 값이라
+        # 자식도 듣는다 (2026-12-16).
     if day_cron:
         # 매시 뜬다 - 이번 하루에 잴 것이 없으면 잠금도 보고서도 건드리지 않고 물러난다.
         remaining, _done = _skip_done_tonight(
@@ -1473,10 +1499,11 @@ def run_nightly_scan(
         parallel_accounts=effective_parallel,
         weekend_night=weekend_night,
         daytime=daytime,
-        day_pauses=day_stats.get("pauses", 0),
-        day_paused_seconds=day_stats.get("seconds", 0.0),
-        night_steps_down=day_stats.get("night_steps_down", 0),
-        night_lowest=day_stats.get("night_lowest"),
+        guard_holds=day_stats.get("holds", 0),
+        guard_held_seconds=day_stats.get("held_seconds", 0.0),
+        guard_steps_down=day_stats.get("steps_down", 0),
+        guard_lowest=day_stats.get("lowest", ""),
+        guard_top=day_stats.get("top", ""),
     )
 
 
@@ -1757,24 +1784,32 @@ def _scan_under_lock(
         logger.info(SHIFT_LOG, "백업" if daytime else "프로젝트", len(phases[0]),
                     "프로젝트" if daytime else "백업", len(phases[1]))
 
-    # 밤 안전장치 - 과부하가 이어지면 동시 볼륨을 한 단계씩 낮추고 되돌린다 (2026-12-07).
+    # 부하 안전장치 (2026-12-16) - 10초마다 부하 시험과 같은 기준으로 재고, 걸리면 바로 멈춰 1분 지켜본 뒤
+    # 한 단계 낮춰 다시 건다 (`loadguard`). 낮은 늘, 밤 · 주말은 설정 `night_load_guard` 로.
     throttle: Optional[_Throttle] = None
-    governor: Optional[loadwatch.NightGovernor] = None
-    if not daytime and getattr(settings, "night_load_guard", True):
-        throttle = _Throttle(effective_parallel, processes=any_parallel and in_processes)
+    guard: Optional[loadguard.LoadGuard] = None
+    guard_loop: Optional[loadguard.GuardLoop] = None
+    if daytime or getattr(settings, "night_load_guard", True):
+        _engine, _checkpoints, walk_threads = _engine_plan(settings)
+        throttle = _Throttle(effective_parallel, processes=any_parallel and in_processes,
+                             threads=walk_threads)
 
-        def allow(level: int, throttle=throttle) -> None:
-            throttle.set_allowed(level)
-            scan_now.BOARD.update(allowed=int(level))   # 진행 보기의 '지금 허용'
+        def on_level(lanes: int, threads: int, throttle=throttle) -> None:
+            throttle.set_level(lanes, threads)
+            scan_now.BOARD.update(allowed=int(lanes))   # 진행 보기의 '지금 허용'
 
-        governor = loadwatch.NightGovernor(effective_parallel, on_change=allow)
+        guard = loadguard.LoadGuard(
+            effective_parallel, walk_threads, settings, mode=mode_of(bool(daytime), bool(weekend_night)),
+            daytime=bool(daytime), on_level=on_level, journal=loadguard.Journal(data_dir, run_id))
+        guard_loop = loadguard.GuardLoop(
+            guard, _new_guard_meter([account.path for account in config_module.enabled_accounts(config)]),
+            on_sample=lambda current: scan_now.BOARD.update(guard=current.board()))
 
     # 몫마다 따로 모은다 - 돌리는 쪽이 '다 끝났나' 를 제 몫의 결과 수로 본다.
     parts: List[List[AccountOutcome]] = [list(skipped)]
     status = STATUS_COMPLETED
     # 체크포인트 하나가 끝날 때마다 CPU 점유를 표본으로 모은다 (작은 파일
     # 두 개를 읽는 것이 전부라 재는 행위가 부하가 되지는 않는다).
-    gate = None
     load = loadstat.Accumulator()
     active = _ActiveCounter()
     # 1분마다 터미널·로그에 부하 한 줄 (`loadwatch`), 5분마다 표본을 DB 로.
@@ -1782,14 +1817,12 @@ def _scan_under_lock(
     watch = loadwatch.Watch(
         settings, progress=lambda: (active(), sum(len(part) for part in parts), total),
         mode="낮" if daytime else "밤", night=not daytime,
-        note=governor.note if governor is not None else None,
+        note=guard.note if guard is not None else None,
     )
     saver = _LoadSaver(data_dir, run_id)
 
     def on_server_sample(sample) -> None:
         watch(sample)
-        if governor is not None:
-            governor.observe(watch.verdict())
         scan_now.BOARD.server_sample(sample, watch.verdict())
         saver.maybe()
 
@@ -1808,29 +1841,22 @@ def _scan_under_lock(
                 volumes=int(effective_parallel), allowed=int(effective_parallel),
                 workers=max(1, int(settings.checkpoint_workers)), engine=str(settings.scan_engine),
                 processes=bool(any_parallel and in_processes), accounts=int(total),
-                skipped=len(skipped))
+                skipped=len(skipped), guard=guard.board() if guard is not None else None)
             # 기준값은 반드시 **스캔을 시작하기 전에** 잡는다. 이 표본이 없으면
             # 나중에 "스캔 때문에 튄 것"과 "원래 그랬던 것"을 구분할 수 없다.
             recorder.baseline(warmup_seconds=baseline_warmup_seconds)
             recorder.start()
+            if guard_loop is not None:
+                # 안전장치가 견줄 '쉴 때' 도 걸기 전에 (시험은 바탕 대기를 0 으로 부른다 - 그때는 기다리지 않는다)
+                guard_loop.baseline(seconds=loadguard.BASE_SECONDS if baseline_warmup_seconds > 0 else 0.0,
+                                    fallback=loadguard.fallback_reference(data_dir))
+                guard_loop.start()
 
             deadline_reached = _deadline(settings, local_now, bypass_window, clock)
 
             # 잠금을 잃었으면(지워졌거나 다른 장비가 가져갔으면) 멈춘다 - 겹쳐 돌지 않게.
             stop_now = lambda: lock_lost() or scan_lock.is_stop_requested(data_dir, run_id)  # noqa: E731
-            gate = None
-            if daytime:
-                # 폴더로 가기 전마다 묻는다 - 과부하면 잦아들 때까지 (`loadwatch.DayGate`).
-                gate = loadwatch.DayGate(watch, stop_now, deadline_reached)
-
-                def wait_then_ask() -> bool:
-                    gate.wait()
-                    return stop_now()
-
-                wait_then_ask.raw_stop = stop_now
-                should_stop = wait_then_ask
-            else:
-                should_stop = stop_now
+            should_stop = stop_now
 
             for index, (phase, (groups, run_parallel, _lanes)) in enumerate(zip(phases, plans)):
                 if index:
@@ -1866,8 +1892,7 @@ def _scan_under_lock(
                         throttle=throttle,
                     )
                 else:
-                    # 하나씩 돌 때도 밤 안전장치는 듣는다 - 1 -> 0 (쉼) 뿐이다.
-                    # (낮의 `gate` 와 다른 이름 - 낮 쉼 횟수를 아래 finally 가 그것에서 읽는다)
+                    # 하나씩 돌 때도 안전장치는 듣는다 - 멈춤과 스레드 수 (1x8 -> 1x4 -> …).
                     volume_gate = throttle.gate(_group_name(phase), should_stop, deadline_reached) \
                         if throttle is not None else None
                     try:
@@ -1894,10 +1919,14 @@ def _scan_under_lock(
             logger.exception("야간 상세 스캔 중 예외 발생")
             status = STATUS_ERROR
         finally:
-            if day_stats is not None and daytime and gate is not None:
-                day_stats.update(pauses=gate.pauses, seconds=gate.paused_seconds)
-            if day_stats is not None and governor is not None:
-                day_stats.update(night_steps_down=governor.steps_down, night_lowest=governor.lowest)
+            if guard_loop is not None:
+                guard_loop.stop()
+            if guard is not None:
+                guard.close()
+                if day_stats is not None:
+                    day_stats.update(holds=guard.holds, held_seconds=guard.held_seconds,
+                                     steps_down=guard.steps_down, lowest=guard.lowest_label(),
+                                     top=loadguard.label(guard.top))
             # 기록기를 먼저 세운다. 스캔이 끝난 뒤의 표본은 "스캔 중"이 아니므로
             # 시계열에 섞이면 평균과 최고치를 함께 흐린다.
             recorder.stop()
@@ -1908,9 +1937,9 @@ def _scan_under_lock(
     return status, [outcome for part in parts for outcome in part], effective_parallel
 
 
-# 낮 실행이 쓰는 폴더 하나의 예산 (초). 쉬기(`loadwatch.DayGate`)는 폴더와 폴더 사이에서만
-# 듣는다 - 폴더 하나가 15분(밤 예산)이면 부하가 올라도 그만큼 못 쉰다. 순회는 끊겨도 끝낸
-# 아래 폴더를 남기므로 짧게 잘라도 잃는 것이 적다.
+# 낮 실행이 쓰는 폴더 하나의 예산 (초). 순회 엔진은 안전장치를 걷던 자리에서 듣지만 (`loadguard`),
+# `du` 엔진은 폴더 사이에서만 듣는다 - 폴더 하나가 15분(밤 예산)이면 그만큼 못 쉰다. 순회는 끊겨도
+# 끝낸 아래 폴더를 남기므로 짧게 잘라도 잃는 것이 적다.
 DAY_TASK_SECONDS = 300
 
 # 낮 cron 실행 (`smvwp_cli.py scan --daytime`) 이 남기는 이름.
