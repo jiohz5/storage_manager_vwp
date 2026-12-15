@@ -687,6 +687,7 @@ def _qt(report: Report, lines: List[str]) -> None:
     report.flag("pyqt5", not pyqt5.startswith("없음"))
     report.flag("xcb", bool(cursor))
     report.flag("pyside6", not pyside6.startswith("없음"))
+    report.flag("qt_pyside6", None if picked is None else picked == qt.PYSIDE6)
     report.note(f"Qt: 씀 {picked or '-'} | PyQt5 {pyqt5.split(' ')[0]} | PySide6 {pyside6.split(' ')[0]} | xcb-cursor "
                 f"{'있음' if cursor else '없음'}")
 
@@ -1017,7 +1018,7 @@ CODE_LINES = ("SCLNQBEKM", "GHAOWVFUPTR")
 FLAGS = [("df", "df 한 번 묻기"), ("home", "홈 결과 파일 정상"), ("home_read", "홈 파일 남이 읽기"),
          ("scan_view", "상세 스캔 결과 파일 정상"), ("cron_collect", "cron 수집"),
          ("cron_night", "cron 야간"), ("cron_day", "cron 낮"), ("xcb", "libxcb-cursor"),
-         ("pyqt5", "PyQt5"), ("pyside6", "PySide6")]
+         ("pyqt5", "PyQt5"), ("pyside6", "PySide6"), ("qt_pyside6", "쓰는 것 PySide6 (아니면 PyQt5)")]
 STATUS_LETTERS = {"data_dir": ("d", "데이터 폴더"), "accounts": ("a", "계정"),
                   "summaries": ("s", "스캔 탭 요약"), "collect": ("c", "마지막 수집"),
                   "cycle_time": ("t", "수집 걸린 시간"), "home": ("h", "홈 결과 파일"),

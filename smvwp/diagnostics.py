@@ -79,6 +79,56 @@ def check_pyqt5() -> dict:
             "qt_version": qt_version}
 
 
+def check_qt_choice() -> dict:
+    """무엇으로 띄울지 (`qt.choice`) - Qt 를 가져오지 않아 run.csh 의 빠른 점검에도 넣는다. 못 읽어도 점검은 돈다."""
+
+    from . import qt
+
+    try:
+        return qt.choice()
+    except Exception as exc:  # 점검 줄 하나 - 까닭만 남긴다
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def format_choice(choice: dict) -> list:
+    """'화면 라이브러리: PySide6 6.9.3 (STORAGE_MANAGER_QT 안 정함 = auto · PyQt5 없음)' - 띄울 것이 맨 앞.
+
+    둘 다 있는데 auto 라 PyQt5 로 뜨면 PySide6 로 바꾸는 한 줄을 붙인다. 고른 것이 없으면 창을 못 띄운다고."""
+
+    from . import qt
+
+    if choice.get("error"):
+        return [f"화면 라이브러리: 모름 ({choice['error']})"]
+    found = choice.get("installed") or {}
+
+    def named(name: str) -> str:
+        return f"{name} {found[name]}" if found.get(name) else name
+
+    value = choice.get("value")
+    if value is None:
+        how = f"{qt.ENV} 안 정함 = auto"
+    else:
+        how = f"{qt.ENV}={value}"
+        if choice.get("env_file"):
+            how += f" ({choice['env_file']})"
+        if choice.get("wanted") == "auto" and value.lower() != "auto":
+            how += " - 모르는 값이라 auto"
+    picked = choice.get("picked")
+    others = [name for name in qt.AUTO_ORDER if name != picked]
+    have = [name for name in others if found.get(name) is not None]
+    if picked is None:
+        return [f"화면 라이브러리: 없음 ({how} · PyQt5 · PySide6 둘 다 없음) - 창을 못 띄웁니다"]
+    if found.get(picked) is None:
+        lines = [f"화면 라이브러리: {picked} 없음 ({how}) - 창을 못 띄웁니다"]
+        lines += [f"    {named(name)} 는 있음 - 그것으로: setenv {qt.ENV} {name.lower()}" for name in have]
+        return lines
+    rest = " · ".join(f"{named(name)} 도 있음" if name in have else f"{name} 없음" for name in others)
+    lines = [f"화면 라이브러리: {named(picked)} ({how} · {rest})"]
+    if choice.get("wanted") == "auto":
+        lines += [f"    {name} 로 띄우려면: setenv {qt.ENV} {name.lower()}" for name in have]
+    return lines
+
+
 def check_display_platform() -> dict:
     """플랫폼 플러그인이 실제로 로드되는지 확인한다.
 
@@ -256,6 +306,7 @@ def run_diagnostics(
         else {"checked": False, "ok": True, "reason": None, "missing": []}
     )
     data_dir_result = check_data_dir(data_dir)
+    qt_choice = check_qt_choice() if include_pyqt5 else None
 
     modules_ok = all(item["ok"] for item in modules_result.values())
     # PyQt5 실패는 GUI를 못 띄운다는 뜻이지만, --diagnose 자체는 정보 제공이
@@ -268,6 +319,7 @@ def run_diagnostics(
         "python": python_result,
         "modules": modules_result,
         "pyqt5": pyqt5_result,
+        "qt_choice": qt_choice,
         "display": display_result,
         "data_dir": data_dir_result,
     }
@@ -285,8 +337,12 @@ def format_report(result: dict) -> str:
         lines.append(f"모듈 {name}: {status}")
     pyqt5 = result["pyqt5"]
     label = pyqt5.get("binding") or "PyQt5"
+    choice = result.get("qt_choice")
+    if choice:
+        lines.extend(format_choice(choice))
     if pyqt5.get("skipped"):
-        lines.append("PyQt5: 점검 생략")
+        if not choice:
+            lines.append("화면 라이브러리: 점검 생략")
     elif pyqt5.get("available"):
         lines.append(f"{label}: {pyqt5['pyqt_version']} / Qt {pyqt5['qt_version']} - OK")
     else:
@@ -379,7 +435,8 @@ def _main() -> int:
 
     parser = argparse.ArgumentParser(description="Storage Manager VWP 진단")
     parser.add_argument("--data-dir")
-    parser.add_argument("--python-only", action="store_true", help="Python 버전/모듈만 점검하고 종료")
+    parser.add_argument("--python-only", action="store_true",
+                        help="Python 버전/모듈과 띄울 화면 라이브러리(불러 보지는 않음)만 점검하고 종료")
     args = parser.parse_args()
 
     if args.python_only:
@@ -391,6 +448,7 @@ def _main() -> int:
             "python": python_result,
             "modules": modules_result,
             "pyqt5": {"skipped": True},
+            "qt_choice": check_qt_choice(),
             "display": {"checked": False, "ok": True, "reason": None, "missing": []},
             "data_dir": {"configured": False, "ok": False, "path": None, "error": None},
         }))

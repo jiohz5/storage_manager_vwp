@@ -326,5 +326,97 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertIn("LD_LIBRARY_PATH", text)
 
 
+class StartCheckTests(unittest.TestCase):
+    """run.csh 가 띄울 때마다 하는 점검(`--python-only`)에 무엇으로 띄우는지 (2026-12-16 사용자
+    "돌리면 PySide6환경인지도 표시해줘 점검하는쪽에"). 예전에는 'PyQt5: 점검 생략' 만 찍혀
+    PySide6 장비에서도 PyQt5 로 도는 것처럼 보였다. Qt 는 가져오지 않는다 (설치 기록만)."""
+
+    VERSIONS = {"PyQt5": "5.15.9", "PySide6": "6.9.3"}
+
+    def start_check(self, have, environ=None, env_file=None):
+        """`python -m smvwp.diagnostics --python-only` 의 출력 - `have` 만 깔린 장비, 집은 빈 임시 폴더."""
+
+        import contextlib
+        import io
+        import os
+
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, home, True)
+        if env_file is not None:
+            (home / ".storage_manager_vwp").mkdir()
+            (home / ".storage_manager_vwp" / "env").write_text(env_file, encoding="utf-8")
+        environ = {key: value for key, value in os.environ.items() if key != qt.ENV} | (environ or {})
+        out = io.StringIO()
+        with patch.object(Path, "home", return_value=home), patch.dict(os.environ, environ, clear=True), \
+                patch.object(qt, "installed", set(have).__contains__), \
+                patch.object(qt, "installed_version", self.VERSIONS.get), \
+                patch.object(qt, "versions", side_effect=AssertionError("Qt 를 가져왔다")), \
+                patch.object(sys, "argv", ["diagnostics", "--python-only"]), contextlib.redirect_stdout(out):
+            diagnostics._main()
+        text = out.getvalue()
+        self.assertNotIn("점검 생략", text)
+        return text, home
+
+    def test_a_pyside6_machine_says_pyside6(self):
+        text, _home = self.start_check({"PySide6"})
+        self.assertIn("화면 라이브러리: PySide6 6.9.3 (STORAGE_MANAGER_QT 안 정함 = auto · PyQt5 없음)", text)
+
+    def test_both_on_auto_open_pyqt5_and_say_how_to_switch(self):
+        text, _home = self.start_check({"PyQt5", "PySide6"})
+        self.assertIn("화면 라이브러리: PyQt5 5.15.9 (STORAGE_MANAGER_QT 안 정함 = auto · PySide6 6.9.3 도 있음)", text)
+        self.assertIn("PySide6 로 띄우려면: setenv STORAGE_MANAGER_QT pyside6", text)
+
+    def test_the_env_file_is_named_when_it_picked(self):
+        text, home = self.start_check({"PyQt5", "PySide6"}, env_file="STORAGE_MANAGER_QT=pyside6\n")
+        where = home / ".storage_manager_vwp" / "env"
+        self.assertIn(f"화면 라이브러리: PySide6 6.9.3 (STORAGE_MANAGER_QT=pyside6 ({where}) · PyQt5 5.15.9 도 있음)", text)
+        self.assertNotIn("띄우려면", text)       # 사람이 고른 것 - 바꾸는 법을 들이밀지 않는다
+
+    def test_a_missing_pick_says_the_window_will_not_open(self):
+        text, _home = self.start_check({"PyQt5"}, environ={qt.ENV: "pyside6"})
+        self.assertIn("화면 라이브러리: PySide6 없음 (STORAGE_MANAGER_QT=pyside6) - 창을 못 띄웁니다", text)
+        self.assertIn("PyQt5 5.15.9 는 있음 - 그것으로: setenv STORAGE_MANAGER_QT pyqt5", text)
+        text, _home = self.start_check(set(), environ={qt.ENV: "qt7"})
+        self.assertIn("STORAGE_MANAGER_QT=qt7 - 모르는 값이라 auto · PyQt5 · PySide6 둘 다 없음) - 창을 못 띄웁니다", text)
+
+    def test_the_version_comes_from_the_install_record(self):
+        from importlib import metadata
+
+        def version(dist):
+            if dist == "PySide6_Essentials":
+                return "6.9.3"
+            raise metadata.PackageNotFoundError(dist)
+
+        with patch.object(metadata, "version", version):
+            self.assertEqual(qt.installed_version("PySide6"), "6.9.3")     # Essentials 만 깔린 장비
+            self.assertIsNone(qt.installed_version("PyQt5"))
+
+    def test_the_full_diagnosis_has_the_same_line(self):
+        result = {
+            "ok": True, "python": {"current": "3.12.1", "required": "3.12", "ok": True}, "modules": {},
+            "pyqt5": {"available": True, "binding": "PySide6", "pyqt_version": "6.9.3", "qt_version": "6.9.3"},
+            "qt_choice": {"picked": "PySide6", "wanted": "pyside6", "value": "pyside6", "env_file": None,
+                          "installed": {"PyQt5": None, "PySide6": "6.9.3"}},
+            "display": {"checked": False}, "data_dir": {"configured": False, "ok": True, "path": None, "error": None},
+        }
+        report = diagnostics.format_report(result)
+        self.assertIn("화면 라이브러리: PySide6 6.9.3 (STORAGE_MANAGER_QT=pyside6 · PyQt5 없음)", report)
+        self.assertIn("PySide6: 6.9.3 / Qt 6.9.3 - OK", report)
+
+    def test_the_field_code_says_which_one_opens(self):
+        from smvwp import field_check
+
+        report, lines = field_check.Report(), []
+        with patch.object(field_check, "_run", return_value=(0, "6.9.3 (Qt 6.9.3)")), \
+                patch.object(qt, "installed", {"PyQt5", "PySide6"}.__contains__), \
+                patch.object(qt, "choose", return_value=qt.PYSIDE6):
+            field_check._qt(report, lines)
+        self.assertIs(report.flags["qt_pyside6"], True)
+        said = "\n".join(field_check.decode_code("SM D1216.2 F11111111111", lambda site: []))
+        self.assertIn("쓰는 것 PySide6 (아니면 PyQt5): 됨", said)
+        said = "\n".join(field_check.decode_code("SM D1216.2 F11111111110", lambda site: []))
+        self.assertIn("쓰는 것 PySide6 (아니면 PyQt5): 안 됨", said)
+
+
 if __name__ == "__main__":
     unittest.main()

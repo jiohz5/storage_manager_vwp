@@ -39,13 +39,26 @@ _RENAMED = {PYSIDE6: {"QtCore": {"pyqtSignal": "Signal", "pyqtSlot": "Slot", "py
 _MOVED = {PYSIDE6: {"QtWidgets": {"QAction": "QtGui", "QActionGroup": "QtGui", "QShortcut": "QtGui"}}}
 
 
+def setting(environ: Optional[Mapping[str, str]] = None,
+            home: Optional[Path] = None) -> Tuple[Optional[str], Optional[Path]]:
+    """사람이 적은 값 그대로와 그것이 적힌 env 파일 - 환경변수면 (값, None), 아무 데도 없으면 (None, None)."""
+
+    environ = os.environ if environ is None else environ
+    value = (environ.get(ENV) or "").strip()
+    if value:
+        return value, None
+    value = (_env_file_value(home) or "").strip()
+    if value:
+        from .. import paths
+
+        return value, paths.pointer_dir(home) / "env"
+    return None, None
+
+
 def wanted(environ: Optional[Mapping[str, str]] = None, home: Optional[Path] = None) -> str:
     """사람이 고른 것 - `pyqt5` · `pyside6` · `auto` (모르는 값은 `auto`)."""
 
-    environ = os.environ if environ is None else environ
-    value = (environ.get(ENV) or "").strip().lower()
-    if not value:
-        value = (_env_file_value(home) or "").strip().lower()
+    value = (setting(environ, home)[0] or "").lower()
     return value if value in NAMES else "auto"
 
 
@@ -87,6 +100,40 @@ def choose(environ: Optional[Mapping[str, str]] = None, home: Optional[Path] = N
 
 
 BINDING: Optional[str] = choose()
+
+# 판을 적은 설치 기록(dist-info)의 이름 - PySide6 는 Essentials 만 깔렸을 수도 있다.
+_DISTRIBUTIONS = {PYQT5: ("PyQt5",), PYSIDE6: ("PySide6", "PySide6_Essentials")}
+
+
+def installed_version(name: str) -> Optional[str]:
+    """설치 기록에 적힌 판 ('6.9.3'), 모르면 None - Qt 를 가져오지 않는다 (`versions` 는 가져와서 읽는다)."""
+
+    from importlib import metadata
+
+    for dist in _DISTRIBUTIONS.get(name, (name,)):
+        try:
+            found = metadata.version(dist)
+        except Exception:  # 기록 없음 · 깨진 기록 - 다음 이름으로
+            continue
+        if found:
+            return found
+    return None
+
+
+def choice(environ: Optional[Mapping[str, str]] = None, home: Optional[Path] = None,
+           present=None, version=None) -> dict:
+    """무엇으로 띄울지와 까닭 - run.csh 가 띄울 때마다 찍는 점검 줄 (`diagnostics.format_choice`).
+
+    Qt 를 가져오지 않는다 (찾기 · 설치 기록만): 띄울 때마다 도는 점검이 느려지지 않게, 그리고
+    한 프로세스에 Qt 5 와 Qt 6 이 함께 올라가지 않게. `installed` 는 이름 -> 판 ("" = 판 모름,
+    None = 없음)."""
+
+    present = installed if present is None else present
+    version = installed_version if version is None else version
+    value, env_file = setting(environ, home)
+    found = {name: ((version(name) or "") if present(name) else None) for name in AUTO_ORDER}
+    return {"picked": choose(environ, home, present=present), "wanted": wanted(environ, home),
+            "value": value, "env_file": env_file, "installed": found}
 
 
 def _require() -> str:

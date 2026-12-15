@@ -1304,6 +1304,13 @@ echo 'STORAGE_MANAGER_QT=pyside6' >> ~/.storage_manager_vwp/env   # 늘
 ./run.csh --diagnose                     # 'PySide6: 6.x / Qt 6.x - OK' 와 화면 플러그인 줄 확인
 ```
 
+`./run.csh` 는 띄울 때마다 맨 위 점검에 무엇으로 띄우는지 한 줄을 찍습니다 (Qt 를 불러 보지는 않고
+설치 기록만 읽어 빠릅니다):
+
+```text
+화면 라이브러리: PySide6 6.9.3 (STORAGE_MANAGER_QT 안 정함 = auto · PyQt5 없음)
+```
+
 **PySide6(Qt 6.5 이상)는 시스템 라이브러리 `libxcb-cursor.so.0` 이 있어야 창을 띄웁니다** —
 pip 으로는 들어오지 않습니다. 진단이 `xcb-cursor` 를 말하면:
 
@@ -1313,7 +1320,7 @@ pip 으로는 들어오지 않습니다. 진단이 `xcb-cursor` 를 말하면:
    `LD_LIBRARY_PATH` 앞에 붙여 먼저 찾습니다. 앱 폴더 쪽은 zip 을 새로 풀면 사라집니다.
 3. 그동안은 `setenv STORAGE_MANAGER_QT pyqt5` 로 PyQt5 를 씁니다.
 
-현장 점검(`smvwp_cli.py field`)의 `F` 코드에 둘의 판·쓰는 것·xcb-cursor 가 함께 실립니다.
+현장 점검(`smvwp_cli.py diagnose`)의 `F` 코드에 둘이 있는지·xcb-cursor·쓰는 것(끝 칸 1 = PySide6)이 함께 실립니다.
 
 ## 테스트
 
