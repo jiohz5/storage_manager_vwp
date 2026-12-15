@@ -2699,15 +2699,16 @@ class TonightCardTests(_GuiCase):
             self.assertGreater(lower.y(), upper.geometry().bottom(), "줄이 겹쳤다")
         self.assertTrue(window.tonight_scroll.verticalScrollBar().isVisible())
         self.assertLessEqual(window.tonight_card.geometry().bottom(), window.right_column.height())
-        # 낮은 창에서도 적어도 네 줄 - '용량 변화' 카드를 먼저 접는다
+        # 낮은 창에서도 적어도 네 줄 - 자리가 모자라면 '용량 변화' 카드를 먼저 접는다 (접히는지는
+        # 글꼴 크기에 달렸다 - 리눅스 PySide6 에서는 이 창에서도 들어갔다)
         from smvwp.gui.main_window import MINIMUM_SIZE, TONIGHT_MIN_ROWS
 
         window.resize(*MINIMUM_SIZE)
         for _ in range(3):
             _app().processEvents()
-        self.assertFalse(window.changes_card.isVisible())
         visible = window.tonight_scroll.viewport().height()
         self.assertGreaterEqual(visible, window._tonight_rows_height(TONIGHT_MIN_ROWS))
+        self.assertLessEqual(window.tonight_card.geometry().bottom(), window.right_column.height())
 
     def test_a_few_accounts_show_whole_without_a_scroll_bar(self):
         window = self.window
