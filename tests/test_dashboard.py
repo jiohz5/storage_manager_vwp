@@ -179,6 +179,31 @@ class ProgressAndSharedReadTests(unittest.TestCase):
         for key in ("dashboard.step.health", "dashboard.step.scan", "dashboard.step.plan"):
             self.assertIn(i18n.t(key), line)
 
+    def test_a_slow_read_names_its_slowest_step_in_the_hand_over_code(self):
+        """넘겨받는 줄은 숫자를 떼서 `W-8VY9M` 만으로는 어느 단계가 느렸는지 몰랐다
+        (2026-12-15 실기) - 가장 오래 걸린 단계를 연 줄이 코드 뒤에 붙는다."""
+
+        import linecache
+
+        from smvwp import feedback
+        from smvwp.scan_store import db as scan_db
+
+        real = scan_db.connect
+
+        def slow_open(data_dir):
+            time.sleep(0.3)
+            return real(data_dir)
+
+        with patch.object(dashboard, "SLOW_READ_SECONDS", 0.0), \
+                patch("smvwp.scan_store.db.connect", side_effect=slow_open):
+            with self.assertLogs("smvwp.dashboard", level="WARNING") as logs:
+                dashboard.read_dashboard(self.data_dir, self.config)
+        record = logs.records[0]
+        (path, line), = record.smvwp_sites
+        self.assertIn('step("dashboard.step.open")', linecache.getline(path, line))
+        code = feedback.code_for(record, with_numbers=False)
+        self.assertEqual(code.split("-")[2], feedback.site_code(feedback.rel_path(path), line))
+
     def test_a_slow_read_leaves_the_time_of_each_step(self):
         """어디를 줄일지 실기의 숫자로 정한다."""
 

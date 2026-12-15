@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from ..qt.QtCore import Qt, QTimer, pyqtSignal
+from ..qt.QtCore import QEvent, Qt, QTimer, pyqtSignal
 from ..qt.QtGui import QFontDatabase
 from ..qt.QtWidgets import (
     QApplication,
@@ -873,11 +873,14 @@ class LoadTestDialog(QDialog):
         rows.addStretch(1)
         self._rows_box = rows
         self.rows: Dict[str, StepRow] = {}
-        # 단계가 많으면(깊은 시험) 카드 안에서 스크롤 - 창이 1080 화면을 넘지 않게
+        # 단계가 많으면(깊은 시험) 카드 안에서 스크롤 - 창이 1080 화면을 넘지 않게.
+        # 옆으로도 - 문제 알약이 대여섯 붙은 줄은 창보다 길어 끝(상태 알약까지)이 잘렸다
+        # (2026-12-15 실기). 옆 스크롤바가 뜨고 지는 것은 `_fit_rows` 가 높이에 넣는다.
         self.rows_scroll = QScrollArea()
         self.rows_scroll.setWidgetResizable(True)
         self.rows_scroll.setFrameShape(QFrame.NoFrame)
-        self.rows_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.rows_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.rows_scroll.horizontalScrollBar().installEventFilter(self)
         self.rows_scroll.setWidget(card)
         self._rows_card = card
         for step in self._steps:
@@ -961,11 +964,22 @@ class LoadTestDialog(QDialog):
         return row
 
     def _fit_rows(self) -> None:
-        """단계 줄 카드 높이 - 다 보이면 그만큼, 많으면 `ROWS_MAX_HEIGHT` 에서 스크롤."""
+        """단계 줄 카드 높이 - 다 보이면 그만큼, 많으면 `ROWS_MAX_HEIGHT` 에서 스크롤.
+
+        옆 스크롤바가 떠 있으면 그 두께를 더한다 - 안 더하면 바가 마지막 줄을 덮고, 그
+        몇 픽셀 때문에 위아래 스크롤바까지 생긴다."""
 
         self._rows_card.adjustSize()
         wanted = self._rows_card.sizeHint().height() + 2
-        self.rows_scroll.setFixedHeight(min(wanted, ROWS_MAX_HEIGHT))
+        bar = self.rows_scroll.horizontalScrollBar()
+        across = bar.sizeHint().height() if bar.isVisibleTo(self.rows_scroll) else 0
+        self.rows_scroll.setFixedHeight(min(wanted, ROWS_MAX_HEIGHT) + across)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 규약
+        if (watched is self.rows_scroll.horizontalScrollBar()
+                and event.type() in (QEvent.Show, QEvent.Hide)):
+            self._fit_rows()
+        return super().eventFilter(watched, event)
 
     def _mode_changed(self) -> None:
         """빠른 · 깊은 - 단계 줄을 새로 세운다. 깊은 시험은 단계마다 90초로 (오래 걸려도 좋다는 시험)."""

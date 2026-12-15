@@ -2647,6 +2647,90 @@ class HomeOverviewTests(_GuiCase):
         self.assertEqual(self.window.tiles["change"].value.text() != "", True)
 
 
+class TonightCardTests(_GuiCase):
+    """'오늘 밤 상세 스캔' - 밤에 도는 계정이 스물이 넘으면 줄들이 오른쪽 칸 세로에 눌려
+    서로 겹쳐 잘렸다 (2026-12-15 실기). 줄은 제 높이를 지키고 넘치면 카드 안에서 스크롤."""
+
+    def setUp(self):
+        super().setUp()
+        from smvwp.gui.main_window import MainWindow
+
+        self.window = MainWindow(self.data_dir, self.config)
+        self.addCleanup(self.window.close)
+
+    def overview(self, count: int, long_name: str = ""):
+        from datetime import datetime, timedelta
+
+        from smvwp import scan_overview
+
+        now = datetime(2026, 12, 15, 14, 0)
+        opens = now.replace(hour=22)
+        slots, accounts = [], []
+        for index in range(count):
+            account_id = f"t{index}"
+            name = long_name if index == 0 and long_name else f"tc_project_account_{index:02d}"
+            start = opens + timedelta(minutes=17 * index)
+            slots.append(scan_overview.Slot(account_id, name, start, start + timedelta(minutes=17)))
+            accounts.append(scan_overview.AccountCoverage(
+                account_id, name, scan_overview.WAITING, total_dirs=123456, order=index + 1,
+                last_completed_at=now - timedelta(days=3)))
+        return scan_overview.Overview(
+            now=now, running=False, pass_started_at=None, pass_estimated=False, accounts=accounts,
+            nights=[scan_overview.Night(opens, opens + timedelta(hours=8), slots)], finish_at=None,
+            beyond=False, runs=[])
+
+    def shown(self, overview, size=(1840, 960)):
+        window = self.window
+        window.resize(*size)
+        window.show()
+        _app().processEvents()
+        window._show_tonight(overview)
+        for _ in range(3):
+            _app().processEvents()
+        return [window.tonight_rows.itemAt(index).widget() for index in range(window.tonight_rows.count())]
+
+    def test_many_accounts_keep_their_row_height_and_scroll_inside_the_card(self):
+        window = self.window
+        rows = self.shown(self.overview(22))
+        self.assertEqual(len(rows), 22)
+        for row in rows:
+            self.assertGreaterEqual(row.height(), row.sizeHint().height())
+        for upper, lower in zip(rows, rows[1:]):
+            self.assertGreater(lower.y(), upper.geometry().bottom(), "줄이 겹쳤다")
+        self.assertTrue(window.tonight_scroll.verticalScrollBar().isVisible())
+        self.assertLessEqual(window.tonight_card.geometry().bottom(), window.right_column.height())
+        # 낮은 창에서도 적어도 네 줄 - '용량 변화' 카드를 먼저 접는다
+        from smvwp.gui.main_window import MINIMUM_SIZE, TONIGHT_MIN_ROWS
+
+        window.resize(*MINIMUM_SIZE)
+        for _ in range(3):
+            _app().processEvents()
+        self.assertFalse(window.changes_card.isVisible())
+        visible = window.tonight_scroll.viewport().height()
+        self.assertGreaterEqual(visible, window._tonight_rows_height(TONIGHT_MIN_ROWS))
+
+    def test_a_few_accounts_show_whole_without_a_scroll_bar(self):
+        window = self.window
+        rows = self.shown(self.overview(3))
+        self.assertEqual(len(rows), 3)
+        self.assertFalse(window.tonight_scroll.verticalScrollBar().isVisible())
+        self.assertGreaterEqual(window.tonight_scroll.viewport().height(), window._tonight_rows_height())
+
+    def test_a_long_account_name_is_shortened_and_the_end_time_stays_whole(self):
+        from smvwp.qt.QtWidgets import QLabel
+
+        long_name = "tc_" + "very_long_project_account_name_" * 4
+        rows = self.shown(self.overview(2, long_name=long_name))
+        labels = rows[0].findChildren(QLabel)
+        name = next(label for label in labels if label.text() == long_name)
+        # 잘린 채로 두지 않고 '…' 로 줄이고 전체는 툴팁
+        self.assertEqual(name.toolTip(), long_name)
+        end = labels[-1]
+        self.assertGreaterEqual(end.width(), end.sizeHint().width())
+        card = self.window.tonight_card
+        self.assertLessEqual(end.mapTo(card, end.rect().topRight()).x(), card.width(), "끝 시각이 카드 밖으로")
+
+
 class HomePicturesTests(_GuiCase):
     """홈이 흰 바탕에 글자만 가득하지 않게 - 분포 막대, 24시간 칸, 할 일 카드, 용량
     변화 막대가 실제 값으로 채워지는가."""

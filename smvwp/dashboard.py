@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -118,25 +119,31 @@ class _Steps:
 
     def __call__(self, key: str) -> None:
         self._close()
-        self._current = (key, time.perf_counter())
+        # 단계를 연 자리 (`step("…")` 를 부른 줄) - 느리면 가장 오래 걸린 단계를 코드로 단다
+        caller = sys._getframe(1)
+        self._current = (key, time.perf_counter(), (caller.f_code.co_filename, caller.f_lineno))
         if self._on_step is not None:
             self._on_step(STEPS.index(key) + 1, len(STEPS), key)
 
     def _close(self) -> None:
         if self._current is not None:
-            key, began = self._current
-            self._spent.append((key, time.perf_counter() - began))
+            key, began, site = self._current
+            self._spent.append((key, time.perf_counter() - began, site))
             self._current = None
 
     def finish(self) -> None:
         self._close()
         total = time.perf_counter() - self._started
         if total >= SLOW_READ_SECONDS:
+            # 넘겨받는 줄(`SM V…`)은 숫자를 뗀다 - 어느 단계가 오래 걸렸는지 모른 채 `W-8VY9M`
+            # 만 왔다 (2026-12-15 실기). 가장 오래 걸린 단계를 연 자리를 코드로 붙인다 (`fb` 가 품).
+            slowest = max(self._spent, key=lambda part: part[1], default=None)
             logger.warning(
                 "홈 데이터를 읽는 데 %.1f초 걸렸습니다 (%s)",
                 total,
-                " · ".join(f"{i18n.t(key)} {seconds:.1f}초" for key, seconds in self._spent),
-                extra={"smvwp_slow": True},   # 오류 보고가 '느림' 으로 (`feedback.SLOW_KEY`)
+                " · ".join(f"{i18n.t(key)} {seconds:.1f}초" for key, seconds, _site in self._spent),
+                # 오류 보고가 '느림' 으로 (`feedback.SLOW_KEY`), 자리는 `feedback.SITES_KEY`
+                extra={"smvwp_slow": True, "smvwp_sites": [slowest[2]] if slowest else []},
             )
 
 

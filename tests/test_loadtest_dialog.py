@@ -182,6 +182,31 @@ class LoadTestDialogTests(unittest.TestCase):
         self.assertTrue(dialog.code_lines[2].isHidden())
         self.assertEqual(dialog.code_lines[1].text(), finished_result().code_lines()[1])
 
+    def test_a_row_longer_than_the_window_scrolls_sideways_and_the_bar_covers_no_row(self):
+        """문제 알약이 대여섯 붙은 줄은 창보다 길어 끝(상태 알약까지)이 잘렸다 - 옆 스크롤바가
+        뜨고, 그 두께만큼 칸이 높아져 마지막 줄을 덮지 않는다 (2026-12-15 실기)."""
+
+        dialog = self.dialog()
+        result = finished_result()
+        result.steps[1].problems = "rdctsmkqulvz"
+        dialog.show_result(result)
+        dialog.resize(820, 720)
+        dialog.show()
+        for _ in range(3):
+            _app().processEvents()
+        scroll = dialog.rows_scroll
+        self.assertGreater(dialog._rows_card.width(), scroll.viewport().width())
+        self.assertTrue(scroll.horizontalScrollBar().isVisible())
+        self.assertFalse(scroll.verticalScrollBar().isVisible(), "옆 스크롤바가 마지막 줄을 덮었다")
+        self.assertGreaterEqual(scroll.viewport().height(), dialog._rows_card.sizeHint().height())
+        # 넓히면 옆 스크롤바가 지고 칸도 그만큼 낮아진다
+        tall = scroll.height()
+        dialog.resize(dialog._rows_card.minimumSizeHint().width() + 200, 720)
+        for _ in range(3):
+            _app().processEvents()
+        self.assertFalse(scroll.horizontalScrollBar().isVisible())
+        self.assertLess(scroll.height(), tall)
+
     def test_best_values_for_day_weeknight_and_weekend(self):
         # 2026-12-09 "낮과 밤(주말 포함)에 어느 것이 적절한지 베스트 수치도"
         dialog = self.dialog()

@@ -43,6 +43,7 @@ from ..qt.QtWidgets import (
     QPushButton,
     QListWidget,
     QListWidgetItem,
+    QScrollArea,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -88,6 +89,10 @@ logger = logging.getLogger(__name__)
 
 # 홈 오른쪽 칸('무엇부터 할까', '오늘 밤 상세 스캔')의 폭. 남는 가로는 계정 표가 쓴다.
 RIGHT_COLUMN_WIDTH = 400
+
+# '오늘 밤 상세 스캔' 은 적어도 이만큼의 계정 줄을 보인다 - 넘치는 줄은 카드 안에서 스크롤.
+# 이만큼도 안 들어가는 낮은 창이면 '용량 변화' 카드를 먼저 접는다.
+TONIGHT_MIN_ROWS = 4
 
 # 처음 여는 창 크기. 옆 메뉴(252)와 오른쪽 칸(400)을 빼고도 계정 표 여덟 열이 가로
 # 스크롤 없이 들어가는 폭이다 (1,200 에서는 표가 750 폭이라 옆으로 밀렸다). 화면이
@@ -1004,9 +1009,31 @@ class MainWindow(QMainWindow):
         spacing = theme.GAP_SECTION
         priority_height = (self.priority_card.sizeHint().height() if self._priority_folded
                            else self.PRIORITY_MIN_HEIGHT)
-        needed = (priority_height + self.changes_card.sizeHint().height()
-                  + self.tonight_card.sizeHint().height() + 2 * spacing)
-        self.changes_card.setVisible(self.right_column.height() >= needed)
+        # '오늘 밤' 카드는 줄 칸을 뺀 몫(제목 · 막대)과 줄 칸으로 나눠 잰다. 줄 칸은 다 보이면
+        # 그만큼, 모자라면 남는 만큼 (적어도 `TONIGHT_MIN_ROWS` 줄) 이고 나머지는 스크롤.
+        scroll = self.tonight_scroll
+        shown = scroll.sizeHint().expandedTo(scroll.minimumSize()).boundedTo(scroll.maximumSize())
+        chrome = self.tonight_card.layout().sizeHint().height() - shown.height()
+        natural = self._tonight_rows_height()
+        least = self._tonight_rows_height(TONIGHT_MIN_ROWS)
+        column = self.right_column.height()
+        changes = self.changes_card.sizeHint().height()
+        show_changes = column >= priority_height + changes + chrome + least + 2 * spacing
+        self.changes_card.setVisible(show_changes)
+        room = column - priority_height - chrome - spacing - (changes + spacing if show_changes else 0)
+        scroll.setFixedHeight(max(least, min(natural, room)))
+
+    def _tonight_rows_height(self, count: Optional[int] = None) -> int:
+        """'오늘 밤' 줄 칸에서 앞 `count` 줄(없으면 다)이 쓰는 세로."""
+
+        rows = [self.tonight_rows.itemAt(index).widget() for index in range(self.tonight_rows.count())]
+        rows = [row for row in rows if row is not None][:count]
+        if not rows:
+            return 0
+        width = self.tonight_scroll.viewport().width()
+        heights = [row.heightForWidth(width) if row.hasHeightForWidth() and width > 0
+                   else row.sizeHint().height() for row in rows]
+        return sum(heights) + self.tonight_rows.spacing() * (len(rows) - 1)
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 규약
         # 창의 크기 바뀜은 칸 배치보다 먼저 온다 - 오른쪽 칸 자신의 크기 바뀜을 듣는다.
@@ -1063,9 +1090,22 @@ class MainWindow(QMainWindow):
         box.addLayout(head)
         self.tonight_bar = TimelineBar()
         box.addWidget(self.tonight_bar)
-        self.tonight_rows = QVBoxLayout()
+        # 계정 줄은 카드 안의 스크롤 칸에 - 밤에 도는 계정이 스물이 넘으면 줄들이 오른쪽 칸
+        # 세로에 눌려 서로 겹쳐 잘렸다 (2026-12-15 실기). 칸 높이는 `_fit_right_column` 이 정한다.
+        self.tonight_list = QWidget()
+        self.tonight_list.setObjectName("tonightList")
+        self.tonight_list.setStyleSheet("QWidget#tonightList { background: transparent; }")
+        self.tonight_rows = QVBoxLayout(self.tonight_list)
+        self.tonight_rows.setContentsMargins(0, 0, 0, 0)
         self.tonight_rows.setSpacing(6)
-        box.addLayout(self.tonight_rows)
+        self.tonight_scroll = QScrollArea()
+        self.tonight_scroll.setWidgetResizable(True)
+        self.tonight_scroll.setFrameShape(QFrame.NoFrame)
+        self.tonight_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.tonight_scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        self.tonight_scroll.viewport().setAutoFillBackground(False)
+        self.tonight_scroll.setWidget(self.tonight_list)
+        box.addWidget(self.tonight_scroll)
         # 도는 순서와 시각을 어떻게 냈는지는 카드 툴팁으로 - 오른쪽 칸 세로를 두 줄
         # 설명이 먹으면 할 일 줄이 그만큼 덜 보인다.
         self.tonight_note = QLabel()
@@ -2189,6 +2229,7 @@ class MainWindow(QMainWindow):
             empty.setObjectName("muted")
             empty.setWordWrap(True)
             self.tonight_rows.addWidget(empty)
+            self._fit_right_column()
             return
         night = overview.nights[0]
         settings = self._config.settings
@@ -2213,6 +2254,7 @@ class MainWindow(QMainWindow):
             self.tonight_rows.addWidget(self._tonight_row(
                 slot, coverage.get(slot.account_id), colors[slot.account_id], overview.now,
             ))
+        self._fit_right_column()
 
     def _tonight_row(self, slot, item, color: str, now) -> QWidget:
         row = QWidget()
@@ -2231,10 +2273,11 @@ class MainWindow(QMainWindow):
         box.addWidget(number)
         text = QVBoxLayout()
         text.setSpacing(0)
-        name = QLabel(scan_overview.slot_name(slot))
+        # 긴 계정 이름 · 까닭은 '…' 로 줄이고 전체는 툴팁 - 끝 시각을 밀어내지 않게.
+        name = widgets.ElidedLabel(scan_overview.slot_name(slot))
         name.setStyleSheet(f"font-weight: {theme.WEIGHT_BOLD};")
         text.addWidget(name)
-        why = QLabel(scan_overview.tonight_why(item, now) if item is not None else "")
+        why = widgets.ElidedLabel(scan_overview.tonight_why(item, now) if item is not None else "")
         why.setObjectName("caption")
         text.addWidget(why)
         box.addLayout(text, 1)
