@@ -4447,6 +4447,42 @@ class RefreshCountedTests(_GuiCase):
         self.assertIn(usage_log.REFRESHED, [call[0][1] for call in soon.call_args_list])
 
 
+class ModeChipTests(_GuiCase):
+    """옆 메뉴 상표 밑 모드 알약 - 관리자 창인가 보기 전용인가 (2026-12-16 사용자 "관리자로 접속해도
+    쓰기가 없지 않나, 무의미하지 않아?" - 고르는 팝업 대신 무엇이 되는지를 늘 보이게)."""
+
+    def chip(self, view_only):
+        from smvwp.gui.main_window import MainWindow
+
+        from smvwp import i18n
+
+        i18n.set_language("ko")
+
+        window = MainWindow(self.data_dir, self.config, view_only=view_only)
+        self.addCleanup(window.close)
+        return window, window.sidebar.mode_chip
+
+    def test_an_admin_window_says_what_it_writes(self):
+        with patch("smvwp.admin_user.current_user", return_value="jioh"):
+            _window, chip = self.chip(False)
+        self.assertFalse(chip.isHidden())
+        self.assertEqual(chip.text(), "관리자 · jioh")
+        self.assertEqual(chip.kind, "done")
+        self.assertIn("설정 저장", chip.toolTip())
+        self.assertIn("--readonly", chip.toolTip())
+
+    def test_a_view_only_window_names_who_runs_the_scans(self):
+        from smvwp import i18n
+
+        window, chip = self.chip(True)
+        self.assertEqual(chip.text(), "보기 전용")
+        self.assertEqual(chip.kind, "soft")
+        self.assertIn("관리자(jioh)", chip.toolTip())
+        window._change_language("en")
+        self.addCleanup(i18n.set_language, "ko")
+        self.assertEqual(chip.text(), "View only")
+
+
 class LiveDfTests(_GuiCase):
     """새로고침은 언제나 지금 df - 저장하지 않은 지금 값을 옛 홈이 덮지 않는다."""
 

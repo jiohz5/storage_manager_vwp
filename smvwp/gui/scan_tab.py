@@ -995,7 +995,8 @@ class ScanTab(QFrame):
         self._drawn[index] = wanted
         if index == TAB_OVERVIEW:
             if self.overview is not None:
-                self.overview_page.show_overview(self.overview, self._get_config().settings)
+                config = self._get_config()
+                self.overview_page.show_overview(self.overview, config.settings, config)
         elif index == TAB_GUIDE:
             self._draw_guide()
         elif index == TAB_SUMMARY:

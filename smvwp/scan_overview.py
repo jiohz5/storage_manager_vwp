@@ -69,6 +69,10 @@ class AccountCoverage:
     change_excluded: int = 0
     current_kb: Optional[int] = None   # 지금 쓰는 양 - 그 계정만의 값을 알 때만 (아래)
     work_seconds: float = 0.0          # 다음에 잴 때 걸릴 일 어림 (하는 중이면 남은 일)
+    # 한 바퀴를 처음부터 다 잴 때 걸릴 일 어림 (`daily_pass` - 하루 한 바퀴 되나). 디렉터리 수나
+    # 빠르기를 다른 계정에서 빌렸으면 `guessed`.
+    full_seconds: float = 0.0
+    guessed: bool = False
     order: Optional[int] = None        # 야간 스캔이 몇 번째로 도나 (1부터). 안 돌면 None
     # 그 순서인 까닭 (`scan_order.REASON_*`) 과, 마지막 스캔 뒤로 사용량이 변한 양.
     reason: Optional[str] = None
@@ -332,6 +336,8 @@ def _fill_work(accounts: List[AccountCoverage], entries) -> None:
     for item in accounts:
         entry = by_id[item.account_id]
         speed = entry.seconds_per_dir or speed_fallback
+        item.guessed = not entry.seconds_per_dir or not (item.total_dirs or entry.current_dirs)
+        item.full_seconds = (max(item.total_dirs, entry.current_dirs or 0) or dirs_fallback) * speed
         if item.state == DOING:
             left = max(0, item.total_dirs - item.done_dirs)
             item.work_seconds = entry.eta_seconds if entry.eta_seconds else left * speed

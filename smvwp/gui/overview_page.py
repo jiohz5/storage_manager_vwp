@@ -32,9 +32,9 @@ from ..qt.QtWidgets import (
     QWidget,
 )
 
-from .. import formatting, i18n, scan_overview, scan_plan, scan_window, tiers
+from .. import daily_pass, formatting, i18n, scan_overview, scan_plan, scan_window, tiers
 from . import theme, widgets
-from .overview_widgets import Chip, MiniBar, SegmentBar, Swatch, TimelineBar, WeekPlan
+from .overview_widgets import Chip, FitBar, MiniBar, SegmentBar, Swatch, TimelineBar, WeekPlan
 from .shell import IconTile, InfoTip
 
 def state_colors(state: str):
@@ -83,6 +83,28 @@ def _label(object_name: str = "", text: str = "", wrap: bool = False) -> QLabel:
 
 def _clear(layout) -> None:
     widgets.clear_layout(layout)
+
+
+# 하루 한 바퀴 판정 알약의 색 (`daily_pass.VERDICT_*`).
+DAILY_KINDS = {
+    daily_pass.VERDICT_NONE: "soft",
+    daily_pass.VERDICT_NIGHT: "tier_normal",
+    daily_pass.VERDICT_DAY: "tier_warn",
+    daily_pass.VERDICT_SHORT: "tier_alert",
+}
+
+
+def _fill_chips(row: QHBoxLayout, chips, lead: str = "") -> None:
+    """줄을 비우고 `(글, 툴팁, 알약 종류)` 알약들을 왼쪽부터 - `lead` 면 앞에 흐린 글."""
+
+    _clear(row)
+    if lead:
+        row.addWidget(_label("muted", lead), 0, Qt.AlignVCenter)
+    for text, tip, kind in chips:
+        chip = Chip(text, kind)
+        chip.setToolTip(tip)
+        row.addWidget(chip, 0, Qt.AlignVCenter)
+    row.addStretch(1)
 
 
 def _card(hue: str = ""):
@@ -230,6 +252,7 @@ class OverviewPage(QWidget):
         self.setObjectName("subPage")
         self._overview: Optional[scan_overview.Overview] = None
         self._settings = None
+        self._config = None   # 하루 한 바퀴 카드가 계정의 볼륨을 본다 (`daily_pass`)
         self._cron = None   # `cron_status.CronStatus` - 상세 스캔 탭이 30초마다 읽어 넘긴다
 
         outer = QVBoxLayout(self)
@@ -248,7 +271,8 @@ class OverviewPage(QWidget):
 
         box.setSpacing(16)
         self.cards = {}
-        for name, build in (("pass", self._build_pass), ("plan", self._build_plan),
+        for name, build in (("pass", self._build_pass), ("daily", self._build_daily),
+                            ("plan", self._build_plan),
                             ("schedule", self._build_schedule),
                             ("accounts", self._build_accounts), ("runs", self._build_runs)):
             card = build()
@@ -303,6 +327,33 @@ class OverviewPage(QWidget):
         legend.addWidget(self.legend_tip, 0, Qt.AlignVCenter)
         legend.addStretch(1)
         section.addLayout(legend)
+        return card
+
+    def _build_daily(self):
+        """하루 한 바퀴 되나 - 판정 알약, 밤 · 낮 몫 막대(100% 금), 근거 알약, 밤만으로 되려면 올릴 것."""
+
+        card, section = _card()
+        self.daily_title = _label("sectionTitle")
+        self.daily_tip = InfoTip()
+        head = _head("gauge", self.daily_title, self.daily_tip)
+        self.daily_verdict = Chip("", "soft")
+        head.insertWidget(head.count() - 1, self.daily_verdict, 0, Qt.AlignVCenter)
+        section.addLayout(head)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(12)
+        self.daily_bar = FitBar()
+        bar.addWidget(self.daily_bar, 1, Qt.AlignVCenter)
+        self.daily_share = _label("muted")
+        bar.addWidget(self.daily_share, 0, Qt.AlignVCenter)
+        section.addLayout(bar)
+
+        self.daily_facts = QHBoxLayout()
+        self.daily_facts.setSpacing(6)
+        section.addLayout(self.daily_facts)
+        self.daily_levers = QHBoxLayout()
+        self.daily_levers.setSpacing(6)
+        section.addLayout(self.daily_levers)
         return card
 
     def _build_plan(self):
@@ -391,6 +442,8 @@ class OverviewPage(QWidget):
 
     def retranslate(self) -> None:
         self.pass_title.setText(i18n.t("overview.pass.title"))
+        self.daily_title.setText(i18n.t("daily.title"))
+        self.daily_tip.set_text(i18n.t("daily.tip"))
         self.plan_title.setText(i18n.t("plan.title"))
         self.guard_chip.setText(i18n.t("plan.guard"))
         self.guard_chip.setToolTip(i18n.t("accounts.night_guard_hint"))
@@ -414,9 +467,12 @@ class OverviewPage(QWidget):
             self.show_overview(self._overview, self._settings)
 
     # -- 채우기 ----------------------------------------------------------
-    def show_overview(self, overview: scan_overview.Overview, settings) -> None:
+    def show_overview(self, overview: scan_overview.Overview, settings, config=None) -> None:
         self._overview, self._settings = overview, settings
+        if config is not None:
+            self._config = config
         self._show_pass(overview)
+        self._show_daily()
         self._show_plan(overview.now, settings)
         self._show_schedule(overview, settings)
         self._show_accounts(overview)
@@ -457,6 +513,61 @@ class OverviewPage(QWidget):
         self._cron = status
         if self._overview is not None and self._settings is not None:
             self._show_plan(self._overview.now, self._settings)
+            self._show_daily()   # 낮 줄이 crontab 에 있나에 따라 낮 몫이 달라진다
+
+    def _show_daily(self) -> None:
+        card = self.cards["daily"]
+        if self._overview is None or self._config is None:
+            card.setVisible(False)
+            return
+        daily = daily_pass.build(self._overview, self._config, self._cron)
+        self.daily = daily
+        card.setVisible(daily.verdict != daily_pass.VERDICT_NONE)
+        if daily.verdict == daily_pass.VERDICT_NONE:
+            return
+        self.daily_verdict.setText(daily_pass.verdict_text(daily))
+        self.daily_verdict.set_kind(DAILY_KINDS[daily.verdict])
+        night, day = daily.night_share, daily.day_share
+        self.daily_bar.set_parts(
+            [(night, theme.SCAN_DONE), (day, theme.SCAN_DOING)],
+            i18n.t("daily.share_tip", night=int(round(night * 100)), day=int(round(day * 100))),
+        )
+        self.daily_share.setText(i18n.t("daily.share", percent=int(round(daily.share * 100))))
+        self.daily_share.setToolTip(self.daily_bar.toolTip())
+
+        start_hour, end_hour = scan_plan.window_hours(self._settings)
+        phases = dict(daily.phase_seconds)
+        facts = [
+            (i18n.t("daily.chip.night", hours=f"{daily.night_hours:g}", lanes=daily.night_lanes),
+             i18n.t("daily.chip.night_tip", start=start_hour, end=end_hour, lanes=daily.night_lanes,
+                    volumes=daily.volumes, per_volume=daily.per_volume), "done"),
+            (i18n.t("daily.chip.need", need=scan_plan.left_text(daily.night_seconds)),
+             i18n.t("daily.chip.need_tip", project=scan_plan.left_text(phases.get("project", 0)),
+                    backup=scan_plan.left_text(phases.get("backup", 0))), "soft"),
+        ]
+        if daily.day_hours:
+            facts.append((
+                i18n.t("daily.chip.day", hours=f"{daily.day_hours:g}", lanes=daily.day_lanes),
+                i18n.t("daily.chip.day_tip", need=scan_plan.left_text(daily.day_seconds),
+                       day_threads=getattr(self._settings, "daytime_walk_workers", 2),
+                       threads=getattr(self._settings, "checkpoint_workers", 8),
+                       slower=f"{daily.day_slower:g}"), "soft"))
+        else:
+            facts.append((i18n.t("daily.chip.day_off"), i18n.t("daily.lever.day_tip"), "soft"))
+        lane = daily.longest
+        if lane is not None:
+            facts.append((
+                i18n.t("daily.chip.longest", need=scan_plan.left_text(lane.seconds)),
+                i18n.t("daily.chip.longest_tip", names=" → ".join(lane.names), biggest=lane.biggest,
+                       biggest_need=scan_plan.left_text(lane.biggest_seconds)), "soft"))
+        if daily.guessed:
+            facts.append((i18n.t("daily.chip.guessed", count=daily.guessed),
+                          i18n.t("daily.chip.guessed_tip"), "stale"))
+        _fill_chips(self.daily_facts, facts)
+
+        levers = [(text, tip, "tier_alert" if key == "resource" else "tier_warn")
+                  for key, text, tip in daily.levers]
+        _fill_chips(self.daily_levers, levers, i18n.t("daily.levers") if levers else "")
 
     def _show_plan(self, now, settings) -> None:
         plan = scan_plan.plan_week(now, settings, self._cron)

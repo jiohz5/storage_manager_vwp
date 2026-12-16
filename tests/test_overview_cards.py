@@ -101,7 +101,7 @@ class OverviewCardTests(unittest.TestCase):
 
     def test_each_part_is_a_card(self):
         cards = self.page.cards
-        self.assertEqual(list(cards), ["pass", "plan", "schedule", "accounts", "runs"])
+        self.assertEqual(list(cards), ["pass", "daily", "plan", "schedule", "accounts", "runs"])
         for name, card in cards.items():
             with self.subTest(card=name):
                 self.assertEqual(card.objectName(), "card")
@@ -169,6 +169,95 @@ class OverviewCardTests(unittest.TestCase):
             self.assertIn("4", self.page.legend_chips[DONE].text())
         finally:
             i18n.set_language("ko")
+
+
+class _NightSettings(_Settings):
+    nightly_parallel_accounts = 8
+    night_volume_accounts = 2
+    checkpoint_workers = 8
+    daytime_scan = False
+    daytime_parallel_volumes = 1
+    daytime_walk_workers = 2
+
+
+def _daily_config(hours):
+    """계정마다 한 바퀴 시간 `{이름: 시간}` - 모두 다른 볼륨 (`/v이름/이름`)."""
+
+    from types import SimpleNamespace
+
+    accounts = [SimpleNamespace(account_id=f"a{index}", name=f"acct{index}", path=f"/v{index}/acct{index}",
+                                enabled=True, kind_is_backup=False, kind_is_project=True)
+                for index in range(9)]
+    overview = _overview()
+    for item in overview.accounts:
+        item.full_seconds = hours.get(item.name, 1) * 3600.0
+    return overview, SimpleNamespace(accounts=accounts, settings=_NightSettings())
+
+
+class DailyCardTests(unittest.TestCase):
+    """'하루 한 바퀴 되나' 카드 (2026-12-16 사용자 "꼭 하루 한 바퀴 돌릴 수 있는지 안 되는지")."""
+
+    def setUp(self):
+        _app()
+        i18n.set_language("ko")
+        from unittest.mock import patch
+        from pathlib import Path
+
+        from smvwp import nightly_scan
+        from smvwp.gui.overview_page import OverviewPage
+
+        patcher = patch.object(nightly_scan.paths, "volume_key",
+                               side_effect=lambda path, source=None: Path(path).parts[1])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.page = OverviewPage()
+        self.page.resize(1200, 900)
+
+    def tearDown(self):
+        self.page.deleteLater()
+
+    def chips(self, row):
+        from smvwp.gui.overview_widgets import Chip
+
+        items = [row.itemAt(index).widget() for index in range(row.count())]
+        return [item.text() for item in items if isinstance(item, Chip)]
+
+    def test_without_the_accounts_there_is_no_card(self):
+        self.page.show_overview(_overview(), _Settings())
+        self.assertTrue(self.page.cards["daily"].isHidden())
+
+    def test_a_night_that_fits_says_so_and_asks_nothing(self):
+        overview, config = _daily_config({"acct1": 3})
+        self.page.show_overview(overview, config.settings, config)
+        self.assertFalse(self.page.cards["daily"].isHidden())
+        self.assertIn("밤만으로 됨", self.page.daily_verdict.text())
+        self.assertEqual(self.page.daily_verdict.kind, "tier_normal")
+        self.assertEqual(self.chips(self.page.daily_levers), [])
+        facts = self.chips(self.page.daily_facts)
+        self.assertIn("밤 8시간 · 갈래 8", facts)
+        self.assertIn("낮 스캔 안 함", facts)
+        self.assertIn("하루에 한 바퀴의 267%", self.page.daily_share.text())
+
+    def test_a_short_day_names_what_to_raise(self):
+        overview, config = _daily_config({"acct1": 20})
+        self.page.show_overview(overview, config.settings, config)
+        self.assertIn("하루에 안 됨", self.page.daily_verdict.text())
+        self.assertEqual(self.page.daily_verdict.kind, "tier_alert")
+        levers = self.chips(self.page.daily_levers)
+        self.assertIn("계정 안 스레드 8 → 16", levers)
+        self.assertIn("낮 스캔 켜기", levers)
+        self.assertIn("가장 긴 갈래 20시간", self.chips(self.page.daily_facts))
+
+    def test_the_bar_stops_before_the_full_pass_line_when_short(self):
+        from smvwp.gui.overview_widgets import FitBar
+
+        bar = FitBar()
+        bar.resize(500, FitBar.HEIGHT)
+        bar.set_parts([(0.4, "#000000")])
+        self.assertLess(500 * 0.4 / bar.scale, bar.marker_x())
+        bar.set_parts([(1.5, "#000000"), (0.5, "#000000")])
+        self.assertGreater(500 * 2.0 / bar.scale, bar.marker_x())
+        self.assertLessEqual(500 * 2.0 / bar.scale, 500)
 
 
 class InfoTipTests(unittest.TestCase):

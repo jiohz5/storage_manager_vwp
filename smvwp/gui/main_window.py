@@ -374,6 +374,7 @@ class MainWindow(QMainWindow):
         if self._view_only:
             self._scan_tab.set_view_only(True)
             self.status_bar_label.setText(self._view_only_text())
+        self._show_mode()
         self._scan_tab.banner_changed.connect(self._update_home_scan_banner)
         self._scan_tab.overview_changed.connect(self._on_overview_changed)
         self._scan_tab.new_runs_changed.connect(self._show_new_runs)
@@ -439,6 +440,22 @@ class MainWindow(QMainWindow):
         if self._view_only:
             return i18n.t("app.title_view_only", title=title)
         return title
+
+    def _show_mode(self) -> None:
+        """옆 메뉴 상표 밑 모드 알약 - 관리자 창인가 보기 전용인가, 툴팁은 무엇이 되나."""
+
+        from .. import admin_user
+
+        admins = admin_user.label(admin_user.admins_of(self._config.settings))
+        if not self._view_only:
+            user = admin_user.current_user() or admins
+            self.sidebar.set_mode(i18n.t("shell.mode.admin", user=user), "done",
+                                  i18n.t("shell.mode.admin_tip"))
+            return
+        text = (i18n.t("shell.mode.scoped", label=self._config.scope_label)
+                if scope.is_narrowed(self._config) else i18n.t("shell.mode.view_only"))
+        self.sidebar.set_mode(text, "soft", self._view_only_text() + "\n"
+                              + i18n.t("shell.mode.view_only_tip", admins=admins))
 
     def _view_only_text(self) -> str:
         if scope.is_narrowed(self._config):
@@ -1255,6 +1272,7 @@ class MainWindow(QMainWindow):
         self.tabs.setTabText(0, i18n.t("tab.home"))
         self.tabs.setTabText(1, i18n.t("tab.scan"))
         self.sidebar.retranslate()
+        self._show_mode()
         for name in self.sidebar.tool_items:
             self.sidebar.set_tool_text(name, i18n.t(f"shell.tool.{name}"))
         self._show_report_badge()

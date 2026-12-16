@@ -533,3 +533,59 @@ class Swatch(QWidget):
         painter.setBrush(QColor(self._color() if callable(self._color) else self._color))
         painter.drawRoundedRect(QRectF(0, 0, self.width(), self.height()), 2, 2)
         painter.end()
+
+
+class FitBar(QWidget):
+    """하루에 한 바퀴의 몇 % - 몫(밤 · 낮)을 이어 칠하고, 꼭 한 바퀴(100%) 자리에 세로 금.
+
+    한 바퀴를 넘으면 막대가 금 너머로 가고, 모자라면 금 앞에서 멈춘다 - 글자를 읽지 않아도
+    '되나 안 되나' 가 보인다 (`daily_pass`)."""
+
+    HEIGHT = 18
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.parts: List[Tuple[float, str]] = []
+        self.setFixedHeight(self.HEIGHT)
+        self.setMinimumWidth(120)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setStyleSheet("background: transparent;")
+
+    def set_parts(self, parts: Sequence[Tuple[float, str]], tip: str = "") -> None:
+        """`[(한 바퀴의 몇, 색)]`."""
+
+        self.parts = [(max(0.0, fraction), color) for fraction, color in parts]
+        self.setToolTip(tip)
+        self.update()
+
+    @property
+    def scale(self) -> float:
+        """막대 끝이 한 바퀴의 몇인가 - 한 바퀴보다 넉넉하게 (금이 끝에 붙지 않게)."""
+
+        return max(1.25, sum(fraction for fraction, _color in self.parts) * 1.05)
+
+    def marker_x(self) -> float:
+        return self.width() / self.scale
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        width, height = self.width(), self.height()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        top = (height - 10) / 2
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(theme.BORDER))
+        painter.drawRoundedRect(QRectF(0, top, width, 10), 5, 5)
+        x = 0.0
+        for fraction, color in self.parts:
+            span = width * fraction / self.scale
+            if span <= 0:
+                continue
+            painter.setBrush(QColor(color))
+            painter.drawRect(QRectF(x, top, min(span, width - x), 10))
+            x += span
+        pen = QPen(QColor(theme.TEXT))
+        pen.setWidthF(2.0)
+        painter.setPen(pen)
+        marker = self.marker_x()
+        painter.drawLine(QPointF(marker, 0), QPointF(marker, height))
+        painter.end()

@@ -95,6 +95,12 @@ class ReportTests(_Case):
         self.assertNotIn("! 읽지 못함", text, text)
         self.assertTrue(text.rstrip().endswith("-- 끝 --"))
 
+    def test_the_night_part_says_whether_one_pass_fits_a_day(self):
+        """2026-12-16 "꼭 하루 한 바퀴 돌릴 수 있는지" - 실기 점검만 받아도 판정이 보이게."""
+
+        self.fill()
+        self.assertIn("하루 한 바퀴: ", self.build())
+
     def test_account_paths_are_not_in_it(self):
         self.fill()
         self.assertNotIn("very_secret_project_path", self.build())

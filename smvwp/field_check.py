@@ -492,6 +492,14 @@ def _night_order(report: Report, data_dir: Path, config, lines: List[str]) -> No
     lines.append(f"이번 바퀴: 끝 {overview.count(scan_overview.DONE)} · 하는 중 "
                  f"{overview.count(scan_overview.DOING)} · 대기 {overview.count(scan_overview.WAITING)}"
                  f" · 못 봄 {overview.count(scan_overview.UNSEEN)}  (디렉터리 {overview.percent}%)")
+    # 하루 한 바퀴 되나 (`daily_pass` - 2026-12-16 "꼭 하루 한 바퀴 돌릴 수 있는지").
+    from . import daily_pass
+
+    daily = daily_pass.build(overview, config)
+    if daily.verdict != daily_pass.VERDICT_NONE:
+        lines.append(daily_pass.code_text(daily))
+        for _key, text, _tip in daily.levers:
+            lines.append(f"  올릴 것: {text}")
     queue = overview.queue
     lines.append(f"다음에 도는 순서 (앞 {min(QUEUE_SHOWN, len(queue))}개 / {len(queue)}개)")
     for item in queue[:QUEUE_SHOWN]:

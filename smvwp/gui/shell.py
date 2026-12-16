@@ -743,10 +743,12 @@ class Sidebar(QFrame):
         names.setSpacing(0)
         self.brand_name = QLabel()
         self.brand_name.setObjectName("brandName")
-        self.brand_sub = QLabel("storage_manager_vwp")
-        self.brand_sub.setObjectName("faint")
+        # 상표 밑은 이 창의 모드 - 관리자 / 보기 전용 (`set_mode`, 2026-12-16 사용자 "관리자로 접속해도
+        # 쓰기가 없지 않나" - 고르는 팝업 대신 무엇이 되는지를 늘 보이게).
+        self.mode_chip = Chip("", "soft")
+        self.mode_chip.setVisible(False)
         names.addWidget(self.brand_name)
-        names.addWidget(self.brand_sub)
+        names.addWidget(self.mode_chip, 0, Qt.AlignLeft)
         brand.addLayout(names, 1)
         body.addLayout(brand)
 
@@ -883,10 +885,19 @@ class Sidebar(QFrame):
             tip += "\n" + i18n.t("shell.theme.tip_env", name=theme.THEME_ENV, value=override)
         self.theme_choice.setToolTip(tip)
 
+    def set_mode(self, text: str, kind: str, tip: str) -> None:
+        """상표 밑 모드 알약 - `관리자 · jioh` / `보기 전용`, 툴팁은 이 창이 하는 것."""
+
+        self.mode_chip.setText(text)
+        self.mode_chip.set_kind(kind)
+        self.mode_chip.setToolTip(tip)
+        self.mode_chip.setVisible(bool(text))
+
     def restyle(self) -> None:
         """화면 색을 바꾼 뒤 - 그림을 다시 그리고 아이콘을 새 색으로."""
 
         self.language_btn.setIcon(icons.icon("globe", theme.TEXT_MUTED))
+        self.mode_chip.set_kind(self.mode_chip.kind)   # 알약 색은 만들 때 테마에서 꺼낸다
         self.theme_choice.set_mode(theme.mode())
         for widget in self.findChildren(QWidget):
             QWidget.update(widget)   # PySide6 의 표 · 목록은 update(index) 만 받는다
