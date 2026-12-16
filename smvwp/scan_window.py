@@ -70,12 +70,39 @@ def parse_holidays(values) -> FrozenSet[date]:
 
 def weekend_through(settings) -> DaysOff:
     """설정의 이어 도는 쉬는 날 - 주말 이어 돌기(`detail_scan_weekend_through`)와 고른 공휴일
-    (`detail_scan_holidays`, 2026-12-06 사용자 결정). 설정 값이 없는 옛 것·흉내 낸 것은 없음."""
+    (`detail_scan_holidays`, 2026-12-06 사용자 결정), 법정공휴일 (`detail_scan_legal_holidays`,
+    2026-12-16). 설정 값이 없는 옛 것·흉내 낸 것은 없음."""
 
+    holidays = parse_holidays(getattr(settings, "detail_scan_holidays", ()))
+    if getattr(settings, "detail_scan_legal_holidays", False) is True:
+        from . import legal_holidays
+
+        holidays = holidays | legal_holidays.days()
     return DaysOff(
         weekend=bool(getattr(settings, "detail_scan_weekend_through", False)),
-        holidays=parse_holidays(getattr(settings, "detail_scan_holidays", ())),
+        holidays=holidays,
     )
+
+
+def weekend_at(now: datetime, start_hour: int = DEFAULT_START_HOUR, days_off=True) -> bool:
+    """이 시각을 '주말' (주말 · 공휴일 세기 · 표기) 로 보나 - **그날이 쉬는 날**이거나, 시간창이 열린 뒤
+    (`start_hour` 부터) 이고 **다음 날이 쉬는 날**.
+
+    2026-12-16 사용자 "주말은 밤낮없이 주말로 표기". 예전에는 '끝나는 아침이 쉬는 날인가' 만 봐서
+    (`ends_on_weekend`), 토 · 일 낮에 이어 도는 스캔이 평일 밤으로, 일요일 밤이 평일로 나왔다. 이제 금요일
+    22시부터 일요일 24시까지가 주말이고, 월요일 0~6시만 평일 밤이다 (공휴일도 같다)."""
+
+    off = _days_off(days_off)
+    if off is None:
+        return False
+    today = now.date()
+    return off.is_off(today) or (now.hour >= start_hour and off.is_off(today + ONE_DAY))
+
+
+def calendar_days_off(settings) -> DaysOff:
+    """달력의 쉬는 날 - 토 · 일은 늘 (주말 이어 돌기를 꺼도 토요일은 주말이다), 고른 공휴일 · 법정공휴일."""
+
+    return DaysOff(weekend=True, holidays=weekend_through(settings).holidays)
 
 
 def _days_off(weekend) -> Optional[DaysOff]:

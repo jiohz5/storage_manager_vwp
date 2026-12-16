@@ -44,9 +44,9 @@ from ..qt.QtWidgets import (
     QWidget,
 )
 
-from .. import formatting, i18n, large_files, path_check, people, scan_digest, scan_store, tiers
+from .. import formatting, i18n, large_files, night_story, path_check, people, scan_digest, scan_store, tiers
 from .. import partial_read, workflow
-from . import path_actions, theme, visuals, widgets
+from . import overview_widgets, path_actions, theme, visuals, widgets
 
 # 세부 탭. 순서가 곧 화면 순서다 (옆 메뉴의 하위 메뉴도) - 현황(`overview_page`)이 먼저 열린다.
 # 계정별 다음은 고른 계정 하나를 보는 쪽들 - 화면 머리 오른쪽에 계정 고르기가 선다. 정리
@@ -580,6 +580,42 @@ class SummaryPage(QWidget):
             cards.addWidget(card, 1)
         layout.addLayout(cards)
 
+        # 지난밤 - 어느 계정을 어느 몫으로 언제부터 언제까지 (`night_story`, 2026-12-16)
+        layout.addSpacing(6)
+        self.night_box = QWidget()
+        night = QVBoxLayout(self.night_box)
+        night.setContentsMargins(0, 0, 0, 0)
+        night.setSpacing(4)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.night_title = QLabel()
+        self.night_title.setObjectName("sectionTitle")
+        head.addWidget(self.night_title)
+        self.night_when = QLabel()
+        self.night_when.setObjectName("caption")
+        head.addWidget(self.night_when)
+        self.night_chips = QHBoxLayout()
+        self.night_chips.setSpacing(4)
+        head.addLayout(self.night_chips)
+        head.addStretch(1)
+        night.addLayout(head)
+        self.night_note = QLabel()
+        self.night_note.setObjectName("caption")
+        self.night_note.setWordWrap(True)
+        night.addWidget(self.night_note)
+        self.night_line = overview_widgets.RunTimeline()
+        self.night_line.chosen.connect(lambda account_id: self.finding_chosen.emit(account_id, TAB_RUNS))
+        # 함께 돈 계정이 많으면 줄이 늘어 창을 밀지 않게 굴린다 (화면 1080 px 이하).
+        self.night_scroll = QScrollArea()
+        self.night_scroll.setWidgetResizable(True)
+        self.night_scroll.setFrameShape(QFrame.NoFrame)
+        self.night_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.night_scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        self.night_scroll.setWidget(self.night_line)
+        night.addWidget(self.night_scroll)
+        self.night_box.setVisible(False)
+        layout.addWidget(self.night_box)
+
         layout.addSpacing(6)
         body = QHBoxLayout()
         body.setSpacing(18)
@@ -587,7 +623,19 @@ class SummaryPage(QWidget):
         left.setSpacing(4)
         self.findings_caption = QLabel()
         self.findings_caption.setObjectName("sectionTitle")
-        left.addWidget(self.findings_caption)
+        caption_row = QHBoxLayout()
+        caption_row.setSpacing(8)
+        caption_row.addWidget(self.findings_caption)
+        # 못 읽은 곳 - 어디를 어느 단계에서 왜, 그래서 무엇을 못 얻었나 (`unread_dialog`, 2026-12-16)
+        self.unread_button = QPushButton()
+        self.unread_button.setObjectName("chipButton")
+        self.unread_button.setCursor(Qt.PointingHandCursor)
+        self.unread_button.clicked.connect(self.open_unread)
+        self.unread_button.setVisible(False)
+        caption_row.addWidget(self.unread_button)
+        caption_row.addStretch(1)
+        left.addLayout(caption_row)
+        self._unread = []
         self.findings_hint = QLabel()
         self.findings_hint.setObjectName("caption")
         self.findings_hint.setWordWrap(True)
@@ -749,6 +797,133 @@ class SummaryPage(QWidget):
 
         self._show_findings(digest)
         self._show_growth(compared)
+
+    def show_unread(self, places) -> None:
+        """'못 읽은 곳 N' 알약 - 없으면 숨긴다. 툴팁에 단계별 수."""
+
+        from .. import unread
+
+        self._unread = list(places or ())
+        self.unread_button.setVisible(bool(self._unread))
+        if not self._unread:
+            return
+        counts = unread.stage_counts(self._unread)
+        self.unread_button.setText(i18n.t("unread.button", count=len(self._unread)))
+        self.unread_button.setToolTip("\n".join(
+            [i18n.t("unread.button_tip")]
+            + [i18n.t("unread.stage_count", stage=i18n.t(f"unread.stage.{stage}"), count=counts[stage])
+               for stage in unread.STAGES if counts.get(stage)]))
+
+    def open_unread(self):
+        from .unread_dialog import UnreadDialog
+
+        dialog = UnreadDialog(self._unread, self)
+        dialog.show()
+        return dialog
+
+    # 지난밤 칸이 한꺼번에 보이는 줄 수 - 넘으면 굴린다
+    NIGHT_ROWS_SHOWN = 4
+    # 칸 결과 -> 오른쪽 끝 띠 (`RunTimeline.MARKS`)
+    NIGHT_MARKS = {
+        night_story.OUT_DONE: "done", night_story.OUT_CARRY: "carry", night_story.OUT_RUNNING: "running",
+        night_story.OUT_UNAVAILABLE: "warn", night_story.OUT_FAILED: "bad", night_story.OUT_CUT: "bad",
+    }
+    # 결과 알약 `(결과, 알약 종류)` - 이 차례로
+    NIGHT_OUTCOME_CHIPS = (
+        (night_story.OUT_DONE, "tier_normal"), (night_story.OUT_CARRY, "doing"),
+        (night_story.OUT_RUNNING, "doing"), (night_story.OUT_NOT_REACHED, "soft"),
+        (night_story.OUT_UNAVAILABLE, "tier_alert"), (night_story.OUT_FAILED, "tier_emergency"),
+        (night_story.OUT_CUT, "tier_emergency"),
+    )
+
+    def show_night(self, story) -> None:
+        """지난밤 - 머리 한 줄(때 · 알약)과 시간 막대. 이야기가 없으면 숨긴다."""
+
+        self.night_box.setVisible(story is not None)
+        widgets.clear_layout(self.night_chips)
+        if story is None:
+            return
+        self.night_title.setText(i18n.t(f"night.title.{story.mode}"))
+        self.night_when.setText(self._night_when(story))
+        self.night_note.setVisible(not story.journaled)
+        self.night_scroll.setVisible(story.journaled)
+        if not story.journaled:
+            self.night_note.setText(i18n.t("night.not_journaled"))
+            return
+        for text, kind, tip in self._night_chips(story):
+            chip = overview_widgets.Chip(text, kind)
+            chip.setToolTip(tip)
+            self.night_chips.addWidget(chip)
+        items = []
+        for row, block in story.placed():
+            end = block.ended or story.ended or story.now or block.started
+            items.append((row, block.started, end, block.backup, self._night_mark(block), block.name,
+                          self._night_tip(block), block.account_id))
+        axis_end = story.ended or story.now or story.started
+        self.night_line.set_story(story.started or axis_end, axis_end, story.lanes, items, story.holds)
+        shown = min(story.lanes, self.NIGHT_ROWS_SHOWN)
+        self.night_scroll.setFixedHeight(shown * self.night_line.LANE + self.night_line.AXIS + 4)
+
+    def _night_mark(self, block) -> str:
+        mark = self.NIGHT_MARKS.get(block.outcome, "")
+        if mark in ("done", "carry") and block.unread:
+            return "warn"
+        return mark
+
+    @staticmethod
+    def _clock(moment) -> str:
+        return moment.strftime("%m/%d %H:%M") if moment else "?"
+
+    def _night_when(self, story) -> str:
+        start = self._clock(story.started)
+        if story.running:
+            return i18n.t("night.when_running", start=start)
+        seconds = (story.ended - story.started).total_seconds() if story.started and story.ended else None
+        return i18n.t("night.when", start=start, end=self._clock(story.ended),
+                      duration=self._duration_text(seconds))
+
+    def _night_chips(self, story) -> list:
+        """`[(글, 알약 종류, 툴팁)]` - 몫 둘, 결과, 앞당긴 백업, 함께 돈 수, 안전장치."""
+
+        chips = []
+        names = {}
+        for block in story.blocks:
+            names.setdefault(block.share, []).append(block.name)
+            names.setdefault(block.outcome, []).append(block.name)
+        shares = story.shares()
+        for share in ("project", "backup"):
+            if shares.get(share):
+                chips.append((i18n.t(f"night.chip.{share}", count=shares[share]), share,
+                              i18n.t(f"night.chip.{share}_tip") + "\n" + ", ".join(names.get(share, []))))
+        counts = story.counts()
+        for outcome, kind in self.NIGHT_OUTCOME_CHIPS:
+            if counts.get(outcome):
+                chips.append((i18n.t(f"night.out.{outcome}", count=counts[outcome]), kind,
+                              i18n.t(f"night.out.{outcome}_tip") + "\n" + ", ".join(names.get(outcome, []))))
+        pulled = story.pulled_backups
+        if pulled:
+            chips.append((i18n.t("night.chip.pulled", count=len(pulled)), "tier_warn",
+                          i18n.t("night.chip.pulled_tip") + "\n" + ", ".join(block.name for block in pulled)))
+        chips.append((i18n.t("night.chip.lanes", count=story.lanes), "soft",
+                      i18n.t("night.chip.lanes_tip", parallel=story.parallel)))
+        if story.holds or story.downs:
+            chips.append((i18n.t("night.chip.guard", holds=len(story.holds), downs=story.downs), "tier_alert",
+                          i18n.t("night.chip.guard_tip", lowest=story.lowest or "-")))
+        return chips
+
+    def _night_tip(self, block) -> str:
+        lines = [f"{block.name} · {i18n.t('night.share.' + block.share)}"]
+        lines.append(i18n.t("night.tip.span", start=self._clock(block.started), end=self._clock(block.ended),
+                            duration=self._duration_text(block.seconds)))
+        lines.append(i18n.t("night.tip.why", reason=i18n.t(f"night.reason.{block.reason}")))
+        lines.append(i18n.t("night.tip.result", result=i18n.t(f"night.result.{block.outcome}")))
+        if block.done_dirs is not None:
+            lines.append(i18n.t("night.tip.dirs", done=block.done_dirs or 0, failed=block.failed_dirs or 0,
+                                partial=block.partial_dirs or 0, left=block.left_dirs or 0))
+        if block.volume:
+            lines.append(i18n.t("night.tip.volume", volume=block.volume))
+        lines.append(i18n.t("night.tip.click"))
+        return "\n".join(lines)
 
     @staticmethod
     def _growth_chip(growth) -> list:

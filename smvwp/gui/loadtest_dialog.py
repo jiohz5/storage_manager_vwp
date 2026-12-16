@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from pathlib import Path
@@ -274,8 +275,25 @@ class _ChipRow(QWidget):
 BEST_NAME_WIDTH = 110
 
 
-def best_chips(best, cpus=None) -> List[tuple]:
-    """(글, 알약 종류, 툴팁) - 설정 칸과 값, 빠르기, 지금 설정과 견줌, 우리 몫, NFS."""
+def pass_chip(step, work, night_hours: float = 8.0) -> Optional[tuple]:
+    """이 세기로 등록 계정 한 바퀴 `(글, 알약, 툴팁)` - 모르면 None (`loadtest.pass_seconds`)."""
+
+    seconds = loadtest.pass_seconds(step, work)
+    if seconds is None:
+        return None
+    nights = max(1, math.ceil(seconds / 3600 / night_hours)) if night_hours > 0 else 1
+    tip = [i18n.t("loadtest.chip.pass_tip", files=f"{work.files:,}", accounts=work.accounts,
+                  volumes=len(work.volumes), biggest=f"{work.volumes[0][1]:,}", hours=f"{night_hours:.0f}")]
+    if work.unknown:
+        tip.append(i18n.t("loadtest.chip.pass_unknown", count=len(work.unknown), names=", ".join(work.unknown[:5])))
+    if work.backups:
+        tip.append(i18n.t("loadtest.chip.pass_backups", count=work.backups))
+    return (i18n.t("loadtest.chip.pass", when=duration_text(seconds), nights=nights),
+            "tier_warn" if nights > 1 else "change_up", "\n".join(tip))
+
+
+def best_chips(best, cpus=None, passing: Optional[tuple] = None) -> List[tuple]:
+    """(글, 알약 종류, 툴팁) - 설정 칸과 값, 빠르기, 한 바퀴 예상, 지금 설정과 견줌, 우리 몫, NFS."""
 
     step = best.step
     now = best.current_key.replace("x", "×") if best.current_key else "?"
@@ -283,6 +301,8 @@ def best_chips(best, cpus=None) -> List[tuple]:
               i18n.t(f"speed.field.{key}.tip")) for key, value in best.values().items()]
     if step.rate is not None:
         chips.append((i18n.t("loadtest.chip.rate", rate=_count(step.rate)), "soft", i18n.t("loadtest.chip.rate_tip")))
+    if passing is not None:
+        chips.append(passing)
     if best.same:
         chips.append((i18n.t("loadtest.best.same"), "soft", ""))
     elif best.gain is not None:
@@ -328,7 +348,7 @@ class BestRow(QWidget):
         box.addWidget(self.values)
         box.addStretch(1)
 
-    def set_best(self, best, cpus=None) -> None:
+    def set_best(self, best, cpus=None, passing: Optional[tuple] = None) -> None:
         if best is None:
             self.key_chip.setText(i18n.t("loadtest.best.waiting"))
             self.key_chip.set_kind("unseen")
@@ -343,7 +363,7 @@ class BestRow(QWidget):
             self.key_chip.setText(f"{best.step.lanes}×{best.step.workers}")
             self.key_chip.set_kind("tier_normal")
             self.key_chip.setToolTip(step_tip(best.step))
-            self.values.set_chips(best_chips(best, cpus))
+            self.values.set_chips(best_chips(best, cpus, passing))
         self.updateGeometry()
 
     def texts(self) -> List[str]:
@@ -417,11 +437,11 @@ class StepRow(QWidget):
         self.bar.setToolTip(self.bar.parts()[0][2] if self.bar.parts() else "")
         self.values.set_chips(value_chips(sample_values(sample), baseline_rtt))
 
-    def set_result(self, step, baseline_rtt=None) -> None:
+    def set_result(self, step, baseline_rtt=None, passing: Optional[tuple] = None) -> None:
         self._set_state("done", "", "soft")
         self.bar.set_parts(bar_parts(step.ours, step.others, step.cpu_count), 1000)
         self.bar.setToolTip(self.bar.parts()[0][2] if self.bar.parts() else "")
-        self.values.set_chips(value_chips(result_values(step), baseline_rtt))
+        self.values.set_chips(value_chips(result_values(step), baseline_rtt) + ([passing] if passing else []))
         self.level_chip.setText(i18n.t("loadtest.chip.level", day=i18n.t(f"loadtest.level.{step.day}"),
                                        night=i18n.t(f"loadtest.level.{step.night}")))
         self.level_chip.set_kind(LEVEL_CHIPS.get(step.night, "soft"))
@@ -791,6 +811,12 @@ class LoadTestDialog(QDialog):
         # 시작 단추가 '낮 스캔 멈추고 시작' 인가 - 매시 뜨는 낮 스캔이 쥐었을 때 (2026-12-13)
         self.make_way = False
         groups = loadtest.volume_groups(config)
+        # 등록 계정의 한 바퀴 일감 - 단계마다 '한 바퀴 약 N시간' (`loadtest.workload`, 2026-12-16)
+        try:
+            self.work = loadtest.workload(self._data_dir, config)
+        except Exception:  # 예상이 없어도 시험은 선다
+            self.work = None
+        self._night_hours = loadtest.window_hours(config.settings)
         self._volumes = len(groups)
         self._accounts = sum(len(items) for items in groups)
         self._steps = loadtest.plan_steps(config.settings, self._volumes)
@@ -1065,7 +1091,8 @@ class LoadTestDialog(QDialog):
         bests = {best.period: best for best in loadtest.best_values(result)} if result is not None else {}
         cpus = loadtest.result_cpus(result)
         for period, row in self.best_rows.items():
-            row.set_best(bests.get(period), cpus)
+            best = bests.get(period)
+            row.set_best(best, cpus, self._passing(best.step) if best is not None and best.step else None)
         self.apply_btn.setEnabled(bool(loadtest.setting_values(result)) and not self._view_only)
 
     def show_result(self, result, last_run: bool = False) -> None:
@@ -1081,7 +1108,7 @@ class LoadTestDialog(QDialog):
             if step.key not in self.rows:
                 self._add_row(step)
             if step.key in self.rows:
-                self.rows[step.key].set_result(step, self._baseline_rtt)
+                self.rows[step.key].set_result(step, self._baseline_rtt, self._passing(step))
         for key, row in self.rows.items():
             if key != "base" and key not in done and (key in result.skipped or not last_run):
                 row.set_skipped()
@@ -1288,7 +1315,7 @@ class LoadTestDialog(QDialog):
                 self._baseline_rtt = step.rtt
             target = self.rows.get(step.key)
             if target is not None:
-                target.set_result(step, self._baseline_rtt)
+                target.set_result(step, self._baseline_rtt, self._passing(step))
             if self._phase is not None and self._phase.get("key") == step.key:
                 self._close_phase()
             self._done_files += int(getattr(step, "files", 0) or 0)
@@ -1326,6 +1353,9 @@ class LoadTestDialog(QDialog):
         self.live.finish(text, "tier_alert", done=False)
         self.note.setText(text)
 
+    def _passing(self, step) -> Optional[tuple]:
+        return pass_chip(step, self.work, self._night_hours)
+
     def copy_code(self) -> None:
         text = "\n".join(edit.text() for edit in self.code_lines if edit.text())
         if not text:
@@ -1336,7 +1366,7 @@ class LoadTestDialog(QDialog):
     def copy_detail(self) -> None:
         if self.result is None:
             return
-        lines = self.result.detail_lines()
+        lines = self.result.detail_lines(work=self.work, night_hours=self._night_hours)
         QApplication.clipboard().setText("\n".join(lines))
         self.detail_btn.setText(i18n.t("loadtest.detail_copied", lines=len(lines)))
 

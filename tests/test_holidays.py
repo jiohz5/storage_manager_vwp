@@ -143,7 +143,11 @@ class EndsOnWeekendTests(unittest.TestCase):
         settings.weekend_parallel_accounts = 7
         settings.detail_scan_holidays = [WED.isoformat()]
         self.assertEqual(nightly_scan.resolve_parallel_accounts(at(tue, 23), settings), (7, True))
-        self.assertEqual(nightly_scan.resolve_parallel_accounts(at(WED, 23), settings), (2, False))
+        # 2026-12-16 "주말은 밤낮없이 주말로" - 공휴일 하루 종일이 주말, 다음 날 0~6시만 평일 밤
+        self.assertEqual(nightly_scan.resolve_parallel_accounts(at(WED, 13), settings), (7, True))
+        self.assertEqual(nightly_scan.resolve_parallel_accounts(at(WED, 23), settings), (7, True))
+        self.assertEqual(nightly_scan.resolve_parallel_accounts(at(WED + timedelta(days=1), 1), settings),
+                         (2, False))
 
 
 class SettingsTests(unittest.TestCase):
@@ -151,6 +155,10 @@ class SettingsTests(unittest.TestCase):
         settings = config_module.Settings()
         self.assertEqual(settings.detail_scan_holidays, [])
         settings.detail_scan_holidays = ["2026-12-25", "2027-01-01"]
+        # 법정공휴일이 기본으로 더해진다 (2026-12-16) - 고른 날만 보려면 끈다
+        self.assertTrue(settings.detail_scan_legal_holidays)
+        self.assertIn(date(2026, 9, 25), sw.weekend_through(settings).holidays)    # 추석
+        settings.detail_scan_legal_holidays = False
         days = sw.weekend_through(settings)
         self.assertEqual(days, sw.DaysOff(True, frozenset({FRI, date(2027, 1, 1)})))
         settings.detail_scan_weekend_through = False

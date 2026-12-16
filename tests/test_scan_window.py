@@ -233,16 +233,26 @@ class ParallelResolutionTests(unittest.TestCase):
         )
         self.assertEqual((value, weekend), (4, True))
 
-    def test_daytime_runs_stay_conservative_even_on_a_weekend(self):
-        """토요일 낮에 손으로 돌리는 것은 진단 경로다.
+    def test_daytime_runs_stay_conservative_when_the_weekend_is_not_scanned_through(self):
+        """주말 이어 돌기를 끈 토요일 낮에 손으로 돌리는 것은 진단 경로다.
 
         그 시간에 자리에 있는 사람은 지금 일하고 있는 사람이므로, 주말이라고
         세게 돌면 안 된다. 필요하면 --parallel로 의도를 밝히면 된다."""
 
+        self.settings.detail_scan_weekend_through = False
         value, weekend = nightly_scan.resolve_parallel_accounts(
             datetime(2026, 8, 22, 14, 0), self.settings  # 토요일 오후
         )
         self.assertEqual((value, weekend), (1, False))
+
+    def test_a_weekend_scanned_through_is_weekend_day_and_night(self):
+        """2026-12-16 사용자 "주말은 밤낮없이 주말로". 예전에는 22~06시만 봐서 토요일 오후에 이어 도는 스캔이
+        평일 밤 값이었다. 일요일 밤도 주말, 월요일 0~6시만 평일 밤."""
+
+        for moment in (datetime(2026, 8, 22, 14, 0), datetime(2026, 8, 23, 10, 0), datetime(2026, 8, 23, 23, 0)):
+            self.assertEqual(nightly_scan.resolve_parallel_accounts(moment, self.settings), (4, True), moment)
+        self.assertEqual(nightly_scan.resolve_parallel_accounts(datetime(2026, 8, 24, 1, 0), self.settings),
+                         (1, False))
 
 
 if __name__ == "__main__":

@@ -250,7 +250,7 @@ class LoadTestDialogTests(unittest.TestCase):
             self.assertIn(words, night)
         weekend = dialog.best_rows["weekend"].texts()
         self.assertEqual(weekend[0], "2×16")
-        for words in ("주말 밤 동시 볼륨 2", "계정 안 동시 작업 (밤) 16", "지금 1×32: 과부하 뒤라 안 걸음"):
+        for words in ("주말 동시 볼륨 2", "계정 안 동시 작업 (밤) 16", "지금 1×32: 과부하 뒤라 안 걸음"):
             self.assertIn(words, weekend)
         self.assertIn("2x4", dialog.rows)            # 볼륨 늘리기 줄도 보인다
         self.assertTrue(dialog.apply_btn.isEnabled())

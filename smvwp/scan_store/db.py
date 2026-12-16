@@ -408,6 +408,29 @@ CREATE TABLE IF NOT EXISTS scan_meta (
     value TEXT
 );
 
+-- 한 실행이 계정마다 무엇을 했나 (`run_accounts`, 요약 탭 '지난밤'). 시작할 때 차례대로 깔고
+-- (planned), 계정을 시작 · 끝낼 때 고친다. 실행 기록과 함께 지운다.
+CREATE TABLE IF NOT EXISTS scan_run_accounts (
+    run_id TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    account_name TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    phase INTEGER NOT NULL,
+    lane INTEGER NOT NULL,
+    volume TEXT,
+    share TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    deferred INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    started_at TEXT,
+    ended_at TEXT,
+    done_dirs INTEGER,
+    failed_dirs INTEGER,
+    partial_dirs INTEGER,
+    left_dirs INTEGER,
+    PRIMARY KEY (run_id, account_id)
+);
+
 CREATE TABLE IF NOT EXISTS account_scan_state (
     account_id TEXT PRIMARY KEY,
     last_completed_generation INTEGER,
@@ -462,6 +485,10 @@ _COLUMNS_ADDED = {
         # 시간창 설정(detail_scan_window_end_hour)이 그 사이 바뀌면 같은 밤이
         # 다르게 판정된다. 판정한 시점의 사실을 그대로 박아 둔다.
         "weekend_night": "INTEGER",
+        # 어느 세기 묶음으로 돌았나 - day · night · weekend (`nightly_scan.mode_of`). 요약의 '지난밤' 이
+        # 낮 실행을 건너뛰고 밤 · 주말 실행을 고른다. 이 열 전의 실행은 비어 있다 (`weekend_night` ·
+        # `triggered_by` 로 어림).
+        "mode": "TEXT",
     },
     "baseline_results": {
         # `du -k` 한 번이 서브트리 전체를 주므로 부모와 자식이 함께 들어온다.

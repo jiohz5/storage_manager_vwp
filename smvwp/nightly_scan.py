@@ -427,6 +427,14 @@ def _fair_ranked(data_dir: Path, accounts, settings=None, now: Optional[datetime
                  later: Optional[Callable[[config_module.Account], bool]] = None) -> list:
     """`[(계정, 뒤 몫인가), ...]` - `_fair_order` 의 순서 그대로."""
 
+    return [(account, deferred) for account, deferred, _reason in
+            _fair_plan(data_dir, accounts, settings, now, later)]
+
+
+def _fair_plan(data_dir: Path, accounts, settings=None, now: Optional[datetime] = None,
+               later: Optional[Callable[[config_module.Account], bool]] = None) -> list:
+    """`[(계정, 뒤 몫인가, 까닭), ...]` - 까닭은 `scan_order.REASON_*` (요약 '지난밤' 이 남긴다)."""
+
     settings = settings if settings is not None else config_module.Settings()
     now = now or datetime.now()
     latest = _latest_samples(data_dir, [account.account_id for account in accounts])
@@ -462,7 +470,7 @@ def _fair_ranked(data_dir: Path, accounts, settings=None, now: Optional[datetime
                 later=bool(later(account)) if later is not None else False,
             ))
     ranked = scan_order.order(candidates, now, settings.detail_scan_max_age_days)
-    return [(accounts[candidate.index], scan_order.deferred(candidate, reason))
+    return [(accounts[candidate.index], scan_order.deferred(candidate, reason), reason)
             for candidate, reason in ranked]
 
 
@@ -780,10 +788,16 @@ def _process_account(
 ) -> AccountOutcome:
     started = time.monotonic()
     logger.info("계정 시작 %s (%s)", account.name, account.path)
-    baseline_status, generation = _process_baseline(
-        conn, data_dir, account, settings, clock, should_stop, deadline_reached,
-        top_level_lister, load, run_id
-    )
+    since = _journal_start(conn, run_id, account)
+    try:
+        baseline_status, generation = _process_baseline(
+            conn, data_dir, account, settings, clock, should_stop, deadline_reached,
+            top_level_lister, load, run_id
+        )
+    except BaseException:
+        _journal_end(conn, run_id, account, scan_store.run_accounts.FAILED, None, since)
+        raise
+    _journal_end(conn, run_id, account, baseline_status, generation, since)
     logger.info("계정 끝 %s: %s, 세대 %s, %.1f분", account.name, baseline_status, generation,
                 (time.monotonic() - started) / 60)
     # 이름 목록은 바퀴를 끝낸 계정만 잇는다. 경로를 못 보는 밤에 이으면 '아무것도 없다' 로
@@ -808,14 +822,67 @@ def _process_account(
     )
 
 
+def _journal_start(conn, run_id: Optional[str], account) -> Optional[str]:
+    """요약 '지난밤' 의 줄 - 계정을 시작했다 (`scan_store.run_accounts`). 못 써도 스캔은 돈다."""
+
+    if not run_id:
+        return None
+    try:
+        return scan_store.run_accounts.started(conn, run_id, account.account_id)
+    except Exception:  # 기록 실패가 스캔을 막지 않는다
+        logger.warning("%s: 지난밤 기록(시작)을 남기지 못했습니다", account.name, exc_info=True)
+        return None
+
+
+def _journal_end(conn, run_id: Optional[str], account, status: str, generation, since: Optional[str]) -> None:
+    if not run_id:
+        return
+    try:
+        scan_store.run_accounts.ended(conn, run_id, account.account_id, status, generation, since)
+    except Exception:  # 기록 실패가 스캔을 막지 않는다
+        logger.warning("%s: 지난밤 기록(끝)을 남기지 못했습니다", account.name, exc_info=True)
+
+
+def _plan_rows(ranked, phases, plans, skipped) -> list:
+    """이 실행이 돌 차례 - 몫 · 갈래(볼륨 묶음) · 까닭 (`scan_store.run_accounts.PlanRow`)."""
+
+    run_accounts = scan_store.run_accounts
+    reasons = {account.account_id: (deferred, reason) for account, deferred, reason in ranked}
+    rows = []
+
+    def row(account, phase: int, lane: int, status: str):
+        deferred, reason = reasons.get(account.account_id, (False, scan_order.REASON_AGE))
+        try:
+            volume = paths.volume_key(Path(account.path))
+        except Exception:  # pragma: no cover - 방어적 처리 (/proc/mounts 를 못 읽음)
+            volume = ""
+        rows.append(run_accounts.PlanRow(
+            account_id=account.account_id, account_name=account.name, position=len(rows), phase=phase,
+            lane=lane, volume=volume,
+            share=run_accounts.SHARE_BACKUP if health.looks_like_backup(account) else run_accounts.SHARE_PROJECT,
+            reason=reason, deferred=bool(deferred), status=status))
+
+    for phase, (_phase_accounts, (groups, run_parallel, _lanes)) in enumerate(zip(phases, plans)):
+        for lane, group in enumerate(groups):
+            for account in group:
+                row(account, phase, lane if run_parallel else 0, run_accounts.PLANNED)
+    by_id = {account.account_id: account for account, _deferred, _reason in ranked}
+    for outcome in skipped:
+        account = by_id.get(outcome.account_id)
+        if account is not None:
+            row(account, 0, 0, run_accounts.SKIPPED)
+    return rows
+
+
 def resolve_parallel_accounts(
     local_now: datetime, settings: config_module.Settings
 ) -> "tuple[int, bool]":
     """이 밤에 쓸 동시 실행 계정 수와, 그것이 주말 값인지를 돌려준다.
 
-    주말 밤에는 아침에 출근하는 인원이 평일의 10~20% 수준이라 더 세게 돌 수
-    있다. "주말 밤"의 정의는 `scan_window.ends_on_weekend`에 있다 - 금요일
-    밤은 주말이고 일요일 밤은 평일이다.
+    주말에는 아침에 출근하는 인원이 평일의 10~20% 수준이라 더 세게 돌 수
+    있다. "주말"의 정의는 `scan_window.weekend_at`에 있다 - 쉬는 날(토 · 일 · 공휴일)
+    하루 종일과 그 전날 22시부터. 월요일 0~6시는 평일 밤이다 (2026-12-16 사용자 "주말은
+    밤낮없이 주말로" - 예전에는 '끝나는 아침' 만 봐서 일요일 밤 · 토 · 일 낮이 평일이었다).
 
     **시간창 밖(=낮)에서 도는 실행에는 주말 규칙을 적용하지 않는다.** 낮에
     손으로 돌리는 것은 진단/복구 경로인데(DESIGN.md 1부 3절), 토요일 오후라도
@@ -823,14 +890,16 @@ def resolve_parallel_accounts(
     있으면 `--parallel`로 의도를 밝히면 된다.
     """
 
+    # 시간창 - 주말 이어 돌기 덩어리 안(토 · 일 낮)도 창 안이다. 예전에는 22~06시만 봐서 토 · 일 낮에 이어 도는
+    # 스캔이 평일 밤 값 · '평일 밤' 표기였다 (2026-12-16 사용자 "주말은 밤낮없이 주말로 표기").
     within_window = scan_window.is_within_window(
         local_now,
         settings.detail_scan_window_start_hour,
         settings.detail_scan_window_end_hour,
+        scan_window.weekend_through(settings),
     )
-    if within_window and scan_window.ends_on_weekend(
-        local_now, settings.detail_scan_window_end_hour,
-        holidays=scan_window.weekend_through(settings).holidays,
+    if within_window and scan_window.weekend_at(
+        local_now, settings.detail_scan_window_start_hour, scan_window.calendar_days_off(settings),
     ):
         return settings.weekend_parallel_accounts, True
     return settings.nightly_parallel_accounts, False
@@ -1766,12 +1835,12 @@ def _scan_under_lock(
     _drop_snapshot_records(data_dir, config)
     # 낮은 백업 위주, 밤은 프로젝트 위주 (2026-12-13) - 몫이 아닌 계정은 몫이 다 끝난 뒤에
     # 따로 돈다 (`scan_order` 의 '낮은 백업 위주').
-    ranked = _fair_ranked(
+    ranked = _fair_plan(
         data_dir, config_module.enabled_accounts(config), settings, local_now,
         later=off_shift(daytime),
     )
-    accounts = [account for account, _later in ranked]
-    deferred_ids = {account.account_id for account, later in ranked if later}
+    accounts = [account for account, _later, _reason in ranked]
+    deferred_ids = {account.account_id for account, later, _reason in ranked if later}
     skipped: List[AccountOutcome] = []
     if not bypass_window or skip_done:
         accounts, skipped = _skip_done_tonight(data_dir, accounts, local_now, settings)
@@ -1832,7 +1901,13 @@ def _scan_under_lock(
     with scan_store.session(data_dir) as conn:
         try:
             scan_store.start_run(conn, run_id, triggered_by)
-            scan_store.record_parallelism(conn, run_id, effective_parallel, weekend_night)
+            scan_store.record_parallelism(conn, run_id, effective_parallel, weekend_night,
+                                          mode=mode_of(bool(daytime), bool(weekend_night)))
+            # 요약 '지난밤' - 어느 계정을 어느 몫 · 갈래로 왜 그 차례에 (`scan_store.run_accounts`)
+            try:
+                scan_store.run_accounts.plan(conn, run_id, _plan_rows(ranked, phases, plans, skipped))
+            except Exception:  # 기록 실패가 스캔을 막지 않는다
+                logger.warning("지난밤 기록(차례)을 남기지 못했습니다", exc_info=True)
             # 진행 보기가 '무슨 스캔이 몇으로 어디를' 읽는 판 - 우리 몫도 몇 초마다 잰다.
             scan_now.BOARD.begin(
                 data_dir, run_id, role=scan_now.ROLE_RUN, live=True, triggered_by=triggered_by,

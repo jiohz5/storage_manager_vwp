@@ -369,6 +369,10 @@ class AccountDialog(QDialog):
         self.weekend_through_check.setChecked(settings.detail_scan_weekend_through)
         _setting_row(box, i18n.t("accounts.weekend_through"), self.weekend_through_check,
                      i18n.t("accounts.weekend_through_hint"))
+        self.legal_holidays_check = Switch("scan")
+        self.legal_holidays_check.setChecked(settings.detail_scan_legal_holidays)
+        _setting_row(box, i18n.t("accounts.legal_holidays"), self.legal_holidays_check,
+                     i18n.t("accounts.legal_holidays_hint"))
         self.holiday_picker = HolidayPicker(settings.detail_scan_holidays)
         _setting_row(box, i18n.t("accounts.holidays"), self.holiday_picker,
                      i18n.t("accounts.holidays_hint"))
@@ -581,6 +585,7 @@ class AccountDialog(QDialog):
         return [
             ("accounts.auto_scan", *switch(self.auto_scan_check)),
             ("accounts.weekend_through", *switch(self.weekend_through_check)),
+            ("accounts.legal_holidays", *switch(self.legal_holidays_check)),
             ("accounts.holidays", self.holiday_picker.dates, self.holiday_picker.set_dates,
              self.holiday_picker.changed),
             ("accounts.daytime", *switch(self.daytime_check)),
@@ -1025,6 +1030,7 @@ class AccountDialog(QDialog):
         settings.gui_auto_nightly_scan = self.auto_scan_check.isChecked()
         settings.detail_scan_weekend_through = self.weekend_through_check.isChecked()
         settings.detail_scan_holidays = self.holiday_picker.dates()
+        settings.detail_scan_legal_holidays = self.legal_holidays_check.isChecked()
         settings.daytime_scan = self.daytime_check.isChecked()
         settings.daytime_max_others_cpu_pct = self.day_cpu_spin.value()
         settings.daytime_max_nfs_rtt_ms = self.day_rtt_spin.value()

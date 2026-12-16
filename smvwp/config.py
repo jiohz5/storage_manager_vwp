@@ -264,6 +264,9 @@ class Settings:
     # 붙으면 한 덩어리). `"YYYY-MM-DD"` 글의 배열, 계정관리 설정 '스캔 일정' 에서 고른다
     # (2026-12-06 사용자 결정). 주말 이어 돌기를 꺼도 고른 날은 이어 돈다.
     detail_scan_holidays: List[str] = field(default_factory=list)
+    # 법정공휴일 (`legal_holidays` - 설날 · 추석 · 대체공휴일 · 선거일 · 노동절 · 제헌절 …) 도 주말처럼 쭉 돈다
+    # (2026-12-16 사용자 "주말에 법정공휴일도 넣어 줘야"). 위에서 고른 날에 더해진다.
+    detail_scan_legal_holidays: bool = True
     # 검증별 - 이름 규칙 `[{kind, log, result}]` (`verify_files`, 2026-12-13 사용자 결정). 순회가
     # 이미 읽는 이름에 맞춰 볼 뿐이라 부하가 늘지 않는다. 설정 파일에서 고친다.
     verify_rules: List[dict] = field(default_factory=lambda: [dict(rule) for rule in DEFAULT_VERIFY_RULES])

@@ -269,8 +269,9 @@ class _ScanHarness:
     WEEKDAY_NIGHT = datetime(2026, 8, 24, 23, 0)
     # 2026-08-21은 금요일. 금요일 밤 -> 토요일 아침에 끝나므로 주말 밤이다.
     FRIDAY_NIGHT = datetime(2026, 8, 21, 23, 0)
-    # 2026-08-23은 일요일. 일요일 밤 -> 월요일 아침에 끝나므로 평일 밤이다.
+    # 2026-08-23은 일요일. 일요일 밤도 주말이고 (2026-12-16 "주말은 밤낮없이 주말로"), 월요일 0~6시가 평일 밤이다.
     SUNDAY_NIGHT = datetime(2026, 8, 23, 23, 0)
+    MONDAY_SMALL_HOURS = datetime(2026, 8, 24, 1, 0)
 
     def _run(self, now=None, **kwargs):
         def runner(command, **_kwargs):
@@ -362,14 +363,15 @@ class ParallelScanTests(_ScanHarness, unittest.TestCase):
             self.config.settings.weekend_parallel_accounts,
         )
 
-    def test_sunday_night_is_not_a_weekend_night(self):
-        """일요일 밤의 부하는 월요일 아침에 전원이 출근한 상태로 청구된다.
-
-        '오늘이 주말인가'로 판정하면 이 밤이 정확히 뒤집힌다."""
+    def test_monday_small_hours_are_not_a_weekend_night(self):
+        """일요일 밤(22~24시)은 주말이고, 월요일 0~6시에 새로 뜬 실행은 평일 밤이다 (2026-12-16 사용자
+        "주말은 밤낮없이 주말로" - 예전에는 '끝나는 아침' 을 봐 일요일 밤 전체가 평일이었다)."""
 
         self.config.settings.nightly_parallel_accounts = 2
         self.config.settings.weekend_parallel_accounts = 3
-        summary = self._run(now=self.SUNDAY_NIGHT)
+        self.config.settings.detail_scan_weekend_through = False
+        self.assertTrue(self._run(now=self.SUNDAY_NIGHT).weekend_night)
+        summary = self._run(now=self.MONDAY_SMALL_HOURS)
         self.assertFalse(summary.weekend_night)
         self.assertEqual(
             summary.parallel_accounts,

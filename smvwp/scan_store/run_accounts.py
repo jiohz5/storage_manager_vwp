@@ -1,0 +1,120 @@
+"""한 실행이 계정마다 무엇을 했나 (`scan_run_accounts`) - 요약 탭 '지난밤' (`night_story`).
+
+2026-12-16 사용자 "요약엔 지난밤 뭘 했는지를 더 잘 보여 줬으면" · "왜 밤에 백업 계정만 도는 것 같지" ·
+"한 계정만 도는 것도 이상함". 실행 기록(`scan_runs`)은 실행 하나에 한 줄이라 언제 · 어떻게 끝났나까지만
+말했다. 어느 계정을 어느 몫(프로젝트 · 백업)으로 왜 그 차례에, 어느 갈래(볼륨 묶음)에서 몇 시부터 몇 시까지
+돌았는지는 cron 로그에만 있었고 창은 그것을 못 본다.
+
+- 실행을 시작할 때 도는 차례대로 깐다 (`plan`, 상태 `planned`) - 끝까지 못 미친 계정도 남는다.
+- 계정을 시작할 때 `running` + 시작 시각, 끝낼 때 결과 + 끝 시각 + 그사이 잰 폴더 수 (`started` · `ended`).
+  체크포인트의 `scanned_at` 과 같은 시계(UTC ISO)라 '그사이' 를 체크포인트로 센다.
+- 쓰다 실패해도 스캔은 계속한다 - 부르는 쪽이 감싼다 (`nightly_scan._journal`).
+- 실행 기록을 지울 때 함께 지운다 (`prune_runs`).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from typing import Iterable, List, Optional
+
+from .db import utc_now_iso
+
+SHARE_PROJECT = "project"
+SHARE_BACKUP = "backup"
+
+PLANNED = "planned"      # 차례만 깔림 - 그 실행이 끝까지 못 미쳤다
+RUNNING = "running"      # 시작했는데 끝 기록이 없다 - 프로세스가 죽었거나 아직 도는 중
+DONE = "done"            # 그 바퀴를 끝냄
+INTERRUPTED = "interrupted"  # 아침 · 멈춤 요청으로 멈춤 - 다음 실행이 잇는다
+UNAVAILABLE = "unavailable"  # 계정 경로를 못 봐 건너뜀
+FAILED = "error"         # 다 비웠다는데 대기가 남음 등
+SKIPPED = "skipped"      # 이 밤에 이미 끝내 건너뜀
+
+
+@dataclass
+class PlanRow:
+    account_id: str
+    account_name: str
+    position: int
+    phase: int            # 0 = 이 시간대의 몫, 1 = 뒤 몫 (몫이 다 끝나고 시간이 남으면)
+    lane: int             # 갈래 (볼륨 묶음) 번호 - 같은 갈래는 하나씩
+    volume: str           # 그 계정이 올라탄 볼륨 (`paths.volume_key`)
+    share: str            # SHARE_PROJECT | SHARE_BACKUP
+    reason: str           # `scan_order.REASON_*`
+    deferred: bool        # 뒤 몫으로 미뤘나
+    status: str = PLANNED
+
+
+def plan(conn: sqlite3.Connection, run_id: str, rows: Iterable[PlanRow]) -> int:
+    """이 실행이 돌 차례를 깐다. 같은 실행 · 계정이 있으면 바꾼다."""
+
+    count = 0
+    for row in rows:
+        conn.execute(
+            "INSERT OR REPLACE INTO scan_run_accounts (run_id, account_id, account_name, position, phase, "
+            "lane, volume, share, reason, deferred, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_id, row.account_id, row.account_name, int(row.position), int(row.phase), int(row.lane),
+             row.volume, row.share, row.reason, 1 if row.deferred else 0, row.status),
+        )
+        count += 1
+    conn.commit()
+    return count
+
+
+def started(conn: sqlite3.Connection, run_id: str, account_id: str, at: Optional[str] = None) -> str:
+    """계정을 시작했다 - 시작 시각 (UTC ISO) 을 돌려준다 (끝낼 때 '그사이' 를 셀 기준)."""
+
+    at = at or utc_now_iso()
+    conn.execute(
+        "UPDATE scan_run_accounts SET status = ?, started_at = ? WHERE run_id = ? AND account_id = ?",
+        (RUNNING, at, run_id, account_id),
+    )
+    conn.commit()
+    return at
+
+
+def ended(conn: sqlite3.Connection, run_id: str, account_id: str, status: str, generation: Optional[int],
+          since: Optional[str], at: Optional[str] = None) -> None:
+    """계정을 끝냈다 - 결과와 그사이 잰 폴더 (끝냄 · 못 잼 · 일부만) · 그 바퀴에 남은 폴더."""
+
+    at = at or utc_now_iso()
+    done = failed = partial = left = None
+    if generation is not None:
+        if since:
+            row = conn.execute(
+                "SELECT SUM(status = 'done'), SUM(status = 'error'), "
+                "SUM(status = 'done' AND error_message IS NOT NULL) FROM scan_checkpoints "
+                "WHERE account_id = ? AND kind = 'baseline' AND generation = ? AND scanned_at >= ?",
+                (account_id, int(generation), since),
+            ).fetchone()
+            done, failed, partial = (int(value or 0) for value in row)
+        left = int(conn.execute(
+            "SELECT COUNT(*) FROM scan_checkpoints WHERE account_id = ? AND kind = 'baseline' "
+            "AND generation = ? AND status = 'pending'",
+            (account_id, int(generation)),
+        ).fetchone()[0] or 0)
+    conn.execute(
+        "UPDATE scan_run_accounts SET status = ?, ended_at = ?, done_dirs = ?, failed_dirs = ?, "
+        "partial_dirs = ?, left_dirs = ? WHERE run_id = ? AND account_id = ?",
+        (status, at, done, failed, partial, left, run_id, account_id),
+    )
+    conn.commit()
+
+
+def rows(conn: sqlite3.Connection, run_id: str) -> List[sqlite3.Row]:
+    """그 실행의 계정들 - 차례대로."""
+
+    return conn.execute(
+        "SELECT * FROM scan_run_accounts WHERE run_id = ? ORDER BY position, account_name",
+        (run_id,),
+    ).fetchall()
+
+
+def prune(conn: sqlite3.Connection) -> int:
+    """실행 기록이 지워진 줄을 지운다 (`prune_runs` 뒤)."""
+
+    cursor = conn.execute(
+        "DELETE FROM scan_run_accounts WHERE run_id NOT IN (SELECT run_id FROM scan_runs)"
+    )
+    return cursor.rowcount

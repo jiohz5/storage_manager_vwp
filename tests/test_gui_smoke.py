@@ -4799,7 +4799,8 @@ class PathTableTests(_GuiCase):
         self.assertNotIn(gone, text)
         self.assertIn(i18n.t("paths.owners.person", owner="kim", count=1,
                              size=formatting.format_kb(3 * self.TB)), text)
-        self.assertLess(text.index("kim"), text.index("lee"))
+        # 사람 줄('■ 이름') 차례로 본다 - 그냥 "lee" 를 찾으면 임시 폴더 이름(무작위)에 걸릴 수 있다
+        self.assertLess(text.index("■ kim "), text.index("■ lee "))
         self.assertIn(i18n.t("paths.owners.ask"), text)
 
     def test_the_owner_button_opens_the_request_and_it_is_counted(self):

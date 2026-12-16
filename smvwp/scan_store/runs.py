@@ -99,6 +99,7 @@ def record_parallelism(
     run_id: str,
     parallel_accounts: int,
     weekend_night: bool = False,
+    mode: Optional[str] = None,
 ) -> None:
     """이 실행의 병렬도와 밤 성격을 남긴다.
 
@@ -106,8 +107,8 @@ def record_parallelism(
     주말이라 그런 것인지 사람이 실험하려고 지정한 것인지 구분되지 않는다."""
 
     conn.execute(
-        "UPDATE scan_runs SET parallel_accounts = ?, weekend_night = ? WHERE run_id = ?",
-        (int(parallel_accounts), 1 if weekend_night else 0, run_id),
+        "UPDATE scan_runs SET parallel_accounts = ?, weekend_night = ?, mode = ? WHERE run_id = ?",
+        (int(parallel_accounts), 1 if weekend_night else 0, mode, run_id),
     )
     conn.commit()
 
@@ -125,6 +126,10 @@ def prune_runs(conn: sqlite3.Connection, retention_days: int, now: Optional[date
         "(SELECT run_id FROM scan_runs ORDER BY started_at DESC LIMIT 1)",
         (cutoff,),
     )
+    # 계정마다 한 일 (`run_accounts`) 도 그 실행과 함께
+    from . import run_accounts
+
+    run_accounts.prune(conn)
     conn.commit()
     return cursor.rowcount
 

@@ -157,6 +157,9 @@ CHIPS = {
     "change_up": ("#d5f5ef", "#0f5e57"),
     "change_down": ("#e3e8ef", "#334155"),
     "unseen": ("#ffffff", "#3d4b57"),
+    # 계정 몫 - 프로젝트(파랑) · 백업(청록). 계정관리 역할 알약 · 요약 '지난밤' 칸과 같은 색.
+    "project": (OPEN_BG, OPEN_TEXT),
+    "backup": (RUN_BG, RUN_TEXT),
     # 등급 알약 (홈의 '손볼 계정', 사용률 칸, 계정 상세). 기준 색의 옅은 바탕에 짙은 글자.
     "tier_normal": ("#e7f4e8", "#1e5e23"),
     "tier_warn": ("#fff4cf", "#6b4e00"),
@@ -282,6 +285,8 @@ DARK_TOKENS = {
         "change_up": ("#12323d", "#5eead4"),
         "change_down": ("#212a3c", "#cbd5e1"),
         "unseen": ("#1a2335", "#fdba74"),
+        "project": ("#1d2b4d", "#b4c9ff"),
+        "backup": ("#0f2f33", "#5eead4"),
         "tier_normal": ("#123036", "#6ee7b7"),
         "tier_warn": ("#2e2d26", "#fcd34d"),
         "tier_alert": ("#2e2629", "#fdba74"),

@@ -70,6 +70,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import socket
@@ -1374,7 +1375,8 @@ class TestResult:
         lines.append(" ".join(steps))
         return lines
 
-    def detail_lines(self, version_code: Optional[str] = None) -> List[str]:
+    def detail_lines(self, version_code: Optional[str] = None, work: Optional[Workload] = None,
+                     night_hours: float = 8.0) -> List[str]:
         """부하 시험 창의 '자세히 복사' (2026-12-16 사용자 "부하 내역 복사에 좀 더 자세한 복사 버튼도") - 코드 세
         줄은 칸마다 숫자 몇 개로 줄였다. 여기는 단계마다 잰 것을 이름을 붙여 모두, 베스트 · 지금 설정, 바퀴마다
         그대로 (깊은 시험), 나온 문제 글자의 뜻."""
@@ -1414,6 +1416,13 @@ class TestResult:
             lines.append("바탕: " + step_detail(self.baseline))
         lines.append("== 단계마다")
         lines += [step_detail(step) for step in self.steps]
+        if work is not None:
+            lines.append("== 이 세기로 등록 계정 한 바퀴 (예상)")
+            lines.append(workload_text(work))
+            for step in self.steps:
+                text = pass_text(pass_seconds(step, work), night_hours)
+                if text:
+                    lines.append(f"{step.label}: {text}")
         if self.raw:
             lines.append("== 바퀴마다 그대로")
             lines += [f"{step.round}바퀴 " + step_detail(step) for step in self.raw]
@@ -1482,6 +1491,128 @@ def volume_groups(config) -> List[List[str]]:
     groups = list(paths.group_by_volume(enabled).values())
     groups.sort(key=lambda items: -len(items))
     return groups
+
+
+# ---------------------------------------------------------------------------
+# 이 세기로 등록 계정 한 바퀴는 얼마나 걸리나 (2026-12-16 사용자 "부하 세기 측정할 때 내가 등록한 계정에서
+# 이 세기로는 얼마나 걸릴지도 같이 예상치 제공")
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Workload:
+    """등록 계정의 한 바퀴 일감 - 볼륨마다 파일 수 (계정마다 마지막으로 끝낸 바퀴의 주인별 합계).
+
+    아직 한 바퀴도 못 끝낸 계정은 파일 수를 몰라 `unknown` 에 이름만 - 예상은 그만큼 짧게 나온다."""
+
+    volumes: List[Tuple[str, int, int]] = field(default_factory=list)   # (볼륨, 파일 수, 계정 수) 큰 것부터
+    unknown: List[str] = field(default_factory=list)
+    backups: int = 0             # 파일 수를 아는 계정 가운데 백업 (첫 바퀴 뒤로는 바뀐 폴더만 다시 읽는다)
+
+    @property
+    def files(self) -> int:
+        return sum(files for _volume, files, _count in self.volumes)
+
+    @property
+    def accounts(self) -> int:
+        return sum(count for _volume, _files, count in self.volumes)
+
+
+def account_files(data_dir: Path) -> Dict[str, int]:
+    """계정마다 마지막으로 끝낸 바퀴의 파일 수 `{계정 id: 파일 수}` (주인별 합계 - 하드링크 빼고)."""
+
+    from . import scan_store
+
+    try:
+        with scan_store.session(Path(data_dir)) as conn:
+            rows = conn.execute(
+                "SELECT owners.account_id, SUM(owners.file_count) FROM baseline_owners AS owners "
+                "JOIN account_scan_state AS state ON state.account_id = owners.account_id "
+                "AND state.last_completed_generation = owners.generation GROUP BY owners.account_id"
+            ).fetchall()
+    except Exception:  # DB 가 없거나 못 읽으면 예상 없음
+        logger.debug("계정 파일 수를 읽지 못했습니다", exc_info=True)
+        return {}
+    return {row[0]: int(row[1] or 0) for row in rows}
+
+
+def workload(data_dir: Path, config, files: Optional[Dict[str, int]] = None) -> Workload:
+    """켠 계정을 볼륨으로 묶어 볼륨마다 파일 수 - 같은 볼륨은 한 갈래가 하나씩 걷는다 (`nightly_scan`)."""
+
+    from . import health, paths
+
+    counted = account_files(data_dir) if files is None else files
+    enabled = [account for account in config.accounts if account.enabled]
+    work = Workload()
+    totals: Dict[str, List[int]] = {}
+    for volume, accounts in paths.group_by_volume([(account, account.path) for account in enabled]).items():
+        for account in accounts:
+            if account.account_id not in counted:
+                work.unknown.append(account.name)
+                continue
+            total = totals.setdefault(volume, [0, 0])
+            total[0] += counted[account.account_id]
+            total[1] += 1
+            if health.looks_like_backup(account):
+                work.backups += 1
+    work.volumes = sorted(((volume, files, count) for volume, (files, count) in totals.items()),
+                          key=lambda item: -item[1])
+    return work
+
+
+def lane_loads(volumes: Sequence[int], lanes: int) -> List[int]:
+    """볼륨 일감을 갈래에 - 큰 것부터 가장 덜 찬 갈래로 (볼륨 하나는 한 갈래)."""
+
+    loads = [0] * max(1, int(lanes))
+    for files in sorted(volumes, reverse=True):
+        loads[loads.index(min(loads))] += files
+    return loads
+
+
+def pass_seconds(step: StepResult, work: Optional[Workload]) -> Optional[float]:
+    """이 단계 세기로 등록 계정 한 바퀴가 걸릴 초 - 갈래 하나의 빠르기(초당 파일)로 가장 찬 갈래를.
+
+    모르면 None (바탕 · 읽은 파일 없음 · 파일 수를 아는 계정 없음)."""
+
+    if work is None or not work.volumes or not step.lanes or not step.files or step.seconds <= 0:
+        return None
+    per_lane = step.files / step.seconds / step.lanes
+    if per_lane <= 0:
+        return None
+    return max(lane_loads([files for _volume, files, _count in work.volumes], step.lanes)) / per_lane
+
+
+def window_hours(settings) -> float:
+    """밤 시간창 길이 (시간) - 22~06 이면 8."""
+
+    start = int(getattr(settings, "detail_scan_window_start_hour", 22))
+    end = int(getattr(settings, "detail_scan_window_end_hour", 6))
+    return float((end - start) % 24 or 24)
+
+
+def pass_text(seconds: Optional[float], night_hours: float = 8.0) -> str:
+    """`한 바퀴 약 14시간 (밤 2번)` - 모르면 빈 글."""
+
+    if seconds is None:
+        return ""
+    hours = seconds / 3600
+    when = f"약 {hours:.0f}시간" if hours >= 10 else (f"약 {hours:.1f}시간" if hours >= 1 else
+                                                   f"약 {max(1, round(seconds / 60))}분")
+    nights = max(1, math.ceil(hours / night_hours)) if night_hours > 0 else 1
+    return f"한 바퀴 {when} (밤 {nights}번)"
+
+
+def workload_text(work: Optional[Workload]) -> str:
+    """자세히 복사의 일감 한 줄."""
+
+    if work is None:
+        return "등록 계정 일감: 모름"
+    text = (f"등록 계정 일감: 파일 {work.files:,}개 · 계정 {work.accounts} · 볼륨 {len(work.volumes)}"
+            + (f" · 가장 큰 볼륨 {work.volumes[0][1]:,}개" if work.volumes else ""))
+    if work.unknown:
+        text += f" · 아직 한 바퀴 못 끝내 뺀 계정 {len(work.unknown)} ({', '.join(work.unknown[:5])})"
+    if work.backups:
+        text += f" · 백업 {work.backups}개는 첫 바퀴 뒤로 바뀐 폴더만 다시 읽어 이보다 짧음"
+    return text
 
 
 def yields(info) -> bool:
@@ -2160,7 +2291,7 @@ def seen_text(seen, elapsed: float) -> str:
 
 SETTING_NAMES = {"daytime_parallel_volumes": "낮 동시 볼륨", "daytime_walk_workers": "낮 계정 안 스레드",
                  "nightly_parallel_accounts": "평일 밤 동시 볼륨",
-                 "weekend_parallel_accounts": "주말 밤 동시 볼륨", "checkpoint_workers": "계정 안 동시 작업"}
+                 "weekend_parallel_accounts": "주말 동시 볼륨", "checkpoint_workers": "계정 안 동시 작업"}
 
 
 def best_text(best: Best, cpus: Optional[int] = None) -> str:

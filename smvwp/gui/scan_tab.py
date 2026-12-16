@@ -1059,6 +1059,12 @@ class ScanTab(QFrame):
         self.summary_page.show_digest(
             scan_digest.build(snapshot, self._get_config().settings)
         )
+        self.summary_page.show_night(getattr(snapshot, "night", None))
+        from .. import unread
+
+        accounts = self._get_config().accounts
+        self.summary_page.show_unread(unread.collect(
+            snapshot, {account.account_id: account.path for account in accounts}))
 
     def _refresh_large_files(self) -> None:
         self.large_page.show_account(self._scan_snapshot, self._selected_account())

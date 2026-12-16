@@ -256,6 +256,8 @@ class StatusSnapshot:
     # 최근 실행들 (최신순) - `{run_id, triggered_by, started_at, ended_at, status,
     # dirs_done}`. 밤마다 한 일을 보여 준다.
     recent_runs: List[dict] = field(default_factory=list)
+    # 요약 '지난밤' (`night_story.Story`) - 창의 상태 작업자가 붙인다 (결과 파일에는 없다).
+    night: Optional[object] = None
 
 
 def _settled_parts(conn, state, current_gen, previous_gen, top_n, max_depth,

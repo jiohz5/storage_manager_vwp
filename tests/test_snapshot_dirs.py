@@ -298,7 +298,7 @@ class DropRecordsTests(_Recorded):
 
         calls = []
         with patch.object(nightly_scan, "_drop_snapshot_records",
-                          side_effect=lambda *args: calls.append("drop")),                 patch.object(nightly_scan, "_fair_ranked",
+                          side_effect=lambda *args: calls.append("drop")),                 patch.object(nightly_scan, "_fair_plan",
                              side_effect=lambda *args, **kwargs: calls.append("order") or []):
             nightly_scan.run_nightly_scan(
                 self.data_dir, self.config, bypass_window=True,

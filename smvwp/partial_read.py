@@ -10,7 +10,13 @@
     읽지 못한 항목 7개 (권한 없음 5 · 입출력 오류 2)    <- 사람이 읽는 첫 줄 (예전과 같음)
     # denied<TAB>5                                       <- 사유별 수
     # io<TAB>2
-    - /a/b/secret<TAB>denied                              <- 보기 몇 개 (경로, 사유)
+    % dir<TAB>3                                           <- 종류별 수 (2026-12-16)
+    % file<TAB>4
+    -d /a/b/secret<TAB>denied                             <- 보기 몇 개 (경로, 사유) - 들어가지 못한 폴더
+    -f /a/b/x.dat<TAB>io                                  <-                      정보를 못 읽은 파일
+
+보기 줄의 `-d` · `-f` 는 2026-12-16 부터다. 그 전 것은 `- ` 라 종류를 모른다. 옛 판 창은 `-d` · `-f`
+줄을 건너뛴다 (보기만 안 보이고 수 · 사유는 그대로).
 
 `du` 로 잰 것은 du 가 stderr 에 남긴 줄 (`du: cannot read directory '/a/b': Permission
 denied`) 을 그대로 둔다. `describe` 가 둘 다, 그리고 보기 줄이 없는 예전 것도 푼다.
@@ -37,6 +43,12 @@ LONG = "long"          # 이름이 너무 김
 OTHER = "other"
 REASONS = (DENIED, STALE, IO, GONE, LONG, OTHER)
 
+# 못 읽은 것의 종류 - 들어가지 못한 폴더(그 아래 전부를 잃음) · 정보를 못 읽은 파일 (그 파일 하나).
+# 모르면 "" (이 판 전에 잰 것, du 의 'cannot access').
+KIND_DIR = "dir"
+KIND_FILE = "file"
+KINDS = (KIND_DIR, KIND_FILE)
+
 _ERRNO = {
     errno.EACCES: DENIED,
     errno.EPERM: DENIED,
@@ -60,6 +72,8 @@ _DU_REASONS = (
     (("file name too long", "파일 이름이 너무 깁니다"), LONG),
 )
 _COUNT = re.compile(r"읽지 못한 항목 (\d+)개")
+# du 가 폴더를 열지 못했을 때 (C 로캘 · 한국어 로캘)
+_DU_DIR = ("cannot read directory", "디렉토리를 읽을 수 없", "디렉터리를 읽을 수 없")
 # `du: cannot read directory '/a/b': Permission denied` - 따옴표는 로캘에 따라 '' 또는 ‘’.
 _DU_LINE = re.compile(r"^du: .*?[‘'\"](?P<path>.+?)[’'\"]\s*(?:[^:]*)?:\s*(?P<why>[^:]+?)\s*$")
 
@@ -85,8 +99,10 @@ def _ranked(reasons: Dict[str, int]) -> List[Tuple[str, int]]:
 
 
 def walker_message(count: int, reasons: Dict[str, int],
-                   samples: Sequence[Tuple[str, str]]) -> Optional[str]:
-    """순회가 못 읽은 것을 체크포인트에 남길 글로 (없으면 None)."""
+                   samples: Sequence[tuple], kinds: Optional[Dict[str, int]] = None) -> Optional[str]:
+    """순회가 못 읽은 것을 체크포인트에 남길 글로 (없으면 None).
+
+    보기는 `(경로, 사유)` 또는 `(경로, 사유, 종류)` - 종류는 `KIND_DIR` · `KIND_FILE` (모르면 "")."""
 
     if not count:
         return None
@@ -96,7 +112,12 @@ def walker_message(count: int, reasons: Dict[str, int],
         head += " (" + " · ".join(f"{_HEAD_NAMES.get(key, key)} {n}" for key, n in ranked) + ")"
     lines = [head]
     lines += [f"# {key}\t{n}" for key, n in ranked]
-    lines += [f"- {path}\t{reason}" for path, reason in sorted(samples)[:SAMPLES]]
+    lines += [f"% {key}\t{n}" for key, n in sorted((kinds or {}).items()) if key in KINDS and n]
+    for sample in sorted(samples)[:SAMPLES]:
+        path, reason = sample[0], sample[1]
+        kind = sample[2] if len(sample) > 2 else ""
+        mark = {KIND_DIR: "-d", KIND_FILE: "-f"}.get(kind, "-")
+        lines.append(f"{mark} {path}\t{reason}")
     return "\n".join(lines)
 
 
@@ -108,6 +129,11 @@ class Partial:
     count: Optional[int] = None                                  # 모르면 None
     reasons: List[Tuple[str, int]] = field(default_factory=list)  # 많은 것부터
     samples: List[Tuple[str, str]] = field(default_factory=list)  # (경로, 사유)
+    sample_kinds: List[str] = field(default_factory=list)        # 보기마다 종류 (`KIND_*`, 모르면 "")
+    kinds: Dict[str, int] = field(default_factory=dict)          # 종류별 수 (모르면 비어 있다)
+
+    def kind_of(self, index: int) -> str:
+        return self.sample_kinds[index] if index < len(self.sample_kinds) else ""
 
     @property
     def known(self) -> bool:
@@ -123,30 +149,46 @@ def describe(path: str, message: Optional[str]) -> Partial:
     found = _COUNT.search(lines[0]) if lines else None
     if found:
         reasons: Dict[str, int] = {}
+        kinds: Dict[str, int] = {}
         samples: List[Tuple[str, str]] = []
+        sample_kinds: List[str] = []
         for line in lines[1:]:
             if line.startswith("# ") and "\t" in line:
                 key, _, number = line[2:].partition("\t")
                 if number.strip().isdigit():
                     reasons[key.strip()] = int(number)
-            elif line.startswith("- ") and "\t" in line:
-                sample, _, reason = line[2:].rpartition("\t")
+            elif line.startswith("% ") and "\t" in line:
+                key, _, number = line[2:].partition("\t")
+                if number.strip().isdigit() and key.strip() in KINDS:
+                    kinds[key.strip()] = int(number)
+            elif line.startswith(("-d ", "-f ", "- ")) and "\t" in line:
+                kind = {"-d ": KIND_DIR, "-f ": KIND_FILE}.get(line[:3], "")
+                body = line[3:] if kind else line[2:]
+                sample, _, reason = body.rpartition("\t")
                 samples.append((sample, reason.strip() or OTHER))
-        return Partial(path, int(found.group(1)), _ranked(reasons), samples)
+                sample_kinds.append(kind)
+        return Partial(path, int(found.group(1)), _ranked(reasons), samples, sample_kinds, kinds)
 
-    # du 의 stderr - 줄마다 못 읽은 것 하나.
+    # du 의 stderr - 줄마다 못 읽은 것 하나. 'cannot read directory' 는 들어가지 못한 폴더다.
     counted: Counter = Counter()
+    kind_counted: Counter = Counter()
     samples = []
+    sample_kinds = []
     for line in lines:
         match = _DU_LINE.match(line.strip())
         if not match:
             continue
         reason = reason_of_text(match.group("why"))
+        kind = KIND_DIR if any(needle in line.lower() for needle in _DU_DIR) else ""
         counted[reason] += 1
+        if kind:
+            kind_counted[kind] += 1
         if len(samples) < SAMPLES:
             samples.append((match.group("path"), reason))
+            sample_kinds.append(kind)
     if counted:
-        return Partial(path, sum(counted.values()), _ranked(dict(counted)), samples)
+        return Partial(path, sum(counted.values()), _ranked(dict(counted)), samples, sample_kinds,
+                       dict(kind_counted))
     return Partial(path)
 
 

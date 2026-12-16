@@ -296,6 +296,9 @@ class ScanStatusWorker(ThreadWorker):
         # 완료된 세대에만 매인 값 (`nightly_scan.get_status_snapshot` 의 cache).
         # 이 작업자만 쓴다 - 한 번에 하나만 돈다.
         self._settled: dict = {}
+        # 요약 '지난밤' - 실행이 바뀌었거나 도는 중이면 `NIGHT_EVERY` 초마다만 다시 읽는다
+        # (안전장치 기록을 장비마다 읽는다 - 5초마다는 무겁다).
+        self._night = (None, None, 0.0)
 
     def refresh_async(self) -> bool:
         """조회를 시작한다. 이미 돌고 있으면 False (건너뜀)."""
@@ -306,10 +309,37 @@ class ScanStatusWorker(ThreadWorker):
         # 수집·야간 스캔이 써 둔 결과 파일이 믿을 만하면 그것만 (`scan_view`), 아니면 DB.
         from . import scan_view
 
-        return scan_view.load(
+        snapshot = scan_view.load(
             self._data_dir, self._get_config(), cache=self._settled,
             on_account=lambda index, total: emit_safely(self, "progress", index, total, ""),
         )
+        self._attach_night(snapshot)
+        return snapshot
+
+    NIGHT_EVERY = 60.0
+
+    def _attach_night(self, snapshot) -> None:
+        """요약 '지난밤' 이야기를 붙인다 - 못 읽어도 상태는 그대로 (`night_story`)."""
+
+        import time
+
+        from . import night_story
+
+        latest = getattr(snapshot, "latest_run", None) or {}
+        key = (latest.get("run_id"), latest.get("status"), latest.get("ended_at"))
+        last_key, story, at = self._night
+        now = time.monotonic()
+        if key != last_key or (story is not None and story.running and now - at >= self.NIGHT_EVERY):
+            try:
+                story = night_story.load(self._data_dir)
+            except Exception:  # 지난밤을 못 읽어도 나머지 화면은 선다
+                logger.debug("지난밤 기록을 읽지 못했습니다", exc_info=True)
+                story = None
+            self._night = (key, story, now)
+        try:
+            snapshot.night = story
+        except AttributeError:  # pragma: no cover - 흉내 낸 스냅샷
+            pass
 
 
 class DashboardWorker(ThreadWorker):

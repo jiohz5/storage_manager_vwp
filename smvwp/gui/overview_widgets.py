@@ -9,10 +9,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import List, Optional, Sequence, Tuple
 
-from ..qt.QtCore import QPointF, QRectF, QSize, Qt
+from ..qt.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
 from ..qt.QtGui import QColor, QPainter, QPen
 from ..qt.QtWidgets import QLabel, QSizePolicy, QToolTip, QWidget
 
+from .. import tiers
 from . import theme
 
 
@@ -188,6 +189,152 @@ class TimelineBar(QWidget):
         for x, label in self.ticks():
             left = min(max(0.0, x - width / 2), self.width() - width)
             painter.drawText(QRectF(left, top, width, 14), Qt.AlignCenter, label)
+
+
+class RunTimeline(QWidget):
+    """지난밤 - 갈래(볼륨 묶음)마다 한 줄, 시간은 가로 (`night_story`, 요약 탭).
+
+    칸 하나가 계정 하나 - 프로젝트는 파랑, 백업은 청록 (계정관리 역할 알약과 같은 색). 칸 오른쪽 끝의 띠가
+    결과 (`MARKS`) - 끝냄 · 다음에 이음 · 도는 중 · 못 읽은 곳 있음 · 오류. 축 위의 빨간 눈금은 부하
+    안전장치가 멈춘 때. 칸에 마우스를 두면 설명, 누르면 `chosen(계정 id)`.
+
+    items: `(갈래, 시작, 끝, 백업인가, 결과 표시, 이름, 설명, 계정 id)` - 시각은 현지 시각."""
+
+    chosen = pyqtSignal(str)
+    LANE = 22
+    AXIS = 16
+    GAP = 3
+    MARK = 4
+    MARKS = ("done", "carry", "running", "warn", "bad")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._axis: Optional[Tuple[datetime, datetime]] = None
+        self._lanes = 1
+        self._items: List[tuple] = []
+        self._holds: List[datetime] = []
+        self._hover = -1
+        self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setStyleSheet("background: transparent;")
+        self.setFixedHeight(self.LANE + self.AXIS + 2)
+
+    def sizeHint(self) -> QSize:
+        return QSize(420, self.height())
+
+    def set_story(self, axis_start: datetime, axis_end: datetime, lanes: int, items, holds=()) -> None:
+        self._axis = (axis_start, axis_end) if axis_end > axis_start else (axis_start, axis_start + timedelta(minutes=1))
+        self._lanes = max(1, int(lanes))
+        self._items = list(items)
+        self._holds = list(holds)
+        self._hover = -1
+        self.setFixedHeight(self._lanes * self.LANE + self.AXIS + 2)
+        self.update()
+
+    def items(self) -> List[tuple]:
+        return list(self._items)
+
+    def holds(self) -> List[datetime]:
+        return list(self._holds)
+
+    def _x(self, moment: datetime) -> float:
+        start, end = self._axis
+        total = (end - start).total_seconds() or 1.0
+        return max(0.0, min(1.0, (moment - start).total_seconds() / total)) * self.width()
+
+    def rect_of(self, index: int) -> QRectF:
+        lane, start, end = self._items[index][:3]
+        left = self._x(start)
+        right = max(left + 3.0, self._x(end))
+        top = lane * self.LANE + 2
+        return QRectF(left, top, right - left - 1, self.LANE - 4)
+
+    def _mark_color(self, mark: str) -> str:
+        return {
+            "done": theme.GOOD_TEXT, "carry": theme.SCAN_DOING, "running": theme.ACCENT,
+            "warn": theme.TIER_TEXT[tiers.ALERT], "bad": theme.DANGER,
+        }.get(mark, theme.TEXT_MUTED)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        for lane in range(self._lanes):
+            if lane % 2:
+                painter.setBrush(QColor(theme.SURFACE_SUNKEN))
+                painter.drawRect(QRectF(0, lane * self.LANE, self.width(), self.LANE))
+        if self._axis is not None:
+            font = painter.font()
+            font.setPixelSize(11)
+            painter.setFont(font)
+            metrics = painter.fontMetrics()
+            for index, item in enumerate(self._items):
+                backup, mark, name = item[3], item[4], item[5]
+                rect = self.rect_of(index)
+                fill, text, border = ((theme.RUN_BG, theme.RUN_TEXT, theme.RUN_BORDER) if backup
+                                      else (theme.OPEN_BG, theme.OPEN_TEXT, theme.OPEN_BORDER))
+                painter.setBrush(QColor(fill))
+                painter.setPen(QPen(QColor(theme.ACCENT if index == self._hover else border),
+                                    2 if index == self._hover else 1))
+                painter.drawRoundedRect(rect, 4, 4)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(self._mark_color(mark)))
+                painter.drawRoundedRect(
+                    QRectF(rect.right() - self.MARK, rect.top() + 1, self.MARK, rect.height() - 2), 2, 2)
+                room = rect.width() - self.MARK - 8
+                if room > 18:
+                    painter.setPen(QColor(text))
+                    painter.drawText(QRectF(rect.left() + 5, rect.top(), room, rect.height()),
+                                     Qt.AlignLeft | Qt.AlignVCenter,
+                                     metrics.elidedText(name, Qt.ElideRight, int(room)))
+            bottom = self._lanes * self.LANE
+            painter.setPen(QPen(QColor(theme.BORDER_STRONG), 1))
+            painter.drawLine(0, bottom, self.width(), bottom)
+            painter.setPen(QPen(QColor(theme.DANGER), 2))
+            for moment in self._holds:
+                x = self._x(moment)
+                painter.drawLine(int(x), bottom - 5, int(x), bottom + 3)
+            painter.setPen(QPen(QColor(theme.TEXT_MUTED)))
+            width = TimelineBar.LABEL_WIDTH
+            for x, label in self.ticks():
+                left = min(max(0.0, x - width / 2), self.width() - width)
+                painter.drawText(QRectF(left, bottom + 2, width, 14), Qt.AlignCenter, label)
+        painter.end()
+
+    def ticks(self) -> List[Tuple[float, str]]:
+        """눈금 - `TimelineBar.ticks` 와 같은 규칙 (폭에 맞춰 두 시간 · 네 시간 · …)."""
+
+        if self._axis is None:
+            return []
+        return TimelineBar.ticks(self)
+
+    def _item_at(self, pos) -> int:
+        for index in range(len(self._items)):
+            if self.rect_of(index).contains(pos.x(), pos.y()):
+                return index
+        return -1
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt 규약
+        index = self._item_at(event.pos())
+        if index != self._hover:
+            self._hover = index
+            self.setCursor(Qt.PointingHandCursor if index >= 0 else Qt.ArrowCursor)
+            self.update()
+        if index >= 0 and self._items[index][6]:
+            QToolTip.showText(event.globalPos(), self._items[index][6], self)
+        else:
+            QToolTip.hideText()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 규약
+        self._hover = -1
+        self.update()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 규약
+        index = self._item_at(event.pos())
+        if event.button() == Qt.LeftButton and index >= 0 and self._items[index][7]:
+            self.chosen.emit(self._items[index][7])
+        super().mouseReleaseEvent(event)
 
 
 class WeekPlan(QWidget):

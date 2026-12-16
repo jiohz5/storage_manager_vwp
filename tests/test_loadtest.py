@@ -1000,7 +1000,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(code, 0, said)
         self.assertIn("낮: 1x8 - 낮 동시 볼륨 1 · 낮 계정 안 스레드 8 · 초당 2.3천 항목", said)
         self.assertIn("밤: 2x16 - 평일 밤 동시 볼륨 2 · 계정 안 동시 작업 16", said)
-        self.assertIn("주말 · 공휴일: 2x16 (밤과 같은 기준) - 주말 밤 동시 볼륨 2 · 계정 안 동시 작업 16", said)
+        self.assertIn("주말 · 공휴일: 2x16 (밤과 같은 기준) - 주말 동시 볼륨 2 · 계정 안 동시 작업 16", said)
         self.assertIn("우리 CPU 230% (서버 논리 CPU 80개의 2.9%)", said)
         self.assertIn("▶▶  SM T", said)
         self.assertIn("과부하라 더 센 단계는 건너뜀", said)

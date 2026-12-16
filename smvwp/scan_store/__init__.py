@@ -63,6 +63,7 @@ from .runs import (
     set_current_target,
     start_run,
 )
+from . import run_accounts
 from .checkpoints import (
     AccountDiagnosis,
     AccountScanState,
@@ -178,6 +179,7 @@ __all__ = [
     "utc_now_iso",
     "finish_run",
     "checkpoints_done_between",
+    "run_accounts",
     "get_meta",
     "set_meta",
     "last_runs",
