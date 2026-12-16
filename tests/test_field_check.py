@@ -327,6 +327,19 @@ class DiagnosisCodeTests(_Case):
     """폐쇄망이라 보고서 파일을 못 꺼낸다 - 요약의 수를 `[SM …]` 경고 코드처럼 몇 글자로
     (2026-12-06). 개발 쪽은 `smvwp_cli.py fb` 로 푼다."""
 
+    def test_every_status_item_has_a_letter(self):
+        # 점검 칸을 새로 두면 글자도 - '공용 읽기' 가 없어 리눅스(임시 폴더 700 이라 주의)에서
+        # 'S' 줄이 '? ?' 로 풀렸다 (2026-12-16)
+        import re
+
+        from smvwp import status_check
+
+        keys = set(re.findall(r'Item\("(\w+)"', Path(status_check.__file__).read_text(encoding="utf-8")))
+        self.assertIn("share", keys)
+        self.assertEqual(sorted(keys - set(field_check.STATUS_LETTERS)), [])
+        letters = [code for code, _name in field_check.STATUS_LETTERS.values()]
+        self.assertEqual(len(letters), len(set(letters)), "글자가 겹치면 풀 때 섞인다")
+
     def fields(self, text=None):
         found = {}
         for line in field_check.code_lines_in(text or self.build()):

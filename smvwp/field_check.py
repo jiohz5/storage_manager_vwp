@@ -1023,7 +1023,8 @@ STATUS_LETTERS = {"data_dir": ("d", "데이터 폴더"), "accounts": ("a", "계�
                   "summaries": ("s", "스캔 탭 요약"), "collect": ("c", "마지막 수집"),
                   "cycle_time": ("t", "수집 걸린 시간"), "home": ("h", "홈 결과 파일"),
                   "scan_view": ("v", "상세 스캔 결과 파일"), "scan": ("n", "야간 스캔"),
-                  "db": ("b", "DB 크기"), "version": ("p", "판")}
+                  "db": ("b", "DB 크기"), "version": ("p", "판"),
+                  "share": ("o", "공용 읽기")}
 RUN_LETTERS = {"completed": "c", "paused": "p", "stopped": "s", "error": "e"}
 RUN_NAMES = {"c": "끝", "p": "쉼 (시간이 다 됨)", "s": "멈춤", "e": "오류", "r": "도는 중"}
 _DIAGNOSIS = re.compile(r"(?<![A-Za-z0-9])D\d{4}\.\d+(?![\d.])", re.IGNORECASE)
