@@ -739,6 +739,15 @@ def finish_generation(conn, data_dir: Path, account, generation: int, settings,
         scan_store.prune_folder_history(conn, settings.folder_history_days)
     except Exception:  # pragma: no cover - 방어적 처리
         logger.exception("폴더 이력을 남기지 못했습니다: %s", account.name)
+    # 바로 앞 바퀴와 견줘 크게 바뀐 폴더 · 큰 파일 (`scan_store.changes`, '최근 늘어난 곳') - 옛 세대를
+    # 지우기 전에. 폴더 이력 다음이어야 앞 바퀴를 끝낸 때를 폴더 이력에서 찾는다.
+    try:
+        recorded = scan_store.changes.record(conn, account.account_id, generation, finished, account.path)
+        scan_store.changes.prune(conn)
+        if recorded:
+            logger.info("바뀐 곳 %s: %d줄", account.name, recorded)
+    except Exception:  # pragma: no cover - 방어적 처리
+        logger.exception("바뀐 곳을 남기지 못했습니다: %s", account.name)
     scan_store.prune_old_generations(conn, account.account_id, settings.detail_scan_keep_generations)
 
 

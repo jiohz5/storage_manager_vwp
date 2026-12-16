@@ -120,4 +120,10 @@ def drop_snapshot_rows(conn: sqlite3.Connection, account_id: str, account_path: 
             "AND (path = ? OR (path > ? AND path < ?))",
             (account_id, top, low, high),
         ).rowcount
+        # 최근 늘어난 곳의 줄도 (`changes`) - 스냅샷이 '없어진 폴더' 로 남지 않게.
+        removed += conn.execute(
+            "DELETE FROM size_changes WHERE account_id = ? "
+            "AND (path = ? OR (path > ? AND path < ?))",
+            (account_id, top, low, high),
+        ).rowcount
     return {"dirs": sorted(top[len(root) + 1:] for top in tops), "rows": removed}

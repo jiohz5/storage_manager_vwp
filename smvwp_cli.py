@@ -165,6 +165,22 @@ class GuiStart:
     user: str = ""
 
 
+def _say_shares(data_dir: Path) -> None:
+    """관리자가 띄울 때 - 남이 이 데이터 폴더를 못 여는 곳이 있으면 한 줄과 고칠 명령 (`share_access`).
+
+    남(관리자가 아닌 사람)의 창은 보기 전용으로 이 폴더를 읽는다. 폴더가 744 면 남은 들어가지
+    못해 창이 뜨지 않는다 (2026-12-16) - 남이 부딪히기 전에 관리자가 본다."""
+
+    from smvwp import share_access
+
+    try:
+        found = share_access.others_problems(data_dir)
+    except Exception:  # pragma: no cover - 점검이 띄우기를 막지 않는다
+        return
+    if not found.ok:
+        print(f"공용 읽기: 다른 사용자가 {found.summary()} -> {found.fix()}")
+
+
 def gui_start(args, data_dir: Path, home: Optional[Path] = None) -> GuiStart:
     """데이터 폴더를 정한 다음 - 설정, 보기 전용인가, 기록을 남길 곳 (Qt 없이 시험한다).
 
@@ -196,6 +212,8 @@ def gui_start(args, data_dir: Path, home: Optional[Path] = None) -> GuiStart:
         print(f"관리자({admin_user.label(admins)})가 아닌 계정({user or '알 수 없음'})이라 "
               "보기 전용으로 띄웁니다")
     config = config_module.load_config(data_dir)
+    if writable and admin:
+        _say_shares(data_dir)
     chosen = scope.choose(config, data_dir, names=names, userset=userset, home=home)
     if chosen is not None:
         if chosen.unknown:

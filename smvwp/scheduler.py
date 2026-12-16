@@ -299,6 +299,8 @@ class ScanStatusWorker(ThreadWorker):
         # 요약 '지난밤' - 실행이 바뀌었거나 도는 중이면 `NIGHT_EVERY` 초마다만 다시 읽는다
         # (안전장치 기록을 장비마다 읽는다 - 5초마다는 무겁다).
         self._night = (None, None, 0.0)
+        # (계정마다 끝낸 세대, 최근 늘어난 곳 재료, 읽은 때) - `_attach_recent`.
+        self._recent = (None, None, 0.0)
 
     def refresh_async(self) -> bool:
         """조회를 시작한다. 이미 돌고 있으면 False (건너뜀)."""
@@ -314,9 +316,37 @@ class ScanStatusWorker(ThreadWorker):
             on_account=lambda index, total: emit_safely(self, "progress", index, total, ""),
         )
         self._attach_night(snapshot)
+        self._attach_recent(snapshot)
         return snapshot
 
     NIGHT_EVERY = 60.0
+    # 최근 늘어난 곳 - 바퀴를 끝낸 계정이 생기면 바로, 아니면 10분마다 (기간 끝이 흘러간다).
+    RECENT_EVERY = 600.0
+
+    def _attach_recent(self, snapshot) -> None:
+        """'최근 늘어난 곳' 의 재료를 붙인다 - 못 읽어도 상태는 그대로 (`recent_growth`)."""
+
+        import time
+
+        from . import recent_growth
+
+        key = tuple(sorted(
+            (entry.account_id, entry.last_completed_generation)
+            for entry in (getattr(snapshot, "accounts", None) or ())
+        ))
+        last_key, history, at = self._recent
+        now = time.monotonic()
+        if key != last_key or history is None or now - at >= self.RECENT_EVERY:
+            try:
+                history = recent_growth.load(self._data_dir)
+            except Exception:  # 못 읽어도 나머지 화면은 선다
+                logger.debug("최근 늘어난 곳을 읽지 못했습니다", exc_info=True)
+                history = None
+            self._recent = (key, history, now)
+        try:
+            snapshot.recent = history
+        except AttributeError:  # pragma: no cover - 흉내 낸 스냅샷
+            pass
 
     def _attach_night(self, snapshot) -> None:
         """요약 '지난밤' 이야기를 붙인다 - 못 읽어도 상태는 그대로 (`night_story`)."""

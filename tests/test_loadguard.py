@@ -439,7 +439,10 @@ class GuardedRunTests(_ScanHarness, unittest.TestCase):
 
     def test_a_heavy_half_minute_stops_lowers_and_the_run_still_finishes(self):
         meter = _Meter([quiet()] + [heavy()] * 3 + [quiet()] * 8)
-        with self.assertLogs("smvwp.loadguard", "WARNING") as logs:
+        # 되돌림은 따로 본다 - 0.01초 한 벌이면 90벌이 0.9초라, 전체 시험 부하에서 낮춘 뒤 계정을
+        # 마치는 데 그보다 오래 걸리면 한 단계 되돌려 'up' 이 끼었다 (2026-12-16)
+        with patch.object(loadguard, "UP_SAMPLES", 10 ** 6), \
+                self.assertLogs("smvwp.loadguard", "WARNING") as logs:
             summary = self.run_with(meter, parallel_accounts=3)
         self.assertEqual(summary.status, nightly_scan.STATUS_COMPLETED)
         self.assertEqual(len(summary.accounts), 3)

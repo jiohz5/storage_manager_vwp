@@ -189,9 +189,14 @@ class ProgressAndSharedReadTests(unittest.TestCase):
         from smvwp.scan_store import db as scan_db
 
         real = scan_db.connect
+        opened = []
 
         def slow_open(data_dir):
-            time.sleep(0.3)
+            # 처음 여는 것만 느리게 - 헬스체크도 같은 DB 를 열어, 둘 다 0.3초씩 쉬면 전체 시험의
+            # 부하에서 어느 단계가 더 오래 걸릴지 갈렸다 (2026-12-16)
+            if not opened:
+                time.sleep(0.3)
+            opened.append(data_dir)
             return real(data_dir)
 
         with patch.object(dashboard, "SLOW_READ_SECONDS", 0.0), \

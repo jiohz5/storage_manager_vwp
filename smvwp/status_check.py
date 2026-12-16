@@ -157,6 +157,17 @@ def _night_scan(data_dir: Path, now: datetime) -> Item:
     return Item("scan", "야간 스캔", WARN if hint else OK, value, hint)
 
 
+def _shares(data_dir: Path) -> Item:
+    """공용 읽기 - 다른 사용자가 이 데이터 폴더를 열 수 있나 (`share_access`, 2026-12-16)."""
+
+    from . import share_access
+
+    found = share_access.others_problems(data_dir)
+    if found.ok:
+        return Item("share", "공용 읽기", OK, "다른 사용자도 엶")
+    return Item("share", "공용 읽기", WARN, f"다른 사용자가 {found.summary()}", found.fix())
+
+
 def gather(data_dir: Path, config, now: Optional[datetime] = None) -> List[Item]:
     from . import nightly_scan
 
@@ -171,6 +182,8 @@ def gather(data_dir: Path, config, now: Optional[datetime] = None) -> List[Item]
                           "데이터 폴더 여유가 적습니다" if low else ""))
     except OSError as exc:
         items.append(Item("data_dir", "데이터 폴더", BAD, f"{data_dir}  ({exc})"))
+
+    items.append(_shares(data_dir))
 
     enabled = config_module.enabled_accounts(config)
     items.append(Item("accounts", "계정", OK if enabled else WARN,

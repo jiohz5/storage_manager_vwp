@@ -431,6 +431,23 @@ CREATE TABLE IF NOT EXISTS scan_run_accounts (
     PRIMARY KEY (run_id, account_id)
 );
 
+-- 바퀴마다 크기가 크게 바뀐 곳 - 폴더 · 큰 파일 · 파일 많은 폴더 (`changes`, '최근 늘어난 곳').
+-- 결과 표는 두 바퀴만 남아 '이번 주 · 이번 달 무엇이 늘었나' 에 답하지 못했다. 바퀴를 끝낼 때
+-- 바로 앞 바퀴와 견줘 1GB 넘게 바뀐 것만 한 줄씩, 40일. 전 · 지금 KB 가 비면 모른다 (목록에
+-- 없던 파일) · 없어졌다.
+CREATE TABLE IF NOT EXISTS size_changes (
+    account_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    path TEXT NOT NULL,
+    at TEXT NOT NULL,
+    since TEXT,
+    before_kb INTEGER,
+    after_kb INTEGER,
+    note TEXT,
+    PRIMARY KEY (account_id, kind, path, at)
+);
+CREATE INDEX IF NOT EXISTS idx_size_changes_at ON size_changes(at);
+
 CREATE TABLE IF NOT EXISTS account_scan_state (
     account_id TEXT PRIMARY KEY,
     last_completed_generation INTEGER,

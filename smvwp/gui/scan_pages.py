@@ -53,11 +53,12 @@ from . import overview_widgets, path_actions, theme, visuals, widgets
 # 지침(`guide_page`)이 그 맨 앞이다 (2026-12-08 '계정별 아래로' - 예전에는 현황 바로 다음에
 # 계정 전부를 한 지침으로 냈다).
 # 검증별(`verify_page`, 2026-12-13)은 모든 계정을 가로지르는 쪽이라 맨 끝.
-TAB_KEYS = ["scan.tab.overview", "scan.tab.summary", "scan.tab.accounts", "scan.tab.guide",
-            "scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs", "scan.tab.owners",
-            "scan.tab.verify"]
-(TAB_OVERVIEW, TAB_SUMMARY, TAB_ACCOUNTS, TAB_GUIDE, TAB_GROWTH, TAB_LARGE, TAB_DIRS, TAB_RUNS,
- TAB_OWNERS, TAB_VERIFY) = range(10)
+# 최근 늘어난 곳(`recent_page`, 2026-12-16)도 모든 계정을 가로지르는 요약이라 요약 바로 다음.
+TAB_KEYS = ["scan.tab.overview", "scan.tab.summary", "scan.tab.recent", "scan.tab.accounts",
+            "scan.tab.guide", "scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs",
+            "scan.tab.owners", "scan.tab.verify"]
+(TAB_OVERVIEW, TAB_SUMMARY, TAB_RECENT, TAB_ACCOUNTS, TAB_GUIDE, TAB_GROWTH, TAB_LARGE, TAB_DIRS,
+ TAB_RUNS, TAB_OWNERS, TAB_VERIFY) = range(11)
 
 OWNER_COLUMN_KEYS = ["owners.col.name", "owners.col.size", "owners.col.delta", "owners.col.files"]
 (OWNER_NAME, OWNER_SIZE, OWNER_DELTA, OWNER_FILES) = range(4)

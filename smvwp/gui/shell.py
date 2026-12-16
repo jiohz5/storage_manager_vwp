@@ -432,9 +432,12 @@ class _Item(QAbstractButton):
 
 
 class NavItem(_Item):
-    """큰 메뉴 - 아이콘 칸 + 이름 (홈·보고서·계정관리 설정)."""
+    """큰 메뉴 - 아이콘 칸 + 이름 (홈·보고서·계정관리 설정).
 
-    HEIGHT = 38
+    높이 34 - 상세 스캔 하위 메뉴가 열한 칸이 되어 (최근 늘어난 곳, 2026-12-16) 900 높이 창에서
+    '오류 보고' 가 굴려야 보였다. 큰 메뉴 · 머리를 4px, 묶음 사이를 2px 줄였다."""
+
+    HEIGHT = 34
 
     def __init__(self, icon: str, color="home", parent=None):
         super().__init__(color, parent)
@@ -461,7 +464,7 @@ class NavItem(_Item):
 class SectionHead(_Item):
     """하위 메뉴를 거느린 머리 (상세 스캔) - 누르면 첫 쪽(현황)으로 간다. 오른쪽은 흐린 글."""
 
-    HEIGHT = 38
+    HEIGHT = 34
 
     def __init__(self, icon: str, color="scan", parent=None):
         super().__init__(color, parent)
@@ -723,7 +726,7 @@ class Sidebar(QFrame):
         holder.setObjectName("sidebarBody")
         body = QVBoxLayout(holder)
         body.setContentsMargins(12, 12, 12, 4)
-        body.setSpacing(7)
+        body.setSpacing(5)
         scroll.setWidget(holder)
         scroll.viewport().setAutoFillBackground(False)
         outer.addWidget(scroll, 1)

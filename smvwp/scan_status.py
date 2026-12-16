@@ -258,6 +258,8 @@ class StatusSnapshot:
     recent_runs: List[dict] = field(default_factory=list)
     # 요약 '지난밤' (`night_story.Story`) - 창의 상태 작업자가 붙인다 (결과 파일에는 없다).
     night: Optional[object] = None
+    # '최근 늘어난 곳' 의 재료 (`recent_growth.History`) - 창의 상태 작업자가 붙인다.
+    recent: Optional[object] = None
 
 
 def _settled_parts(conn, state, current_gen, previous_gen, top_n, max_depth,

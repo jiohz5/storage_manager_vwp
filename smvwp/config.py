@@ -671,6 +671,18 @@ def _settings_from_dict(raw: dict) -> Settings:
     return settings
 
 
+def _permission_said(data_dir: Path, file_path: Path, exc: OSError) -> str:
+    """설정을 권한 때문에 못 열 때의 말 - 막힌 폴더 · 권한 · 관리자에게 보낼 한 줄 (`share_access`)."""
+
+    from . import share_access
+
+    try:
+        said = share_access.entry_problem(Path(data_dir))
+    except Exception:  # pragma: no cover - 까닭 찾기가 실패해도 원래 오류는 말한다
+        said = None
+    return said or f"{file_path} 를 열 권한이 없습니다: {exc}"
+
+
 def load_config(data_dir: Path, read_only: Optional[bool] = None) -> AppConfig:
     """설정을 읽는다. 파일이 없으면 기본값으로 새로 만들어 저장한다.
 
@@ -683,7 +695,13 @@ def load_config(data_dir: Path, read_only: Optional[bool] = None) -> AppConfig:
     if not read_only:
         paths.ensure_writable(data_dir)
     file_path = config_file(data_dir)
-    if not file_path.exists():
+    try:
+        present = file_path.exists()
+    except PermissionError as exc:
+        # 데이터 폴더에 들어갈 수(x) 없다 - 744 폴더 (2026-12-16). 파이썬 3.12 의 exists 는
+        # 이것을 그대로 던져 남의 창이 파이썬 오류로 멈췄다. 어디가 막혔는지와 고칠 한 줄.
+        raise ConfigError(_permission_said(data_dir, file_path, exc)) from exc
+    if not present:
         if read_only:
             raise ConfigError(
                 f"{file_path} 가 없습니다 - 보기 전용은 설정을 새로 만들지 않습니다. "
@@ -696,6 +714,8 @@ def load_config(data_dir: Path, read_only: Optional[bool] = None) -> AppConfig:
         raw = json.loads(file_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise ConfigError(f"{file_path}의 JSON 형식이 올바르지 않습니다: {exc}") from exc
+    except PermissionError as exc:
+        raise ConfigError(_permission_said(data_dir, file_path, exc)) from exc
     except OSError as exc:
         raise ConfigError(f"{file_path}를 읽을 수 없습니다: {exc}") from exc
 

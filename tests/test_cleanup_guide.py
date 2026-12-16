@@ -665,16 +665,17 @@ class ScanTabGuideTests(_Gui):
 
         from smvwp.gui.scan_pages import TAB_ACCOUNTS, TAB_GUIDE, TAB_KEYS
 
+        # 최근 늘어난 곳(2026-12-16)은 모든 계정을 가로지르는 요약이라 요약 바로 다음.
         self.assertEqual(TAB_KEYS, [
-            "scan.tab.overview", "scan.tab.summary", "scan.tab.accounts", "scan.tab.guide",
-            "scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs", "scan.tab.owners",
-            "scan.tab.verify"])
+            "scan.tab.overview", "scan.tab.summary", "scan.tab.recent", "scan.tab.accounts",
+            "scan.tab.guide", "scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs",
+            "scan.tab.owners", "scan.tab.verify"])
         self.assertEqual(TAB_GUIDE, TAB_ACCOUNTS + 1)
         self.assertEqual(TAB_KEYS[TAB_GUIDE], "scan.tab.guide")
         for index, page in enumerate((
-                self.tab.overview_page, self.tab.summary_page, self.tab.accounts_page,
-                self.tab.guide_page, self.tab.growth_page, self.tab.large_page, self.tab.dirs_page,
-                self.tab.runs_page, self.tab.owners_page, self.tab.verify_page)):
+                self.tab.overview_page, self.tab.summary_page, self.tab.recent_page,
+                self.tab.accounts_page, self.tab.guide_page, self.tab.growth_page, self.tab.large_page,
+                self.tab.dirs_page, self.tab.runs_page, self.tab.owners_page, self.tab.verify_page)):
             self.assertIs(self.tab.detail_stack.widget(index), page, TAB_KEYS[index])
         self.assertTrue(i18n.t("shell.scan.sub.guide"))
 
