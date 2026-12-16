@@ -157,6 +157,89 @@ class RecordTests(_Db):
                          [(f"{ROOT}/sim", 20 * GB, 45 * GB)])
 
 
+class BackfillTests(_Db):
+    """사용자 "기존 데이터로 못 하나, 꼭 하룻밤 지나야 되나" (2026-12-16) - 이 판 전 바퀴도 채운다."""
+
+    account = SimpleNamespace(account_id="acc", path=ROOT, name="proj", enabled=True)
+
+    def history(self, conn, rows):
+        conn.executemany("INSERT INTO folder_history (account_id, path, completed_at, size_kb) "
+                         "VALUES ('acc', ?, ?, ?)", rows)
+
+    def seed(self, conn):
+        # 폴더 이력 - 50 · 20 · 9 · 2일 전 바퀴 (맨 위 폴더만)
+        self.history(conn, [
+            (f"{ROOT}/sim", iso(50), 1 * GB), (f"{ROOT}/sim", iso(20), 30 * GB),
+            (f"{ROOT}/sim", iso(9), 30 * GB + GB // 2), (f"{ROOT}/sim", iso(2), 60 * GB),
+            (f"{ROOT}/doc", iso(20), 5 * GB), (f"{ROOT}/doc", iso(9), 1 * GB),
+            (f"{ROOT}/lib", iso(2), 9 * GB),   # 한 바퀴에만 - 새것인지 모른다
+        ])
+        # 결과 표의 두 바퀴 (9 · 2일 전) - 모든 깊이
+        self.results(conn, 4, [(f"{ROOT}/sim", 30 * GB + GB // 2, 0), (f"{ROOT}/sim/run1", 1 * GB, 1)], iso(9))
+        self.results(conn, 5, [(f"{ROOT}/sim", 60 * GB, 0), (f"{ROOT}/sim/run1", 29 * GB, 1)], iso(2))
+        conn.execute("INSERT INTO account_scan_state (account_id, last_completed_generation, "
+                     "last_baseline_completed_at) VALUES ('acc', 5, ?)", (iso(2),))
+        conn.commit()
+
+    def test_history_pairs_need_both_ends_and_a_gigabyte(self):
+        points = {"/a": [(iso(9), 1 * GB), (iso(5), 3 * GB), (iso(1), 3 * GB + 5)],
+                  "/b": [(iso(50), 0), (iso(45), 9 * GB)], "/c": [(iso(1), 99 * GB)]}
+        self.assertEqual(changes.history_changes(points, iso(40)), [("/a", iso(5), iso(9), 1 * GB, 3 * GB)])
+
+    def test_the_last_two_passes_at_every_depth_and_older_ones_from_the_folder_history(self):
+        with scan_store.session(self.data_dir) as conn:
+            self.seed(conn)
+            added = changes.backfill(conn, [self.account], now=NOW)
+            rows = changes.read(conn, iso(60))
+            first = changes.first_at(conn)
+        found = {(row.path, row.at): row for row in rows}
+        self.assertEqual(added, len(rows))
+        # 마지막 바퀴는 결과 표로 - 안쪽 run1 까지, 쪽지 없음
+        self.assertEqual(found[(f"{ROOT}/sim/run1", iso(2))].delta_kb, 28 * GB)
+        self.assertIsNone(found[(f"{ROOT}/sim", iso(2))].note)
+        # 그 앞은 폴더 이력으로 맨 위 폴더만 - 40일 안 (50 -> 20일 전 바퀴는 20일 전 끝이라 든다)
+        self.assertEqual(found[(f"{ROOT}/sim", iso(20))].note, changes.NOTE_TOP)
+        self.assertEqual(found[(f"{ROOT}/sim", iso(20))].since, iso(50))
+        self.assertEqual(found[(f"{ROOT}/doc", iso(9))].delta_kb, -4 * GB)
+        self.assertNotIn((f"{ROOT}/sim", iso(9)), found, "1GB 넘게 안 바뀐 바퀴")
+        self.assertFalse([row for row in rows if row.path == f"{ROOT}/lib"], "한쪽에만 있는 폴더")
+        # 언제부터 견줘 봤나 - 가장 이른 줄(20일 전)이 아니라 40일 전
+        self.assertEqual(first, iso(40))
+
+    def test_each_account_is_filled_once_and_lines_the_pass_end_left_stay(self):
+        with scan_store.session(self.data_dir) as conn:
+            self.seed(conn)
+            conn.execute("INSERT INTO size_changes (account_id, kind, path, at, since, before_kb, after_kb) "
+                         "VALUES ('acc', 'folder', ?, ?, ?, 1, 2)", (f"{ROOT}/sim", iso(2), iso(9)))
+            changes.backfill(conn, [self.account], now=NOW)
+            self.assertEqual(changes.backfill(conn, [self.account], now=NOW), 0)
+            kept = conn.execute("SELECT after_kb FROM size_changes WHERE path = ? AND at = ?",
+                                (f"{ROOT}/sim", iso(2))).fetchone()[0]
+        self.assertEqual(kept, 2)
+
+    def test_the_view_says_until_when_only_top_folders_are_known(self):
+        with scan_store.session(self.data_dir) as conn:
+            self.seed(conn)
+            changes.backfill(conn, [self.account], now=NOW)
+        history = recent_growth.load(self.data_dir, now=NOW)
+        recent = recent_growth.view(history, recent_growth.PERIOD_MONTH, NOW)
+        self.assertEqual(recent.shallow_until, iso(9))
+        self.assertIsNone(recent.collecting_since, "40일 전부터 봤으니 한 달은 다 든다")
+        self.assertIsNone(recent_growth.view(history, recent_growth.PERIOD_DAY, NOW).shallow_until)
+
+    def test_a_scan_start_and_the_update_preparation_fill_it(self):
+        config = SimpleNamespace(accounts=[self.account], settings=config_module.Settings())
+        with scan_store.session(self.data_dir) as conn:
+            self.seed(conn)
+        with patch.object(config_module, "enabled_accounts", return_value=[self.account]):
+            self.assertGreater(nightly_scan.fill_recent(self.data_dir, config), 0)
+        source = (Path(__file__).resolve().parent.parent / "smvwp_cli.py").read_text(encoding="utf-8")
+        self.assertIn("nightly_scan.fill_recent(data_dir, config)", source)
+        import inspect
+
+        self.assertIn("fill_recent(data_dir, config)", inspect.getsource(nightly_scan._scan_under_lock))
+
+
 def change(path, days, before, after, kind=changes.KIND_FOLDER, note=None, account="acc", since_days=None):
     return changes.Change(account, kind, path, iso(days), iso(since_days if since_days is not None else days + 1),
                           before, after, note)
@@ -313,6 +396,32 @@ class PageTests(unittest.TestCase):
         self.assertIn("일주일 · 바뀐 곳 2 · 늘어난 합 +112.0 GB", self.page.caption.text())
         self.assertIn("바깥 폴더 1개 접음", self.page.caption.text())
 
+    def test_the_period_and_kind_buttons_are_not_cut_by_the_shrunk_check_beside_them(self):
+        # 실기 '줄어든 것도 왼쪽 단추 위아래가 잘림' - 높이가 고정된 체크 상자가 줄 높이를 묶었다
+        from smvwp.qt.QtWidgets import QApplication, QCheckBox, QHBoxLayout, QLineEdit, QWidget
+
+        from smvwp.gui.shell import Segmented
+
+        self.page.resize(1200, 900)
+        self.page.show()
+        self.addCleanup(self.page.close)
+        QApplication.processEvents()
+        for segmented in (self.page.period, self.page.kind):
+            for button in segmented.buttons.values():
+                self.assertGreaterEqual(button.height(), button.sizeHint().height(), button.text())
+        # 어느 줄에 서든 - 입력 칸 · 체크 상자 옆 (이름 검색 · 홈 표도 같은 단추 묶음)
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        segmented = Segmented([("a", "하루"), ("b", "일주일")])
+        row.addWidget(QLineEdit())
+        row.addWidget(segmented)
+        row.addWidget(QCheckBox("줄어든 것도"))
+        holder.resize(600, 200)
+        holder.show()
+        self.addCleanup(holder.close)
+        QApplication.processEvents()
+        self.assertGreaterEqual(segmented.height(), segmented.sizeHint().height())
+
     def test_the_period_kind_and_shrunk_switches(self):
         from smvwp.gui.recent_page import RECENT_PATH
 
@@ -344,7 +453,17 @@ class PageTests(unittest.TestCase):
         with patch("smvwp.gui.path_actions.OwnerLookup.request"):
             self.page.show_history(recent_growth.History(loaded_at=NOW), self.accounts, now=NOW)
         self.assertIn("아직 모은 것이 없습니다", self.page.caption.text())
+        self.assertIn("다음 스캔이 시작될 때 지난 기록으로", self.page.caption.text())
         self.assertEqual(self.page.table.rowCount(), 0)
+
+    def test_older_passes_filled_from_the_folder_history_are_said_to_know_top_folders_only(self):
+        self.history.changes.append(change(f"{ROOT}/doc", 5, 1 * GB, 9 * GB, note=changes.NOTE_TOP))
+        with patch("smvwp.gui.path_actions.OwnerLookup.request"):
+            self.page.show_history(self.history, self.accounts, now=NOW)
+        self.assertIn("까지는 맨 위 폴더만", self.page.caption.text())
+        from smvwp.gui.recent_page import RECENT_PATH
+
+        self.assertIn("doc", self.texts(RECENT_PATH))
 
     def test_the_report_has_one_line_per_row(self):
         lines = self.page.report().splitlines()

@@ -28,6 +28,7 @@ PRESETS = (4, 8, 16, 32)
 # 이 창이 바꾸는 값 - 이 밖의 설정은 건드리지 않는다.
 NUMBER_FIELDS = (
     "nightly_parallel_accounts",
+    "night_volume_accounts",
     "weekend_parallel_accounts",
     "checkpoint_workers",
     "daytime_parallel_volumes",
@@ -69,6 +70,17 @@ def volume_count(accounts: Iterable[config_module.Account]) -> int:
     if not enabled:
         return 0
     return len(paths.group_by_volume(enabled))
+
+
+def lane_room(accounts: Iterable[config_module.Account], per_volume: int) -> int:
+    """켜진 계정으로 함께 돌 수 있는 갈래 - 볼륨마다 `per_volume` 까지 (평일 밤, `nightly_scan.volume_lanes`)."""
+
+    from . import paths
+
+    enabled = [(account.account_id, account.path) for account in accounts if account.enabled]
+    if not enabled:
+        return 0
+    return sum(min(max(1, int(per_volume)), len(ids)) for ids in paths.group_by_volume(enabled).values())
 
 
 def probe_command(account_path: str) -> str:

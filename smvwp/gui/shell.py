@@ -252,6 +252,9 @@ class Segmented(QFrame):
     def __init__(self, options, parent=None):
         super().__init__(parent)
         self.setObjectName("segmented")
+        # 높이는 늘 제 것 - 가로 줄에 높이가 고정된 것(체크 상자 · 입력 칸)이 같이 서면 줄 높이가
+        # 그것에 묶여 단추 위아래가 잘렸다 (최근 늘어난 곳 '줄어든 것도' 옆, 2026-12-16 실기)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         row = QHBoxLayout(self)
         row.setContentsMargins(3, 3, 3, 3)
         row.setSpacing(2)

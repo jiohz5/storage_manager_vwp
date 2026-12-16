@@ -54,6 +54,22 @@ class OrderTests(unittest.TestCase):
         self.assertEqual([item.account_id for item, _ in result], ["backup_stale", "project"])
         self.assertFalse(scan_order.deferred(*result[0]))
 
+    def test_at_night_projects_go_first_even_before_an_overdue_backup(self):
+        """2026-12-16 사용자 "밤엔 프로젝트 계정 먼저" - 상한을 넘긴 백업도 프로젝트 뒤 (낮 몫에서 맨 앞)."""
+
+        result = scan_order.order([
+            cand("project", 0, days_ago=2),
+            cand("backup_stale", 1, days_ago=20, later=True),
+        ], NOW, 14, strict=True)
+        self.assertEqual([item.account_id for item, _ in result], ["project", "backup_stale"])
+        self.assertTrue(scan_order.deferred(*result[1], strict=True))
+
+    def test_strict_only_at_night_and_only_while_the_day_scan_is_on(self):
+        on, off = SimpleNamespace(daytime_scan=True), SimpleNamespace(daytime_scan=False)
+        self.assertTrue(nightly_scan.strict_shift(False, on))
+        self.assertFalse(nightly_scan.strict_shift(True, on), "낮은 예전처럼 상한을 넘긴 것이 앞에")
+        self.assertFalse(nightly_scan.strict_shift(False, off), "낮 스캔이 꺼지면 백업이 돌 때가 밤뿐")
+
 
 class _KindHarness(_ScanHarness):
     """계정 a · b 는 프로젝트, c 는 백업 - 셋 다 다른 볼륨."""
@@ -124,6 +140,44 @@ class NightTests(_KindHarness, unittest.TestCase):
         self.assertEqual(sorted(o.account_name for o in summary.accounts), ["b", "c"])
 
 
+def _strict_of(harness, **kwargs) -> bool:
+    real = nightly_scan._fair_plan
+    seen = {}
+
+    def spy(*args, **inner):
+        seen.update(inner)
+        return real(*args, **inner)
+
+    with patch.object(nightly_scan, "_fair_plan", side_effect=spy):
+        harness._run(**kwargs)
+    return seen["strict"]
+
+
+class StrictRunTests(_KindHarness, unittest.TestCase):
+    def test_the_night_run_puts_projects_strictly_first_and_the_day_run_does_not(self):
+        self.assertTrue(_strict_of(self, now=self.WEEKDAY_NIGHT, parallel_accounts=3))
+        self.assertFalse(_strict_of(self, now=datetime(2026, 11, 30, 12, 0)))
+
+
+class SameVolumeRunTests(_KindHarness, unittest.TestCase):
+    def per_volume(self, **kwargs) -> int:
+        real = nightly_scan._plan_groups
+        seen = []
+
+        def spy(accounts, parallel, per_volume=1):
+            seen.append(per_volume)
+            return real(accounts, parallel, per_volume)
+
+        with patch.object(nightly_scan, "_plan_groups", side_effect=spy):
+            self._run(**kwargs)
+        return max(seen)
+
+    def test_a_weeknight_run_shares_a_volume_and_the_day_does_not(self):
+        self.config.settings.night_volume_accounts = 3
+        self.assertEqual(self.per_volume(now=self.WEEKDAY_NIGHT, parallel_accounts=3), 3)
+        self.assertEqual(self.per_volume(now=datetime(2026, 11, 30, 12, 0)), 1)
+
+
 class DayTests(_KindHarness, unittest.TestCase):
     MONDAY_NOON = datetime(2026, 11, 30, 12, 0)
 
@@ -157,6 +211,19 @@ class PreviewTests(unittest.TestCase):
                                    pass_started_at="2026-10-22T22:00:00", recent_runs=[])
         result = scan_overview.build(snapshot, config, now=datetime(2026, 10, 26, 14, 0))
         self.assertEqual([item.account_id for item in result.remaining], ["proj_old", "proj", "pd_backup"])
+
+    def test_an_overdue_backup_also_waits_in_the_night_preview(self):
+        entries = [entry("pd_backup", last="2026-08-01T03:00:00"), entry("proj", last="2026-10-17T03:00:00")]
+        config = SimpleNamespace(
+            accounts=[SimpleNamespace(account_id=e.account_id, name=e.account_name, path=f"/u/{e.account_id}")
+                      for e in entries],
+            settings=NIGHT,
+        )
+        snapshot = SimpleNamespace(accounts=entries, is_running=False,
+                                   pass_started_at="2026-10-22T22:00:00", recent_runs=[])
+        result = scan_overview.build(snapshot, config, now=datetime(2026, 10, 26, 14, 0))
+        self.assertEqual([item.account_id for item in result.queue], ["proj", "pd_backup"])
+        self.assertEqual(result.queue[1].reason, scan_order.REASON_OVERDUE)
 
 
 if __name__ == "__main__":

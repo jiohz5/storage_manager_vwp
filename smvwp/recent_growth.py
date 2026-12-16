@@ -106,6 +106,9 @@ class Recent:
     folded: int = 0
     first_at: Optional[str] = None
     quiet: List[str] = field(default_factory=list)  # 기간 안에 끝낸 바퀴가 없는 계정
+    # 기간 안에서 맨 위 폴더만 아는 바퀴의 마지막 끝 (지난 기록으로 채운 것, `changes.NOTE_TOP`) - 그때까지는
+    # 안쪽 폴더 · 파일 줄이 없다.
+    shallow_until: Optional[str] = None
 
     @property
     def collecting_since(self) -> Optional[str]:
@@ -212,6 +215,8 @@ def view(history: Optional[History], period: str, now: Optional[datetime] = None
     for change in sorted(history.changes, key=lambda change: change.at):
         if change.at >= start_iso:
             groups.setdefault((change.account_id, change.kind, change.path), []).append(change)
+            if change.note == changes_module.NOTE_TOP:
+                recent.shallow_until = max(recent.shallow_until or change.at, change.at)
     items = [item for item in (_join(events) for events in groups.values()) if item is not None]
     items, recent.folded = fold(items)
     items.sort(key=lambda item: (-item.delta_kb, item.account_id, item.path))

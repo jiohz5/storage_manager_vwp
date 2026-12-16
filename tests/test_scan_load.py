@@ -529,11 +529,21 @@ class SameVolumeTests(_ScanHarness, unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_one_volume_runs_serially_however_high_the_limit(self):
-        """상한을 올려도 한 볼륨 안에서는 하나씩 돈다."""
+        """상한을 올려도 한 볼륨 안에서는 하나씩 돈다 - 주말 · 낮은 (평일 밤은 아래)."""
 
-        summary = self._run(parallel_accounts=999)
+        summary = self._run(now=self.FRIDAY_NIGHT, parallel_accounts=999)
         self.assertEqual(summary.status, nightly_scan.STATUS_COMPLETED)
         self.assertEqual(summary.parallel_accounts, 1)
+
+    def test_a_weeknight_runs_up_to_the_setting_on_one_volume(self):
+        """2026-12-16 사용자 "같은 볼륨 계정 2~3개씩 함께 돌려도 좋음, 밤은 명백히 사람이 없을 것" -
+        평일 밤만 `night_volume_accounts` (기본 2) 갈래까지."""
+
+        self.assertEqual(self._run(parallel_accounts=999).parallel_accounts, 2)
+        self.config.settings.night_volume_accounts = 3
+        self.assertEqual(self._run(parallel_accounts=999).parallel_accounts, 3)
+        self.config.settings.night_volume_accounts = 1
+        self.assertEqual(self._run(parallel_accounts=999).parallel_accounts, 1)
 
     def test_every_account_still_runs(self):
         summary = self._run(parallel_accounts=3)
@@ -546,7 +556,7 @@ class SameVolumeTests(_ScanHarness, unittest.TestCase):
     def test_recorded_value_is_what_actually_ran(self):
         """설정값을 남기면 '동시 3일 때 부하가 이랬다'고 잘못 읽는다."""
 
-        summary = self._run(parallel_accounts=3)
+        summary = self._run(now=self.FRIDAY_NIGHT, parallel_accounts=3)
         conn = scan_store.connect(self.data_dir)
         try:
             run = scan_store.latest_run(conn)

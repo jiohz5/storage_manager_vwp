@@ -57,6 +57,13 @@ class ReachTests(unittest.TestCase):
         with patch("smvwp.paths.volume_key", side_effect=lambda path, source=None: Path(path).parts[1]):
             self.assertEqual(scan_speed.volume_count(accounts), 2)
 
+    def test_weeknights_can_run_more_than_one_account_of_a_volume(self):
+        accounts = [config_module.Account(name=name, path=f"/v1/{name}") for name in "abc"]
+        accounts.append(config_module.Account(name="d", path="/v2/d"))
+        with patch("smvwp.paths.volume_key", side_effect=lambda path, source=None: Path(path).parts[1]):
+            self.assertEqual([scan_speed.lane_room(accounts, n) for n in (1, 2, 3)], [2, 3, 4])
+        self.assertIn("night_volume_accounts", scan_speed.NUMBER_FIELDS)
+
 
 class ProbeCommandTests(unittest.TestCase):
     def test_the_command_reads_only_and_quotes_the_path(self):

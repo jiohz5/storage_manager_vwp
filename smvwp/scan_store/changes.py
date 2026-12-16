@@ -14,6 +14,10 @@
 - 큰 파일 (`KIND_FILE`) · 파일 많은 폴더 (`KIND_DIR`): 상위 목록끼리. 둘 다 있으면 전 · 지금, 지난
   목록에 없었으면 전을 모른다 (`NOTE_UNLISTED` - 새 파일이거나 그때는 작았다). 목록에서 빠진 것은
   남기지 않는다 (지웠는지 작아졌는지 모른다). 파일 많은 폴더는 같은 폴더가 폴더 줄에 있으면 뺀다.
+
+이 판 전에 끝난 바퀴도 채운다 (`backfill`, 계정마다 한 번 - 업데이트 뒤 준비 · 다음 스캔 시작, 사용자
+"기존 데이터로 못 하나, 꼭 하룻밤 지나야 되나"): 결과 표에 남은 마지막 두 바퀴는 위와 같이 모든 깊이,
+그 앞은 폴더 이력(계정 바로 아래 폴더, 바퀴마다)으로 맨 위 폴더만 (`NOTE_TOP`).
 """
 
 from __future__ import annotations
@@ -32,6 +36,13 @@ KINDS = (KIND_FOLDER, KIND_FILE, KIND_DIR)
 NOTE_NEW = "new"            # 새 폴더 - 전 0
 NOTE_GONE = "gone"          # 없어진 폴더 - 지금 0
 NOTE_UNLISTED = "unlisted"  # 지난 상위 목록에 없던 파일 · 폴더 - 전을 모른다
+NOTE_TOP = "top"            # 이 판 전 바퀴 - 폴더 이력이라 계정 바로 아래 폴더만 안다 (`backfill`)
+
+# 계정마다 지난 기록으로 채웠다는 표 (`scan_meta`, 값은 채운 때)
+FILLED_KEY = "size_changes_filled"
+# 언제부터 견줘 봤나 (`scan_meta`) - 채운 것은 바뀐 곳만 줄로 남아, 가장 이른 줄로는 '그 앞은 안 봤다'
+# 와 '봤는데 바뀐 것이 없다' 를 가르지 못한다.
+SINCE_KEY = "size_changes_since"
 
 MIN_KB = 1024 * 1024        # 1GB 넘게 바뀐 것만
 KEEP_DAYS = 40
@@ -206,13 +217,28 @@ def record(conn: sqlite3.Connection, account_id: str, generation: int, at: str, 
 
     앞 바퀴가 없으면(첫 바퀴) 아무것도 남기지 않는다. 옛 세대를 지우기 전에 부른다."""
 
+    since, rows = _pass_rows(conn, account_id, generation, at, account_path, previous, min_kb)
+    conn.executemany(
+        "INSERT OR REPLACE INTO size_changes "
+        "(account_id, kind, path, at, since, before_kb, after_kb, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [(account_id, kind, path, at, since, before, after, note)
+         for kind, path, before, after, note in rows],
+    )
+    conn.commit()
+    return len(rows)
+
+
+def _pass_rows(conn, account_id: str, generation: int, at: str, account_path: str,
+               previous: Optional[int], min_kb: int) -> "tuple[Optional[str], List[tuple]]":
+    """`(앞 바퀴 끝낸 때, [(종류, 경로, 전, 지금, 쪽지), ...])` - 크게 바뀐 것부터 `MAX_PER_PASS` 까지."""
+
     if previous is None:
         previous = previous_generation(conn, account_id, generation)
     if previous is None:
-        return 0
+        return None, []
     current_sizes, previous_sizes = _sizes(conn, account_id, generation), _sizes(conn, account_id, previous)
     if not current_sizes or not previous_sizes:
-        return 0
+        return None, []
     since = _since(conn, account_id, at, previous)
     rows = [
         (KIND_FOLDER, *found) for found in folder_changes(
@@ -232,15 +258,76 @@ def record(conn: sqlite3.Connection, account_id: str, generation: int, at: str, 
         if found[0].rstrip("/") not in folders
     ]
     rows.sort(key=lambda row: -abs((row[3] or 0) - (row[2] or 0)))
-    rows = rows[:MAX_PER_PASS]
-    conn.executemany(
-        "INSERT OR REPLACE INTO size_changes "
-        "(account_id, kind, path, at, since, before_kb, after_kb, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        [(account_id, kind, path, at, since, before, after, note)
-         for kind, path, before, after, note in rows],
-    )
-    conn.commit()
-    return len(rows)
+    return since, rows[:MAX_PER_PASS]
+
+
+def history_changes(points: Dict[str, List[tuple]], since: str, min_kb: int = MIN_KB) -> List[tuple]:
+    """폴더 이력 `{폴더: [(끝낸 때, KB), ...]}` (오래된 것부터) -> `[(폴더, 끝낸 때, 앞 끝, 전, 지금), ...]`.
+
+    폴더마다 잇단 두 점 사이 `min_kb` 넘게 바뀐 것, 끝낸 때가 `since` 뒤인 것만. 한쪽에만 있는
+    폴더는 말하지 않는다 - 이력은 못 잰 체크포인트가 든 폴더를 그 바퀴에서 빼 두어, 없다고 새것 ·
+    없어진 것이라 할 수 없다."""
+
+    out = []
+    for path, rows in points.items():
+        for (before_at, before), (at, after) in zip(rows, rows[1:]):
+            if at >= since and abs((after or 0) - (before or 0)) >= min_kb:
+                out.append((path, at, before_at, before or 0, after or 0))
+    return out
+
+
+def backfill(conn: sqlite3.Connection, accounts, now: Optional[datetime] = None,
+             min_kb: int = MIN_KB, keep_days: int = KEEP_DAYS) -> int:
+    """이 판 전에 끝난 바퀴도 - 계정마다 한 번 (`FILLED_KEY`). 새로 넣은 줄 수.
+
+    결과 표에 남은 마지막 두 바퀴는 `record` 와 같이 (모든 깊이 · 큰 파일 · 파일 많은 폴더), 그 앞
+    `keep_days` 안은 폴더 이력의 맨 위 폴더만 (`NOTE_TOP`). 이미 남은 줄(이 판이 바퀴 끝에 남긴 것)은
+    그대로 둔다 - 같은 바퀴의 같은 곳이면 깊은 쪽을 먼저 넣어 그것이 남는다."""
+
+    from . import runs
+
+    now = now or datetime.now(timezone.utc)
+    cutoff = (now - timedelta(days=keep_days)).isoformat()
+    added = 0
+    covered: Optional[str] = None
+    for account in accounts:
+        key = f"{FILLED_KEY}:{account.account_id}"
+        if runs.get_meta(conn, key):
+            continue
+        rows: List[tuple] = []
+        state = conn.execute(
+            "SELECT last_completed_generation, last_baseline_completed_at FROM account_scan_state "
+            "WHERE account_id = ?", (account.account_id,),
+        ).fetchone()
+        if state and state[0] is not None and state[1] and state[1] >= cutoff:
+            since, found = _pass_rows(conn, account.account_id, int(state[0]), state[1], account.path,
+                                      None, min_kb)
+            rows += [(account.account_id, kind, path, state[1], since, before, after, note)
+                     for kind, path, before, after, note in found]
+        points: Dict[str, List[tuple]] = {}
+        for row in conn.execute(
+            "SELECT path, completed_at, size_kb FROM folder_history WHERE account_id = ? "
+            "ORDER BY path, completed_at", (account.account_id,),
+        ):
+            points.setdefault(row[0], []).append((row[1], row[2]))
+        stamps = [at for rows_of in points.values() for at, _size in rows_of]
+        if stamps:
+            start = max(cutoff, min(stamps))
+            covered = start if covered is None else min(covered, start)
+        rows += [(account.account_id, KIND_FOLDER, path, at, since, before, after, NOTE_TOP)
+                 for path, at, since, before, after in history_changes(points, cutoff, min_kb)]
+        before_count = conn.total_changes
+        conn.executemany(
+            "INSERT OR IGNORE INTO size_changes "
+            "(account_id, kind, path, at, since, before_kb, after_kb, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        added += conn.total_changes - before_count
+        runs.set_meta(conn, key, now.isoformat())   # 넣은 줄과 함께 commit
+    known = runs.get_meta(conn, SINCE_KEY)
+    if covered is not None and (not known or covered < known):
+        runs.set_meta(conn, SINCE_KEY, covered)
+    return added
 
 
 def read(conn: sqlite3.Connection, since: str) -> List[Change]:
@@ -257,10 +344,14 @@ def read(conn: sqlite3.Connection, since: str) -> List[Change]:
 
 
 def first_at(conn: sqlite3.Connection) -> Optional[str]:
-    """처음 남긴 때 - 그 앞은 모은 적이 없다 (판 2026.12.16.4 부터)."""
+    """언제부터 견줘 봤나 - 그 앞은 모른다. 지난 기록으로 채웠으면(`SINCE_KEY`) 그때, 아니면 처음
+    남긴 줄 (판 2026.12.16.4 부터 바퀴 끝에)."""
+
+    from . import runs
 
     row = conn.execute("SELECT MIN(at) FROM size_changes").fetchone()
-    return row[0] if row else None
+    found = [value for value in (runs.get_meta(conn, SINCE_KEY), row[0] if row else None) if value]
+    return min(found) if found else None
 
 
 def pass_totals(conn: sqlite3.Connection, since: str) -> Dict[str, List[tuple]]:

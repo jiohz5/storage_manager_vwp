@@ -183,6 +183,8 @@ class RecentPage(QWidget):
             text += i18n.t("recent.heading_folded", folded=recent.folded)
         if recent.collecting_since:
             text += i18n.t("recent.heading_since", since=formatting.local_day_minute_text(recent.collecting_since))
+        if recent.shallow_until:
+            text += i18n.t("recent.heading_shallow", until=formatting.local_day_minute_text(recent.shallow_until))
         return text
 
     def _draw_accounts(self, recent) -> None:

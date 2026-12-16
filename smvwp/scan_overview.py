@@ -372,7 +372,11 @@ def _queue(accounts: List[AccountCoverage], entries, latest_samples, settings,
             later=item.account_id in later_ids,
         ))
     queue = []
-    for candidate, reason in scan_order.order(candidates, now, settings.detail_scan_max_age_days):
+    # 밤의 예고 - 야간 스캔과 같이 프로젝트가 늘 먼저 (`nightly_scan.strict_shift`)
+    from . import nightly_scan
+
+    strict = nightly_scan.strict_shift(False, settings)
+    for candidate, reason in scan_order.order(candidates, now, settings.detail_scan_max_age_days, strict):
         item = accounts[candidate.index]
         again = reason in (scan_order.REASON_CHANGED, scan_order.REASON_OVERDUE)
         if item.state in (DOING, WAITING) or again:
@@ -389,7 +393,9 @@ def _default_lanes(items, by_id, settings) -> int:
     limit = max(1, settings.nightly_parallel_accounts)
     if limit == 1:
         return 1
-    return min(limit, len(nightly_scan.group_accounts_by_volume(list(items))))
+    # 평일 밤 - 한 볼륨에서도 `night_volume_accounts` 갈래까지 (`nightly_scan.volume_lanes`)
+    per_volume = nightly_scan.night_per_volume(settings, False, False)
+    return min(limit, nightly_scan.lane_room(list(items), per_volume))
 
 
 # -- 밤 일정 ----------------------------------------------------------------

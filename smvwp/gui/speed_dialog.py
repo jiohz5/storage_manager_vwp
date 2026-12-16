@@ -37,6 +37,7 @@ from .overview_widgets import Chip
 ROWS = (
     ("checkpoint_workers", "night"),
     ("nightly_parallel_accounts", "night"),
+    ("night_volume_accounts", "night"),
     ("weekend_parallel_accounts", "weekend"),
     ("daytime_parallel_volumes", "day"),
     ("daytime_walk_workers", "day"),
@@ -60,6 +61,7 @@ class SpeedDialog(QDialog):
         config = config_module.load_config(self._data_dir)
         self._settings = config.settings
         self._volumes = scan_speed.volume_count(config.accounts)
+        self._accounts = list(config.accounts)
         enabled = [account for account in config.accounts if account.enabled]
         self.setWindowTitle(i18n.t("speed.title"))
         self.setMinimumWidth(640)
@@ -202,7 +204,10 @@ class SpeedDialog(QDialog):
 
     def _show_reach(self) -> None:
         for part, (parallel, workers) in REACH_PARTS.items():
-            reach = scan_speed.reach(self.spins[parallel].value(), self.spins[workers].value(), self._volumes)
+            room = self._volumes
+            if part == "night":   # 평일 밤은 한 볼륨에서도 몇 갈래
+                room = scan_speed.lane_room(self._accounts, self.spins["night_volume_accounts"].value())
+            reach = scan_speed.reach(self.spins[parallel].value(), self.spins[workers].value(), room)
             self.reach_chips[part].setText(i18n.t(
                 f"speed.reach.{part}", volumes=reach.volumes, workers=reach.workers, requests=reach.requests))
 

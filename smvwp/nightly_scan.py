@@ -432,8 +432,10 @@ def _fair_ranked(data_dir: Path, accounts, settings=None, now: Optional[datetime
 
 
 def _fair_plan(data_dir: Path, accounts, settings=None, now: Optional[datetime] = None,
-               later: Optional[Callable[[config_module.Account], bool]] = None) -> list:
-    """`[(계정, 뒤 몫인가, 까닭), ...]` - 까닭은 `scan_order.REASON_*` (요약 '지난밤' 이 남긴다)."""
+               later: Optional[Callable[[config_module.Account], bool]] = None,
+               strict: bool = False) -> list:
+    """`[(계정, 뒤 몫인가, 까닭), ...]` - 까닭은 `scan_order.REASON_*` (요약 '지난밤' 이 남긴다).
+    `strict` 는 `scan_order.deferred` 의 것 (`strict_shift`)."""
 
     settings = settings if settings is not None else config_module.Settings()
     now = now or datetime.now()
@@ -469,9 +471,16 @@ def _fair_plan(data_dir: Path, accounts, settings=None, now: Optional[datetime] 
                 tier=getattr(sample, "overall_tier", None) or tiers.UNKNOWN,
                 later=bool(later(account)) if later is not None else False,
             ))
-    ranked = scan_order.order(candidates, now, settings.detail_scan_max_age_days)
-    return [(accounts[candidate.index], scan_order.deferred(candidate, reason), reason)
+    ranked = scan_order.order(candidates, now, settings.detail_scan_max_age_days, strict)
+    return [(accounts[candidate.index], scan_order.deferred(candidate, reason, strict), reason)
             for candidate, reason in ranked]
+
+
+def strict_shift(daytime: bool, settings) -> bool:
+    """밤(주말 포함)은 프로젝트가 늘 먼저 - 상한을 넘긴 백업도 프로젝트 뒤 (2026-12-16 사용자 "밤엔
+    프로젝트 계정 먼저"). 낮 스캔이 꺼져 있으면 백업이 돌 때가 밤뿐이라 예전처럼 상한을 넘긴 것은 앞에."""
+
+    return not daytime and bool(getattr(settings, "daytime_scan", True))
 
 
 def off_shift(daytime: bool) -> Callable[[config_module.Account], bool]:
@@ -517,6 +526,19 @@ def record_scan_usage(data_dir: Path, account_id: str, conn=None) -> Optional[in
         with scan_store.session(data_dir) as own:
             scan_store.set_scan_usage(own, account_id, used)
     return used
+
+
+def fill_recent(data_dir: Path, config: config_module.AppConfig) -> int:
+    """'최근 늘어난 곳' 을 이 판 전 기록으로 - 계정마다 한 번 (`scan_store.changes.backfill`). 넣은 줄 수.
+
+    야간 · 낮 스캔을 시작할 때와 `prepare` 가 부른다 (2026-12-16 사용자 "기존 데이터로 못 하나, 꼭
+    하룻밤 지나야 되나")."""
+
+    with scan_store.session(data_dir) as conn:
+        added = scan_store.changes.backfill(conn, config_module.enabled_accounts(config))
+    if added:
+        logger.info("최근 늘어난 곳 - 지난 기록으로 %d줄 채움", added)
+    return added
 
 
 def backfill_scan_usage(data_dir: Path, config: config_module.AppConfig) -> int:
@@ -1670,18 +1692,48 @@ class _LockKeeper:
             return self._lost
 
 
-def _plan_groups(accounts, parallel_accounts: int) -> "tuple[list, bool, int]":
+def volume_lanes(accounts, per_volume: int = 1) -> list:
+    """볼륨마다 `per_volume` 갈래까지 - 볼륨 안 계정은 순서대로 돌려 담는다 ([a, b, c] 를 둘이면 [a, c] · [b]).
+
+    갈래 순서는 볼륨마다 첫 갈래를 먼저, 그다음 둘째 갈래 - 동시 상한이 모자라면 다른 볼륨이 먼저
+    함께 돈다 (다른 볼륨 둘은 처리량이 배가 된다는 실측, 같은 볼륨 둘은 사람이 없는 밤의 덤)."""
+
+    per_volume = max(1, int(per_volume))
+    ranked: List[list] = [[] for _ in range(per_volume)]
+    for volume in group_accounts_by_volume(accounts):
+        lanes = min(per_volume, len(volume))
+        for index in range(lanes):
+            ranked[index].append(volume[index::lanes])
+    return [lane for rank in ranked for lane in rank]
+
+
+def lane_room(accounts, per_volume: int = 1) -> int:
+    """함께 돌 수 있는 갈래 수 - 볼륨마다 `per_volume` 와 그 볼륨 계정 수 중 작은 것의 합."""
+
+    return len(volume_lanes(accounts, per_volume))
+
+
+def night_per_volume(settings, daytime: bool, weekend_night: bool) -> int:
+    """한 볼륨에서 함께 도는 계정 수 - 평일 밤만 설정(`night_volume_accounts`), 주말 · 낮은 하나."""
+
+    if daytime or weekend_night:
+        return 1
+    return max(1, int(getattr(settings, "night_volume_accounts", 1)))
+
+
+def _plan_groups(accounts, parallel_accounts: int, per_volume: int = 1) -> "tuple[list, bool, int]":
     """`(볼륨 묶음들, 동시에 도나, 실제로 동시에 도는 수)`.
 
     계정을 저장소(볼륨)별로 묶는다. 같은 볼륨을 동시에 두들겨 봐야 서로를
     방해할 뿐이고, 다른 볼륨이면 그만큼 그대로 벌어진다
-    (`group_accounts_by_volume` 의 실측 근거 참고).
+    (`group_accounts_by_volume` 의 실측 근거 참고). 평일 밤은 한 볼륨에서도
+    `per_volume` 갈래까지 (`volume_lanes`, 2026-12-16 사용자 결정).
 
     `parallel_accounts` 는 **동시에 도는 볼륨 수의 상한**이다. 볼륨이 그보다 많으면
     앞에서부터 그만큼만 동시에 가고, 나머지는 그 묶음 안에서 순서를 기다린다.
     """
 
-    groups = group_accounts_by_volume(accounts)
+    groups = volume_lanes(accounts, per_volume)
     run_parallel = parallel_accounts > 1 and len(groups) > 1
     if run_parallel and parallel_accounts < len(groups):
         # 상한을 넘는 묶음은 앞쪽 묶음에 이어 붙인다 - 버리지 않는다.
@@ -1840,13 +1892,17 @@ def _scan_under_lock(
         backfill_scan_usage(data_dir, config)
     except Exception:  # pragma: no cover - 방어적 처리
         logger.exception("스캔 때의 사용량을 채우지 못했습니다 (순서는 오래된 순으로 돕니다)")
+    try:
+        fill_recent(data_dir, config)
+    except Exception:
+        logger.exception("최근 늘어난 곳을 지난 기록으로 채우지 못했습니다 (바퀴 끝마다는 그대로 남깁니다)")
     # 예전 규칙으로 잰 스냅샷 폴더 - 깔린 체크포인트까지 걷어내야 이 밤에 다시 안 잰다.
     _drop_snapshot_records(data_dir, config)
     # 낮은 백업 위주, 밤은 프로젝트 위주 (2026-12-13) - 몫이 아닌 계정은 몫이 다 끝난 뒤에
     # 따로 돈다 (`scan_order` 의 '낮은 백업 위주').
     ranked = _fair_plan(
         data_dir, config_module.enabled_accounts(config), settings, local_now,
-        later=off_shift(daytime),
+        later=off_shift(daytime), strict=strict_shift(daytime, settings),
     )
     accounts = [account for account, _later, _reason in ranked]
     deferred_ids = {account.account_id for account, later, _reason in ranked if later}
@@ -1854,7 +1910,8 @@ def _scan_under_lock(
     if not bypass_window or skip_done:
         accounts, skipped = _skip_done_tonight(data_dir, accounts, local_now, settings)
     phases = shift_phases(accounts, deferred_ids)
-    plans = [_plan_groups(phase, parallel_accounts) for phase in phases]
+    per_volume = night_per_volume(settings, bool(daytime), bool(weekend_night))
+    plans = [_plan_groups(phase, parallel_accounts, per_volume) for phase in phases]
     # 기록 · 세기는 두 몫 가운데 많이 동시에 도는 쪽으로 (몫마다 갈래 수가 다를 수 있다).
     effective_parallel = max([plan[2] for plan in plans] or [1])
     any_parallel = any(plan[1] for plan in plans)

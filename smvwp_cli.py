@@ -683,6 +683,9 @@ def command_prepare(args) -> int:
         # 전에 끝난 스캔에는 그때의 사용량이 없어, 표본 이력에서 찾아 채운다.
         ("스캔 때의 사용량 채우기",
          lambda: f"{nightly_scan.backfill_scan_usage(data_dir, config)}개 계정"),
+        # '최근 늘어난 곳' 은 바퀴 끝마다 쌓는데, 업데이트 전 기록(결과 표의 두 바퀴 · 폴더 이력)으로
+        # 미리 - 다음 스캔까지 비어 있지 않게 (2026-12-16).
+        ("최근 늘어난 곳 채우기", lambda: f"{nightly_scan.fill_recent(data_dir, config)}줄"),
         # 서버 부하 창은 지난 날의 작업 · 마운트 요약을 이 묶음에서 읽는다 - 수집기도 15분마다
         # 조금씩 하지만, 업데이트 뒤 밀린 날(최대 90일)을 한 번에.
         ("서버 부하 날마다 묶기", lambda: f"{_roll_server_days(data_dir)}일"),

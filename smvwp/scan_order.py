@@ -118,22 +118,25 @@ def reason_for(candidate: Candidate, now: datetime, max_age_days: int) -> str:
     return REASON_AGE
 
 
-def deferred(candidate: Candidate, reason: str) -> bool:
-    """몫인 계정이 다 끝난 뒤로 미루나 - 몫이 아니고, 상한을 넘겨 못 본 것도 아니다."""
+def deferred(candidate: Candidate, reason: str, strict: bool = False) -> bool:
+    """몫인 계정이 다 끝난 뒤로 미루나 - 몫이 아니고, 상한을 넘겨 못 본 것도 아니다.
 
-    return bool(candidate.later) and reason != REASON_OVERDUE
+    `strict` 면 상한을 넘긴 것도 미룬다 - 밤은 프로젝트가 늘 먼저 (2026-12-16 사용자 "밤엔 프로젝트
+    계정 먼저"). 그 백업은 낮 몫에서 맨 앞에 선다 (낮 스캔이 켜져 있을 때만 - `nightly_scan.strict_shift`)."""
+
+    return bool(candidate.later) and (strict or reason != REASON_OVERDUE)
 
 
 _GROUP = {REASON_RESUME: 0, REASON_NEVER: 1, REASON_OVERDUE: 2, REASON_CHANGED: 3, REASON_AGE: 4}
 
 
 def order(candidates: Sequence[Candidate], now: datetime,
-          max_age_days: int) -> List[Tuple[Candidate, str]]:
-    """`[(계정, 까닭), ...]` - 이 밤에 도는 순서대로."""
+          max_age_days: int, strict: bool = False) -> List[Tuple[Candidate, str]]:
+    """`[(계정, 까닭), ...]` - 이 밤에 도는 순서대로 (`strict` 는 `deferred` 의 것)."""
 
     def rank(pair):
         candidate, reason = pair
-        later = 1 if deferred(candidate, reason) else 0
+        later = 1 if deferred(candidate, reason, strict) else 0
         group = _GROUP[reason]
         if reason in (REASON_RESUME, REASON_NEVER):
             return (later, group, 0, 0, datetime.min, candidate.index)

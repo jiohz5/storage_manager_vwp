@@ -117,6 +117,41 @@ class GroupingTests(unittest.TestCase):
         self.assertEqual(paths.group_by_volume([], source=self.mounts), {})
 
 
+class NightLaneTests(unittest.TestCase):
+    """평일 밤은 한 볼륨에서도 2~3 갈래 (2026-12-16 사용자 "같은 볼륨에 있는 계정 2~3개씩 함께 돌려도
+    좋음 - 밤은 명백히 사람이 없을 것, 주말 주간엔 출근해도")."""
+
+    def plan(self, groups, per_volume, parallel=8):
+        from unittest.mock import patch
+
+        from smvwp import nightly_scan
+
+        with patch.object(nightly_scan, "group_accounts_by_volume", return_value=groups):
+            return nightly_scan._plan_groups([name for group in groups for name in group], parallel, per_volume)
+
+    def test_a_volume_splits_into_lanes_taking_its_accounts_in_turn(self):
+        self.assertEqual(self.plan([["a", "b", "c"], ["x"]], 2), ([["a", "c"], ["x"], ["b"]], True, 3))
+
+    def test_with_too_few_lanes_other_volumes_go_together_first(self):
+        groups, _parallel, count = self.plan([["a", "b"], ["x", "y"]], 2, parallel=2)
+        self.assertEqual((groups, count), ([["a", "b"], ["x", "y"]], 2))
+
+    def test_one_per_volume_is_the_old_plan(self):
+        self.assertEqual(self.plan([["a", "b"]], 1), ([["a", "b"]], False, 1))
+        self.assertEqual(self.plan([["a", "b"]], 3), ([["a"], ["b"]], True, 2))
+
+    def test_only_weeknights_share_a_volume(self):
+        from types import SimpleNamespace
+
+        from smvwp import config as config_module, nightly_scan
+
+        settings = SimpleNamespace(night_volume_accounts=3)
+        self.assertEqual(nightly_scan.night_per_volume(settings, daytime=False, weekend_night=False), 3)
+        self.assertEqual(nightly_scan.night_per_volume(settings, daytime=True, weekend_night=False), 1)
+        self.assertEqual(nightly_scan.night_per_volume(settings, daytime=False, weekend_night=True), 1)
+        self.assertEqual(config_module.Settings().night_volume_accounts, 2)
+
+
 class MountsReadOnceTests(unittest.TestCase):
     """2026-12-07 실기 `[SM W-QBPW3-RVHBK-1.6]` · `-2.4` - 화면 멈춤의 자리가 `paths._mount_entries`
     의 read_text 였다. 창이 상세 스캔 현황을 그릴 때 볼륨을 세느라 계정마다 `/proc/mounts` 를
