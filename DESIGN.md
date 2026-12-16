@@ -440,7 +440,8 @@ storage_manager_vwp/
 #### PySide6 로도 돈다 (2026-12-11)
 
 화면 코드는 `smvwp/qt` 를 거쳐 Qt 를 가져온다 (`from ..qt.QtWidgets import QLabel`). 이 패키지가
-PyQt5 와 PySide6 가운데 하나를 고르고(`STORAGE_MANAGER_QT`, 기본은 PyQt5 먼저) 다른 이름을
+PyQt5 와 PySide6 가운데 하나를 고르고(`STORAGE_MANAGER_QT`, 기본은 PySide6 먼저 - 2026-12-17 부터, 둘 다
+있는데 PySide6 창이 안 뜨면 띄울 때 PyQt5 로 `qt.settle`) 다른 이름을
 맞춘다 - `pyqtSignal`/`pyqtSlot`/`pyqtProperty` 는 `Signal`/`Slot`/`Property` 로, Qt 6 에서
 QtGui 로 옮긴 `QAction`/`QActionGroup`/`QShortcut` 은 `QtWidgets` 에서 찾아도 된다, `sip` 는
 shiboken6 로. 화면 코드는 PyQt5 이름 그대로 쓰고, 두 바인딩에 다 있는 것만 쓴다 (`exec_`

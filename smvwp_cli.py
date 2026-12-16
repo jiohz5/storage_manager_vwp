@@ -50,7 +50,7 @@ ERROR: 화면 라이브러리({binding})를 불러올 수 없습니다 ({error})
   {python}
 
 이 앱의 화면은 PyQt5 또는 PySide6 를 씁니다 (추가 테마 패키지 없이 자체 QSS를 입힙니다).
-고르는 값: STORAGE_MANAGER_QT={wanted} (auto 면 PyQt5 먼저, 없으면 PySide6).
+고르는 값: STORAGE_MANAGER_QT={wanted} (auto 면 PySide6 먼저, 없거나 안 뜨면 PyQt5).
 사내에 PyQt5나 PySide6가 들어 있는 Python이 따로 있다면 STORAGE_MANAGER_PYTHON_BIN을
 그쪽 실행 파일로 다시 지정하세요.
 
@@ -231,6 +231,13 @@ def command_gui(args) -> int:
     화면 라이브러리가 없을 때 파이썬 스택트레이스만 뜨면 반입된 장비에서 원인을 짚기
     어렵다. GUI가 실제로 필요해지는 이 지점에서 친절히 안내한다."""
 
+    # auto 는 PySide6 먼저 - 둘 다 있는데 이 장비에서 PySide6 창이 안 뜨면 PyQt5 로 (`qt.settle`).
+    # Qt 를 불러오기 전이어야 한다 (한 프로세스에 둘을 올리지 않는다).
+    from smvwp import qt as qt_choice
+
+    fell_back = qt_choice.settle()
+    if fell_back:
+        print(f"화면 라이브러리: PySide6 창이 이 장비에서 뜨지 않아 PyQt5 로 띄웁니다 ({fell_back})")
     try:
         from smvwp.qt.QtWidgets import QApplication, QMessageBox
     except ImportError as exc:
@@ -282,6 +289,11 @@ def command_gui(args) -> int:
     from smvwp import __version__
 
     applog.catch_crashes(start.log_dir, version=__version__)
+    if fell_back:
+        # 오류 보고에도 센다 - 그 장비는 PySide6 를 쓰려면 손볼 것이 있다 (libxcb-cursor 등)
+        import logging
+
+        logging.getLogger("smvwp.qt").warning("PySide6 창이 뜨지 않아 PyQt5 로 띄웠습니다: %s", fell_back)
 
     from smvwp.gui.main_window import MainWindow
 
@@ -1440,6 +1452,23 @@ def command_probe(args) -> int:
     return 0
 
 
+def command_search_bench(args) -> int:
+    """이미 모아 둔 이름 목록으로 이름 검색이 얼마나 걸리나 - 읽기만 한다 (스토리지는 안 건드린다)."""
+
+    from smvwp import search_bench
+
+    data_dir = _resolve_or_fail(args.data_dir)
+    bench = search_bench.run(data_dir, sample_mb=args.sample_mb, full=args.full,
+                             say=lambda line: print(f"  … {line}", flush=True))
+    print()
+    for line in search_bench.report_lines(bench):
+        print(line)
+    print()
+    print("이 줄을 보내 주세요:")
+    print(f"[{search_bench.code_line(bench)}]")
+    return 0
+
+
 def command_fb(args) -> int:
     from smvwp import feedback
 
@@ -1665,6 +1694,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="진행 로그 없이 옮겨 적을 세 줄만 출력",
     )
     probe.set_defaults(func=command_probe)
+
+    bench = sub.add_parser(
+        "search-bench", help="이름 검색이 얼마나 걸리나 - 모아 둔 이름 목록만 읽어 잰다 (색인이 필요한가)"
+    )
+    _add_data_dir(bench)
+    bench.add_argument("--sample-mb", type=int, default=256,
+                       help="가장 큰 목록에서 잴 앞부분 (푼 크기 MB, 기본 256)")
+    bench.add_argument("--full", action="store_true",
+                       help="예상이 아니라 모든 계정 목록을 실제로 끝까지 훑어 잰다 (몇 분 걸릴 수 있음)")
+    bench.set_defaults(func=command_search_bench)
 
     notify = sub.add_parser("notify", help="트레이 알림기")
     _add_data_dir(notify)

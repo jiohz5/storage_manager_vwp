@@ -11,7 +11,7 @@
 #   ./run.csh --diagnose      # 진단만 하고 종료 (GUI 실행 안 함)
 #   ./run.csh --readonly      # 보기만 (데이터 폴더에 쓸 수 없으면 저절로 이렇게 뜬다)
 #   ./run.csh --accounts a,b  # 이 계정만 보기 전용으로 (--userset 세트, smvwp_cli.py usersets)
-#   setenv STORAGE_MANAGER_QT pyside6   # 화면 라이브러리 고르기 (기본 auto: PyQt5 먼저, 없으면 PySide6)
+#   setenv STORAGE_MANAGER_QT pyqt5     # 화면 라이브러리 고르기 (기본 auto: PySide6 먼저, 없거나 창이 안 뜨면 PyQt5)
 
 set app_dir = "$0:h"
 if ("$app_dir" == "$0") set app_dir = "."

@@ -96,7 +96,8 @@ def check_qt_choice() -> dict:
 def format_choice(choice: dict) -> list:
     """'화면 라이브러리: PySide6 6.9.3 (STORAGE_MANAGER_QT 안 정함 = auto · PyQt5 없음)' - 띄울 것이 맨 앞.
 
-    둘 다 있는데 auto 라 PyQt5 로 뜨면 PySide6 로 바꾸는 한 줄을 붙인다. 고른 것이 없으면 창을 못 띄운다고."""
+    auto 면 다른 것으로 바꾸는 한 줄을 붙이고, 둘 다 있으면 PySide6 창이 안 뜰 때 PyQt5 로 넘어간다고
+    (`qt.settle`). 고른 것이 없으면 창을 못 띄운다고."""
 
     from . import qt
 
@@ -128,6 +129,8 @@ def format_choice(choice: dict) -> list:
     rest = " · ".join(f"{named(name)} 도 있음" if name in have else f"{name} 없음" for name in others)
     lines = [f"화면 라이브러리: {named(picked)} ({how} · {rest})"]
     if choice.get("wanted") == "auto":
+        if picked == qt.PYSIDE6 and qt.PYQT5 in have:
+            lines.append("    PySide6 창이 이 장비에서 안 뜨면 PyQt5 로 넘어갑니다 (띄울 때 한 번 시험)")
         lines += [f"    {name} 로 띄우려면: setenv {qt.ENV} {name.lower()}" for name in have]
     return lines
 

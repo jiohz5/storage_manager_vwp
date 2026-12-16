@@ -13,11 +13,13 @@
 **고르는 순서** - `STORAGE_MANAGER_QT` (환경변수가 먼저, 없으면 `~/.storage_manager_vwp/env` 의 같은 이름):
 
 - `pyqt5` · `pyside6`: 그것만. 없으면 가져올 때 ImportError - 다른 것으로 몰래 넘어가지 않는다.
-- 비었거나 `auto`: **PyQt5 가 있으면 PyQt5** (지금까지와 같다), 없으면 PySide6.
+- 비었거나 `auto`: **PySide6 가 있으면 PySide6**, 없으면 PyQt5 (2026-12-17 사용자 "PySide6 를 기본으로
+  하되 로드 안 되면 qt5 로"). 둘 다 있으면 창을 띄우기 전에 PySide6 창을 자식 프로세스에서 한 번 띄워
+  보고 (`settle`), 안 뜨면 PyQt5 로 띄운다 - PySide6(Qt 6.5 부터)는 시스템 라이브러리 `libxcb-cursor` 가
+  있어야 뜨는데 이것은 pip 으로 넣을 수 없다 (DESIGN.md 3부). 그 실패는 파이썬 예외가 아니라 프로세스
+  abort 라 같은 프로세스에서는 볼 수 없다.
 
-PyQt5 를 먼저 두는 까닭: PySide6(Qt 6.5 부터)는 화면을 띄울 때 시스템 라이브러리 `libxcb-cursor` 가
-있어야 하는데, 이것은 pip 으로 넣을 수 없다 (DESIGN.md 3부). 둘 다 있는 장비에서 PySide6 로 바꾸려면
-`STORAGE_MANAGER_QT=pyside6` 를 적는다. 이 모듈은 Qt 를 가져오지 않고 고르기만 한다 - 진단이 Qt 없이도 돈다.
+이 모듈은 Qt 를 가져오지 않고 고르기만 한다 - 진단이 Qt 없이도 돈다.
 """
 
 from __future__ import annotations
@@ -25,14 +27,16 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import os
+import subprocess
+import sys
 from pathlib import Path
-from typing import Mapping, Optional, Tuple
+from typing import Callable, Mapping, Optional, Tuple
 
 ENV = "STORAGE_MANAGER_QT"
 PYQT5 = "PyQt5"
 PYSIDE6 = "PySide6"
 NAMES = {"pyqt5": PYQT5, "pyside6": PYSIDE6}
-AUTO_ORDER = (PYQT5, PYSIDE6)
+AUTO_ORDER = (PYSIDE6, PYQT5)
 
 # PySide6 에서 이름이 바뀐 것 · 옮긴 것 (모듈 이름 -> {PyQt5 이름: PySide6 이름})
 _RENAMED = {PYSIDE6: {"QtCore": {"pyqtSignal": "Signal", "pyqtSlot": "Slot", "pyqtProperty": "Property"}}}
@@ -134,6 +138,50 @@ def choice(environ: Optional[Mapping[str, str]] = None, home: Optional[Path] = N
     found = {name: ((version(name) or "") if present(name) else None) for name in AUTO_ORDER}
     return {"picked": choose(environ, home, present=present), "wanted": wanted(environ, home),
             "value": value, "env_file": env_file, "installed": found}
+
+
+# 창을 띄워 보는 자식 - 화면 플러그인(xcb)까지 실제로 불러 본다 (`diagnostics.check_display_platform` 과 같은 것).
+PROBE_SECONDS = 30
+
+
+def can_show(binding: str, run: Callable = subprocess.run) -> Optional[str]:
+    """`binding` 으로 창(QApplication)이 뜨나 - 뜨면 None, 안 뜨면 까닭 한 줄. 자식 프로세스에서 본다."""
+
+    code = (f"import sys; from {binding}.QtWidgets import QApplication; "
+            "app = QApplication(['probe']); sys.exit(0)")
+    try:
+        done = run([sys.executable, "-c", code], capture_output=True, timeout=PROBE_SECONDS, check=False)
+    except subprocess.TimeoutExpired:
+        return f"{PROBE_SECONDS}초 안에 안 뜸"
+    except OSError as exc:
+        return f"시험 프로세스를 못 띄움: {exc}"
+    if done.returncode == 0:
+        return None
+    lines = [line.strip() for line in (done.stderr or b"").decode("utf-8", "replace").splitlines()
+             if line.strip()]
+    # Qt 6.5 부터 첫 줄은 경고일 때가 많다 - xcb-cursor 를 말한 줄, 없으면 마지막 줄
+    reason = next((line for line in lines if "xcb-cursor" in line), lines[-1] if lines else "")
+    return reason or f"끝 코드 {done.returncode}"
+
+
+def settle(environ: Optional[Mapping[str, str]] = None, home: Optional[Path] = None,
+           present=installed, probe: Callable[[str], Optional[str]] = can_show) -> Optional[str]:
+    """창을 띄우기 직전에 한 번 - auto 가 PySide6 를 골랐는데 이 장비에서 PySide6 창이 안 뜨고
+    PyQt5 가 있으면 PyQt5 로 바꾼다. 바꿨으면 그 까닭, 아니면 None.
+
+    사람이 이름을 적었으면(`pyside6`) 묻지 않는다 - 다른 것으로 몰래 넘어가지 않는다. 둘 중 하나만
+    있으면 고를 것이 없으니 띄워 보지도 않는다 (띄울 때마다 1초쯤 드는 시험은 둘 다 있을 때만)."""
+
+    global BINDING
+    if BINDING != PYSIDE6 or wanted(environ, home) != "auto" or not present(PYQT5):
+        return None
+    if any(name == PYSIDE6 or name.startswith(PYSIDE6 + ".") for name in sys.modules):
+        return None     # 이미 불러왔다 - 한 프로세스에 Qt 5 와 Qt 6 을 함께 올리지 않는다
+    reason = probe(PYSIDE6)
+    if reason is None:
+        return None
+    BINDING = PYQT5
+    return reason
 
 
 def _require() -> str:

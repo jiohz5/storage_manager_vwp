@@ -779,14 +779,16 @@ def decode(text: str, sources: Mapping[str, List[str]]) -> List[str]:
     `field_check.decode_code`) · 부하 시험 코드(`SM T…`, `loadtest.decode_code`)와 경고 코드를
     한 번에 보내도 된다."""
 
-    from . import field_check, loadtest
+    from . import field_check, loadtest, search_bench
 
     index = _site_index(sources)
     out: List[str] = []
     for segment in re.split(r"(?<![A-Za-z0-9])(?=\[?SM(?![A-Za-z0-9]))", text, flags=re.IGNORECASE):
         if not segment.strip():
             continue
-        if loadtest.is_code(segment):
+        if search_bench.is_code(segment):
+            out += search_bench.decode_code(segment.replace("[", " ").replace("]", " "))
+        elif loadtest.is_code(segment):
             # 단계 줄만 따로 와도 다른 줄의 사양(H) · 코어(A)로 '서버 전체의 몇 %' 를 말하게
             out += loadtest.decode_code(segment, cpus=loadtest.cpus_in(text))
         elif field_check.is_code(segment):

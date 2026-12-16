@@ -442,16 +442,23 @@ def _matches(low_line: bytes, terms: List[bytes], whole_path: bool) -> bool:
 
 
 def _search_file(path: Path, account_id: str, terms: List[bytes], whole_path: bool,
-                 found: Found, limit: int, should_stop: Callable[[], bool]) -> bool:
-    """한 계정의 목록을 훑는다. 더 볼 필요가 없으면(상한·멈춤) False."""
+                 found: Found, limit: int, should_stop: Callable[[], bool],
+                 max_raw: Optional[int] = None) -> bool:
+    """한 계정의 목록을 훑는다. 더 볼 필요가 없으면(상한·멈춤) False.
+
+    `max_raw` 는 빠르기 재기(`search_bench`)용 - 푼 크기로 그만큼 읽은 덩어리까지만 보고 끝낸다."""
 
     first = max(terms, key=len)
     tail = b""
+    consumed = 0
     with gzip.open(path, "rb") as source:
         while True:
+            if max_raw is not None and consumed >= max_raw:
+                return True
             block = source.read(SEARCH_BLOCK)
             if not block:
                 return True
+            consumed += len(block)
             block = tail + block
             cut = block.rfind(b"\n") + 1
             if cut == 0:
