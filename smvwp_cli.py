@@ -277,6 +277,11 @@ def command_gui(args) -> int:
     from smvwp import feedback
 
     feedback.attach_log(feedback.log_path(start.log_dir))
+    # 세그폴트처럼 Qt 안에서 통째로 죽으면 아무것도 안 남았다 (2026-12-16 실기 '진단') - 그때
+    # 모든 스레드의 스택을 logs/crash-<호스트>.log 에. 지난번 것이 있으면 경고 한 줄로 알린다.
+    from smvwp import __version__
+
+    applog.catch_crashes(start.log_dir, version=__version__)
 
     from smvwp.gui.main_window import MainWindow
 

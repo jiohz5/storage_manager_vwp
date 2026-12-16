@@ -25,6 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from ..qt import sip
 from ..qt.QtCore import QEvent, Qt, QTimer, pyqtSignal
 from ..qt.QtGui import QColor, QKeySequence
 from ..qt.QtWidgets import (
@@ -65,7 +66,6 @@ from .. import (
     feedback,
     scan_overview,
     scan_window,
-    diagnostics,
     forecast_notify,
     freshness,
     i18n,
@@ -2562,14 +2562,23 @@ class MainWindow(QMainWindow):
         self._scan_tab.show_speed()
         self._scan_tab.refresh()
 
-    def _open_diagnostics(self) -> None:
-        result = diagnostics.run_diagnostics(self._data_dir)
-        report = diagnostics.format_report(result)
-        box = QMessageBox(self)
-        box.setWindowTitle(i18n.t("diagnostics.title"))
-        box.setIcon(QMessageBox.Information if result["ok"] else QMessageBox.Warning)
-        box.setText(report)
-        box.exec()
+    def _open_diagnostics(self):
+        """'진단' 창 - 점검은 자식 프로세스가 (`diagnostics_dialog`), 창은 굳지 않는다.
+
+        2026-12-16 실기: 화면 스레드에서 점검을 다 하고 QMessageBox 로 띄우다 창이 세그폴트로
+        꺼졌다. 모달이 아니라 다시 누르면 같은 창을 앞으로 가져와 다시 점검한다."""
+
+        from .diagnostics_dialog import DiagnosticsDialog
+
+        dialog = getattr(self, "_diagnostics_dialog", None)
+        if dialog is None or sip.isdeleted(dialog):
+            dialog = DiagnosticsDialog(self._data_dir, parent=self)
+            self._diagnostics_dialog = dialog
+        dialog.start()
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
 
     def _open_report_issue(self):
         """넘길 한 줄과 복사 단추만 - 자세한 줄은 `logs/feedback-<호스트>.log` 에."""

@@ -1,3 +1,4 @@
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -120,6 +121,60 @@ class RunDiagnosticsTests(unittest.TestCase):
             )
             report = diagnostics.format_report(result)
             self.assertIn("종합 결과", report)
+
+class RunInChildTests(unittest.TestCase):
+    """창의 '진단' 단추 - 점검은 자식 프로세스에서 (2026-12-16 실기: 누르자 창이 세그폴트로 꺼짐)."""
+
+    def fake(self, returncode=0, stdout="종합 결과: OK\n", stderr=b"", error=None):
+        calls = []
+
+        def runner(command, **kwargs):
+            calls.append((command, kwargs))
+            if error is not None:
+                raise error
+            return subprocess.CompletedProcess(command, returncode, stdout.encode("utf-8"), stderr)
+
+        return runner, calls
+
+    def test_it_runs_the_same_checks_as_a_module_in_a_child(self):
+        runner, calls = self.fake()
+        report = diagnostics.run_in_child(Path("/data/x"), python="py", runner=runner)
+        command, kwargs = calls[0]
+        self.assertEqual(command, ["py", "-m", "smvwp.diagnostics", "--data-dir", str(Path("/data/x"))])
+        self.assertEqual(kwargs["cwd"], str(diagnostics.APP_ROOT))
+        self.assertEqual(kwargs["env"]["PYTHONIOENCODING"], "utf-8")
+        self.assertTrue(report.ok)
+        self.assertEqual(report.problems, [])
+
+    def test_exit_one_is_a_finished_check_with_problems(self):
+        runner, _ = self.fake(1, "Python: 3.10.9 (필요: 3.12+) - FAIL\n종합 결과: FAIL\n")
+        report = diagnostics.run_in_child(None, runner=runner)
+        self.assertIs(report.ok, False)
+        self.assertEqual(report.problems, ["Python: 3.10.9 (필요: 3.12+) - FAIL"])
+
+    def test_a_child_that_segfaults_is_a_line_not_a_dead_window(self):
+        runner, _ = self.fake(-11, "Python: 3.12.3 (필요: 3.12+) - OK\n",
+                              b"Fatal Python error: Segmentation fault\n")
+        report = diagnostics.run_in_child(None, runner=runner)
+        self.assertIsNone(report.ok)
+        self.assertIn("신호 11", report.text)
+        self.assertIn("Python: 3.12.3", report.text)     # 죽기 전까지 찍은 것도 보인다
+        self.assertIn("Segmentation fault", report.text)
+
+    def test_a_check_that_hangs_or_cannot_start_is_a_line(self):
+        runner, _ = self.fake(error=subprocess.TimeoutExpired("py", 120))
+        self.assertIn("120초", diagnostics.run_in_child(None, runner=runner).text)
+        runner, _ = self.fake(error=OSError("없음"))
+        report = diagnostics.run_in_child(None, runner=runner)
+        self.assertIsNone(report.ok)
+        self.assertIn("없음", report.text)
+
+    def test_the_real_child_prints_the_report(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            report = diagnostics.run_in_child(Path(tmp) / "data")
+        self.assertIn(report.returncode, (0, 1), report.text)
+        self.assertIn("종합 결과", report.text)
+        self.assertIn("데이터 디렉터리", report.text)
 
 
 if __name__ == "__main__":

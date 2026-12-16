@@ -262,6 +262,23 @@ class GuiStallNoteTests(_Case):
         self.assertIn("1번은 프로세스가 통째로 멈췄습니다", summary)
 
 
+class GuiCrashTests(_Case):
+    """창이 세그폴트로 죽은 자리 - 다음 시작이 창 로그에 남긴 줄을 모은다 (2026-12-16 실기 '진단')."""
+
+    def test_a_crash_the_next_start_reported_is_in_the_summary(self):
+        self.fill()
+        (self.data_dir / "logs" / "gui-host.log").write_text(
+            "2026-12-16 14:05:00 WARNING smvwp.applog [MainThread] 지난번 창이 비정상으로 끝났습니다 "
+            "Segmentation fault (2026-12-16 14:03:11 · 판 2026.12.16.8) - "
+            "main_window.py:2572 _open_diagnostics < main_window.py:851 _open_tool\n",
+            encoding="utf-8")
+        text = self.build()
+        summary = text.split("== 요약 ==")[1].split("\n== ")[0]
+        self.assertIn("! 창이 비정상으로 끝난 것 1번 - 마지막: Segmentation fault", summary)
+        self.assertIn("main_window.py:2572 _open_diagnostics", summary)
+        self.assertIn("창 비정상 종료 (세그폴트 등): 1번", text)
+
+
 class ProgressTests(_Case):
     """실기에서 오래 걸려 멈춘 것인지 알 수 없었다 - 절마다 한 줄, 느리면 중간에도."""
 

@@ -167,5 +167,128 @@ class GuiInstallsItTests(unittest.TestCase):
         self.assertLessEqual({"log_to_file", "keep_running_on_errors"}, called)
 
 
+# ---------------------------------------------------------------------------
+# 세그폴트 - 죽은 자리 (`catch_crashes`, 2026-12-16 실기 '진단' 을 누르자 창이 꺼짐)
+# ---------------------------------------------------------------------------
+
+LINUX_DUMP = """# 창 시작 2026-12-16 14:03:11 판 2026.12.16.8 pid 4242
+Fatal Python error: Segmentation fault
+
+Thread 0x00007f1d2bfff640 (most recent call first):
+  File "/usr/lib64/python3.12/threading.py", line 355 in wait
+  File "/home/jioh/app/smvwp/gui/stall_watch.py", line 210 in _watch
+
+Current thread 0x00007f1d3c6b4740 (most recent call first):
+  File "/home/jioh/app/smvwp/gui/main_window.py", line 2572 in _open_diagnostics
+  File "/home/jioh/app/smvwp/gui/main_window.py", line 851 in _open_tool
+  File "/home/jioh/app/smvwp_cli.py", line 290 in command_gui
+
+Extension modules: PySide6.QtCore (total: 3)
+"""
+
+# 일부러 죽는 자식 - 우리 코드 자리(`.../smvwp/<이름>.py`)에서 죽어야 그 자리를 짚는지 본다.
+CRASHER = '''import faulthandler, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[2])
+from smvwp import applog
+applog.catch_crashes(Path(sys.argv[1]), version="T1")
+
+
+def boom():
+    faulthandler._sigsegv()
+
+
+boom()
+'''
+
+
+class CrashReadTests(unittest.TestCase):
+    def test_the_dead_thread_is_the_current_one_and_only_our_lines_count(self):
+        crash = applog.read_crash(LINUX_DUMP)
+        self.assertEqual(crash.reason, "Segmentation fault")
+        self.assertEqual((crash.started, crash.version), ("2026-12-16 14:03:11", "2026.12.16.8"))
+        self.assertEqual(crash.frames[0], ("smvwp/gui/main_window.py", 2572, "_open_diagnostics"))
+        self.assertEqual(crash.frames[-1], ("smvwp_cli.py", 290, "command_gui"))
+        self.assertIn("main_window.py:2572 _open_diagnostics < main_window.py:851 _open_tool",
+                      crash.text())
+
+    def test_a_clean_run_has_no_crash(self):
+        self.assertIsNone(applog.read_crash("# 창 시작 2026-12-16 09:00:00 판 X pid 1\n"))
+
+    def test_outside_our_code_names_the_innermost_line(self):
+        text = ("Fatal Python error: Aborted\n\nCurrent thread 0x1 (most recent call first):\n"
+                '  File "/usr/lib64/python3.12/selectors.py", line 468 in select\n')
+        crash = applog.read_crash(text)
+        self.assertEqual(crash.frames, [])
+        self.assertEqual(crash.where(), "selectors.py:468 select")
+
+
+class CatchCrashTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.log_dir = self.root / "data"
+        # 시험 프로세스의 faulthandler (pytest 것) 는 건드리지 않는다 - 켜고 끄기는 가짜로.
+        self.enabled = []
+        self.addCleanup(applog.stop_catching, lambda: None)
+
+    def catch(self):
+        return applog.catch_crashes(self.log_dir, version="T2",
+                                    enable=lambda **kwargs: self.enabled.append(kwargs))
+
+    def test_a_real_segfault_leaves_where_and_the_next_start_reports_it(self):
+        """자식이 정말 세그폴트로 죽는다 - 그 자리가 남고, 다음 시작이 경고 한 줄로 알린다."""
+
+        script = self.root / "app" / "smvwp" / "crash_here.py"
+        script.parent.mkdir(parents=True)
+        script.write_text(CRASHER, encoding="utf-8")
+        repo = str(Path(applog.__file__).resolve().parent.parent)
+        done = subprocess.run([sys.executable, str(script), str(self.log_dir), repo],
+                              capture_output=True, timeout=60)
+        self.assertNotEqual(done.returncode, 0)
+        dump = applog.crash_log_path(self.log_dir).read_text(encoding="utf-8")
+        self.assertIn("Fatal Python error", dump)
+
+        with self.assertLogs("smvwp.applog", "WARNING") as logs:
+            crash = self.catch()
+        self.assertEqual(crash.version, "T1")
+        self.assertEqual(crash.frames[0][:3], ("smvwp/crash_here.py", 9, "boom"))
+        self.assertIn(applog.CRASH_PREFIX, logs.output[0])
+        self.assertIn("crash_here.py:9 boom", logs.output[0])
+        # 알린 것은 옆으로 옮기고 (다시 알리지 않는다), 새 기록에는 이번 시작 줄만
+        fresh = applog.crash_log_path(self.log_dir).read_text(encoding="utf-8")
+        self.assertNotIn("Fatal Python error", fresh)
+        self.assertIn("판 T2", fresh)
+        self.assertEqual(applog.last_seen_crash().frames[0][2], "boom")
+        self.assertEqual(len(self.enabled), 1)
+        self.assertTrue(self.enabled[0]["all_threads"])
+
+    def test_a_clean_last_run_says_nothing(self):
+        self.catch()
+        applog.stop_catching(lambda: None)
+        with self.assertNoLogs("smvwp.applog", "WARNING"):
+            self.assertIsNone(self.catch())
+        self.assertIsNone(applog.last_seen_crash())
+
+    def test_a_place_it_cannot_write_does_not_stop_the_window(self):
+        self.log_dir.mkdir(parents=True)
+        (self.log_dir / "logs").write_text("파일이라 폴더를 못 만든다", encoding="utf-8")
+        with self.assertLogs("smvwp.applog", "WARNING"):
+            self.assertIsNone(self.catch())
+        self.assertEqual(self.enabled, [])
+
+
+class GuiCatchesCrashesTests(unittest.TestCase):
+    def test_gui_entry_point_turns_it_on(self):
+        tree = ast.parse((ROOT / "smvwp_cli.py").read_text(encoding="utf-8"))
+        command_gui = next(node for node in ast.walk(tree)
+                           if isinstance(node, ast.FunctionDef) and node.name == "command_gui")
+        called = {node.func.attr for node in ast.walk(command_gui)
+                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                  and isinstance(node.func.value, ast.Name) and node.func.value.id == "applog"}
+        self.assertIn("catch_crashes", called)
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

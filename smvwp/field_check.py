@@ -923,9 +923,10 @@ def _long_writes(report: Report, files, lines: List[str]) -> None:
 def _gui_speed(report: Report, files, lines: List[str]) -> None:
     """창이 뜨기까지 걸린 시간과 화면이 멈춘 자리 (`gui.stall_watch` 가 남긴 줄)."""
 
+    from .applog import CRASH_PREFIX
     from .gui.stall_watch import FROZEN_MARK, STALL_PREFIX, STARTUP_PREFIX
 
-    startup, stalls = [], []
+    startup, stalls, crashes = [], [], []
     frozen = 0
     notes: dict = {}   # 자리 -> 마지막 곁들임 (`| 표본 … · 처음 …`, `| 다른 일: …`)
     for log in files:
@@ -934,6 +935,9 @@ def _gui_speed(report: Report, files, lines: List[str]) -> None:
         for line in _tail_lines(log):
             if STARTUP_PREFIX in line:
                 startup.append(line.split(STARTUP_PREFIX, 1)[1].strip())
+            elif CRASH_PREFIX in line:
+                # 창이 세그폴트처럼 통째로 죽은 자리 - 다음 시작이 남긴다 (`applog.catch_crashes`)
+                crashes.append(line.split(CRASH_PREFIX, 1)[1].strip())
             elif STALL_PREFIX in line:
                 text = line.split(STALL_PREFIX, 1)[1].strip()
                 try:
@@ -964,6 +968,9 @@ def _gui_speed(report: Report, files, lines: List[str]) -> None:
             lines.append(f"      | {notes[at][:240]}")
     if frozen:
         lines.append(f"  그 가운데 프로세스가 통째로 멈춘 것 {frozen}번 (화면 코드 밖 - GIL·스왑·NFS)")
+    lines.append(f"창 비정상 종료 (세그폴트 등): {len(crashes)}번")
+    for text in crashes[-3:]:
+        lines.append(f"  {text[:240]}")
     seconds = [float(match.group(1)) for match in
                (re.search(r"([\d.]+)초\s*$", line) for line in startup[-6:]) if match]
     report.code("A", *([seconds[-1], max(seconds)] if seconds else [None]))
@@ -979,6 +986,8 @@ def _gui_speed(report: Report, files, lines: List[str]) -> None:
     if frozen:
         report.note(f"! 화면 멈춤 가운데 {frozen}번은 프로세스가 통째로 멈췄습니다 - 화면 코드가 "
                     f"아니라 GIL·스왑·NFS 쪽")
+    if crashes:
+        report.note(f"! 창이 비정상으로 끝난 것 {len(crashes)}번 - 마지막: {crashes[-1][:160]}")
 
 
 # -- 진단 코드 (2026-12-06) -----------------------------------------------------

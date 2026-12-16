@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import importlib
 import os
+import signal
 import subprocess
 import sys
+import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 from . import paths
 
@@ -413,6 +416,97 @@ def format_report(result: dict) -> str:
             "수집 전용 CLI(smvwp_cli.py collect / scan)는 사용 가능합니다."
         )
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 창의 '진단' 단추 - 같은 점검을 자식 프로세스에서
+# ---------------------------------------------------------------------------
+
+# 앱 폴더 (`smvwp/` 의 부모) - 자식이 `-m smvwp.diagnostics` 를 찾는 곳.
+APP_ROOT = Path(__file__).resolve().parent.parent
+# 화면 플러그인 시험(30초)과 NFS 위 DB 를 다 기다려도 이 안에는 끝난다.
+CHILD_TIMEOUT_SECONDS = 120
+# 자식이 비정상으로 끝났을 때 보여 줄 표준 오류 끝줄 수.
+CHILD_STDERR_LINES = 12
+
+
+@dataclass
+class ChildReport:
+    """자식 프로세스 진단의 결과 - `ok` 가 None 이면 점검이 끝나지 못했다 (신호 · 시간 넘김 · 못 띄움)."""
+
+    ok: Optional[bool]
+    text: str
+    returncode: Optional[int] = None
+    seconds: float = 0.0
+
+    @property
+    def problems(self) -> list:
+        """손볼 줄 - FAIL · 사용 불가 · 오류 · 위험 · 경고 (칩의 수)."""
+
+        marks = ("FAIL", "사용 불가", "오류:", "위험:", "경고:")
+        return [line.strip() for line in self.text.splitlines()
+                if any(mark in line for mark in marks) and not line.startswith("종합 결과")]
+
+
+def child_command(data_dir: Optional[Path], python: Optional[str] = None) -> list:
+    command = [python or sys.executable, "-m", "smvwp.diagnostics"]
+    if data_dir is not None:
+        command += ["--data-dir", str(data_dir)]
+    return command
+
+
+def run_in_child(data_dir: Optional[Path], python: Optional[str] = None,
+                 timeout: float = CHILD_TIMEOUT_SECONDS, runner: Callable = subprocess.run) -> ChildReport:
+    """창의 '진단' 단추 - `run_diagnostics` 를 **자식 프로세스**(`python -m smvwp.diagnostics`)에서.
+
+    2026-12-16 실기: PySide6 창에서 '진단' 을 누르자 창이 `Segmentation fault (core dumped)` 로
+    꺼졌다. 예전에는 창 프로세스의 화면 스레드에서 점검을 다 했다 - Qt 를 한 번 더 띄우는
+    자식 시험(30초까지), NFS 위 DB 두 개 열기, 데이터 폴더 쓰기 시험. 그동안 창은 굳고, 점검이
+    무엇에 걸리든 창이 함께 죽었다. 이제 창은 답(글)만 받는다: 자식이 죽어도 '점검 프로세스가
+    신호 11 로 끝남' 한 줄이 되고 창은 그대로다. 작업 스레드에서 부른다 (`gui.diagnostics_dialog`)."""
+
+    started = time.monotonic()
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    try:
+        done = runner(child_command(data_dir, python), cwd=str(APP_ROOT), env=env,
+                      capture_output=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        return ChildReport(None, f"점검이 {timeout:.0f}초 안에 끝나지 않았습니다 "
+                                 "(NFS 데이터 폴더나 화면 플러그인 시험이 걸렸을 수 있음)",
+                           None, time.monotonic() - started)
+    except OSError as exc:
+        return ChildReport(None, f"점검 프로세스를 띄우지 못했습니다: {exc}", None,
+                           time.monotonic() - started)
+    seconds = time.monotonic() - started
+    out = _decoded(done.stdout).rstrip()
+    code = done.returncode
+    if code in (0, 1):
+        return ChildReport(code == 0, out, code, seconds)
+    lines = [out] if out else []
+    lines.append(f"점검 프로세스가 비정상으로 끝났습니다: {_exit_text(code)}")
+    tail = [line for line in _decoded(done.stderr).splitlines() if line.strip()][-CHILD_STDERR_LINES:]
+    lines += ["    " + line for line in tail]
+    return ChildReport(None, "\n".join(lines), code, seconds)
+
+
+def _decoded(raw) -> str:
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    return raw.decode("utf-8", errors="replace")
+
+
+def _exit_text(code: int) -> str:
+    """끝 코드 -11 -> '신호 11 (SIGSEGV)'."""
+
+    if code is not None and code < 0:
+        try:
+            name = signal.Signals(-code).name
+        except ValueError:
+            name = "?"
+        return f"신호 {-code} ({name})"
+    return f"끝 코드 {code}"
 
 
 # PySide6 (Qt 6.5 부터) 의 xcb 플러그인은 libxcb-cursor.so.0 이 있어야 뜬다 - pip 으로는 못 넣는다.
