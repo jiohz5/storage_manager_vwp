@@ -25,23 +25,28 @@
 
 from __future__ import annotations
 
+import fnmatch
 import logging
 import os
 import shutil
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from ..qt import sip
-from ..qt.QtCore import Qt, QTimer, pyqtSignal
+from ..qt.QtCore import QPoint, Qt, QTimer, pyqtSignal
 from ..qt.QtGui import QFontDatabase
 from ..qt.QtWidgets import (
     QApplication,
     QDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMenu,
     QMessageBox,
     QPlainTextEdit,
@@ -270,8 +275,13 @@ class PathTable:
 
     - 두 번 누르면 그 자리에서 터미널 (파일이면 그 파일이 든 폴더).
     - 오른쪽 버튼: 터미널 열기 / 경로 복사.
-    - `owner_column` 칸은 주인이 오는 대로 채운다.
-    - `bar()` 가 돌려주는 줄: 목록 복사·파일로 저장 단추와 짧은 안내."""
+    - `owner_column` 칸은 주인이 오는 대로 채운다. 그 칸 머리를 누르면 주인 고르기 (`OwnerPicker`).
+    - `bar()` 가 돌려주는 줄: 경로 · 주인 찾기 칸, 목록 복사·파일로 저장 단추.
+    - 찾기 · 주인 고르기는 줄을 숨기기만 한다 (`apply_filter`) - 목록 넘기기 · 주인별 부탁은 보이는
+      줄만. 숨긴 줄은 정렬해도 제 내용을 따라간다 (Qt 머리의 숨김은 줄 내용에 붙는다).
+
+    2026-12-16 사용자 "큰 파일 · 큰 폴더 · run 폴더별에서 칸마다 오름 · 내림차순, 특히 주인 칸은 눌러서
+    골라 보이게, 옆 메뉴 전반에 거르기 · 찾기 요소를 강화"."""
 
     def __init__(self, table, path_column: int, owner_column: Optional[int],
                  title: Callable[[], str], file_stem: Callable[[], str],
@@ -298,6 +308,18 @@ class PathTable:
         table.setContextMenuPolicy(Qt.CustomContextMenu)
         table.customContextMenuRequested.connect(self._on_menu)
         table.setToolTip(i18n.t("paths.table_tip"))
+        # 거르기 - 찾기 글과 고른 주인 (None 이면 모두). `bar()` 가 칸을 단다.
+        self.filter_text = ""
+        self.owner_pick: Optional[Set[str]] = None
+        self.filter_edit: Optional[QLineEdit] = None
+        self.owner_btn: Optional[QPushButton] = None
+        self.picker: Optional["OwnerPicker"] = None
+        self._filter_timer = QTimer(table)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(FILTER_DELAY_MS)
+        self._filter_timer.timeout.connect(self.apply_filter)
+        if owner_column is not None:
+            table.horizontalHeader().sectionClicked.connect(self._on_header_clicked)
 
     # -- 줄 정보 --
     def path_at(self, row: int) -> Optional[str]:
@@ -309,6 +331,102 @@ class PathTable:
     def is_file_at(self, row: int) -> bool:
         item = self.table.item(row, self.path_column)
         return bool(item is not None and item.data(IS_FILE_ROLE))
+
+    def owner_at(self, row: int) -> str:
+        if self.owner_column is None:
+            return ""
+        item = self.table.item(row, self.owner_column)
+        return (item.text() if item is not None else "").strip()
+
+    def shown_rows(self) -> List[int]:
+        """거르고 남아 보이는 줄들 (위에서부터)."""
+
+        table = self.table
+        return [row for row in range(table.rowCount()) if not table.isRowHidden(row)]
+
+    # -- 거르기 --
+    @property
+    def filtering(self) -> bool:
+        return bool(self.filter_text.strip()) or self.owner_pick is not None
+
+    def set_filter(self, text: str) -> None:
+        self.filter_text = text or ""
+        self.apply_filter()
+
+    def set_owner_pick(self, owners: Optional[Iterable[str]]) -> None:
+        """이 주인들의 줄만 (None 이면 모두)."""
+
+        self.owner_pick = None if owners is None else set(owners)
+        self.apply_filter()
+
+    def owner_counts(self) -> List[tuple]:
+        """`[(주인, 줄 수)]` - 많은 주인부터. 아직 찾는 중('…')이면 그 글 그대로."""
+
+        counts: Dict[str, int] = {}
+        for row in range(self.table.rowCount()):
+            if self.path_at(row):
+                owner = self.owner_at(row)
+                counts[owner] = counts.get(owner, 0) + 1
+        return sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+
+    def apply_filter(self) -> None:
+        """찾기 글 · 고른 주인에 맞지 않는 줄을 숨긴다. 표를 다 채운 뒤 · 주인이 온 뒤에도 부른다."""
+
+        table = self.table
+        if sip.isdeleted(table):
+            return
+        words = self.filter_text
+        owners = self.owner_pick
+        # 줄을 숨길 때마다 값에 맞추는 칸 폭을 다시 재지 않게 (`widgets.TableHold`).
+        with widgets.TableHold(table):
+            for row in range(table.rowCount()):
+                path = self.path_at(row)
+                if not path:
+                    continue   # 머리 줄 · 빈 줄은 그대로
+                owner = self.owner_at(row)
+                keep = (owners is None or owner in owners) and filter_match(words, path, owner)
+                if table.isRowHidden(row) == keep:
+                    table.setRowHidden(row, not keep)
+        self._show_filter_state()
+
+    def _show_filter_state(self) -> None:
+        """주인 단추 글 - `주인 고르기` / `주인 2명만`, 거르는 중이면 찾기 칸 툴팁에 남은 줄 수."""
+
+        if self.owner_btn is not None and not sip.isdeleted(self.owner_btn):
+            pick = self.owner_pick
+            self.owner_btn.setText(i18n.t("paths.owner_pick.all") if pick is None
+                                   else i18n.t("paths.owner_pick.some", count=len(pick)))
+            self.owner_btn.setProperty("role", "open" if pick is None else "run")
+            self.owner_btn.style().unpolish(self.owner_btn)
+            self.owner_btn.style().polish(self.owner_btn)
+        if self.filter_edit is not None and not sip.isdeleted(self.filter_edit):
+            tip = i18n.t("paths.filter.tip")
+            if self.filtering:
+                tip = i18n.t("paths.filter.shown", shown=len(self.shown_rows()),
+                             total=self.table.rowCount()) + "\n" + tip
+            self.filter_edit.setToolTip(tip)
+
+    def _on_header_clicked(self, column: int) -> None:
+        """주인 칸 머리를 누르면 - 정렬은 Qt 가 그대로 하고, 그 아래에 주인 고르기."""
+
+        if column == self.owner_column:
+            header = self.table.horizontalHeader()
+            x = header.sectionViewportPosition(column)
+            self.pick_owners(header.mapToGlobal(QPoint(max(0, x), header.height())))
+
+    def pick_owners(self, at: Optional[QPoint] = None) -> "OwnerPicker":
+        """주인 고르기 창 - 주인마다 체크와 줄 수. 바꾸는 대로 표가 걸러진다."""
+
+        if self.picker is not None and not sip.isdeleted(self.picker):
+            self.picker.close()
+        self.picker = OwnerPicker(self.owner_counts(), self.owner_pick, self.table)
+        self.picker.changed.connect(self.set_owner_pick)
+        if at is None:
+            anchor = self.owner_btn if self.owner_btn is not None else self.table
+            at = anchor.mapToGlobal(QPoint(0, anchor.height()))
+        self.picker.move(at)
+        self.picker.show()
+        return self.picker
 
     # -- 채우기 (표를 다 채운 뒤에 부른다) --
     def start_owners(self) -> None:
@@ -334,6 +452,9 @@ class PathTable:
                 if known is None:
                     missing.append(path)
         self.owners.request(missing)
+        # 표를 새로 채웠다 - 찾기 글 · 고른 주인이 있으면 새 줄에도 (없으면 숨길 것이 없다).
+        if self.filtering:
+            self.apply_filter()
 
     def _fill_owner(self, path: str, name: str) -> None:
         """주인 하나가 왔다 - 그 경로의 칸에 쓴다.
@@ -378,6 +499,8 @@ class PathTable:
                     if self.age_column is not None:
                         table.setItem(row, self.age_column,
                                       age_item(path, self.owners.mtime(path), True))
+        if self.filtering:
+            self.apply_filter()   # 주인이 와서 고른 주인에 들거나 빠진 줄
 
     # -- 동작 --
     def _on_double_click(self, row: int, _column: int) -> None:
@@ -418,7 +541,7 @@ class PathTable:
                    if c != self.path_column and not table.isColumnHidden(c)]
         heads = [self._header(c) for c in columns] + [i18n.t("paths.report.path")]
         rows = []
-        for row in range(table.rowCount()):
+        for row in self.shown_rows():
             cells = []
             for column in columns:
                 item = table.item(row, column)
@@ -434,9 +557,23 @@ class PathTable:
             ).rstrip()
 
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-        out = [self._title(), i18n.t("paths.report.made", stamp=stamp), "", line(heads)]
+        out = [self._title(), i18n.t("paths.report.made", stamp=stamp)]
+        if self.filtering:
+            out.append(self.filter_note())
+        out += ["", line(heads)]
         out += [line(cells) for cells in rows]
         return "\n".join(out) + "\n"
+
+    def filter_note(self) -> str:
+        """`거른 것: 찾기 'gds' · 주인 kim, lee - 40줄 가운데 12줄`."""
+
+        parts = []
+        if self.filter_text.strip():
+            parts.append(i18n.t("paths.report.filter_text", text=self.filter_text.strip()))
+        if self.owner_pick is not None:
+            parts.append(i18n.t("paths.report.filter_owner", owners=", ".join(sorted(self.owner_pick)) or "-"))
+        return i18n.t("paths.report.filtered", what=" · ".join(parts), shown=len(self.shown_rows()),
+                      total=self.table.rowCount())
 
     def _header(self, column: int) -> str:
         item = self.table.horizontalHeaderItem(column)
@@ -484,7 +621,7 @@ class PathTable:
         table = self.table
         gone, unknown = i18n.t("paths.owner.gone"), i18n.t("paths.owners.unknown")
         groups: Dict[str, list] = {}
-        for row in range(table.rowCount()):
+        for row in self.shown_rows():
             path = self.path_at(row)
             if not path:
                 continue
@@ -544,10 +681,21 @@ class PathTable:
         row = QHBoxLayout()
         row.setSpacing(6)
         row.addWidget(caption, 1)
-        hint = QLabel(i18n.t("paths.hint"))
-        hint.setObjectName("muted")
-        hint.setToolTip(i18n.t("paths.table_tip"))
-        row.addWidget(hint)
+        # 경로 · 주인 찾기 - 예전 '두 번 누르면 터미널' 안내 글 자리 (그 말은 표 툴팁에 있다).
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText(i18n.t("paths.filter.placeholder"))
+        self.filter_edit.setClearButtonEnabled(True)
+        self.filter_edit.setMinimumWidth(130)
+        self.filter_edit.setMaximumWidth(220)
+        self.filter_edit.setToolTip(i18n.t("paths.filter.tip"))
+        self.filter_edit.textChanged.connect(self._on_filter_typed)
+        row.addWidget(self.filter_edit)
+        if self.owner_column is not None:
+            self.owner_btn = QPushButton(i18n.t("paths.owner_pick.all"))
+            self.owner_btn.setProperty("role", "open")
+            self.owner_btn.setToolTip(i18n.t("paths.owner_pick.tip"))
+            self.owner_btn.clicked.connect(lambda: self.pick_owners())
+            row.addWidget(self.owner_btn)
         self.view_btn = QPushButton(i18n.t("paths.btn.view"))
         self.view_btn.setProperty("role", "open")
         self.view_btn.setToolTip(i18n.t("paths.btn.view_tip"))
@@ -565,6 +713,93 @@ class PathTable:
             self.owners_btn.clicked.connect(self.show_owners)
             row.addWidget(self.owners_btn)
         return row
+
+
+    def _on_filter_typed(self, text: str) -> None:
+        self.filter_text = text or ""
+        self._filter_timer.start()   # 치는 동안 줄마다 다시 거르지 않게 잠깐 모은다
+
+
+# 찾기 칸을 치고 멈춘 뒤 거르기까지 (ms).
+FILTER_DELAY_MS = 200
+_WILD = set("*?[")
+
+
+def filter_match(text: str, *fields: str) -> bool:
+    """찾기 글이 맞나 - 띄어 쓴 말마다 경로나 주인 어딘가에 들어 있어야 (대소문자 무시).
+
+    `*` `?` 가 든 말은 와일드카드로 - 경로 전체나 경로의 한 마디(`/` 사이)에 맞으면 된다
+    (`*.gds` 는 끝이 .gds 인 경로, `run_0?` 는 그런 폴더가 든 경로)."""
+
+    words = (text or "").lower().split()
+    if not words:
+        return True
+    values = [value.lower() for value in fields if value]
+    for word in words:
+        if _WILD & set(word):
+            pieces = values + [part for value in values for part in value.split("/") if part]
+            if not any(fnmatch.fnmatchcase(piece, word) for piece in pieces):
+                return False
+        elif not any(word in value for value in values):
+            return False
+    return True
+
+
+class OwnerPicker(QFrame):
+    """주인 고르기 - 주인마다 체크 상자와 줄 수, 위에 '모두' · '다 끄기'. 바꾸는 대로 `changed`.
+
+    `changed(None)` 은 모두 (거르지 않음), `changed(집합)` 은 그 주인들만. 바깥을 누르면 닫힌다."""
+
+    changed = pyqtSignal(object)
+
+    def __init__(self, counts, chosen: Optional[Set[str]], parent=None):
+        super().__init__(parent, Qt.Popup)
+        self.setObjectName("ownerPicker")
+        self.setFrameShape(QFrame.StyledPanel)
+        box = QVBoxLayout(self)
+        box.setContentsMargins(8, 8, 8, 8)
+        box.setSpacing(6)
+        title = QLabel(i18n.t("paths.owner_pick.title"))
+        title.setObjectName("sectionTitle")
+        box.addWidget(title)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(6)
+        self.all_btn = QPushButton(i18n.t("paths.owner_pick.every"))
+        self.all_btn.clicked.connect(lambda: self._set_all(True))
+        self.none_btn = QPushButton(i18n.t("paths.owner_pick.none"))
+        self.none_btn.clicked.connect(lambda: self._set_all(False))
+        buttons.addWidget(self.all_btn)
+        buttons.addWidget(self.none_btn)
+        buttons.addStretch(1)
+        box.addLayout(buttons)
+        self.list = QListWidget()
+        self.list.setMinimumWidth(220)
+        for owner, count in counts:
+            item = QListWidgetItem(i18n.t("paths.owner_pick.row", owner=owner or "-", count=count))
+            item.setData(Qt.UserRole, owner)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if chosen is None or owner in chosen else Qt.Unchecked)
+            self.list.addItem(item)
+        # 주인이 많아도 창이 화면을 넘지 않게 - 열둘까지 보이고 나머지는 굴린다.
+        rows = min(12, max(1, self.list.count()))
+        self.list.setFixedHeight(rows * max(22, self.list.sizeHintForRow(0)) + 6)
+        self.list.itemChanged.connect(self._emit)
+        box.addWidget(self.list)
+
+    def chosen(self) -> Optional[Set[str]]:
+        owners = [self.list.item(index) for index in range(self.list.count())]
+        picked = {item.data(Qt.UserRole) for item in owners if item.checkState() == Qt.Checked}
+        return None if len(picked) == len(owners) else picked
+
+    def _set_all(self, on: bool) -> None:
+        self.list.blockSignals(True)
+        for index in range(self.list.count()):
+            self.list.item(index).setCheckState(Qt.Checked if on else Qt.Unchecked)
+        self.list.blockSignals(False)
+        self._emit()
+
+    def _emit(self, *_args) -> None:
+        self.changed.emit(self.chosen())
 
 
 def save_text(parent, text: str, file_stem: str) -> Optional[Path]:

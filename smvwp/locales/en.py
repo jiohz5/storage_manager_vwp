@@ -1247,6 +1247,19 @@ STRINGS = {
     "paths.col.owner": "Owner",
     "paths.col.age": "Modified",
     "paths.hint": "Double-click to open a terminal there",
+    "paths.filter.placeholder": "Find path · owner",
+    "paths.filter.tip": "Keeps rows where every word appears in the path or owner (case ignored). * ? are wildcards - *.gds, run_0? . View, save and per-owner requests use the rows left.",
+    "paths.filter.shown": "{shown} of {total} rows",
+    "paths.owner_pick.all": "Pick owners",
+    "paths.owner_pick.some": "{count} owners only",
+    "paths.owner_pick.tip": "Pick owners to see only their rows - clicking the owner column header works too",
+    "paths.owner_pick.title": "Pick owners",
+    "paths.owner_pick.every": "All",
+    "paths.owner_pick.none": "None",
+    "paths.owner_pick.row": "{owner}  ·  {count} rows",
+    "paths.report.filtered": "Filtered: {what} - {shown} of {total} rows",
+    "paths.report.filter_text": "find '{text}'",
+    "paths.report.filter_owner": "owners {owners}",
     "paths.table_tip": (
         "Double-click a row to open a terminal (mate-terminal) in that folder (for a file, the "
         "folder it is in). Right-click to copy the path. This tool never deletes anything - "

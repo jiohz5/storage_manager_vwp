@@ -1267,6 +1267,19 @@ STRINGS = {
     "paths.col.owner": "주인",
     "paths.col.age": "마지막 수정",
     "paths.hint": "두 번 누르면 그 자리에서 터미널",
+    "paths.filter.placeholder": "경로 · 주인 찾기",
+    "paths.filter.tip": "띄어 쓴 말마다 경로나 주인 어딘가에 있는 줄만 남깁니다 (대소문자 무시). * ? 를 쓰면 와일드카드 - *.gds, run_0? . 목록 보기 · 저장 · 주인별 부탁은 남은 줄만.",
+    "paths.filter.shown": "{total}줄 가운데 {shown}줄",
+    "paths.owner_pick.all": "주인 고르기",
+    "paths.owner_pick.some": "주인 {count}명만",
+    "paths.owner_pick.tip": "주인을 골라 그 사람 줄만 봅니다 - 주인 칸 머리를 눌러도 됩니다",
+    "paths.owner_pick.title": "주인 고르기",
+    "paths.owner_pick.every": "모두",
+    "paths.owner_pick.none": "다 끄기",
+    "paths.owner_pick.row": "{owner}  ·  {count}줄",
+    "paths.report.filtered": "거른 것: {what} - {total}줄 가운데 {shown}줄",
+    "paths.report.filter_text": "찾기 '{text}'",
+    "paths.report.filter_owner": "주인 {owners}",
     "paths.table_tip": (
         "줄을 두 번 누르면 그 폴더(파일이면 그 파일이 든 폴더)에서 터미널(mate-terminal)이 "
         "열립니다. 오른쪽 버튼으로 경로를 복사할 수 있습니다. 이 도구는 아무것도 지우지 않습니다 - "

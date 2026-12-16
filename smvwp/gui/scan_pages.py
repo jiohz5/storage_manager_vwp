@@ -1590,6 +1590,11 @@ class LargeFilesPage(QWidget):
         header.setSectionResizeMode(LARGE_AGE, QHeaderView.ResizeToContents)
         self.cells = widgets.ChangeBarDelegate(table)
         table.setItemDelegate(self.cells)
+        # 칸마다 오름 · 내림차순 (2026-12-16 사용자 "큰 파일 · 큰 폴더 · run 폴더별에서 칸마다 정리") -
+        # 처음은 큰 순, 사람이 머리를 눌러 바꾼 정렬은 다시 채워도 그대로 (`show_files`).
+        header.setSortIndicator(LARGE_SIZE, Qt.DescendingOrder)
+        header.setSortIndicatorShown(True)
+        table.setSortingEnabled(True)
         self.table = table
         self._account_name = ""
         # 두 번 누르면 그 파일이 든 폴더에서 터미널, 주인 칸, 목록 복사·저장.
@@ -1634,11 +1639,14 @@ class LargeFilesPage(QWidget):
         `measured_at` 은 이 줄들을 잰 스캔 시각 - 확인보다 나중에 쟀으면 스캔이 맞다."""
 
         table = self.table
+        # 채우는 동안은 정렬을 끈다 - 줄마다 다시 정렬하면 칸이 엉뚱한 줄에 꽂힌다.
+        table.setSortingEnabled(False)
         table.setRowCount(0)
         fit_table(table)
         self.band.setVisible(False)
         if not files:
             self.caption.setText(i18n.t("large.none", account=account_name))
+            table.setSortingEnabled(True)
             return
 
         self._account_name = account_name
@@ -1693,7 +1701,9 @@ class LargeFilesPage(QWidget):
             table.setItem(row, LARGE_SHARE, share_item)
 
             if item.previous_kb is None:
-                change_item = QTableWidgetItem(formatting.format_large_file_change(item))
+                # 새로 오른 파일은 크기 전부가 늘어난 몫으로 줄 선다 (못 견준 것은 맨 아래).
+                change_item = widgets.NumericItem(formatting.format_large_file_change(item),
+                                                  item.size_kb if item.is_new_to_the_list else None)
                 if item.is_new_to_the_list:
                     change_item.setData(
                         widgets.CellDelegate.CHIP_ROLE, (change_item.text(), "change_up")
@@ -1710,6 +1720,7 @@ class LargeFilesPage(QWidget):
             # 눈에 띄는 것만, 그 까닭이 된 칸에 색을 준다. 전부 칠하면 아무것도
             # 강조되지 않는다.
             mark_large_file_row(table, row, item, LARGE_PATH, LARGE_SHARE, LARGE_CHANGE)
+        table.setSortingEnabled(True)   # 지금 고른 칸 · 차례로 다시 줄 세운다
         self.paths.start_owners()
         path_actions.fit_text_column(table, LARGE_SIZE, widgets.CellDelegate.BAR_MIN + 10)
         path_actions.fit_text_column(table, LARGE_SHARE, widgets.CellDelegate.BAR_MIN + 10)
@@ -1907,7 +1918,9 @@ class LargeDirsPage(QWidget):
                 share_item.setData(widgets.CellDelegate.BAR_ROLE, (min(1.0, share / 10), "neutral"))
             table.setItem(index, DIR_SHARE, share_item)
             if previous is None:
-                change = QTableWidgetItem(i18n.t("dirs.new") if compared else dash)
+                # 새 폴더는 크기 전부가 늘어난 몫으로 줄 선다 (못 견준 것은 맨 아래).
+                change = widgets.NumericItem(i18n.t("dirs.new") if compared else dash,
+                                             size_kb if compared else None)
                 if compared:
                     change.setData(widgets.CellDelegate.CHIP_ROLE, (change.text(), "change_up"))
             else:
