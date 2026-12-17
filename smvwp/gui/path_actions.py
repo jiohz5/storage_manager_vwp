@@ -30,9 +30,11 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Set
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Set
 
 from ..qt import sip
 from ..qt.QtCore import QPoint, Qt, QTimer, pyqtSignal
@@ -142,10 +144,225 @@ def folder_for(path: str, is_file: bool) -> str:
     return os.path.dirname(path) if is_file else path
 
 
-def open_terminal(path: str, is_file: bool, parent=None) -> bool:
+# 띄운 터미널이 뜨자마자 꺼지나 지켜보는 동안 (ms) - 그 안에 0 이 아닌 코드로 끝나면 다음 방법으로.
+TERMINAL_WATCH_MS = 3000
+TERMINAL_POLL_MS = 200
+# 이 앱을 띄운 쪽(다른 파이썬 프로그램, conda 등)에서 물려받아 GTK 터미널(mate-terminal)을 뜨자마자
+# 끄게 할 수 있는 환경 변수 - 남의 라이브러리를 먼저 읽게 하거나(LD_*), 설정 스키마를 못 찾게 한다.
+# 터미널이 바로 꺼지면 이것들을 빼고 한 번 더 연다.
+TERMINAL_SUSPECT_ENV = (
+    "LD_LIBRARY_PATH", "LD_PRELOAD", "GSETTINGS_SCHEMA_DIR", "GIO_MODULE_DIR", "GIO_EXTRA_MODULES",
+    "GTK_PATH", "GTK_EXE_PREFIX", "GTK_DATA_PREFIX", "GTK_IM_MODULE_FILE", "GTK_MODULES",
+    "GDK_PIXBUF_MODULE_FILE", "GDK_PIXBUF_MODULEDIR", "FONTCONFIG_FILE", "FONTCONFIG_PATH",
+)
+# XDG_DATA_DIRS 에 이것이 빠지면 GTK 가 시스템의 설정 스키마를 못 찾는다.
+SYSTEM_DATA_DIRS = ("/usr/local/share", "/usr/share")
+# 오류 출력에서 까닭으로 보여 줄 줄 - 이 말이 든 마지막 줄 (없으면 마지막 줄).
+_REASON_WORDS = ("error", "not installed", "cannot", "can't", "failed", "unable", "undefined symbol",
+                 "password", "암호")
+REASON_CHARS = 200
+
+
+def own_lib_dirs() -> List[str]:
+    """run.csh 가 LD_LIBRARY_PATH 앞에 넣는 폴더 - 화면 라이브러리의 .so 자리 (터미널에는 필요 없다)."""
+
+    dirs = [str(Path(__file__).resolve().parents[2] / "lib")]
+    home = os.environ.get("HOME")
+    if home:
+        dirs.append(os.path.join(home, ".storage_manager_vwp", "lib"))
+    return dirs
+
+
+def terminal_env(environ: Mapping[str, str], own_dirs: Iterable[str]) -> Dict[str, str]:
+    """터미널에 줄 환경 - 이 앱이 넣은 것(run.csh 의 .so 폴더)만 뺀다. 나머지는 사람 것이라 그대로."""
+
+    env = dict(environ)
+    mine = {os.path.realpath(folder) for folder in own_dirs}
+    parts = [part for part in env.get("LD_LIBRARY_PATH", "").split(":") if part]
+    kept = [part for part in parts if os.path.realpath(part) not in mine]
+    if kept != parts:
+        if kept:
+            env["LD_LIBRARY_PATH"] = ":".join(kept)
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+    return env
+
+
+def env_suspects(environ: Mapping[str, str]) -> List[str]:
+    """터미널을 막았을 수 있는, 물려받은 환경 변수 이름들."""
+
+    names = [name for name in TERMINAL_SUSPECT_ENV if environ.get(name)]
+    data = environ.get("XDG_DATA_DIRS")
+    if data and "/usr/share" not in data.split(":"):
+        names.append("XDG_DATA_DIRS")
+    return names
+
+
+def scrubbed_env(environ: Mapping[str, str]) -> Dict[str, str]:
+    """`env_suspects` 를 뺀 환경 - XDG_DATA_DIRS 는 지우지 않고 빠진 시스템 자리만 더한다."""
+
+    env = {name: value for name, value in environ.items() if name not in TERMINAL_SUSPECT_ENV}
+    if env.get("XDG_DATA_DIRS"):
+        parts = [part for part in env["XDG_DATA_DIRS"].split(":") if part]
+        env["XDG_DATA_DIRS"] = ":".join(parts + [d for d in SYSTEM_DATA_DIRS if d not in parts])
+    return env
+
+
+def terminal_attempts(command: List[str], group: Optional[str],
+                      environ: Mapping[str, str]) -> List[tuple]:
+    """띄워 볼 차례 `[(명령, 표준 입력 글, 환경, 이름)]`.
+
+    그 과제 그룹으로(sg) 먼저, 안 되면 그냥. 물려받은 수상한 환경 변수가 있으면 그것을 뺀 것도
+    뒤에 둔다 - 그룹을 지키는 쪽부터 (sg + 뺀 환경이 그냥 + 그대로 환경보다 먼저)."""
+
+    env = terminal_env(environ, own_lib_dirs())
+    launch, script = group_terminal(command, group)
+    ways = []
+    if launch != command:
+        ways.append((launch, script, f"{os.path.basename(launch[0])} {group}"))
+    ways.append((command, None, os.path.basename(command[0])))
+    envs = [(env, "")]
+    if env_suspects(env):
+        envs.append((scrubbed_env(env), " · " + i18n.t("paths.terminal.clean_env")))
+    order = []
+    for argv, stdin, name in ways:
+        for this_env, note in envs:
+            order.append((argv, stdin, this_env, name + note))
+    return order
+
+
+class TerminalLaunch:
+    """터미널 띄우기 - 뜨자마자 꺼지면 다음 방법으로, 다 안 되면 까닭을 보여 준다.
+
+    다른 파이썬 프로그램에서 run.csh 를 불러 띄우면 그 프로그램의 환경 변수를 물려받는다.
+    mate-terminal 은 GTK 라 그것(LD_LIBRARY_PATH, GSETTINGS_SCHEMA_DIR 등) 때문에 뜨자마자 꺼질 수
+    있는데, 예전에는 Popen 만 되면 성공으로 보고 오류 출력은 버려서 아무 말 없이 안 떴다
+    (2026-12-17 실기 - '다른 py 에서 run.csh 를 걸어 두고 띄우면 우클릭 터미널 열기가 안 뜬다').
+
+    떠 있는 동안은 `TERMINAL_POLL_MS` 마다 `check` 가 보고, `TERMINAL_WATCH_MS` 넘게 떠 있거나
+    0 으로 끝나면(gnome-terminal 처럼 서버에 맡기고 바로 끝나는 것) 된 것으로 본다."""
+
+    def __init__(self, attempts: List[tuple], folder: str, parent=None, suspects=()):
+        self.attempts = list(attempts)
+        self.folder = folder
+        self.parent = parent
+        self.suspects = list(suspects)
+        self.process = None
+        self.errors = None   # 지금 차례의 오류 출력 (임시 파일)
+        self.current: Optional[tuple] = None
+        self.failures: List[tuple] = []   # [(이름, 끝 코드 또는 None, 까닭)]
+        self.started_at = 0.0
+        self.done = False
+        self.opened = False
+
+    def start(self) -> bool:
+        """다음 차례로 띄운다. 띄운 것이 있으면 True - 뜬 채로 남는지는 `check` 가 본다."""
+
+        while self.attempts:
+            argv, script, env, name = self.attempts.pop(0)
+            errors = tempfile.TemporaryFile()
+            try:
+                process = subprocess.Popen(
+                    argv, stdin=subprocess.PIPE if script else subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=errors, start_new_session=True, env=env,
+                )
+                if script:
+                    process.stdin.write(script.encode())
+                    process.stdin.close()
+            except OSError as exc:
+                errors.close()
+                logger.exception("터미널을 열지 못했습니다: %s", argv[0])
+                self.failures.append((name, None, str(exc)))
+                continue
+            self.process, self.errors, self.current = process, errors, (argv, script, env, name)
+            self.started_at = time.monotonic()
+            QTimer.singleShot(TERMINAL_POLL_MS, self.check)
+            return True
+        return False
+
+    def check(self) -> None:
+        if self.done or self.process is None:
+            return
+        try:
+            code = self.process.poll()
+        except Exception:   # 못 보면 떠 있는 것으로 (시험의 가짜 프로세스도)
+            code = None
+        if not isinstance(code, int):
+            if time.monotonic() - self.started_at < TERMINAL_WATCH_MS / 1000:
+                QTimer.singleShot(TERMINAL_POLL_MS, self.check)
+            else:
+                self._opened()
+            return
+        if code == 0:
+            self._opened()
+            return
+        name = self.current[3]
+        reason = self._reason()
+        self.failures.append((name, code, reason))
+        logger.warning("터미널이 뜨자마자 꺼졌습니다 - %s, 끝 코드 %d: %s", name, code, reason or "-")
+        self._close_errors()
+        if not self.start():
+            self.give_up()
+
+    def _opened(self) -> None:
+        self.done = self.opened = True
+        self._close_errors()
+        if self.failures:
+            logger.warning("터미널은 %s 로 열었습니다 (앞의 %d가지는 바로 꺼짐)",
+                           self.current[3], len(self.failures))
+
+    def _reason(self) -> str:
+        """오류 출력에서 까닭 한 줄."""
+
+        try:
+            self.errors.seek(0, os.SEEK_END)
+            size = self.errors.tell()
+            self.errors.seek(max(0, size - 8192))
+            text = self.errors.read().decode("utf-8", "replace")
+        except (OSError, ValueError, AttributeError):
+            return ""
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if not lines:
+            return ""
+        picked = [line for line in lines if any(word in line.lower() for word in _REASON_WORDS)]
+        return (picked or lines)[-1][:REASON_CHARS]
+
+    def _close_errors(self) -> None:
+        if self.errors is not None:
+            try:
+                self.errors.close()
+            except OSError:
+                pass
+            self.errors = None
+
+    def give_up(self) -> None:
+        """어느 차례로도 안 떴다 - 폴더 경로를 복사해 두고 까닭을 보여 준다."""
+
+        self.done = True
+        self._close_errors()
+        tries = "\n".join(
+            i18n.t("paths.terminal.try", how=name, code="-" if code is None else code,
+                   reason=reason or i18n.t("paths.terminal.no_output"))
+            for name, code, reason in self.failures)
+        logger.error("터미널을 열지 못했습니다 - %s · 의심 환경 %s",
+                     " / ".join(f"{name} {code}: {reason}" for name, code, reason in self.failures),
+                     ",".join(self.suspects) or "-")
+        suspects = (i18n.t("paths.terminal.suspects", names=", ".join(self.suspects))
+                    if self.suspects else "")
+        QApplication.clipboard().setText(self.folder)
+        parent = self.parent
+        if parent is not None and sip.isdeleted(parent):
+            parent = None
+        QMessageBox.information(
+            parent, i18n.t("paths.terminal.title"),
+            i18n.t("paths.terminal.died", tries=tries, suspects=suspects, path=self.folder))
+
+
+def open_terminal(path: str, is_file: bool, parent=None) -> Optional[TerminalLaunch]:
     """`path` 자리에서 터미널을 연다. 못 열면 경로를 복사해 두고 그렇다고 말한다.
 
-    터미널은 이 창과 따로 산다 (새 세션) - 창을 닫아도 터미널은 남는다."""
+    터미널은 이 창과 따로 산다 (새 세션) - 창을 닫아도 터미널은 남는다. 띄웠으면 지켜보는
+    `TerminalLaunch` 를, 깔린 터미널이 없거나 하나도 못 띄웠으면 None."""
 
     from .. import usage_log
 
@@ -154,24 +371,17 @@ def open_terminal(path: str, is_file: bool, parent=None) -> bool:
     command = terminal_command(folder)
     if command is not None:
         # 그 과제 그룹으로 (newgrp) - 거기서 만든 파일이 과제 그룹을 받게. 안 되면 그냥 연다.
-        launch, script = group_terminal(command, path_group(path))
-        for attempt in ([(launch, script)] if launch == command else [(launch, script), (command, None)]):
-            try:
-                process = subprocess.Popen(
-                    attempt[0], stdin=subprocess.PIPE if attempt[1] else subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                )
-                if attempt[1]:
-                    process.stdin.write(attempt[1].encode())
-                    process.stdin.close()
-                return True
-            except OSError:
-                logger.exception("터미널을 열지 못했습니다: %s", attempt[0][0])
+        attempts = terminal_attempts(command, path_group(path), os.environ)
+        launch = TerminalLaunch(attempts, folder, parent, env_suspects(attempts[0][2]))
+        if launch.start():
+            return launch
+        launch.give_up()
+        return None
     QApplication.clipboard().setText(folder)
     QMessageBox.information(
         parent, i18n.t("paths.terminal.title"), i18n.t("paths.terminal.none", path=folder)
     )
-    return False
+    return None
 
 
 # -- 주인 ---------------------------------------------------------------------

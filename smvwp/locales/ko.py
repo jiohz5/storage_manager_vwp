@@ -1328,6 +1328,11 @@ STRINGS = {
     "paths.rechecked": "큰 파일·폴더·run {checked}곳 다시 확인 · 없어진 것 {gone}곳",
     "paths.recheck_skipped": "시간이 모자라 {count}곳은 다음 새로고침에",
     "paths.terminal.title": "터미널",
+    "paths.terminal.clean_env": "물려받은 환경 변수 빼고",
+    "paths.terminal.try": "· {how} - 끝 코드 {code}: {reason}",
+    "paths.terminal.no_output": "(오류 출력 없음)",
+    "paths.terminal.suspects": "이 앱을 띄운 프로그램에서 물려받은 환경 변수가 막았을 수 있습니다: {names}\n\n",
+    "paths.terminal.died": "터미널이 뜨자마자 꺼졌습니다.\n{tries}\n\n{suspects}폴더 경로를 복사해 두었습니다 - 터미널을 따로 열어 cd 뒤에 붙여 넣으세요:\n\n{path}",
     "paths.terminal.none": (
         "터미널 프로그램(mate-terminal 등)을 찾지 못했습니다.\n"
         "경로를 복사해 두었습니다 - 터미널에서 cd 뒤에 붙여 넣으세요:\n\n{path}"

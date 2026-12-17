@@ -1308,6 +1308,11 @@ STRINGS = {
     "paths.rechecked": "Rechecked {checked} large files, folders and runs · {gone} removed",
     "paths.recheck_skipped": "{count} left for the next refresh (out of time)",
     "paths.terminal.title": "Terminal",
+    "paths.terminal.clean_env": "without inherited env",
+    "paths.terminal.try": "· {how} - exit {code}: {reason}",
+    "paths.terminal.no_output": "(no error output)",
+    "paths.terminal.suspects": "Environment variables inherited from the program that started this app may have stopped it: {names}\n\n",
+    "paths.terminal.died": "The terminal closed as soon as it started.\n{tries}\n\n{suspects}The folder path is copied - open a terminal yourself and paste it after cd:\n\n{path}",
     "paths.terminal.none": (
         "No terminal program (mate-terminal etc.) was found.\n"
         "The path is copied - paste it after cd in a terminal:\n\n{path}"
