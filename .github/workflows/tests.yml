@@ -11,17 +11,30 @@ name: tests
 on:
   push:
     branches: [main]
+  # 손으로 띄울 때 (`gh workflow run tests -f pyside6_tests=... -f backtrace=true`) - PySide6 작업만
+  # 고른 시험으로, gdb 아래에서 돌려 세그폴트의 C++ 자리를 찍을 수 있다 (2026-12-17: 리눅스 PySide6 에서만
+  # 시험 정리 중 세그폴트 - 이 PC 에 리눅스가 없어 CI 로 가른다). 비우면 예전처럼 전부.
   workflow_dispatch:
+    inputs:
+      pyside6_tests:
+        description: "PySide6 작업만 이 시험들로 (비우면 모든 작업 · 전체 시험)"
+        required: false
+        default: ""
+      backtrace:
+        description: "PySide6 작업을 gdb 아래에서 (세그폴트의 C++ 자리)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.ref }}
+  group: tests-${{ github.ref }}-${{ inputs.pyside6_tests }}-${{ inputs.backtrace }}
   cancel-in-progress: true
 
 jobs:
   tests:
+    if: ${{ !inputs.pyside6_tests }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -87,12 +100,25 @@ jobs:
       - name: Which binding
         run: python -c "from smvwp import qt; print(qt.describe())"
 
+      - name: gdb
+        if: ${{ inputs.backtrace }}
+        run: sudo apt-get install -y --no-install-recommends gdb
+
       # 시험 이름을 찍는다 - 세그폴트로 죽으면 faulthandler 는 tearDown 만 말해 어느 시험인지 몰랐다.
       - name: Tests (forward)
-        run: python -m pytest tests -v -p no:cacheprovider
+        env:
+          PICK: ${{ inputs.pyside6_tests || 'tests' }}
+          BACKTRACE: ${{ inputs.backtrace }}
+        run: |
+          if [ "$BACKTRACE" = "true" ]; then
+            gdb -q -batch -ex run -ex bt -ex "thread apply all bt 12" --args python -m pytest $PICK -v -p no:cacheprovider
+          else
+            python -m pytest $PICK -v -p no:cacheprovider
+          fi
 
   # 참고용: 최신 PySide6 에서 테마 입히기 단계별로 어디서 죽는지 (실패해도 CI 를 막지 않는다).
   pyside6-latest-probe:
+    if: ${{ !inputs.pyside6_tests }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     continue-on-error: true
