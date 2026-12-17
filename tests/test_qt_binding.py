@@ -1,7 +1,7 @@
 """화면 라이브러리를 한 곳(`smvwp.qt`)에서 고른다 - PyQt5 또는 PySide6 (2026-12-11 사용자 "pyside6 도 전환시켜").
 
-- 고르는 법: `STORAGE_MANAGER_QT` (환경변수 -> `~/.storage_manager_vwp/env`), 기본 auto = PySide6 먼저,
-  둘 다 있는데 PySide6 창이 안 뜨면 PyQt5 (2026-12-17 사용자 "PySide6 를 기본으로 하되 로드 안 되면 qt5 로").
+- 고르는 법: `STORAGE_MANAGER_QT` (환경변수 -> `~/.storage_manager_vwp/env`), 기본 auto = PyQt5 먼저
+  (2026-12-17 밤 사용자 "기본은 다시 qt5 로 돌리고 내가 PySide6 로 setenv 하면서 테스트할게").
 - PySide6 에서 이름이 다른 것(`pyqtSignal`, `QtWidgets.QAction`, `sip.isdeleted`)을 여기서 맞춘다.
 - 화면 코드와 시험은 PyQt5 를 직접 가져오지 않는다 - 한 곳이라도 남으면 PySide6 장비에서 그 창만 죽는다.
 """
@@ -37,10 +37,13 @@ NOWHERE = Path(tempfile.gettempdir()) / "smvwp 없는 집"     # env 파일이 �
 
 
 class ChooseTests(unittest.TestCase):
-    def test_auto_takes_pyside6_first_then_pyqt5(self):
+    def test_auto_takes_pyqt5_first_then_pyside6(self):
+        """2026-12-17 밤 - 낮에 PySide6 먼저로 바꿨다가 되돌림. PySide6 는 사람이 setenv 로 고를 때만."""
+
         both = {"PyQt5", "PySide6"}.__contains__
-        self.assertEqual(qt.choose({}, NOWHERE, present=both), qt.PYSIDE6)
-        self.assertEqual(qt.choose({}, NOWHERE, present={"PyQt5"}.__contains__), qt.PYQT5)
+        self.assertEqual(qt.choose({}, NOWHERE, present=both), qt.PYQT5)
+        self.assertEqual(qt.choose({}, NOWHERE, present={"PySide6"}.__contains__), qt.PYSIDE6)
+        self.assertEqual(qt.choose({qt.ENV: "pyside6"}, NOWHERE, present=both), qt.PYSIDE6)
         self.assertIsNone(qt.choose({}, NOWHERE, present=lambda name: False))
 
     def test_a_named_choice_is_kept_even_when_missing(self):
@@ -267,7 +270,8 @@ class PySide6PitfallTests(unittest.TestCase):
     @unittest.skipIf(qt.BINDING is None, "화면 라이브러리 없음")
     def test_enum_values_come_from_the_class_not_an_instance(self):
         """`header.Stretch` · `dialog.Accepted` 는 PyQt5 만 된다 - `QHeaderView.Stretch` · `QDialog.Accepted` 로.
-        (폴더 트리 창이 PySide6 에서 열리지 않았다.)"""
+        (폴더 트리 창이 PySide6 에서 열리지 않았다.) 이름만 보던 것을 호출 · 속성 뒤로도 넓힘 -
+        `self.text.textCursor().End` 가 빠져나가 검증별 결과 보기가 PySide6 실기에서 죽었다 (2026-12-17)."""
 
         import ast
 
@@ -285,9 +289,15 @@ class PySide6PitfallTests(unittest.TestCase):
                 if not isinstance(node, ast.Attribute) or node.attr not in members or id(node) in called:
                     continue
                 base = node.value
-                if not isinstance(base, ast.Name) or base.id in imported or base.id[:1].isupper():
+                if isinstance(base, ast.Name):
+                    if base.id in imported or base.id[:1].isupper():
+                        continue
+                elif isinstance(base, ast.Attribute):
+                    if base.attr[:1].isupper():
+                        continue        # `Qt.AlignmentFlag.AlignLeft` 같은 클래스 길
+                elif not isinstance(base, ast.Call):
                     continue
-                text = f"{base.id}.{node.attr}"
+                text = ast.unparse(node)
                 if text not in allowed:
                     found.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno}: {text}")
         self.assertEqual(found, [])
@@ -436,11 +446,11 @@ class StartCheckTests(unittest.TestCase):
         text, _home = self.start_check({"PySide6"})
         self.assertIn("화면 라이브러리: PySide6 6.9.3 (STORAGE_MANAGER_QT 안 정함 = auto · PyQt5 없음)", text)
 
-    def test_both_on_auto_open_pyside6_and_say_it_falls_back(self):
+    def test_both_on_auto_open_pyqt5_and_say_how_to_try_pyside6(self):
         text, _home = self.start_check({"PyQt5", "PySide6"})
-        self.assertIn("화면 라이브러리: PySide6 6.9.3 (STORAGE_MANAGER_QT 안 정함 = auto · PyQt5 5.15.9 도 있음)", text)
-        self.assertIn("PySide6 창이 이 장비에서 안 뜨면 PyQt5 로 넘어갑니다", text)
-        self.assertIn("PyQt5 로 띄우려면: setenv STORAGE_MANAGER_QT pyqt5", text)
+        self.assertIn("화면 라이브러리: PyQt5 5.15.9 (STORAGE_MANAGER_QT 안 정함 = auto · PySide6 6.9.3 도 있음)", text)
+        self.assertNotIn("넘어갑니다", text)
+        self.assertIn("PySide6 로 띄우려면: setenv STORAGE_MANAGER_QT pyside6", text)
 
     def test_the_env_file_is_named_when_it_picked(self):
         text, home = self.start_check({"PyQt5", "PySide6"}, env_file="STORAGE_MANAGER_QT=pyside6\n")

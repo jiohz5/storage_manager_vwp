@@ -15,6 +15,7 @@ from ..qt.QtWidgets import QLabel, QSizePolicy, QToolTip, QWidget
 
 from .. import tiers
 from . import theme
+from .paint_guard import safe_paint
 
 
 class Chip(QLabel):
@@ -77,6 +78,7 @@ class SegmentBar(QWidget):
             left += width + self.GAP
         return rects
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -96,6 +98,37 @@ class SegmentBar(QWidget):
                 QToolTip.showText(event.globalPos(), segment[4], self)
                 return
         QToolTip.hideText()
+
+
+# 눈금 글자 사이 최소 간격 (px) 과 고를 수 있는 간격 (시간).
+TICK_MIN_GAP = 26
+TICK_STEPS = (2, 4, 6, 12, 24)
+
+
+def hour_ticks(axis, width: float, to_x) -> List[Tuple[float, str]]:
+    """시간 막대의 눈금 `(x, 글)` 들 - 폭에 맞춰 두 시간, 네 시간, ... 하루마다.
+
+    주말 이어 돌기면 한 '밤' 이 56시간이라 두 시간마다 찍으면 글자가 겹쳤다. `axis` 는
+    `(시작, 끝)` 또는 None, `to_x` 는 시각 -> x."""
+
+    if axis is None:
+        return []
+    start, end = axis
+    hours = (end - start).total_seconds() / 3600
+    if hours <= 0:
+        return []
+    per_hour = width / hours
+    step = next((s for s in TICK_STEPS if s * per_hour >= TICK_MIN_GAP), TICK_STEPS[-1])
+    tick = start.replace(minute=0, second=0, microsecond=0)
+    if tick < start:
+        tick += timedelta(hours=1)
+    while tick.hour % step:
+        tick += timedelta(hours=1)
+    result = []
+    while tick <= end:
+        result.append((to_x(tick), f"{tick.hour:02d}"))
+        tick += timedelta(hours=step)
+    return result
 
 
 class TimelineBar(QWidget):
@@ -132,6 +165,7 @@ class TimelineBar(QWidget):
         ratio = (moment - start).total_seconds() / total
         return max(0.0, min(1.0, ratio)) * self.width()
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -149,35 +183,14 @@ class TimelineBar(QWidget):
                 self._paint_axis(painter)
         painter.end()
 
-    # 눈금 글자 사이 최소 간격 (px) 과 고를 수 있는 간격 (시간).
-    TICK_MIN_GAP = 26
-    TICK_STEPS = (2, 4, 6, 12, 24)
+    TICK_MIN_GAP = TICK_MIN_GAP
+    TICK_STEPS = TICK_STEPS
     LABEL_WIDTH = 20
 
     def ticks(self) -> List[Tuple[float, str]]:
-        """눈금 `(x, 글)` 들 - 폭에 맞춰 두 시간, 네 시간, ... 하루마다.
+        """눈금 `(x, 글)` 들 (`hour_ticks`)."""
 
-        주말 이어 돌기면 한 '밤' 이 56시간이라 두 시간마다 찍으면 글자가 겹쳤다."""
-
-        if self._axis is None:
-            return []
-        start, end = self._axis
-        hours = (end - start).total_seconds() / 3600
-        if hours <= 0:
-            return []
-        per_hour = self.width() / hours
-        step = next((s for s in self.TICK_STEPS if s * per_hour >= self.TICK_MIN_GAP),
-                    self.TICK_STEPS[-1])
-        tick = start.replace(minute=0, second=0, microsecond=0)
-        if tick < start:
-            tick += timedelta(hours=1)
-        while tick.hour % step:
-            tick += timedelta(hours=1)
-        result = []
-        while tick <= end:
-            result.append((self._x(tick), f"{tick.hour:02d}"))
-            tick += timedelta(hours=step)
-        return result
+        return hour_ticks(self._axis, self.width(), self._x)
 
     def _paint_axis(self, painter: QPainter) -> None:
         painter.setPen(QPen(QColor(theme.TEXT_MUTED)))
@@ -255,6 +268,7 @@ class RunTimeline(QWidget):
             "warn": theme.TIER_TEXT[tiers.ALERT], "bad": theme.DANGER,
         }.get(mark, theme.TEXT_MUTED)
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -302,11 +316,12 @@ class RunTimeline(QWidget):
         painter.end()
 
     def ticks(self) -> List[Tuple[float, str]]:
-        """눈금 - `TimelineBar.ticks` 와 같은 규칙 (폭에 맞춰 두 시간 · 네 시간 · …)."""
+        """눈금 - `TimelineBar` 와 같은 규칙 (`hour_ticks`).
 
-        if self._axis is None:
-            return []
-        return TimelineBar.ticks(self)
+        예전에는 `TimelineBar.ticks(self)` 를 빌려 썼는데 그 간격 값(`TICK_STEPS`)이 이 클래스에 없어
+        그릴 때마다 AttributeError 였다 - PySide6 실기에서 창이 세그폴트로 꺼졌다 (2026-12-17)."""
+
+        return hour_ticks(self._axis, self.width(), self._x)
 
     def _item_at(self, pos) -> int:
         for index in range(len(self._items)):
@@ -397,6 +412,7 @@ class WeekPlan(QWidget):
                 return self._tip(label, start, end, kind)
         return ""
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -466,6 +482,7 @@ class ProgressLine(QWidget):
     def sizeHint(self) -> QSize:
         return QSize(0, 26)
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         width = self.width()
         if width < 24:
@@ -497,6 +514,7 @@ class MiniBar(QWidget):
     def sizeHint(self) -> QSize:
         return QSize(self.TEXT_WIDTH + 140, 26)
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -526,6 +544,7 @@ class Swatch(QWidget):
         self.setFixedSize(size, size)
         self.setStyleSheet("background: transparent;")
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -567,6 +586,7 @@ class FitBar(QWidget):
     def marker_x(self) -> float:
         return self.width() / self.scale
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         width, height = self.width(), self.height()
         painter = QPainter(self)

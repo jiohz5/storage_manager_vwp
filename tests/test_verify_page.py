@@ -149,6 +149,23 @@ class VerifyPageTests(unittest.TestCase):
         self.assertEqual(dialog.text.toPlainText(), "B 의 끝")
         self.assertIn("/p/b/top.sum", dialog.head.text())
 
+    def test_a_read_file_is_shown_from_its_end(self):
+        """PySide6 실기 2026-12-17 `[SM E-MTAW8-TG0A2-AE]` - 결과 보기가 `textCursor().End` 로 끝에 가려다
+        AttributeError. PySide6 는 Qt enum 을 인스턴스로 꺼내지 못한다 (클래스로만). 위 시험은 신호를
+        거쳐 불러 PySide6 가 예외를 찍고 넘겨 못 잡았다 - 여기서는 바로 부른다."""
+
+        from smvwp.gui.verify_page import TailDialog
+
+        dialog = TailDialog()
+        self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
+        text = "\n".join(f"줄 {number}" for number in range(300))
+        with patch.object(dialog.reader, "start"):
+            dialog.open_path("/p/a/top.sum")
+        dialog._shown(("/p/a/top.sum", text, True, ""))
+        self.assertEqual(dialog.text.toPlainText(), text)
+        self.assertTrue(dialog.text.textCursor().atEnd())
+
 
 if __name__ == "__main__":
     unittest.main()

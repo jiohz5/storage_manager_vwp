@@ -41,6 +41,7 @@ from ..qt.QtWidgets import (
 
 from .. import __version__, i18n, tiers
 from . import icons, theme, widgets
+from .paint_guard import safe_paint
 from .overview_widgets import Chip
 
 SIDEBAR_WIDTH = 252
@@ -93,6 +94,7 @@ class IconTile(QWidget):
             self._color = color
         self.update()
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         paint_tile(painter, QRectF(0.5, 0.5, self._size - 1, self._size - 1),
@@ -120,6 +122,7 @@ class InfoTip(QWidget):
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt 규약
         return QSize(self.SIZE, self.SIZE)
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -168,6 +171,7 @@ class Switch(QAbstractButton):
     def sizeHint(self) -> QSize:
         return QSize(44, 24)
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -337,6 +341,7 @@ class ArcGauge(QWidget):
         return QLineF(cx + inner * math.cos(rad), cy - inner * math.sin(rad),
                       cx + outer * math.cos(rad), cy - outer * math.sin(rad))
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -446,6 +451,7 @@ class NavItem(_Item):
         super().__init__(color, parent)
         self._icon = icon
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -486,6 +492,7 @@ class SectionHead(_Item):
             self._note = text
             self.update()
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -516,6 +523,7 @@ class SubItem(_Item):
     # 2026-12-13 '검증별' 이 한 줄 늘어 도구 27 -> 26, 묶음 사이 8 -> 7.
     HEIGHT = 24
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -554,6 +562,7 @@ class ToolItem(_Item):
         self._icon = icon
         self.setCheckable(False)
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -583,6 +592,7 @@ class SubList(QWidget):
         self.box.setContentsMargins(0, 0, 0, 0)
         self.box.setSpacing(1)
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setPen(QPen(QColor(theme.BORDER), 1))
@@ -929,6 +939,7 @@ class StatusDot(QWidget):
     def color(self) -> str:
         return self._color
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)

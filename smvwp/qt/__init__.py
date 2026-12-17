@@ -13,11 +13,14 @@
 **고르는 순서** - `STORAGE_MANAGER_QT` (환경변수가 먼저, 없으면 `~/.storage_manager_vwp/env` 의 같은 이름):
 
 - `pyqt5` · `pyside6`: 그것만. 없으면 가져올 때 ImportError - 다른 것으로 몰래 넘어가지 않는다.
-- 비었거나 `auto`: **PySide6 가 있으면 PySide6**, 없으면 PyQt5 (2026-12-17 사용자 "PySide6 를 기본으로
-  하되 로드 안 되면 qt5 로"). 둘 다 있으면 창을 띄우기 전에 PySide6 창을 자식 프로세스에서 한 번 띄워
-  보고 (`settle`), 안 뜨면 PyQt5 로 띄운다 - PySide6(Qt 6.5 부터)는 시스템 라이브러리 `libxcb-cursor` 가
-  있어야 뜨는데 이것은 pip 으로 넣을 수 없다 (DESIGN.md 3부). 그 실패는 파이썬 예외가 아니라 프로세스
-  abort 라 같은 프로세스에서는 볼 수 없다.
+- 비었거나 `auto`: **PyQt5 가 있으면 PyQt5**, 없으면 PySide6 (2026-12-17 밤 사용자 "기본은 다시 qt5 로
+  돌리고 내가 PySide6 로 setenv 하면서 테스트할게" - 그날 낮에 PySide6 먼저로 바꿨다가 실기에서 PySide6 만의
+  오류 둘(그리기 중 예외 -> 세그폴트, 인스턴스로 꺼낸 enum)이 나와 되돌림). PySide6 는
+  `setenv STORAGE_MANAGER_QT pyside6` 로.
+- `settle` 은 auto 가 PySide6 를 골랐는데 PyQt5 도 있을 때 PySide6 창을 자식 프로세스에서 한 번 띄워 보고
+  안 뜨면 PyQt5 로 바꾼다 - PyQt5 가 먼저인 지금은 그런 일이 없어 할 일이 없다 (PySide6 를 다시 기본으로
+  할 때를 위해 남김). PySide6(Qt 6.5 부터)는 시스템 라이브러리 `libxcb-cursor` 가 있어야 뜨는데 이것은
+  pip 으로 넣을 수 없다 (DESIGN.md 3부).
 
 이 모듈은 Qt 를 가져오지 않고 고르기만 한다 - 진단이 Qt 없이도 돈다.
 """
@@ -36,7 +39,7 @@ ENV = "STORAGE_MANAGER_QT"
 PYQT5 = "PyQt5"
 PYSIDE6 = "PySide6"
 NAMES = {"pyqt5": PYQT5, "pyside6": PYSIDE6}
-AUTO_ORDER = (PYSIDE6, PYQT5)
+AUTO_ORDER = (PYQT5, PYSIDE6)
 
 # PySide6 에서 이름이 바뀐 것 · 옮긴 것 (모듈 이름 -> {PyQt5 이름: PySide6 이름})
 _RENAMED = {PYSIDE6: {"QtCore": {"pyqtSignal": "Signal", "pyqtSlot": "Slot", "pyqtProperty": "Property"}}}

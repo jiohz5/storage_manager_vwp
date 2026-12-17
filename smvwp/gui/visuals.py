@@ -34,6 +34,7 @@ from ..qt.QtWidgets import (
 
 from .. import tiers
 from . import theme
+from .paint_guard import safe_paint
 from .overview_widgets import Chip
 from .widgets import bar_color, clear_layout, paint_chip
 
@@ -76,6 +77,7 @@ class DeltaBar(QWidget):
     def values(self) -> Optional[Tuple[int, int]]:
         return self._values
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         if self._values is None:
             return
@@ -143,6 +145,7 @@ class ShareStack(QWidget):
             left += width
         return rects
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -205,6 +208,7 @@ class CollectStrip(QWidget):
     def sizeHint(self) -> QSize:
         return QSize(self._strip_width() + 70 + self._chip_width(), 26)
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -270,6 +274,7 @@ class ChangeList(QWidget):
         index = int(y // self.ROW)
         return index if 0 <= index < len(self._rows) else -1
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         from .. import formatting
 

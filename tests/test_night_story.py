@@ -267,6 +267,18 @@ class SummaryNightTests(unittest.TestCase):
         self.assertIn("왜 이 차례", items[0][6])
         self.assertEqual(len(self.page.night_line.holds()), 1)
 
+    def test_the_night_line_draws_its_hour_ticks(self):
+        """PySide6 실기 2026-12-17 `[SM E-MTAW8-QH85P-ADMTY-AE]` - 지난밤 시간 막대가 `TimelineBar.ticks` 를
+        빌려 쓰는데 그 간격 값(`TICK_STEPS`)이 없어 그릴 때마다 AttributeError, PySide6 는 painter 가 열린
+        채 'Cannot destroy paint device that is being painted' 뒤 세그폴트로 꺼졌다."""
+
+        self.page.show_night(self.story())
+        line = self.page.night_line
+        line.resize(600, line.height())
+        labels = [label for _x, label in line.ticks()]
+        self.assertEqual(labels[:3], ["22", "00", "02"])
+        self.assertFalse(line.grab().isNull())
+
     def test_the_summary_shows_only_the_chosen_accounts_block(self):
         """2026-12-17 "항상 모든 것은 선택한 계정 내에서" - 요약의 지난밤은 고른 계정의 칸만."""
 

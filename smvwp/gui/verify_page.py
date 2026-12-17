@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import List, Optional
 
 from ..qt.QtCore import Qt
-from ..qt.QtGui import QFont
+from ..qt.QtGui import QFont, QTextCursor
 from ..qt.QtWidgets import (
     QComboBox,
     QDialog,
@@ -113,7 +113,8 @@ class TailDialog(QDialog):
         self.head.setText(i18n.t("verify.tail.cut" if cut else "verify.tail.whole", path=path,
                                  size=formatting.format_kb(verify_files.TAIL_BYTES // 1024)))
         self.text.setPlainText(text)
-        self.text.moveCursor(self.text.textCursor().End)
+        # Qt enum 은 클래스로 - PySide6 는 인스턴스로 못 꺼낸다 (`textCursor().End`, 실기 2026-12-17).
+        self.text.moveCursor(QTextCursor.End)
 
 
 class VerifyPage(QWidget):

@@ -45,6 +45,7 @@ from ..qt.QtWidgets import (
 
 from .. import action_guide, config as config_module, i18n, priority, tiers
 from . import theme, widgets
+from .paint_guard import safe_paint
 from .account_detail_dialog import DetailReader
 
 # 급함 단계의 색. 목록 줄과 같은 색을 쓴다 - 창을 열어도 "아까 그 빨간 줄"
@@ -97,6 +98,7 @@ class BeforeAfterBar(QWidget):
     def minimumSizeHint(self) -> QSize:
         return QSize(160, 44)
 
+    @safe_paint
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 규약
         if self.pct is None:
             return

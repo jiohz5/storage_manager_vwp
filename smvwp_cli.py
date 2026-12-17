@@ -231,7 +231,8 @@ def command_gui(args) -> int:
     화면 라이브러리가 없을 때 파이썬 스택트레이스만 뜨면 반입된 장비에서 원인을 짚기
     어렵다. GUI가 실제로 필요해지는 이 지점에서 친절히 안내한다."""
 
-    # auto 는 PySide6 먼저 - 둘 다 있는데 이 장비에서 PySide6 창이 안 뜨면 PyQt5 로 (`qt.settle`).
+    # auto 가 PySide6 를 골랐고 PyQt5 도 있는데 이 장비에서 PySide6 창이 안 뜨면 PyQt5 로 (`qt.settle` -
+    # 지금 auto 는 PyQt5 먼저라 할 일이 없다).
     # Qt 를 불러오기 전이어야 한다 (한 프로세스에 둘을 올리지 않는다).
     from smvwp import qt as qt_choice
 

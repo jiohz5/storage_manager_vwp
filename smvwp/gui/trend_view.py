@@ -26,6 +26,7 @@ from ..qt.QtWidgets import QWidget
 
 from .. import formatting, i18n, tiers, trend
 from . import theme
+from .paint_guard import safe_paint
 
 # 작은 그래프의 기본 크기. 표 칸에 들어가는 것이라 행 높이를 넘지 않는다.
 # 표 칸 하나의 폭. 110 이었는데, 홈을 두 칸으로 나눈 뒤로는 표가 쓸 수 있는
@@ -108,6 +109,7 @@ class Sparkline(QWidget):
             lines.append(i18n.t("trend.gaps", count=series.gaps))
         return "\n".join(lines)
 
+    @safe_paint
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -179,6 +181,7 @@ class TrendChart(QWidget):
         self._tier = tier or tiers.UNKNOWN
         self.update()
 
+    @safe_paint
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)

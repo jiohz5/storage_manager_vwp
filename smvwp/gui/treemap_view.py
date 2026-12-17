@@ -29,6 +29,7 @@ from ..qt.QtWidgets import QWidget
 
 from .. import formatting, i18n, tree_view, treemap
 from . import theme
+from .paint_guard import safe_paint
 
 # 형제끼리 색조를 이만큼씩 벌린다. 너무 좁으면 옆 조각과 구분이 안 되고,
 # 너무 넓으면 무지개가 되어 그림이 시끄러워진다.
@@ -143,6 +144,7 @@ class TreemapView(QWidget):
         return found
 
     # -- 그리기 -------------------------------------------------------
+    @safe_paint
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, False)

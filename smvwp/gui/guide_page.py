@@ -37,6 +37,7 @@ from ..qt.QtWidgets import (
 
 from .. import cleanup_guide, formatting, i18n, people
 from . import path_actions, theme, visuals, widgets
+from .paint_guard import safe_paint
 from .overview_widgets import Chip
 
 # 단계마다 색 - 막대(`widgets.bar_color`)와 알약(`theme.CHIPS`). 확인된 정리 후보는 초록,
@@ -101,6 +102,7 @@ class StepCard(QAbstractButton):
     def sizeHint(self) -> QSize:
         return QSize(260, self.HEIGHT)
 
+    @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)

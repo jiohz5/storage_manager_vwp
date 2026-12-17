@@ -32,6 +32,7 @@ from ..qt.QtWidgets import (
 from .. import i18n, tiers
 from ..formatting import tier_badge_text
 from . import theme
+from .paint_guard import safe_paint
 from .overview_widgets import Chip
 
 
@@ -626,6 +627,7 @@ class UsageBar(QWidget):
     def sizeHint(self) -> QSize:
         return QSize(self.TEXT_WIDTH + 90, 26)
 
+    @safe_paint
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)

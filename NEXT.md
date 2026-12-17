@@ -5,7 +5,7 @@
 > [OPERATIONS.md](OPERATIONS.md)에 있습니다. 이 문서는 **아직 안 끝난 것**만 담습니다.
 > (예전 판은 시험 490개 시절의 것이라 거의 다 끝났거나 바뀌었습니다 - 지웠습니다.)
 
-## 현재 상태 (2026-12-17, 판 `2026.12.17.3`)
+## 현재 상태 (2026-12-17, 판 `2026.12.17.4`)
 
 - 브랜치 `main`. 전체 시험 2,200여 개 (정순·역순 둘 다 돌린다 - 언어·테마가 전역 상태).
 - 개발 PC는 Windows + Python 3.10, 반입 대상은 RHEL 8.1 + Python 3.12, 폐쇄망.
@@ -26,6 +26,17 @@
   김에 홈 표 '추세' 칸이 표를 다시 그린 뒤 창 바탕색 띠가 되던 것 (`Sparkline` 투명).
 - 실기 확인: 1080 화면에서 계정관리 창 저장 줄, 원격 화면에서 쪽 바꿈이 느린지, 로그의
   `쓰기 잠금을 오래 쥠:` 줄 (`diagnose` 가 자리별로 모음) - 누가 스캔 DB 를 오래 잠그는지.
+
+## 기본은 다시 PyQt5 · 그리기 덮개 · PySide6 오류 둘 (2026-12-17 밤, 판 .17.4) - PySide6 실기 시험 대기
+
+- 실기 PySide6 (판 .17.1) 오류 둘: `[SM E-MTAW8-TG0A2-AE]` 검증별 결과 보기 `textCursor().End` - PySide6 는
+  Qt enum 을 인스턴스로 못 꺼낸다 (`QTextCursor.End` 로). `[SM E-MTAW8-QH85P-ADMTY-AE]` 요약 지난밤 시간 막대가
+  `TimelineBar.ticks(self)` 를 빌려 쓰는데 간격 값이 없어 그릴 때마다 AttributeError -> PySide6 는 painter 가
+  열린 채 'Cannot destroy paint device that is being painted' 뒤 세그폴트. 눈금 셈은 `overview_widgets.hour_ticks`.
+- 모든 `paintEvent` 에 덮개 `paint_guard.safe_paint` - 예외를 잡아 열린 painter 를 닫고 위젯 종류 · 자리마다
+  한 번만 오류 기록 (`[SM E-…]`). 인스턴스 enum 시험(`test_qt_binding`)이 호출 · 속성 뒤도 본다.
+- 사용자 "기본은 다시 qt5 로 돌리고 내가 PySide6 로 setenv 하면서 테스트할게" - auto = PyQt5 먼저.
+  **실기에서 볼 것**: `setenv STORAGE_MANAGER_QT pyside6` 로 띄워 검증별 결과 보기 · 요약 지난밤 막대.
 
 ## crontab 읽기 스레드가 탭을 쥐지 않음 (2026-12-17, 판 .17.3) - 끝
 
@@ -55,7 +66,7 @@
 
 ## 화면 라이브러리 PySide6 먼저 · 이름 검색 빠르기 재기 (2026-12-17, 판 .17.1) - 실기 대기
 
-- 사용자 "PySide6 를 기본으로 하되 로드 안 되면 qt5 로". auto = PySide6 먼저 (`qt.AUTO_ORDER`). 둘 다 있으면
+- (판 .17.4 에서 PyQt5 먼저로 되돌림 - 위.) 사용자 "PySide6 를 기본으로 하되 로드 안 되면 qt5 로". auto = PySide6 먼저 (`qt.AUTO_ORDER`). 둘 다 있으면
   창을 띄우기 직전에 PySide6 창을 자식 프로세스에서 한 번 띄워 보고 (`qt.settle` -> `can_show`, 1초쯤) 안
   뜨면 PyQt5 로 - libxcb-cursor 가 없을 때의 실패는 프로세스 abort 라 같은 프로세스에서는 못 받는다. 넘어가면
   터미널 한 줄 + 경고 로그 (`smvwp.qt`). 이름을 적었으면 (`pyside6`) 넘어가지 않는다.
