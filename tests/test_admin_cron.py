@@ -192,7 +192,7 @@ class ViewOnlyWindowCronTests(_Folder):
         self.addCleanup(window.close)
         tab = window._scan_tab
         with patch.object(cron_status, "read_status") as read:
-            tab._load_cron_status()
+            tab._check_cron_async()
         read.assert_not_called()
         self.assertEqual(tab._cron_status.owner, "jioh")
         # 읽는 사이 이 계정의 것이 들어와도 그리는 것은 관리자의 것.

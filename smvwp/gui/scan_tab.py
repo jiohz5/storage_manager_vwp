@@ -134,6 +134,32 @@ AUTO_SCAN_CHECK_MS = 60_000
 CRON_RECHECK_MS = 3 * 60_000
 
 
+class _CronRead:
+    """작업 스레드가 읽은 crontab 을 담아 두는 상자 - 스레드는 탭이 아니라 이것만 쥔다.
+
+    예전에는 스레드의 일이 탭의 메서드라 스레드가 탭(위젯)을 쥐었다. 탭을 놓은 뒤에도 `crontab -l`
+    이 아직 돌면 마지막 참조가 그 스레드에 남아, 끝날 때 탭이 **주 스레드 밖에서** 지워졌다 - 표의
+    Qt 타이머가 주 스레드 목록에 매달린 채 남아 다음 이벤트 처리에서 세그폴트 (리눅스 PySide6, CI
+    2026-12-17 - gdb `QTimerInfoList::activateTimers`). 탭은 새로고침 때 여기서 꺼낸다
+    (`ScanTab._take_cron_read`)."""
+
+    def __init__(self):
+        self.checking = False
+        self.status = None
+        self.fresh = False
+
+    def read(self) -> None:
+        try:
+            status = cron_status.read_status()
+        except Exception:  # pragma: no cover - 진단 표시가 창을 죽이면 안 된다
+            logger.exception("cron 상태를 읽지 못했습니다")
+            status = None
+        # 값을 먼저, 표시를 나중에 - 탭이 `fresh` 를 보면 값은 이미 있다.
+        self.status = status
+        self.fresh = True
+        self.checking = False
+
+
 @dataclass
 class BannerState:
     """홈 탭 배너에 필요한 것 전부.
@@ -260,7 +286,7 @@ class ScanTab(QFrame):
         self._scan_status_timer.timeout.connect(self.refresh)
         self._scan_status_timer.start(SCAN_STATUS_IDLE_REFRESH_MS)
 
-        self._cron_checking = False
+        self._cron_read = _CronRead()
         self._check_cron_async()
 
         # cron 은 이 창 **밖에서** 바뀐다. 사람이 안내를 보고 터미널에서
@@ -663,6 +689,7 @@ class ScanTab(QFrame):
         디렉터리가 NFS 위면 그동안 창이 통째로 멈췄다. 결과는
         `_on_scan_status_ready`가 받는다."""
 
+        self._take_cron_read()
         self._render_cron_status()
         self._status_worker.refresh_async()
 
@@ -1146,28 +1173,26 @@ class ScanTab(QFrame):
         겹쳐 돌리지 않는다. `crontab` 이 느린 장비에서 요청이 쌓이면 그때부터
         더 나빠질 뿐이고, 어차피 다음 주기에 최신값을 읽는다."""
 
-        if self._cron_checking:
+        # 보기 전용 창은 이 계정의 (빈) crontab 을 읽지 않는다 - 그리기도 `_render_cron_status`
+        # 가 관리자의 것으로 한다 (읽는 사이 보기 전용이 돼도).
+        if self._view_only:
+            self._cron_status = self._admin_cron()
             return
-        self._cron_checking = True
-        threading.Thread(
-            target=self._load_cron_status, name="smvwp-cron-check", daemon=True
-        ).start()
+        box = self._cron_read
+        if box.checking:
+            return
+        box.checking = True
+        # 스레드에는 상자만 준다 - 위젯은 여기서 건드리지 않고(GUI 스레드에서만), 탭도 쥐지 않는다
+        # (`_CronRead`). 그리기는 다음 새로고침이 한다.
+        threading.Thread(target=box.read, name="smvwp-cron-check", daemon=True).start()
 
-    def _load_cron_status(self) -> None:
-        """cron 상태를 읽어 둔다 (작업 스레드).
+    def _take_cron_read(self) -> None:
+        """작업 스레드가 새로 읽은 crontab 이 있으면 꺼낸다 (GUI 스레드)."""
 
-        위젯은 여기서 건드리지 않는다 - Qt 위젯은 GUI 스레드에서만 만져야
-        한다. 값만 담아 두고 그리기는 다음 새로고침이 한다."""
-
-        try:
-            # 보기 전용 창은 이 계정의 (빈) crontab 을 읽지 않는다 - 그리기도 `_render_cron_status`
-            # 가 관리자의 것으로 한다 (읽는 사이 보기 전용이 돼도).
-            self._cron_status = self._admin_cron() if self._view_only else cron_status.read_status()
-        except Exception:  # pragma: no cover - 진단 표시가 창을 죽이면 안 된다
-            logger.exception("cron 상태를 읽지 못했습니다")
-            self._cron_status = None
-        finally:
-            self._cron_checking = False
+        box = self._cron_read
+        if box.fresh:
+            box.fresh = False
+            self._cron_status = box.status
 
     def _admin_cron(self):
         """보기 전용 창의 cron - 관리자 계정의 것이라 읽지 않는다 (`cron_status.for_admin`)."""

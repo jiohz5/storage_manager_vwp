@@ -24,7 +24,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from smvwp import config as config_module
-from smvwp import i18n, nightly_scan, procstat, scan_now
+from smvwp import cron_status, i18n, nightly_scan, procstat, scan_now
 from tests import support
 
 try:
@@ -495,6 +495,65 @@ class ScanTabHeadTests(_Gui):
         with patch("smvwp.gui.speed_dialog.SpeedDialog.exec", return_value=0):
             tab._open_speed()
         self.assertEqual(heard, [True])
+
+
+
+class CronThreadTests(_Gui):
+    """crontab 을 읽는 작업 스레드가 탭(위젯)을 쥐지 않는다.
+
+    스레드의 일이 탭의 메서드(`self._load_cron_status`)라 스레드가 탭을 쥐었다. 탭을 놓은 뒤에도
+    `crontab -l` 이 아직 돌면 마지막 참조가 그 스레드에 남고, 끝날 때 탭이 **주 스레드 밖에서**
+    지워졌다 - 표의 Qt 타이머가 주 스레드 목록에 매달린 채 남아 다음 이벤트 처리에서 세그폴트
+    (리눅스 PySide6, CI 2026-12-17 - gdb `QTimerInfoList::activateTimers`). 실기에서도 창을 닫는
+    순간 crontab 이 느리면 같은 일이 난다."""
+
+    def slow_crontab(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        def read(*args, **kwargs):
+            gate.wait(10)
+            return cron_status.CronStatus(available=True, collector=True, nightly=True)
+
+        patcher = patch.object(cron_status, "read_status", read)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return gate
+
+    def cron_threads(self):
+        return [thread for thread in threading.enumerate() if thread.name == "smvwp-cron-check"]
+
+    def test_a_dropped_tab_is_freed_while_crontab_is_still_being_read(self):
+        import gc
+        import weakref
+
+        from smvwp.gui.scan_tab import ScanTab
+
+        self.slow_crontab()
+        tab = ScanTab(self.data_dir, lambda: self.config)
+        tab.shutdown()
+        self.assertTrue(self.cron_threads(), "crontab 읽기가 아직 돌아야 합니다")
+        alive = weakref.ref(tab)
+        del tab
+        gc.collect()
+        self.assertIsNone(alive(), "crontab 을 읽는 스레드가 탭을 쥐고 있습니다")
+
+    def test_what_was_read_reaches_the_tab_on_the_next_refresh(self):
+        from smvwp.gui.scan_tab import ScanTab
+
+        gate = self.slow_crontab()
+        tab = ScanTab(self.data_dir, lambda: self.config)
+        self.addCleanup(tab.shutdown)
+        self.assertIsNone(tab._cron_status)
+        gate.set()
+        for thread in self.cron_threads():
+            thread.join(5)
+        tab.refresh()
+        self.assertTrue(tab._cron_status.nightly)
+        # 다시 읽기도 된다 (읽는 중 표시가 풀렸다).
+        tab._check_cron_async()
+        self.assertTrue(self.cron_threads() or tab._cron_read.fresh)
+
 
 
 if __name__ == "__main__":  # pragma: no cover

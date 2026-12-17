@@ -624,10 +624,11 @@ class CronStatusRefreshTests(_GuiCase):
         import time
 
         deadline = time.time() + timeout
-        while self.tab._cron_checking and time.time() < deadline:
+        while self.tab._cron_read.checking and time.time() < deadline:
             _app().processEvents()
             time.sleep(0.01)
         _app().processEvents()
+        self.tab._take_cron_read()
 
     def _status(self, nightly):
         from smvwp import cron_status
@@ -673,13 +674,13 @@ class CronStatusRefreshTests(_GuiCase):
     def test_checks_do_not_pile_up(self):
         """`crontab` 이 느린 장비에서 요청이 쌓이면 그때부터 더 나빠진다."""
 
-        self.tab._cron_checking = True
+        self.tab._cron_read.checking = True
         from smvwp import cron_status
 
         with patch.object(cron_status, "read_status") as read:
             self.tab._check_cron_async()
             self.assertEqual(read.call_count, 0)
-        self.tab._cron_checking = False
+        self.tab._cron_read.checking = False
 
     def test_a_timer_keeps_it_fresh(self):
         """cron 은 이 창 밖에서 바뀐다 - 스스로 알아채야 한다."""
