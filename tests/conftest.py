@@ -6,6 +6,9 @@
 (`tests/test_admin_cron.py`).
 """
 
+import gc
+import sys
+
 import pytest
 
 
@@ -15,3 +18,24 @@ def _run_as_admin(monkeypatch):
 
     monkeypatch.setattr(admin_user, "current_user", lambda: "jioh")
     yield
+
+
+def _top_level_count() -> int:
+    widgets = sys.modules.get("smvwp.qt.QtWidgets")
+    app = widgets.QApplication.instance() if widgets is not None else None
+    return len(widgets.QApplication.topLevelWidgets()) if app is not None else -1
+
+
+@pytest.fixture(autouse=True)
+def _free_new_widgets_on_the_main_thread():
+    """시험이 만든 부모 없는 쪽(창)을 시험 끝에 주 스레드에서 거둔다.
+
+    파이썬이 쥔 위젯은 순환 참조(람다가 self 를 쥠)라 가비지 수집이 거둘 때 C++ 쪽이 지워진다. 그
+    수집은 아무 스레드에서나 돈다 - 작업 스레드(주인 찾기 · 사용 기록)에서 돌면 위젯이 주 스레드 밖에서
+    지워지고, 리눅스 PySide6 는 뒤 시험의 `processEvents` 에서 세그폴트로 죽었다 (CI 2026-12-17,
+    `test_scan_pages_visual` 의 정리). 새 부모 없는 위젯이 생긴 시험 뒤에만 거둔다 (시험 시간)."""
+
+    before = _top_level_count()
+    yield
+    if before >= 0 and _top_level_count() > before or before < 0 <= _top_level_count():
+        gc.collect()

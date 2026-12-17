@@ -87,8 +87,9 @@ jobs:
       - name: Which binding
         run: python -c "from smvwp import qt; print(qt.describe())"
 
+      # 시험 이름을 찍는다 - 세그폴트로 죽으면 faulthandler 는 tearDown 만 말해 어느 시험인지 몰랐다.
       - name: Tests (forward)
-        run: python -m pytest tests -q -p no:cacheprovider
+        run: python -m pytest tests -v -p no:cacheprovider
 
   # 참고용: 최신 PySide6 에서 테마 입히기 단계별로 어디서 죽는지 (실패해도 CI 를 막지 않는다).
   pyside6-latest-probe:
