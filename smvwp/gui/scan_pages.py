@@ -25,8 +25,6 @@ from ..qt.QtCore import Qt, pyqtSignal
 from ..qt.QtGui import QColor
 from ..qt.QtWidgets import (
     QApplication,
-    QCheckBox,
-    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -255,11 +253,7 @@ def _path_item(path, root) -> QTableWidgetItem:
 def growth_change(row) -> Optional[int]:
     """그 줄의 증감 (KB). 새 경로는 크기 전체, 지난번에 못 잰 곳은 None (모른다)."""
 
-    row = dict(row)
-    if row.get("previous_note") == scan_store.PREVIOUS_UNMEASURED:
-        return None
-    previous = row["previous_kb"]
-    return row["current_kb"] - (previous if previous is not None else 0)
+    return scan_digest.folder_change(row)
 
 
 def growth_delta_item(row) -> QTableWidgetItem:
@@ -560,13 +554,20 @@ class SummaryPage(QWidget):
     2026-12-05: 카드가 글자뿐이었고 살펴볼 것은 같은 회색 문장이 줄줄이였다 ("밋밋함").
     카드마다 아이콘 칸과 상태를 따르는 색 · 알약, 살펴볼 것은 줄마다 종류 알약 · 계정 ·
     오른쪽 값 · 아래 설명 (`visuals.ActionDelegate`, 홈의 '무엇부터 할까' 와 같은 모양), 옆에
-    계정마다 지난 스캔 대비 막대 (`visuals.ChangeList`)."""
+    계정마다 지난 스캔 대비 막대 (`visuals.ChangeList`).
+
+    2026-12-17 사용자 "항상 모든 것은 선택한 계정 내에서 보여 줘야지, 계정 상관없이 모두 합친 값은 원하던
+    바가 아냐" - 화면 머리에서 고른 계정 하나 (`scan_digest.build(account_id=)`): 이 계정 지난 바퀴 · 이
+    계정 증감 · 가장 많이 바뀐 폴더 · 이 계정 살펴볼 것, 옆 막대는 이 계정의 폴더, 지난밤은 이 계정의 칸만.
+    계정을 안 고른 요약(계정이 없을 때)만 예전처럼 모든 계정."""
 
     # 살펴볼 것 한 줄을 눌렀다 (계정 id, 갈 탭).
     finding_chosen = pyqtSignal(str, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        # 고른 계정 (`show_digest`) - 빈 글이면 모든 계정의 요약
+        self._account_id = ""
         layout = _page_box(self)
 
         cards = QHBoxLayout()
@@ -671,8 +672,9 @@ class SummaryPage(QWidget):
         self.growth_hint.setObjectName("caption")
         right.addWidget(self.growth_hint)
         self.growth_list = visuals.ChangeList()
+        # 계정 하나면 줄이 폴더라 (id = 경로) 그 계정의 용량 변화로 간다.
         self.growth_list.chosen.connect(
-            lambda account_id: self.finding_chosen.emit(account_id, TAB_GROWTH))
+            lambda row_id: self.finding_chosen.emit(self._account_id or row_id, TAB_GROWTH))
         holder = QWidget()
         holder.setObjectName("subPage")
         holder_box = QVBoxLayout(holder)
@@ -699,13 +701,20 @@ class SummaryPage(QWidget):
     def retranslate(self) -> None:
         self.findings_caption.setText(i18n.t("digest.findings_heading"))
         self.findings_hint.setText(i18n.t("digest.findings_hint"))
-        self.growth_caption.setText(i18n.t("digest.growth_heading"))
-        self.growth_hint.setText(i18n.t("digest.growth_hint"))
+        one = bool(self._account_id)
+        self.growth_caption.setText(i18n.t("digest.folders_heading" if one else "digest.growth_heading"))
+        self.growth_hint.setText(i18n.t("digest.folders_hint" if one else "digest.growth_hint"))
 
-    def show_digest(self, digest) -> None:
+    def show_digest(self, digest, root: str = "") -> None:
         """아침에 사람이 실제로 묻는 것은 넷뿐이다 - 잘 돌았나, 얼마나 늘었나,
         어느 계정이, 손댈 것이 있나. 표 셋을 읽고 스스로 요약을 만들게 하는
-        대신 답을 먼저 세운다."""
+        대신 답을 먼저 세운다. 계정 하나로 좁힌 요약이면 (`digest.account_id`) 그 계정의 넷 -
+        `root` 는 그 계정 경로 (폴더를 계정 안 경로로)."""
+
+        self._account_id = digest.account_id
+        if digest.account_id:
+            self._show_account(digest, root)
+            return
 
         # 1. 잘 돌았나
         self.card_run.set_label(i18n.t("digest.run"))
@@ -772,6 +781,11 @@ class SummaryPage(QWidget):
             )
             self.card_biggest.set_chips(self._growth_chip(biggest))
 
+        self._show_finding_card(digest)
+        self._show_findings(digest)
+        self._show_growth(compared)
+
+    def _show_finding_card(self, digest) -> None:
         # 4. 손댈 것 - 종류마다 몇 건인지 알약 둘.
         self.card_findings.set_label(i18n.t("digest.findings"))
         if not digest.findings:
@@ -796,8 +810,69 @@ class SummaryPage(QWidget):
                     chips.append((f"{i18n.t(key)} {counts[kind]}", chip_kind))
             self.card_findings.set_chips(chips[:3])
 
+    def _show_account(self, digest, root: str) -> None:
+        """계정 하나 - 이 계정 지난 바퀴 · 이 계정 증감 · 가장 많이 바뀐 폴더 · 이 계정 살펴볼 것."""
+
+        name = digest.account_name or digest.account_id
+        # 1. 이 계정 지난 바퀴 - 언제 끝냈나, 처음 잰 때부터 끝낸 때까지, 지금 도는 바퀴는 어디까지.
+        self.card_run.set_label(i18n.t("digest.account_run"))
+        if digest.scanned_at:
+            self.card_run.show_value(
+                formatting.scan_label(digest.scanned_at),
+                i18n.t("digest.account_run_took", duration=self._duration_text(digest.pass_seconds))
+                if digest.pass_seconds is not None else name)
+            self.card_run.set_hue("scan")
+        else:
+            self.card_run.show_value("-", i18n.t("digest.account_never", account=name))
+            self.card_run.set_hue("")
+        chips = []
+        if digest.working_total and digest.working_done < digest.working_total:
+            percent = digest.working_done * 100 // digest.working_total
+            chips.append((i18n.t("digest.account_working", percent=percent), "doing",
+                          i18n.t("digest.account_working_tip", done=digest.working_done,
+                                 total=digest.working_total)))
+        self.card_run.set_chips(chips)
+
+        # 2. 이 계정 증감 - 지난 바퀴 대비, 몇 %.
+        growth = digest.growth[0] if digest.growth else None
+        self.card_delta.set_label(i18n.t("digest.account_delta"))
+        if growth is None or growth.delta_kb is None:
+            self.card_delta.show_value("-", i18n.t("digest.no_compare"))
+            self.card_delta.set_chips([])
+        else:
+            self.card_delta.show_value(
+                formatting.format_kb_delta(growth.delta_kb),
+                i18n.t("digest.account_delta_detail", total=formatting.format_kb(growth.total_kb)),
+                color=theme.CHANGE_UP if growth.delta_kb > 0 else None)
+            self.card_delta.set_chips(self._growth_chip(growth))
+
+        # 3. 가장 많이 바뀐 폴더 - 이름만 크게, 계정 안 경로는 툴팁.
+        self.card_biggest.set_label(i18n.t("digest.account_folder"))
+        top = digest.folders[0] if digest.folders else None
+        if top is None:
+            self.card_biggest.show_value("-", i18n.t("digest.no_compare"))
+            self.card_biggest.setToolTip("")
+        else:
+            inside = formatting.relative_path(top.path, root) if root else top.path
+            self.card_biggest.show_value(
+                inside.rstrip("/").rsplit("/", 1)[-1] or inside,
+                i18n.t("digest.biggest_detail", delta=formatting.format_kb_delta(top.delta_kb),
+                       total=formatting.format_kb(top.current_kb)),
+                color=theme.CHANGE_UP if top.delta_kb > 0 else theme.CHANGE_DOWN)
+            self.card_biggest.setToolTip(top.path)
+        self.card_biggest.set_chips([])
+
+        # 4. 이 계정 살펴볼 것 - 모든 계정 때와 같은 꼴.
+        self._show_finding_card(digest)
         self._show_findings(digest)
-        self._show_growth(compared)
+        rows = [(item.path, formatting.relative_path(item.path, root) if root else item.path, item.delta_kb,
+                 i18n.t("digest.folder_tip", path=item.path, delta=formatting.format_kb_delta(item.delta_kb),
+                        total=formatting.format_kb(item.current_kb)))
+                for item in digest.folders]
+        self.growth_list.set_rows(rows)
+        self.growth_scroll.setVisible(bool(rows))
+        self.growth_empty.setVisible(not rows)
+        self.growth_empty.setText(i18n.t("digest.no_compare"))
 
     def show_unread(self, places) -> None:
         """'못 읽은 곳 N' 알약 - 없으면 숨긴다. 툴팁에 단계별 수."""
@@ -837,19 +912,25 @@ class SummaryPage(QWidget):
         (night_story.OUT_CUT, "tier_emergency"),
     )
 
-    def show_night(self, story) -> None:
-        """지난밤 - 머리 한 줄(때 · 알약)과 시간 막대. 이야기가 없으면 숨긴다."""
+    def show_night(self, story, account_id: str = "", name: str = "") -> None:
+        """지난밤 - 머리 한 줄(때 · 알약)과 시간 막대. 이야기가 없으면 숨긴다. `account_id` 면 그
+        계정의 칸만 (`night_story.Story.only`) - 그 밤 차례에 없었으면 그렇다고 한 줄."""
 
         self.night_box.setVisible(story is not None)
         widgets.clear_layout(self.night_chips)
         if story is None:
             return
+        whole = story
+        if account_id:
+            story = story.only(account_id)
         self.night_title.setText(i18n.t(f"night.title.{story.mode}"))
         self.night_when.setText(self._night_when(story))
+        missing = whole.journaled and not story.journaled
         self.night_note.setVisible(not story.journaled)
         self.night_scroll.setVisible(story.journaled)
         if not story.journaled:
-            self.night_note.setText(i18n.t("night.not_journaled"))
+            self.night_note.setText(i18n.t("night.not_in_run", account=name or account_id) if missing
+                                    else i18n.t("night.not_journaled"))
             return
         for text, kind, tip in self._night_chips(story):
             chip = overview_widgets.Chip(text, kind)
@@ -2169,10 +2250,10 @@ class RunsPage(QWidget):
     지난 스캔 대비 어느 run 에서 늘었는지는 볼 길이 없었다. 값은 야간 스캔이 요약에 남긴
     것이다 (`scan_store.run_folders`) - 창이 다시 재지 않는다.
 
-    상세 스캔 탭에서는 '모든 계정' 으로 계정을 가로질러 볼 수 있다 (계정 칸이 선다). 처음에는
-    한 계정씩이고, 계정을 고르기 전에는 표 대신 '어느 계정의 run 을 볼까요?' 와 계정 목록이 선다
-    (`ask_account` -> `account_picked`). 예전에는 '모든 계정' 이 기본이라 쪽을 열 때마다 계정
-    전부의 run 을 한 표에 그려 느렸다 (2026-12-08 실기).
+    늘 고른 계정 하나 - 화면 머리 오른쪽의 계정 고르기를 따른다. 예전에는 '모든 계정' 으로 계정을
+    가로질러 한 표에 그렸고(2026-12-08 까지는 그것이 기본이라 느렸다), 처음 열면 '어느 계정의 run 을
+    볼까요?' 를 물었다 - 2026-12-17 사용자 "항상 모든 것은 선택한 계정 내에서, 계정 선택 기반한 내용을"
+    로 둘 다 없앴다.
     목록 보기·저장·주인별 정리 부탁은 다른 경로 표와 같다 (`path_actions.PathTable`).
 
     백업 칸은 백업 대조 결과(`set_health`). 상세 스캔 탭에서는 run 을 고르고 'run 안 보기'
@@ -2181,13 +2262,11 @@ class RunsPage(QWidget):
 
     # 고른 run `(경로, 이름표, 합계 KB)` - 상세 스캔 탭이 그 안을 읽는다.
     run_selected = pyqtSignal(str, str, int)
-    # '어느 계정의 run 을 볼까요?' 에서 고른 계정 id - 상세 스캔 탭이 위 콤보를 맞추고 그린다.
-    account_picked = pyqtSignal(str)
 
     def __init__(self, parent=None, compact: bool = False):
         super().__init__(parent)
         self._compact = compact
-        self._inputs = None   # (스냅샷, 계정, 계정 목록) - '모든 계정' 을 바꾸면 다시 그린다
+        self._inputs = None   # (스냅샷, 계정, 계정 목록 - 백업 칸 툴팁의 백업 계정 이름)
         self._health: dict = {}   # run 경로 -> health.RunHealth
         self._shown = None        # 마지막 `show_runs` 의 입력 - 백업 칸이 바뀌면 다시 그린다
         self._inside_on = False
@@ -2223,12 +2302,6 @@ class RunsPage(QWidget):
         at = layout.indexOf(self.caption)
         layout.removeWidget(self.caption)
         bar = self.paths.bar(self.caption)
-        # 계정을 가로질러 - 상세 스캔 탭에서만 (계정 상세 창은 그 계정 하나다).
-        self.all_check = QCheckBox(i18n.t("runs.all_accounts"))
-        self.all_check.setToolTip(i18n.t("runs.all_accounts_tip"))
-        self.all_check.setVisible(not compact)
-        self.all_check.toggled.connect(self._redraw)
-        bar.insertWidget(0, self.all_check)   # 맨 왼쪽 - 오른쪽 안내 글과 붙어 읽히지 않게
         # run 안 큰 폴더 - 상세 스캔 탭만 켠다. 고른 run 을 팝업으로 (표는 쪽을 다 쓴다).
         self.inside_btn = QPushButton(i18n.t("runs.inside.open"))
         self.inside_btn.setProperty("role", "open")
@@ -2241,23 +2314,6 @@ class RunsPage(QWidget):
         self.inside = RunInsidePanel()   # 팝업 안에 든다 (`RunInsideDialog`)
         self.paths.menu_actions.append(
             (lambda: i18n.t("runs.inside.open"), self._open_inside_at, lambda _row: self._inside_on))
-        # 계정을 고르기 전 - 표 대신 이것 (`ask_account`). 고르면 그 계정부터 그린다.
-        self.pick_box = QFrame()
-        self.pick_box.setObjectName("runsPick")
-        pick = QHBoxLayout(self.pick_box)
-        pick.setContentsMargins(0, 6, 0, 6)
-        pick.setSpacing(10)
-        self.pick_label = QLabel(i18n.t("runs.pick"))
-        self.pick_label.setObjectName("sectionTitle")
-        self.pick_combo = QComboBox()
-        self.pick_combo.setMinimumWidth(320)
-        self.pick_combo.setMaxVisibleItems(16)
-        self.pick_combo.activated.connect(self._on_pick)
-        pick.addWidget(self.pick_label, 0, Qt.AlignVCenter)
-        pick.addWidget(self.pick_combo, 0, Qt.AlignVCenter)
-        pick.addStretch(1)
-        self.pick_box.setVisible(False)
-        layout.addWidget(self.pick_box)
         layout.addWidget(table, 1)
         layout.addStretch(0)
         table.itemSelectionChanged.connect(self._on_selection)
@@ -2306,80 +2362,23 @@ class RunsPage(QWidget):
 
     def retranslate(self) -> None:
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in RUN_COLUMN_KEYS])
-        self.all_check.setText(i18n.t("runs.all_accounts"))
-        self.all_check.setToolTip(i18n.t("runs.all_accounts_tip"))
-        self.pick_label.setText(i18n.t("runs.pick"))
         self.inside_btn.setText(i18n.t("runs.inside.open"))
         self.inside_btn.setToolTip(i18n.t("runs.inside.open_tip"))
         self.inside.retranslate()
         if self.inside_dialog is not None:
             self.inside_dialog.retranslate()
 
-    def all_accounts(self) -> bool:
-        return self.all_check.isChecked()
-
     # -- 입력 --
-    def ask_account(self, snapshot, accounts=()) -> None:
-        """계정을 아직 안 골랐다 - 표 대신 '어느 계정의 run 을 볼까요?' 와 계정 목록.
-
-        목록은 run 합계가 큰 계정부터, 줄마다 run 수와 합계 (요약에 있는 것만 - 아무것도 읽지
-        않는다). 고르면 `account_picked`."""
-
-        self._inputs = None
-        self._shown = None
-        self.table.setSortingEnabled(False)
-        self.table.setRowCount(0)
-        self.table.setVisible(False)
-        self.band.setVisible(False)
-        self.caption.setText(i18n.t("runs.pick_hint"))
-        listed = []
-        for account in accounts or ():
-            entry = _entry_for(snapshot, account.account_id)
-            runs = (getattr(entry, "runs", None) or {}) if entry is not None else {}
-            kb, count = runs.get("kb") or 0, runs.get("count") or 0
-            listed.append((-kb, account.name, account.account_id, count, kb))
-        combo = self.pick_combo
-        combo.blockSignals(True)
-        combo.clear()
-        combo.addItem(i18n.t("runs.pick_placeholder"), "")
-        for _order, name, account_id, count, kb in sorted(listed):
-            text = (i18n.t("runs.pick_item", account=name, count=count, size=formatting.format_kb(kb))
-                    if count else i18n.t("runs.pick_item_none", account=name))
-            combo.addItem(text, account_id)
-        combo.setCurrentIndex(0)
-        combo.blockSignals(False)
-        self.pick_box.setVisible(True)
-
-    def picking(self) -> bool:
-        return self.pick_box.isVisibleTo(self)
-
-    def _on_pick(self, index: int) -> None:
-        account_id = self.pick_combo.itemData(index)
-        if account_id:
-            self.account_picked.emit(account_id)
-
     def show_account(self, snapshot, account, accounts=()) -> None:
-        """상세 스캔 탭이 부른다 - 고른 계정 하나, 또는 '모든 계정' 이면 전부."""
+        """상세 스캔 탭이 부른다 - 고른 계정 하나. `accounts` 는 백업 칸 툴팁이 백업 계정 이름을 찾는 데."""
 
-        self.pick_box.setVisible(False)
-        self.table.setVisible(True)
         self._inputs = (snapshot, account, list(accounts or ()))
         self._redraw()
 
     def _redraw(self, *_args) -> None:
         if self._inputs is None:
             return
-        snapshot, account, accounts = self._inputs
-        if self.all_accounts():
-            blocks = []
-            for item in accounts:
-                entry = _entry_for(snapshot, item.account_id)
-                if entry is not None:
-                    blocks.append((item.name, item.path, getattr(entry, "runs", None) or {},
-                                   getattr(entry, "current_measured_kb", None),
-                                   getattr(entry, "current_scan_at", None)))
-            self.show_runs(blocks, i18n.t("runs.all_name"), everyone=True)
-            return
+        snapshot, account, _accounts = self._inputs
         entry = _entry_for(snapshot, account.account_id if account else None)
         name = account.name if account else ""
         root = account.path if account else ""
@@ -2390,13 +2389,13 @@ class RunsPage(QWidget):
                          getattr(entry, "current_measured_kb", None),
                          getattr(entry, "current_scan_at", None))], entry.account_name)
 
-    def show_runs(self, blocks, name: str, everyone: bool = False) -> None:
+    def show_runs(self, blocks, name: str) -> None:
         """`blocks` 는 `[(계정 이름, 계정 경로, run_folders 결과, 계정 잰 합계 KB[, 잰 스캔 시각])]`.
 
         새로고침에서 없다고 본 run(`path_check`)은 '없어짐' 으로 맨 아래, 합계에서는 뺀다.
         잰 스캔 시각이 확인보다 나중이면 스캔이 맞다."""
 
-        self._shown = (blocks, name, everyone)
+        self._shown = (blocks, name)
 
         removed = set()
         for block in blocks:
@@ -2410,8 +2409,7 @@ class RunsPage(QWidget):
         table = self.table
         table.setSortingEnabled(False)
         table.setRowCount(0)
-        table.setColumnHidden(RUN_ACCOUNT, not everyone)
-        self._stem = "all" if everyone else name
+        self._stem = name
         rows = [(account, root, row) for account, root, runs, _total in blocks
                 for row in (runs.get("rows") or [])]
         if not rows:
@@ -2447,7 +2445,7 @@ class RunsPage(QWidget):
             parts.append(i18n.t("runs.band.change", delta=formatting.format_kb_delta(change_kb)))
         band.sub.setText("  ·  ".join(parts))
         self.stack.set_parts(stack_parts([
-            (row["kb"], "accent", f"{self._label(account, root, row, everyone)} · "
+            (row["kb"], "accent", f"{self._label(root, row)} · "
                                   f"{formatting.format_kb(row['kb'])}")
             for account, root, row in sorted(live, key=lambda item: -item[2]["kb"])
         ]), measured or size)
@@ -2472,7 +2470,7 @@ class RunsPage(QWidget):
         heading = i18n.t("runs.heading", account=name, count=count)
         if shown < count:
             heading += "  ·  " + i18n.t("runs.heading_cut", shown=shown)
-        self.caption.setText(heading + ("" if self._compact or everyone
+        self.caption.setText(heading + ("" if self._compact
                                         else _root_note(blocks[0][1] if blocks else "")))
 
         biggest = max((row["kb"] for _a, _r, row in live), default=0) or 1
@@ -2486,7 +2484,7 @@ class RunsPage(QWidget):
             # 스캔이 없다고 한 것이든 새로고침이 없다고 본 것이든 크기 말고는 비운다.
             gone_row = row["note"] == scan_store.RUN_NOTE_GONE or removed_row
             table.setItem(index, RUN_ACCOUNT, QTableWidgetItem(account))
-            item = path_actions.path_item(self._label(account, root, row, False), row["path"])
+            item = path_actions.path_item(self._label(root, row), row["path"])
             item.setData(widgets.CellDelegate.PATH_ROLE, True)
             item.setToolTip(row["path"])
             table.setItem(index, RUN_NAME, item)
@@ -2604,11 +2602,10 @@ class RunsPage(QWidget):
         self.run_selected.emit(path, name.text(), int(getattr(size, "_value", None) or 0))
 
     @staticmethod
-    def _label(account: str, root: str, row: dict, everyone: bool) -> str:
-        """`과제 … 단계 / 00_run_x` (`workflow.display_label`). 모든 계정이면 앞에 계정."""
+    def _label(root: str, row: dict) -> str:
+        """`과제 … 단계 / 00_run_x` (`workflow.display_label`)."""
 
-        label = workflow.display_label(row["path"], root) if root else workflow.basename(row["path"])
-        return f"{account} · {label}" if everyone else label
+        return workflow.display_label(row["path"], root) if root else workflow.basename(row["path"])
 
     @staticmethod
     def _is_idle(row: dict) -> bool:

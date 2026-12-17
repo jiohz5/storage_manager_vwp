@@ -27,6 +27,13 @@
 
 **증가량은 계정 총량의 차이로 낸다.** 경로별 증감을 더하면 `du` 가 부모와
 자식을 함께 주므로 같은 바이트를 여러 번 세게 된다.
+
+## 계정 하나 (2026-12-17)
+
+사용자 "항상 모든 것은 선택한 계정 내에서 보여 줘야지, 계정 상관없이 모두 합친 값은 원하던 바가
+아냐". 상세 스캔의 요약 쪽은 `build(account_id=)` 로 화면 머리에서 고른 계정 하나만 줄인다 - 그
+계정의 지난 바퀴 · 증감 · 가장 많이 바뀐 폴더(`folders`) · 살펴볼 것. 계정을 안 주면 예전처럼
+모든 계정 (홈의 '무엇부터 할까' 와 시험이 쓴다).
 """
 
 from __future__ import annotations
@@ -36,6 +43,19 @@ from typing import List, Optional
 
 from . import large_files as large_files_module
 from . import notable
+
+# `scan_store.PREVIOUS_UNMEASURED` - 지난 바퀴에 못 잰 곳 (scan_store 를 불러오지 않으려고 값만).
+PREVIOUS_UNMEASURED = "unmeasured"
+
+
+def folder_change(row) -> Optional[int]:
+    """증가 경로 한 줄의 증감 (KB). 새 경로는 크기 전체, 지난번에 못 잰 곳은 None (모른다)."""
+
+    row = dict(row)
+    if row.get("previous_note") == PREVIOUS_UNMEASURED:
+        return None
+    previous = row["previous_kb"]
+    return row["current_kb"] - (previous if previous is not None else 0)
 
 
 def account_change(entry) -> Optional[int]:
@@ -117,6 +137,19 @@ class AccountGrowth:
 
 
 @dataclass
+class FolderChange:
+    """고른 계정에서 지난 바퀴 대비 바뀐 폴더 하나 (`entry.growth` 한 줄)."""
+
+    path: str
+    current_kb: int
+    delta_kb: int
+
+
+# 요약 오른쪽에 세우는 '가장 많이 바뀐 폴더' 수
+FOLDERS_SHOWN = 12
+
+
+@dataclass
 class Digest:
     """아침에 읽을 요약 한 벌."""
 
@@ -137,6 +170,15 @@ class Digest:
     # 4. 손댈 것
     findings: List[Finding] = field(default_factory=list)
 
+    # 계정 하나로 좁혔으면 (`build(account_id=)`) - 그 계정, 끝난 바퀴를 처음 잰 때부터 끝낸
+    # 때까지(초), 하는 중인 바퀴의 잰 · 모든 폴더 수, 가장 많이 바뀐 폴더 (변화 크기 순).
+    account_id: str = ""
+    account_name: str = ""
+    pass_seconds: Optional[float] = None
+    working_done: int = 0
+    working_total: int = 0
+    folders: List[FolderChange] = field(default_factory=list)
+
     @property
     def biggest(self) -> Optional[AccountGrowth]:
         """가장 많이 늘어난 계정. 잰 것이 없으면 None."""
@@ -154,7 +196,10 @@ class Digest:
 def _run_seconds(run) -> Optional[float]:
     if not run:
         return None
-    started, ended = run.get("started_at"), run.get("ended_at")
+    return _span_seconds(run.get("started_at"), run.get("ended_at"))
+
+
+def _span_seconds(started, ended) -> Optional[float]:
     if not started or not ended:
         return None
     from datetime import datetime
@@ -180,10 +225,11 @@ def _as_dict(run):
         return {}
 
 
-def build(snapshot, settings=None) -> Digest:
+def build(snapshot, settings=None, account_id: Optional[str] = None) -> Digest:
     """`nightly_scan.StatusSnapshot` 을 요약으로 줄인다.
 
-    `settings` 는 '많이 늘었다' 의 문턱을 정한다 (`notable`). 안 주면 기본 설정."""
+    `settings` 는 '많이 늘었다' 의 문턱을 정한다 (`notable`). 안 주면 기본 설정.
+    `account_id` 면 그 계정 하나만 (상세 스캔의 요약 쪽)."""
 
     if settings is None:
         from . import config as config_module
@@ -198,6 +244,11 @@ def build(snapshot, settings=None) -> Digest:
     )
 
     accounts = list(getattr(snapshot, "accounts", []) or [])
+    if account_id is not None:
+        accounts = [entry for entry in accounts if entry.account_id == account_id]
+        digest.account_id = account_id
+        if accounts:
+            _fill_account(digest, accounts[0])
     digest.accounts_total = len(accounts)
 
     total_delta = 0
@@ -229,6 +280,24 @@ def build(snapshot, settings=None) -> Digest:
     digest.growth.sort(key=lambda item: -(item.delta_kb or 0))
     digest.findings = _findings(accounts, settings)
     return digest
+
+
+def _fill_account(digest: Digest, entry) -> None:
+    """계정 하나의 지난 바퀴 · 하는 중인 바퀴 · 가장 많이 바뀐 폴더."""
+
+    digest.account_name = entry.account_name
+    digest.pass_seconds = _span_seconds(getattr(entry, "current_started_at", None),
+                                        getattr(entry, "current_finished_at", None))
+    digest.working_done = getattr(entry, "baseline_done", 0) or 0
+    digest.working_total = getattr(entry, "baseline_total", 0) or 0
+    folders = []
+    for row in getattr(entry, "growth", None) or ():
+        change = folder_change(row)
+        if change:
+            folders.append(FolderChange(path=dict(row)["path"], current_kb=dict(row)["current_kb"],
+                                        delta_kb=change))
+    folders.sort(key=lambda item: -abs(item.delta_kb))
+    digest.folders = folders[:FOLDERS_SHOWN]
 
 
 def _findings(accounts, settings) -> List[Finding]:

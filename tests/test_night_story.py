@@ -267,6 +267,18 @@ class SummaryNightTests(unittest.TestCase):
         self.assertIn("왜 이 차례", items[0][6])
         self.assertEqual(len(self.page.night_line.holds()), 1)
 
+    def test_the_summary_shows_only_the_chosen_accounts_block(self):
+        """2026-12-17 "항상 모든 것은 선택한 계정 내에서" - 요약의 지난밤은 고른 계정의 칸만."""
+
+        self.page.show_night(self.story(), "b1", "pd_backup")
+        self.assertEqual([item[5] for item in self.page.night_line.items()], ["pd_backup"])
+        chips = self.chip_texts()
+        self.assertIn("백업 1", chips)
+        self.assertNotIn("프로젝트 1", chips)
+        self.page.show_night(self.story(), "zz", "other")
+        self.assertFalse(self.page.night_note.isHidden())
+        self.assertIn("other 은 이 실행의 차례에 없었습니다", self.page.night_note.text())
+
     def test_a_run_without_journal_says_it_starts_next_scan(self):
         self.page.show_night(self.story(journaled=False))
         self.assertFalse(self.page.night_note.isHidden())

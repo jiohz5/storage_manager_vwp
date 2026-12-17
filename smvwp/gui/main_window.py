@@ -710,10 +710,10 @@ class MainWindow(QMainWindow):
         for widget in (self.df_chip, self.filter_edit, self.collect_btn, self._account_bar, self.back_btn):
             widget.setVisible(False)
 
-    # 고른 계정 하나를 보는 상세 스캔 쪽 - 화면 머리에 계정 고르기가 선다. 정리 지침도
-    # (2026-12-08 '우측 상단에 계정별로').
-    _ACCOUNT_PAGES = ("scan.tab.guide", "scan.tab.growth", "scan.tab.large", "scan.tab.dirs",
-                      "scan.tab.runs")
+    # 상세 스캔 쪽은 모두 고른 계정 하나를 본다 - 화면 머리에 늘 계정 고르기가 선다 (2026-12-17 사용자
+    # "항상 모든 것은 선택한 계정 내에서 보여 줘야지, 계정 상관없이 모두 합친 값은 원하던 바가 아냐").
+    # 현황 · 계정별은 계정 목록이라 고른 계정의 줄을 짚는다. 예전에는 정리 지침 · 용량 변화 · 큰 파일 ·
+    # 큰 폴더 · run 에만 섰다.
 
     def _show_page_header(self) -> None:
         """화면 머리와 옆 메뉴를 지금 쪽에 맞춘다 - 어떤 길로 옮겨 왔든 (옆 메뉴, 홈
@@ -730,8 +730,7 @@ class MainWindow(QMainWindow):
                 shell.SCAN, "moon", i18n.t(key), i18n.t(f"shell.scan.sub.{key.rsplit('.', 1)[-1]}"),
                 crumb=i18n.t("tab.scan"),
             )
-            actions = [self._account_bar] if key in self._ACCOUNT_PAGES else []
-            self.page_header.set_actions(actions + [self.collect_btn])
+            self.page_header.set_actions([self._account_bar, self.collect_btn])
             self.sidebar.set_current(shell.SCAN, index)
         else:
             self.page_header.set_page(

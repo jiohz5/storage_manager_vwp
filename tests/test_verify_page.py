@@ -70,6 +70,21 @@ class VerifyPageTests(unittest.TestCase):
         self.assertIn("top.sum", table.item(1, module.V_RESULTS).text())
         self.assertEqual(table.item(0, module.V_RESULTS).text(), i18n.t("verify.no_result"))
 
+    def test_the_chosen_account_only_without_the_account_column(self):
+        """2026-12-17 "항상 모든 것은 선택한 계정 내에서" - 상세 스캔 탭은 고른 계정을 넘긴다."""
+
+        from smvwp.gui import verify_page as module
+
+        self.page.show_runs(snapshot(), ACCOUNTS, ACCOUNTS[0])
+        table = self.page.table
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(table.item(0, module.V_KIND).text(), "DRC")
+        self.assertTrue(table.isColumnHidden(module.V_ACCOUNT))
+        self.assertEqual(self.page.band.sub.text(), "proj")
+        self.page.show_runs(snapshot(), ACCOUNTS, ACCOUNTS[2])
+        self.assertEqual(table.rowCount(), 0)
+        self.assertIn("old", self.page.caption.text())
+
     def test_the_kind_filter_narrows_the_rows(self):
         self.page.show_runs(snapshot(), ACCOUNTS)
         combo = self.page.kind_combo

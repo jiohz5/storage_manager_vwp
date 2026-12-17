@@ -7,7 +7,9 @@
 글은 짧게 - 단계의 뜻·하는 법은 카드와 안내 한 줄의 툴팁에 둔다.
 
 다른 계정 쪽처럼 화면 머리 오른쪽에서 고른 계정 하나를 본다 (그 계정으로 만든 지침을
-부르는 쪽이 넘긴다). 카드 위 '모든 계정' 을 켜면 계정 전부 - 그때만 계정 칸이 선다.
+부르는 쪽이 넘긴다). 계정 전부를 합친 지침은 없앴다 (2026-12-17 사용자 "항상 모든 것은 선택한
+계정 내에서 - 계정 상관없이 모두 합친 값은 원하던 바가 아냐") - 계정 칸은 지침에 계정 이름이
+없을 때만 (부르는 쪽이 계정을 안 정했을 때) 선다.
 """
 
 from __future__ import annotations
@@ -20,7 +22,6 @@ from ..qt.QtWidgets import (
     QAbstractButton,
     QApplication,
     QButtonGroup,
-    QCheckBox,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -199,11 +200,9 @@ class GuidePage(QWidget):
         body.setSpacing(14)
         layout.addLayout(body, 1)
 
-        # 왼쪽 - 단계 카드. 맨 위에 '모든 계정' - 끄면(처음) 위 콤보로 고른 계정 하나.
+        # 왼쪽 - 단계 카드.
         cards = QVBoxLayout()
         cards.setSpacing(8)
-        self.all_check = QCheckBox()
-        cards.addWidget(self.all_check)
         self.cards: Dict[str, StepCard] = {}
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
@@ -301,8 +300,6 @@ class GuidePage(QWidget):
     # -- 글 --
     def retranslate(self) -> None:
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in COLUMN_KEYS])
-        self.all_check.setText(i18n.t("guide.all_accounts"))
-        self.all_check.setToolTip(i18n.t("guide.all_accounts_tip"))
         for card in self.cards.values():
             card.retranslate()
         self.brief_btn.setText(i18n.t("guide.brief.button"))
@@ -313,9 +310,6 @@ class GuidePage(QWidget):
         self._show_title()
         if self._guide is not None:
             self.show_guide(self._guide, self.scanned_at)
-
-    def all_accounts(self) -> bool:
-        return self.all_check.isChecked()
 
     def _show_title(self) -> None:
         """띠 제목 - 계정 하나면 그 이름을 붙인다 (`정리 후보 (백업 확인) · proj`)."""

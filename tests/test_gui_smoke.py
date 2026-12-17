@@ -243,10 +243,10 @@ class MainWindowSmokeTests(_GuiCase):
         self.assertEqual(self.window.page_header.title.text(), i18n.t("tab.home"))
 
     def test_the_header_shows_only_what_the_page_does(self):
-        """찾기 칸은 홈 표에만 듣고, 계정 고르기는 고른 계정 하나를 보는 쪽에만 선다.
-        새로고침은 어느 쪽에서든 같은 자리에 있다."""
+        """찾기 칸은 홈 표에만 듣고, 계정 고르기는 상세 스캔의 모든 쪽에 선다 (2026-12-17 "항상 모든 것은
+        선택한 계정 내에서"). 새로고침은 어느 쪽에서든 같은 자리에 있다."""
 
-        from smvwp.gui.scan_pages import TAB_LARGE, TAB_OWNERS
+        from smvwp.gui.scan_pages import TAB_KEYS, TAB_LARGE
 
         window = self.window
         window.resize(1840, 960)
@@ -268,7 +268,11 @@ class MainWindowSmokeTests(_GuiCase):
         self.assertFalse(window.df_chip.isVisible())
         self.assertTrue(window.collect_btn.isVisible())
 
-        window.sidebar.scan_items[TAB_OWNERS].click()
+        for index in range(len(TAB_KEYS)):
+            window.sidebar.scan_items[index].click()
+            _app().processEvents()
+            self.assertTrue(account_bar.isVisible(), TAB_KEYS[index])
+        window.sidebar.home_item.click()
         _app().processEvents()
         self.assertFalse(account_bar.isVisible())
 
@@ -296,7 +300,7 @@ class MainWindowSmokeTests(_GuiCase):
 
         sidebar.scan_items[TAB_ACCOUNTS].click()
         _app().processEvents()
-        self.assertFalse(window._scan_tab.account_bar.isVisible())
+        self.assertTrue(window._scan_tab.account_bar.isVisible())
 
     def test_the_sidebar_opens_reports_accounts_and_tools(self):
         from unittest.mock import patch
@@ -835,6 +839,9 @@ class ScanDigestSmokeTests(_GuiCase):
         self.tab = self.window._scan_tab
         # 요약 쪽을 본다 - 이 탭은 이제 현황이 먼저 열린다.
         self.tab.detail_tabs.setCurrentIndex(TAB_SUMMARY)
+        # 요약은 화면 머리에서 고른 계정 하나 (2026-12-17) - 가짜 줄은 그 계정 id 로.
+        self.tab._sync_scan_account_combo()
+        self.chosen = self.tab._selected_account().account_id
 
     def tearDown(self):
         self.window.close()
@@ -868,6 +875,7 @@ class ScanDigestSmokeTests(_GuiCase):
             failed_count: int = 0
             partial_paths: List[str] = field(default_factory=list)
 
+        kwargs.setdefault("account_id", self.chosen)
         return Acct(
             account_name=name, current_measured_kb=measured, previous_measured_kb=previous,
             **kwargs
@@ -901,13 +909,42 @@ class ScanDigestSmokeTests(_GuiCase):
         self.tab._refresh_digest(self.snapshot(self.account(measured=900 * gb)))
         self.assertEqual(self.tab.summary_page.card_delta.value.text(), "-")
 
-    def test_the_biggest_account_is_named(self):
+    def test_the_cards_are_the_chosen_accounts_not_the_sum_of_all(self):
+        """2026-12-17 "항상 모든 것은 선택한 계정 내에서 - 계정 상관없이 모두 합친 값은 원하던 바가 아냐"."""
+
         gb = 1024 * 1024
+        page = self.tab.summary_page
         self.tab._refresh_digest(self.snapshot(
-            self.account(name="small", measured=110 * gb, previous=100 * gb),
-            self.account(name="huge", measured=900 * gb, previous=200 * gb),
+            self.account(name="small", measured=110 * gb, previous=100 * gb, failed_count=1),
+            self.account(name="huge", measured=900 * gb, previous=200 * gb, account_id="other",
+                         failed_count=3),
         ))
-        self.assertEqual(self.tab.summary_page.card_biggest.value.text(), "huge")
+        self.assertEqual(page.card_delta.value.text(), "+10.0 GB", "합(+710 GB)이 아니다")
+        self.assertEqual(page.card_run.label.text(), "이 계정 지난 바퀴")
+        self.assertTrue(any("small" in line for line in self.findings_text()))
+        self.assertFalse(any("huge" in line for line in self.findings_text()))
+        self.assertEqual(page.growth_caption.text(), "가장 많이 바뀐 폴더")
+
+    def test_the_folder_that_changed_most_is_named_and_opens_growth(self):
+        from smvwp.gui.scan_pages import TAB_GROWTH
+
+        gb = 1024 * 1024
+        root = self.tab._selected_account().path
+        growth = [{"path": root + "/a/run1", "current_kb": 50 * gb, "previous_kb": 10 * gb, "previous_note": ""},
+                  {"path": root + "/b", "current_kb": 5 * gb, "previous_kb": 90 * gb, "previous_note": ""},
+                  {"path": root + "/c", "current_kb": 7 * gb, "previous_kb": None, "previous_note": "unmeasured"}]
+        entry = self.account(measured=900 * gb, previous=800 * gb)
+        entry.growth = growth
+        page = self.tab.summary_page
+        self.tab._refresh_digest(self.snapshot(entry))
+        self.assertEqual(page.card_biggest.value.text(), "b", "변화 크기 순 - 크게 준 곳도")
+        self.assertEqual(page.card_biggest.toolTip(), root + "/b")
+        self.assertEqual([row[0] for row in page.growth_list.rows()], [root + "/b", root + "/a/run1"],
+                         "지난번 못 잰 곳은 빠진다")
+        chosen = []
+        page.finding_chosen.connect(lambda account_id, tab: chosen.append((account_id, tab)))
+        page.growth_list.chosen.emit(root + "/b")
+        self.assertEqual(chosen, [(self.chosen, TAB_GROWTH)])
 
     def test_a_failure_shows_up_in_the_list(self):
         self.tab._refresh_digest(
@@ -1283,10 +1320,16 @@ class ScanTabLayoutTests(_GuiCase):
     def test_clicking_a_finding_opens_that_accounts_tab(self):
         """요약에서 근거로 곧장 가는 길이 없으면 계정 이름을 외워 다시 찾아야 한다."""
 
-        from smvwp.gui.scan_pages import FINDING_ACCOUNT_ROLE, FINDING_TAB_ROLE, TAB_LARGE
+        from smvwp.gui.scan_pages import FINDING_ACCOUNT_ROLE, FINDING_TAB_ROLE, TAB_LARGE, TAB_SUMMARY
 
         bak = self.config.accounts[1]
+        # 요약은 고른 계정 하나 (2026-12-17) - 위에서 bak 을 고르면 bak 의 살펴볼 것.
+        combo = self.tab.scan_account_combo
+        combo.setCurrentIndex(combo.findData(bak.account_id))
+        self.tab._draw_page(TAB_SUMMARY, force=True)
         listing = self.tab.summary_page.findings_list
+        self.assertTrue(all(listing.item(row).data(FINDING_ACCOUNT_ROLE) in (bak.account_id, None, "")
+                            for row in range(listing.count())), "bak 의 것만")
         target = next(
             listing.item(row) for row in range(listing.count())
             if listing.item(row).data(FINDING_ACCOUNT_ROLE) == bak.account_id
@@ -3404,7 +3447,8 @@ class TerminalGroupTests(unittest.TestCase):
 
 
 class PeoplePageTests(_GuiCase):
-    """상세 스캔 탭의 사람별 - 모든 계정을 사람으로, 고른 사람의 정리 대상과 리포트."""
+    """상세 스캔 탭의 사람별 - 고른 계정을 사람으로 (받은 계정이 여럿이면 합쳐), 고른 사람의 정리 대상과
+    리포트."""
 
     TB = 1024 ** 3
 
@@ -3507,7 +3551,34 @@ class PeoplePageTests(_GuiCase):
         self.assertFalse(self.page.one_btn.isEnabled())
         self.assertIsNone(self.page.show_report())
 
-    def test_the_scan_tab_uses_it_for_every_account(self):
+    def test_the_chosen_account_only_without_the_account_columns(self):
+        """2026-12-17 "항상 모든 것은 선택한 계정 내에서 - 계정 상관없이 모두 합친 값은 원하던 바가 아냐"."""
+
+        from types import SimpleNamespace
+
+        from smvwp import formatting, i18n
+        from smvwp.gui.people_page import PEOPLE_ACCOUNTS, PEOPLE_NAME, PEOPLE_TOTAL, SPOT_ACCOUNT
+
+        i18n.set_language("ko")
+        for entry, account_id in zip(self.accounts, ("a1", "a2")):
+            entry.account_id = account_id
+        snapshot = SimpleNamespace(accounts=self.accounts)
+        self.page.show_account(snapshot, SimpleNamespace(account_id="a2", name="bak"))
+        self.wait()
+        table = self.page.table
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(table.item(0, PEOPLE_NAME).text(), self.me)
+        self.assertEqual(table.item(0, PEOPLE_TOTAL).text(), formatting.format_kb(2 * self.TB),
+                         "bak 안의 몫만 - 모든 계정 합(7TB)이 아니다")
+        self.assertTrue(table.isColumnHidden(PEOPLE_ACCOUNTS))
+        self.assertTrue(self.page.spots.isColumnHidden(SPOT_ACCOUNT))
+        self.assertIn("bak", self.page.caption.text())
+        text = self.page.report_text()
+        self.assertIn("(bak)", text.splitlines()[0])
+        self.assertIn("bak 안", text)
+        self.assertNotIn("모든 계정", text)
+
+    def test_the_scan_tab_redraws_it_for_the_chosen_account(self):
         from smvwp.gui.main_window import MainWindow
         from smvwp.gui.people_page import PeoplePage
         from smvwp.gui.scan_pages import TAB_OWNERS
@@ -3516,7 +3587,7 @@ class PeoplePageTests(_GuiCase):
         self.addCleanup(window.close)
         tab = window._scan_tab
         self.assertIsInstance(tab.owners_page, PeoplePage)
-        self.assertNotIn(TAB_OWNERS, tab.ACCOUNT_PAGES, "계정을 바꿔도 다시 그릴 까닭이 없다")
+        self.assertIn(TAB_OWNERS, tab.ACCOUNT_PAGES, "계정을 바꾸면 다시 그린다")
 
 
 class HomeHeaderTests(_GuiCase):
@@ -4421,8 +4492,6 @@ class DetailDirsTabTests(_GuiCase):
         self.addCleanup(dialog.close)
         names = [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())]
         self.assertIn(i18n.t("scan.tab.runs"), names)
-        self.assertFalse(dialog.runs_page.all_check.isVisibleTo(dialog.runs_page),
-                         "계정 상세는 그 계정 하나")
         runs = {"rows": [{"path": account.path + "/t/00_run_a", "kb": 300 * 1024 * 1024,
                           "prev": 100 * 1024 * 1024, "note": "", "files": 9, "newest": None,
                           "cold": None}],
@@ -4749,7 +4818,6 @@ class LargeDirsPageTests(_GuiCase):
         self.assertEqual(TAB_RUNS, TAB_DIRS + 1)
         self.assertIs(tab.detail_stack.widget(TAB_RUNS), tab.runs_page)
         self.assertEqual(tab.detail_tabs.tabText(TAB_RUNS), i18n.t("scan.tab.runs"))
-        self.assertTrue(tab.runs_page.all_check.isVisibleTo(tab.runs_page))
 
 
 class PathTableTests(_GuiCase):

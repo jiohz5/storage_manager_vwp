@@ -553,29 +553,25 @@ class ScanTab(QFrame):
         # 계정 선택과 탭 옮기기는 여기서 한다 (`scan_pages` 참고).
         self.overview_page = OverviewPage()
         # 정리 지침 - 무엇부터 어떻게 비우나 (`cleanup_guide`). 다른 계정 쪽처럼 위 콤보로 고른
-        # 계정 하나 - '모든 계정' 을 켜면 예전처럼 계정 전부 (2026-12-08).
+        # 계정 하나 (2026-12-17 '모든 계정' 은 없앴다 - "항상 모든 것은 선택한 계정 내에서").
         self.guide_page = GuidePage()
-        self.guide_page.all_check.toggled.connect(lambda _on: self._draw_page(TAB_GUIDE))
         self.summary_page = SummaryPage()
         self.accounts_page = AccountsPage()
         self.growth_page = GrowthPage()
         self.large_page = LargeFilesPage()
         self.dirs_page = LargeDirsPage()
-        # 과제 run 폴더마다 합계와 지난 스캔 대비 - 한 계정씩 (2026-12-08). 처음 열면 '어느 계정의
-        # run 을 볼까요?' 부터 - 고르면(여기서든 위 콤보로든) 그 계정부터 그린다. 예전에는 '모든
-        # 계정' 이 기본이라 열 때마다 계정 전부의 run 을 한 표에 그려 느렸다. run 을 고르면 그 안의
+        # 과제 run 폴더마다 합계와 지난 스캔 대비 - 위 콤보로 고른 계정 하나. run 을 고르면 그 안의
         # 큰 폴더가 팝업에 선다.
         self.runs_page = RunsPage()
-        self._runs_picked = False
         self.runs_page.enable_inside(True)
         self.runs_page.run_selected.connect(self._on_run_selected)
-        self.runs_page.account_picked.connect(self._on_runs_account_picked)
-        self.runs_page.all_check.toggled.connect(self._on_runs_all_toggled)
-        # 상세 스캔 탭의 사람별은 모든 계정을 사람으로 모은다 (계정 하나는 계정 상세 창).
+        # 사람별 - 고른 계정을 사람으로 나눈다 (2026-12-17 - 예전에는 모든 계정을 사람으로 모았다).
         self.owners_page = PeoplePage()
-        # 검증별 - 모든 계정의 DRC · LVS 같은 검증 (2026-12-13). 결과 파일은 누를 때만 읽는다.
+        # 검증별 - 고른 계정의 DRC · LVS 같은 검증 (2026-12-13, 2026-12-17 계정 하나). 결과 파일은 누를
+        # 때만 읽는다.
         self.verify_page = VerifyPage()
-        # 최근 늘어난 곳 - 하루 · 일주일 · 한 달 사이 크기를 바꾼 폴더 · 큰 파일, 모든 계정 (2026-12-16).
+        # 최근 늘어난 곳 - 하루 · 일주일 · 한 달 사이 크기를 바꾼 폴더 · 큰 파일 (2026-12-16), 고른 계정
+        # 하나 (2026-12-17).
         self.recent_page = RecentPage()
         self.recent_page.chosen.connect(self._on_finding_chosen)
         # 순서는 `TAB_KEYS` 그대로다.
@@ -843,10 +839,8 @@ class ScanTab(QFrame):
         self._draw_pages()
 
     def _guide_account_id(self) -> Optional[str]:
-        """정리 지침이 볼 계정 - 위 콤보의 계정, '모든 계정' 이면 None."""
+        """정리 지침이 볼 계정 - 위 콤보의 계정."""
 
-        if self.guide_page.all_accounts():
-            return None
         account = self._selected_account()
         return account.account_id if account is not None else None
 
@@ -911,8 +905,7 @@ class ScanTab(QFrame):
         return bool(paths) and self._recheck.start(paths)
 
     def _paths_to_recheck(self) -> list:
-        """고른 계정의 큰 파일, 큰 폴더, run 경로 (그 순서). run 을 '모든 계정' 으로 보는 중이면
-        모든 계정의 run 도. 스캔이 이미 없다고 한 run 은 뺀다."""
+        """고른 계정의 큰 파일, 큰 폴더, run 경로 (그 순서). 스캔이 이미 없다고 한 run 은 뺀다."""
 
         snapshot = self._scan_snapshot
         if snapshot is None:
@@ -924,8 +917,6 @@ class ScanTab(QFrame):
             paths.extend(item[0] for item in (getattr(entry, "large_files", None) or ()))
             paths.extend(row[0] for row in (getattr(entry, "large_dirs", None) or ()))
         entries = [entry] if entry is not None else []
-        if self.runs_page.all_accounts():
-            entries = list(getattr(snapshot, "accounts", None) or ())
         for each in entries:
             for row in ((getattr(each, "runs", None) or {}).get("rows") or ()):
                 if row.get("note") != scan_store.RUN_NOTE_GONE:
@@ -949,42 +940,38 @@ class ScanTab(QFrame):
         self._refresh_overview()
 
     # -- 쪽 그리기 ------------------------------------------------------------
-    ACCOUNT_PAGES = (TAB_GROWTH, TAB_LARGE, TAB_DIRS)
+    # 고른 계정의 스냅샷 줄만 보는 쪽 - 계정이나 그 줄이 바뀌면 다시 그린다. 2026-12-17 부터는 상세 스캔
+    # 쪽 모두가 고른 계정 하나를 본다 ("항상 모든 것은 선택한 계정 내에서") - 나머지 쪽도 그리는 입력에
+    # 고른 계정을 넣는다 (`_page_input`).
+    ACCOUNT_PAGES = (TAB_GROWTH, TAB_LARGE, TAB_DIRS, TAB_OWNERS, TAB_VERIFY)
 
     def _page_input(self, index: int):
         """그 쪽이 그리는 데 쓰는 것 전부. 지난번과 같으면 다시 그릴 까닭이 없다."""
 
         snapshot = self._scan_snapshot
         if index == TAB_RUNS:
-            # '모든 계정' 이면 계정을 바꿔도 같은 그림이지만, 고른 계정도 넣어 둔다 - 끄면 그
-            # 계정이 바로 보여야 한다. 요약의 run 목록은 **객체 그대로** 넣는다 - 같은 것이면
-            # 견주기가 곧 끝난다. 예전에는 그릴지 볼 때마다 계정 전부의 `repr(entry.runs)` 를
-            # 만들었다 (계정 수 x run 수 글자, 한 계정만 볼 때도).
+            # 요약의 run 목록은 **객체 그대로** 넣는다 - 같은 것이면 견주기가 곧 끝난다. 예전에는
+            # 그릴지 볼 때마다 계정 전부의 `repr(entry.runs)` 를 만들었다.
             account = self._selected_account()
-            everyone = self.runs_page.all_accounts()
-            picked = self._runs_picked or everyone
-            chosen = account.account_id if account is not None else None
-            shown = [entry for entry in (snapshot.accounts if snapshot else ())
-                     if picked and (everyone or entry.account_id == chosen)]
-            return (account, everyone, picked, path_check.version(),
-                    tuple((entry.account_id, entry.account_name, entry.current_measured_kb,
-                           entry.runs) for entry in shown),
-                    tuple((item.account_id, item.name, item.path)
-                          for item in self._get_config().accounts))
+            entry = _entry_for(snapshot, account.account_id if account else None)
+            shown = (entry.account_id, entry.account_name, entry.current_measured_kb,
+                     entry.runs) if entry is not None else None
+            return (account, path_check.version(), shown)
         if index in self.ACCOUNT_PAGES:
             account = self._selected_account()
             # 새로고침이 없어진 것을 찾으면 그 줄이 '없어짐' 으로 바뀌어야 한다 (`recheck_paths`).
             return (account, _entry_for(snapshot, account.account_id if account else None),
                     path_check.version())
         if index == TAB_OVERVIEW:
-            return (self.overview,)
+            return (self.overview, getattr(snapshot, "night", None))
         if index == TAB_GUIDE:
             return (id(snapshot), self._health_version, path_check.version(), self._guide_account_id(),
                     self._get_config().settings.detail_scan_cold_days,
                     tuple((item.account_id, item.name) for item in self._get_config().accounts))
         if index == TAB_ACCOUNTS:
             return (snapshot, self._get_config().accounts, getattr(self, "_running", False))
-        return (snapshot, self._get_config().settings)
+        # 요약 · 최근 늘어난 곳 - 고른 계정이 바뀌면 다시 그린다.
+        return (snapshot, self._get_config().settings, self.scan_account_combo.currentData())
 
     def _draw_page(self, index: int, force: bool = False) -> None:
         if self._scan_snapshot is None or not 0 <= index < len(self._pages):
@@ -997,6 +984,9 @@ class ScanTab(QFrame):
             if self.overview is not None:
                 config = self._get_config()
                 self.overview_page.show_overview(self.overview, config.settings, config)
+            # 이 밤 계정마다 (2026-12-17) - 고른 계정의 줄을 짚는다.
+            self.overview_page.show_night(getattr(self._scan_snapshot, "night", None),
+                                          self.scan_account_combo.currentData() or "")
         elif index == TAB_GUIDE:
             self._draw_guide()
         elif index == TAB_SUMMARY:
@@ -1012,18 +1002,16 @@ class ScanTab(QFrame):
             self.dirs_page.show_account(self._scan_snapshot, self._selected_account())
         elif index == TAB_RUNS:
             self.runs_page.cold_days = self._get_config().settings.detail_scan_cold_days
-            if not (self._runs_picked or self.runs_page.all_accounts()):
-                self.runs_page.ask_account(self._scan_snapshot, self._get_config().accounts)
-            else:
-                self.runs_page.show_account(self._scan_snapshot, self._selected_account(),
-                                            self._get_config().accounts)
+            self.runs_page.show_account(self._scan_snapshot, self._selected_account(),
+                                        self._get_config().accounts)
         elif index == TAB_OWNERS:
             self.owners_page.show_account(self._scan_snapshot, self._selected_account())
         elif index == TAB_VERIFY:
-            self.verify_page.show_runs(self._scan_snapshot, self._get_config().accounts)
+            self.verify_page.show_runs(self._scan_snapshot, self._get_config().accounts,
+                                       self._selected_account())
         elif index == TAB_RECENT:
             self.recent_page.show_history(getattr(self._scan_snapshot, "recent", None),
-                                          self._get_config().accounts)
+                                          self._get_config().accounts, account=self._selected_account())
 
     def _draw_pages(self, everything: bool = False) -> None:
         """지금 보이는 쪽을 (바뀌었으면) 그린다. `everything` 이면 모든 쪽."""
@@ -1063,17 +1051,21 @@ class ScanTab(QFrame):
 
     # -- 요약 ------------------------------------------------------------
     def _refresh_digest(self, snapshot) -> None:
-        """카드 넷과 살펴볼 것 목록."""
+        """카드 넷과 살펴볼 것 목록 - 화면 머리에서 고른 계정 하나 (2026-12-17 "항상 모든 것은 선택한
+        계정 내에서"). 계정이 하나도 없을 때만 모든 계정(= 빈 요약)."""
 
+        account = self._selected_account()
         self.summary_page.show_digest(
-            scan_digest.build(snapshot, self._get_config().settings)
-        )
-        self.summary_page.show_night(getattr(snapshot, "night", None))
+            scan_digest.build(snapshot, self._get_config().settings,
+                              account_id=account.account_id if account else None),
+            root=account.path if account else "")
+        self.summary_page.show_night(getattr(snapshot, "night", None),
+                                     account.account_id if account else "", account.name if account else "")
         from .. import unread
 
-        accounts = self._get_config().accounts
+        accounts = [account] if account else self._get_config().accounts
         self.summary_page.show_unread(unread.collect(
-            snapshot, {account.account_id: account.path for account in accounts}))
+            snapshot, {item.account_id: item.path for item in accounts}))
 
     def _refresh_large_files(self) -> None:
         self.large_page.show_account(self._scan_snapshot, self._selected_account())
@@ -1109,27 +1101,10 @@ class ScanTab(QFrame):
         보였다. 표를 눌러서 바꿀 수 있다는 것도 그래서 눈에 안 들어왔다.
         """
 
-        # run 폴더별을 보는 중에 위 콤보로 고른 것도 '골랐다' 다.
-        if self.detail_stack.currentIndex() == TAB_RUNS:
-            self._runs_picked = True
         # 계정을 바꾸면 지금 보이는 쪽만 다시 그린다 - 나머지는 보일 때 (`_draw_page`).
         self._draw_pages()
         self.accounts_page.mark_account(self.scan_account_combo.currentData())
-
-    def _on_runs_account_picked(self, account_id: str) -> None:
-        """run 폴더별의 '어느 계정의 run 을 볼까요?' 에서 골랐다 - 위 콤보도 그 계정으로."""
-
-        self._runs_picked = True
-        index = self.scan_account_combo.findData(account_id)
-        if index >= 0 and index != self.scan_account_combo.currentIndex():
-            self.scan_account_combo.setCurrentIndex(index)   # -> `_on_scan_account_chosen` 이 그린다
-        else:
-            self._draw_page(TAB_RUNS)
-
-    def _on_runs_all_toggled(self, on: bool) -> None:
-        if on:
-            self._runs_picked = True
-        self._draw_page(TAB_RUNS)
+        self.overview_page.mark_account(self.scan_account_combo.currentData() or "")
 
     def _trigger_scan_now(self) -> None:
         if self._view_only:

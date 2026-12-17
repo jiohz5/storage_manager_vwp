@@ -679,12 +679,15 @@ class ScanTabGuideTests(_Gui):
             self.assertIs(self.tab.detail_stack.widget(index), page, TAB_KEYS[index])
         self.assertTrue(i18n.t("shell.scan.sub.guide"))
 
-    def test_the_guide_follows_the_account_picked_at_the_top_right(self):
+    def test_the_guide_follows_the_chosen_account_only(self):
+        """2026-12-17 "항상 모든 것은 선택한 계정 내에서 - 계정 상관없이 모두 합친 값은 원하던 바가 아냐" -
+        '모든 계정' 단추는 없다."""
+
         from smvwp.gui.guide_page import COL_ACCOUNT
         from smvwp.gui.scan_pages import TAB_GUIDE
 
         page = self.tab.guide_page
-        self.assertFalse(page.all_check.isChecked(), "처음에는 고른 계정 하나")
+        self.assertFalse(hasattr(page, "all_check"))
         self.tab.retranslate()   # 창이 띄울 때처럼 - 위 콤보를 계정으로 채운다
         combo = self.tab.scan_account_combo
         self.tab.show_page(TAB_GUIDE)
@@ -700,14 +703,7 @@ class ScanTabGuideTests(_Gui):
         self.assertEqual((card.count, card.size_kb), (0, 0))
         self.assertEqual(page.table.rowCount(), 0)
         self.assertIn("proj_backup", page.band.caption.text())
-
-        # '모든 계정' - 예전 모습 그대로 (계정 칸이 선다).
-        page.all_check.setChecked(True)
-        self.assertEqual((card.count, card.size_kb), (1, 600 * GB))
-        self.assertFalse(page.table.isColumnHidden(COL_ACCOUNT))
-        self.assertNotIn("proj_backup", page.band.caption.text())
-        page.all_check.setChecked(False)
-        self.assertEqual(card.count, 0)
+        self.assertEqual(self.tab._guide_account_id(), "b1")
 
     def test_the_guide_shows_the_confirmed_backup_without_any_link(self):
         from smvwp.gui.scan_pages import TAB_GUIDE
@@ -719,12 +715,12 @@ class ScanTabGuideTests(_Gui):
         self.assertEqual((card.count, card.size_kb), (1, 600 * GB))
 
     def test_run_folders_start_with_one_account_and_open_inside(self):
-        """'모든 계정' 이 기본이면 열 때마다 계정 전부의 run 을 한 표에 그려 느렸다 (2026-12-08)."""
+        """run 폴더별은 고른 계정 하나 - '모든 계정' 은 없다 (2026-12-17)."""
 
         from unittest.mock import patch
 
         page = self.tab.runs_page
-        self.assertFalse(page.all_check.isChecked())
+        self.assertFalse(hasattr(page, "all_check"))
         self.assertTrue(page.inside_btn.isVisibleTo(page))
 
         def run_now(worker, *args):

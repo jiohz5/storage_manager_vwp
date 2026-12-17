@@ -1,7 +1,14 @@
-"""하루 한 바퀴 되나 - 등록한 계정을 평일 하루(밤 + 낮)에 다 잴 수 있나, 안 되면 무엇을 더.
+"""하루 한 바퀴 되나 - 밤에 프로젝트 한 바퀴, 남은 밤과 낮에 백업 한 바퀴가 되나, 안 되면 무엇을 더.
 
 2026-12-16 사용자 "지금 내가 등록한 걸 꼭 하루 한 바퀴 돌릴 수 있는지 안 되는지, 그럼 자원을
-더 투입해야 하는지 볼 것". 상세 스캔 현황 맨 위 카드가 이것을 그린다.
+더 투입해야 하는지 볼 것". 상세 스캔 현황 카드가 이것을 그린다.
+
+2026-12-17 사용자 "가장 크고 파일 많은 백업 계정은 낮 동안 천천히, 밤엔 프로젝트 계정이 한 바퀴 다
+나오면 그때 백업" · "프로젝트 계정이 x32 여야 한 바퀴가 다 돈다면 부하에 위험한가". 예전 판정은 밤에
+프로젝트와 백업을 다 합쳐 '밤만으로 되려면 계정 안 스레드 16 → 32' 를 권했다 - 백업이 큰 탓인데
+프로젝트가 모자란 것처럼 읽혔고, 부하 시험(T1216.9)에서 x32 는 x16 보다 빨라지지 않는다 (갈래 하나가
+파이썬 한계로 1.3~1.8코어에서 막힌다: 1x16 26.4천/초 · 1x32 21.9천, 7x16 143천 · 7x32 149천).
+그래서 둘을 따로 묻는다.
 
 ## 어림
 - 계정 하나의 한 바퀴 = 디렉터리 수 x 디렉터리 하나에 든 시간(중앙값) -
@@ -9,12 +16,13 @@
   (`guessed`). 빠르기는 실제로 돈 밤의 것이라, 한 볼륨에서 둘이 같이 돌아 서로 느려졌으면
   다음 날 어림이 그만큼 늘어난다 - 저절로 맞아진다.
 - 밤은 야간 스캔과 **같은 짜임**으로 센다 (`nightly_scan.shift_phases` · `_plan_groups`): 프로젝트 몫
-  다음에 백업 몫, 몫마다 갈래(볼륨 묶음)가 함께 돌고 갈래 안 계정은 하나씩. 밤 한 바퀴 =
-  몫마다 가장 긴 갈래의 합.
-- 낮은 볼륨마다 하나, `daytime_parallel_volumes` 갈래, 백업 몫 먼저. 스레드가 밤보다 적은
-  만큼 느리게 센다 (`daytime_walk_workers / checkpoint_workers`) - 낮은 부하 안전장치가 쉬게도
-  하니 넉넉히 잡지 않는다.
-- 하루에 한 바퀴의 몇 % = 밤 시간 / 밤 한 바퀴 + 낮 시간 / 낮 한 바퀴. 100% 를 넘으면 하루에 된다.
+  다음에 백업 몫, 몫마다 갈래(볼륨 묶음)가 함께 돌고 갈래 안 계정은 하나씩. 몫 시간 = 가장 긴 갈래.
+- **프로젝트**: 밤 시간 / 프로젝트 몫 - 1 이 넘으면 밤마다 프로젝트 한 바퀴.
+- **백업**: 프로젝트가 끝나고 남은 밤 / 밤의 백업 몫 + 낮 시간 / 낮의 백업 몫. 낮은 백업만 센다
+  (낮 스캔은 백업 몫이 먼저 - `nightly_scan.off_shift`), 볼륨마다 하나, `daytime_parallel_volumes`
+  갈래, 스레드가 밤보다 적은 만큼 느리게 (`daytime_walk_workers / checkpoint_workers`) - 낮은 부하
+  안전장치가 쉬게도 하니 넉넉히 잡지 않는다. 1 이 넘으면 하루에 백업 한 바퀴.
+- 스레드는 16 까지만 권한다 (`USEFUL_THREADS`) - 그 위는 빨라지지 않고 서버 CPU 만 더 쓴다.
 """
 
 from __future__ import annotations
@@ -32,13 +40,18 @@ VERDICT_SHORT = "short"   # 하루에 안 된다
 
 # 설정이 올라갈 수 있는 끝 (`config._NUMBER_RANGES` 와 같게).
 MAX_SAME_VOLUME = 3
-MAX_THREADS = 32
 MAX_PARALLEL = 16
+# 계정 안 스레드를 이만큼까지만 권한다. 설정은 32 까지 받지만 부하 시험에서 갈래 하나는 16 을 넘으면
+# 빨라지지 않았다 (T1216.9: 1x16 26.4천/초 · 1x32 21.9천, 7x16 143천 · 7x32 149천 - 서버 CPU 만 더 씀).
+USEFUL_THREADS = 16
+
+SHARE_PROJECT = "project"
+SHARE_BACKUP = "backup"
 
 
 @dataclass
 class Lane:
-    """가장 긴 갈래 - 그 안 계정은 하나씩 돈다."""
+    """몫에서 가장 긴 갈래 - 그 안 계정은 하나씩 돈다."""
 
     seconds: float
     names: List[str]
@@ -51,38 +64,95 @@ class Lane:
 @dataclass
 class DailyPass:
     accounts: int = 0
+    projects: int = 0
+    backups: int = 0
     guessed: int = 0
     work_seconds: float = 0.0      # 계정 다 합친 일 (하나씩 돌면)
     night_hours: float = 0.0
     night_lanes: int = 1
     per_volume: int = 1
     volumes: int = 0
-    night_seconds: float = 0.0     # 밤 짜임으로 한 바퀴
+    night_seconds: float = 0.0     # 밤 짜임으로 프로젝트 몫 + 백업 몫
     phase_seconds: List[Tuple[str, float]] = field(default_factory=list)   # (몫, 초)
     day_hours: float = 0.0         # 0 이면 낮 스캔 안 함
     day_lanes: int = 1
-    day_seconds: float = 0.0
+    day_seconds: float = 0.0       # 낮 짜임으로 백업 몫 (낮은 백업을 맡는다)
     day_slower: float = 1.0        # 낮이 밤보다 몇 배 느린가 (스레드 비)
-    longest: Optional[Lane] = None
+    longest: Optional[Lane] = None         # 프로젝트 몫에서 가장 긴 갈래 (프로젝트가 없으면 None)
+    backup_longest: Optional[Lane] = None  # 밤 백업 몫에서 가장 긴 갈래
     levers: List[Tuple[str, str, str]] = field(default_factory=list)   # (열쇠, 글, 툴팁)
 
     @property
+    def night_window(self) -> float:
+        return self.night_hours * 3600
+
+    @property
+    def project_seconds(self) -> float:
+        return dict(self.phase_seconds).get(SHARE_PROJECT, 0.0)
+
+    @property
+    def backup_seconds(self) -> float:
+        return dict(self.phase_seconds).get(SHARE_BACKUP, 0.0)
+
+    @property
     def night_share(self) -> float:
+        """밤 하나가 (프로젝트 + 백업) 한 바퀴의 몇 배."""
+
         if self.night_seconds <= 0:
             return 1.0
-        return self.night_hours * 3600 / self.night_seconds
+        return self.night_window / self.night_seconds
+
+    @property
+    def project_share(self) -> float:
+        """밤 하나가 프로젝트 한 바퀴의 몇 배 (1 이면 꼭 한 바퀴). 프로젝트가 없으면 1."""
+
+        if self.project_seconds <= 0:
+            return 1.0
+        return self.night_window / self.project_seconds
+
+    @property
+    def left_night_seconds(self) -> float:
+        """프로젝트 몫이 끝나고 남은 밤."""
+
+        return max(0.0, self.night_window - self.project_seconds)
+
+    @property
+    def backup_night_share(self) -> float:
+        if self.backup_seconds <= 0:
+            return 0.0
+        return self.left_night_seconds / self.backup_seconds
 
     @property
     def day_share(self) -> float:
+        """낮 하나가 백업 한 바퀴의 몇 배."""
+
         if self.day_hours <= 0 or self.day_seconds <= 0:
             return 0.0
         return self.day_hours * 3600 / self.day_seconds
 
     @property
-    def share(self) -> float:
-        """하루에 한 바퀴의 몇 배 (1 이면 꼭 한 바퀴)."""
+    def backup_share(self) -> float:
+        """하루(남은 밤 + 낮)가 백업 한 바퀴의 몇 배. 백업이 없으면 1."""
 
-        return self.night_share + self.day_share
+        if self.backup_seconds <= 0:
+            return 1.0
+        return self.backup_night_share + self.day_share
+
+    @property
+    def share(self) -> float:
+        """하루에 한 바퀴의 몇 배 - 프로젝트 · 백업 중 모자란 쪽 (1 이면 꼭 한 바퀴)."""
+
+        return min(self.project_share, self.backup_share)
+
+    @property
+    def short_of(self) -> str:
+        """모자란 몫 - 프로젝트가 밤에 안 끝나면 프로젝트, 아니면 백업. 다 되면 빈 글."""
+
+        if self.project_share < 1:
+            return SHARE_PROJECT
+        if self.backup_share < 1:
+            return SHARE_BACKUP
+        return ""
 
     @property
     def verdict(self) -> str:
@@ -90,15 +160,16 @@ class DailyPass:
             return VERDICT_NONE
         if self.night_share >= 1:
             return VERDICT_NIGHT
-        if self.share >= 1:
+        if not self.short_of:
             return VERDICT_DAY
         return VERDICT_SHORT
 
     @property
     def pass_days(self) -> float:
-        """한 바퀴에 평일 며칠."""
+        """모자란 몫의 한 바퀴에 평일 며칠 (프로젝트면 밤 수)."""
 
-        return 1 / self.share if self.share > 0 else float("inf")
+        share = self.project_share if self.short_of == SHARE_PROJECT else self.backup_share
+        return 1 / share if share > 0 else float("inf")
 
 
 def _day_hours(settings, cron) -> float:
@@ -112,29 +183,28 @@ def _day_hours(settings, cron) -> float:
     return max(0.0, (start_hour - opens) % 24)
 
 
-def _shift(accounts, seconds: Dict[str, float], later, parallel: int, per_volume: int,
-           slower: float = 1.0):
-    """`(한 바퀴 초, [(몫, 초)], 가장 긴 갈래, 함께 도는 갈래 수)` - 야간 스캔과 같은 짜임."""
+def _phases(accounts, seconds: Dict[str, float], later, parallel: int, per_volume: int,
+            slower: float = 1.0):
+    """`[(몫, 초, 가장 긴 갈래 (초, 계정들))]` 과 함께 도는 갈래 수 - 야간 스캔과 같은 짜임."""
 
     later_ids = {account.account_id for account in accounts if later(account)}
-    total, phases, longest, lanes = 0.0, [], None, 1
+    phases, lanes = [], 1
     for phase in nightly_scan.shift_phases(accounts, later_ids):
         groups, together, count = nightly_scan._plan_groups(phase, parallel, per_volume)
         spans = [(sum(seconds[account.account_id] for account in group) * slower, group)
                  for group in groups]
         lanes = max(lanes, count)
         if together:
-            phase_seconds, group = max(spans, key=lambda span: span[0])
+            longest = max(spans, key=lambda span: span[0])
+            phase_seconds = longest[0]
         else:
             # 함께 돌지 않으면 갈래들이 하나씩 - 다 더한다.
             phase_seconds = sum(span[0] for span in spans)
-            group = [account for _seconds, members in spans for account in members]
+            longest = (phase_seconds, [account for _seconds, members in spans for account in members])
         # 몫은 백업이냐 아니냐로 갈렸다 (`nightly_scan.off_shift`).
-        phases.append(("backup" if health.looks_like_backup(phase[0]) else "project", phase_seconds))
-        total += phase_seconds
-        if longest is None or phase_seconds > longest[0]:
-            longest = (phase_seconds, group)
-    return total, phases, longest, lanes
+        share = SHARE_BACKUP if health.looks_like_backup(phase[0]) else SHARE_PROJECT
+        phases.append((share, phase_seconds, longest))
+    return phases, lanes
 
 
 def _lane(span, seconds: Dict[str, float]) -> Lane:
@@ -167,37 +237,55 @@ def build(overview: scan_overview.Overview, config, cron=None) -> DailyPass:
     per_volume = nightly_scan.night_per_volume(settings, False, False)
     threads = max(1, int(getattr(settings, "checkpoint_workers", 1)))
     day_threads = max(1, int(getattr(settings, "daytime_walk_workers", 1)))
+    backups = [account for account in accounts if health.looks_like_backup(account)]
 
     result.accounts = len(accounts)
+    result.backups = len(backups)
+    result.projects = len(accounts) - len(backups)
     result.guessed = sum(1 for account in accounts if items[account.account_id].guessed)
     result.work_seconds = sum(seconds.values())
     result.night_hours = float((end_hour - start_hour) % 24 or 24)
     result.per_volume = per_volume
     result.volumes = len(nightly_scan.group_accounts_by_volume(accounts))
 
-    night, phases, longest, lanes = _shift(
-        accounts, seconds, nightly_scan.off_shift(False), parallel, per_volume)
-    result.night_seconds, result.phase_seconds, result.night_lanes = night, phases, lanes
-    result.longest = _lane(longest, seconds)
+    phases, lanes = _phases(accounts, seconds, nightly_scan.off_shift(False), parallel, per_volume)
+    result.phase_seconds = [(share, phase_seconds) for share, phase_seconds, _longest in phases]
+    result.night_seconds = sum(phase_seconds for _share, phase_seconds, _longest in phases)
+    result.night_lanes = lanes
+    for share, _phase_seconds, longest in phases:
+        if share == SHARE_PROJECT:
+            result.longest = _lane(longest, seconds)
+        else:
+            result.backup_longest = _lane(longest, seconds)
 
     result.day_hours = _day_hours(settings, cron)
-    if result.day_hours:
+    if result.day_hours and backups:
+        # 낮은 백업을 맡는다 - 볼륨마다 하나, 스레드가 적은 만큼 느리게.
         result.day_slower = max(1.0, threads / day_threads)
-        day, _phases, _longest, day_lanes = _shift(
-            accounts, seconds, nightly_scan.off_shift(True),
-            max(1, int(getattr(settings, "daytime_parallel_volumes", 1))), 1, result.day_slower)
-        result.day_seconds, result.day_lanes = day, day_lanes
-    result.levers = _levers(result, accounts, settings, parallel, threads)
+        day, day_lanes = _phases(backups, seconds, lambda _account: False,
+                                 max(1, int(getattr(settings, "daytime_parallel_volumes", 1))), 1,
+                                 result.day_slower)
+        result.day_seconds = sum(phase_seconds for _share, phase_seconds, _longest in day)
+        result.day_lanes = day_lanes
+    result.levers = _levers(result, accounts, backups, settings, parallel, threads, day_threads)
     return result
 
 
-def _levers(result: DailyPass, accounts, settings, parallel: int, threads: int):
-    """밤만으로 모자라면 무엇을 올리나 - 가장 긴 갈래를 줄이는 것만, 효과 큰 차례로."""
+def _levers(result: DailyPass, accounts, backups, settings, parallel: int, threads: int,
+            day_threads: int):
+    """모자란 몫에 무엇을 올리나 - 그 몫의 가장 긴 갈래를 줄이는 것만, 효과 큰 차례로."""
 
-    if result.night_share >= 1 or result.longest is None:
-        return []
+    if result.short_of == SHARE_PROJECT:
+        return _project_levers(result, accounts, parallel, threads)
+    if result.short_of == SHARE_BACKUP:
+        return _backup_levers(result, backups, settings, day_threads)
+    return []
+
+
+def _project_levers(result: DailyPass, accounts, parallel: int, threads: int):
     lane = result.longest
-    hours = result.night_hours
+    if lane is None:
+        return []
     levers = []
     room = nightly_scan.lane_room(accounts, result.per_volume)
     if lane.many_volumes and parallel < min(room, MAX_PARALLEL):
@@ -208,15 +296,40 @@ def _levers(result: DailyPass, accounts, settings, parallel: int, threads: int):
         levers.append(("same_volume",
                        i18n.t("daily.lever.same_volume", old=result.per_volume, new=result.per_volume + 1),
                        i18n.t("daily.lever.same_volume_tip")))
-    if threads < MAX_THREADS:
-        levers.append(("threads", i18n.t("daily.lever.threads", old=threads, new=min(MAX_THREADS, threads * 2)),
+    if threads < USEFUL_THREADS:
+        levers.append(("threads", i18n.t("daily.lever.threads", old=threads,
+                                         new=min(USEFUL_THREADS, threads * 2)),
                        i18n.t("daily.lever.threads_tip", name=lane.biggest,
-                              need=scan_plan.left_text(lane.biggest_seconds), hours=f"{hours:g}")))
+                              need=scan_plan.left_text(lane.biggest_seconds), hours=f"{result.night_hours:g}")))
+    if levers:
+        return levers
+    if lane.biggest_seconds > result.night_window:
+        # 계정 하나가 밤보다 길다 - 계정 하나는 한 프로세스라 무엇을 올려도 그 계정은 안 빨라진다.
+        return [("one_account", i18n.t("daily.lever.one_account", name=lane.biggest,
+                                       nights=_days(lane.biggest_seconds / max(1.0, result.night_window))),
+                 i18n.t("daily.lever.one_account_tip", name=lane.biggest,
+                        need=scan_plan.left_text(lane.biggest_seconds), hours=f"{result.night_hours:g}"))]
+    return [("resource", i18n.t("daily.lever.resource"),
+             i18n.t("daily.lever.resource_tip", names=", ".join(lane.names[:4])))]
+
+
+def _backup_levers(result: DailyPass, backups, settings, day_threads: int):
     if not result.day_hours:
-        levers.append(("day", i18n.t("daily.lever.day"), i18n.t("daily.lever.day_tip")))
-    if result.share < 1 and not any(key in ("parallel", "same_volume", "threads") for key, _t, _p in levers):
-        levers.append(("resource", i18n.t("daily.lever.resource"),
-                       i18n.t("daily.lever.resource_tip", names=", ".join(lane.names[:4]))))
+        return [("day", i18n.t("daily.lever.day"), i18n.t("daily.lever.day_tip"))]
+    levers = []
+    day_parallel = max(1, int(getattr(settings, "daytime_parallel_volumes", 1)))
+    volumes = len(nightly_scan.group_accounts_by_volume(list(backups)))
+    if day_parallel < min(volumes, MAX_PARALLEL):
+        levers.append(("day_volumes", i18n.t("daily.lever.day_volumes", old=day_parallel,
+                                             new=min(volumes, MAX_PARALLEL)),
+                       i18n.t("daily.lever.day_volumes_tip")))
+    if day_threads < USEFUL_THREADS:
+        levers.append(("day_threads", i18n.t("daily.lever.day_threads", old=day_threads,
+                                             new=min(USEFUL_THREADS, day_threads * 2)),
+                       i18n.t("daily.lever.day_volumes_tip")))
+    if not levers:
+        levers.append(("backup_days", i18n.t("daily.lever.backup_days", days=_days(result.pass_days)),
+                       i18n.t("daily.lever.backup_days_tip")))
     return levers
 
 
@@ -224,9 +337,9 @@ def _levers(result: DailyPass, accounts, settings, parallel: int, threads: int):
 
 def verdict_text(daily: DailyPass) -> str:
     if daily.verdict == VERDICT_SHORT:
-        return i18n.t("daily.verdict.short", days=_days(daily.pass_days))
+        return i18n.t(f"daily.verdict.short_{daily.short_of}", days=_days(daily.pass_days))
     if daily.verdict == VERDICT_NIGHT:
-        spare = daily.night_hours * 3600 - daily.night_seconds
+        spare = daily.night_window - daily.night_seconds
         return i18n.t("daily.verdict.night", spare=scan_plan.left_text(spare))
     return i18n.t(f"daily.verdict.{daily.verdict}")
 
@@ -237,11 +350,16 @@ def _days(days: float) -> str:
     return f"{days:.1f}".rstrip("0").rstrip(".")
 
 
+def percent(share: float) -> int:
+    return int(round(share * 100))
+
+
 def code_text(daily: DailyPass) -> str:
-    """진단 · 터미널 한 줄 - `하루 한 바퀴: 밤만으로 됨 (밤 8시간에 한 바퀴 5시간 · 갈래 6)`."""
+    """진단 · 터미널 한 줄 - `하루 한 바퀴: 밤 프로젝트 · 낮 백업으로 됨 (밤 8시간 · 프로젝트 5시간 ·
+    백업 하루에 173% · 갈래 6)`."""
 
     return i18n.t(
         "daily.line", verdict=verdict_text(daily), hours=f"{daily.night_hours:g}",
-        need=scan_plan.left_text(daily.night_seconds), lanes=daily.night_lanes,
-        percent=int(round(daily.share * 100)),
+        project=scan_plan.left_text(daily.project_seconds), backup=percent(daily.backup_share),
+        lanes=daily.night_lanes,
     )

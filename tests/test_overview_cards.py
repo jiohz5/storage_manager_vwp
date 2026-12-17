@@ -101,7 +101,7 @@ class OverviewCardTests(unittest.TestCase):
 
     def test_each_part_is_a_card(self):
         cards = self.page.cards
-        self.assertEqual(list(cards), ["pass", "daily", "plan", "schedule", "accounts", "runs"])
+        self.assertEqual(list(cards), ["pass", "night", "daily", "plan", "schedule", "accounts", "runs"])
         for name, card in cards.items():
             with self.subTest(card=name):
                 self.assertEqual(card.objectName(), "card")
@@ -171,6 +171,96 @@ class OverviewCardTests(unittest.TestCase):
             i18n.set_language("ko")
 
 
+def _story(running: bool = True):
+    from smvwp import night_story
+
+    now = datetime(2026, 12, 3, 1, 12)
+    start = now - timedelta(hours=3, minutes=12)
+
+    def block(account_id, name, share, phase, started, ended, outcome, done=None, left=None):
+        return night_story.Block(account_id=account_id, name=name, share=share, reason="age", deferred=False,
+                                 phase=phase, lane=0, volume="v1", status="", started=started, ended=ended,
+                                 done_dirs=done, failed_dirs=0, partial_dirs=0, left_dirs=left, outcome=outcome)
+
+    return night_story.Story(
+        run_id="r1", mode=night_story.MODE_NIGHT, status="running" if running else "completed",
+        started=start, ended=None if running else now, parallel=2, now=now, blocks=[
+            block("a7", "acct7", "backup", 1, None, None, night_story.OUT_NOT_REACHED),
+            block("a4", "acct4", "project", 0, start + timedelta(hours=1), None, night_story.OUT_RUNNING, 1200, 300),
+            block("a0", "acct0", "project", 0, start, start + timedelta(minutes=55), night_story.OUT_DONE, 4321),
+        ])
+
+
+class NightByAccountTests(unittest.TestCase):
+    """2026-12-17 사용자 "현황에 잘 안 보여, 어떤 계정이 이 밤에 얼마나 돌았는지인데"."""
+
+    def setUp(self):
+        _app()
+        i18n.set_language("ko")
+        from smvwp.gui.overview_page import OverviewPage
+
+        self.page = OverviewPage()
+        self.page.resize(1200, 900)
+        self.page.show_overview(_overview(), _Settings())
+
+    def tearDown(self):
+        self.page.deleteLater()
+
+    def cell(self, row, column):
+        from smvwp.gui.overview_page import Chip
+
+        table = self.page.night_table
+        item = table.item(row, column)
+        if item is not None:
+            return item.text()
+        widget = table.cellWidget(row, column)
+        chips = widget.findChildren(Chip) if widget is not None else []
+        return chips[0].text() if chips else ""
+
+    def test_each_account_is_a_row_with_its_share_time_and_folders(self):
+        from smvwp.gui import overview_page as module
+
+        self.page.show_night(_story())
+        table = self.page.night_table
+        self.assertEqual(self.page.night_title.text(), "지금 도는 실행 - 계정마다")
+        self.assertEqual([self.cell(row, module.N_ACCOUNT) for row in range(3)], ["acct0", "acct4", "acct7"],
+                         "시작한 차례대로, 차례만 있던 것은 아래")
+        self.assertEqual(self.cell(0, module.N_SHARE), "프로젝트")
+        self.assertEqual(self.cell(0, module.N_SPAN), "22:00 → 22:55")
+        self.assertEqual(self.cell(0, module.N_TOOK), "55분")
+        self.assertEqual(self.cell(0, module.N_DIRS), "4,321")
+        self.assertEqual(self.cell(0, module.N_RESULT), "그 바퀴를 끝냄")
+        self.assertEqual(self.cell(1, module.N_TOOK), "2시간 12분", "도는 중이면 지금까지")
+        self.assertEqual(self.cell(1, module.N_DIRS), "1,200 · 남은 300")
+        self.assertEqual(self.cell(2, module.N_SHARE), "백업")
+        self.assertEqual(self.cell(2, module.N_SPAN), "-")
+        self.assertIsNotNone(table.cellWidget(1, module.N_PASS), "이 바퀴 막대 - 현황의 계정 진행")
+        self.assertFalse(table.isHidden())
+
+    def test_a_finished_night_names_when_and_the_chosen_account_is_marked(self):
+        from smvwp.gui import overview_page as module
+
+        self.page.show_night(_story(running=False), "a4")
+        self.assertEqual(self.page.night_title.text(), "지난밤 - 계정마다")
+        self.assertIn("22:00 → 01:12", self.page.night_when.text())
+        table = self.page.night_table
+        self.assertEqual([index.row() for index in table.selectionModel().selectedRows()], [1])
+        picked = []
+        self.page.account_selected.connect(picked.append)
+        self.page.mark_account("a0")
+        self.assertEqual(picked, [], "짚기는 신호를 내지 않는다 (위 계정 고르기와 맞물려 돌지 않게)")
+        self.assertEqual([index.row() for index in table.selectionModel().selectedRows()], [0])
+        opened = []
+        self.page.account_opened.connect(opened.append)
+        table.cellDoubleClicked.emit(2, module.N_ACCOUNT)
+        self.assertEqual(opened, ["a7"])
+
+    def test_without_a_run_it_says_so(self):
+        self.page.show_night(None)
+        self.assertTrue(self.page.night_table.isHidden())
+        self.assertIn("아직 실행 기록이 없습니다", self.page.night_empty.text())
+
+
 class _NightSettings(_Settings):
     nightly_parallel_accounts = 8
     night_volume_accounts = 2
@@ -180,18 +270,22 @@ class _NightSettings(_Settings):
     daytime_walk_workers = 2
 
 
-def _daily_config(hours):
-    """계정마다 한 바퀴 시간 `{이름: 시간}` - 모두 다른 볼륨 (`/v이름/이름`)."""
+def _daily_config(hours, backups=(), **settings):
+    """계정마다 한 바퀴 시간 `{이름: 시간}` - 모두 다른 볼륨 (`/v이름/이름`). `backups` 의 이름은 백업."""
 
     from types import SimpleNamespace
 
     accounts = [SimpleNamespace(account_id=f"a{index}", name=f"acct{index}", path=f"/v{index}/acct{index}",
-                                enabled=True, kind_is_backup=False, kind_is_project=True)
+                                enabled=True, kind_is_backup=f"acct{index}" in backups,
+                                kind_is_project=f"acct{index}" not in backups)
                 for index in range(9)]
     overview = _overview()
     for item in overview.accounts:
         item.full_seconds = hours.get(item.name, 1) * 3600.0
-    return overview, SimpleNamespace(accounts=accounts, settings=_NightSettings())
+    night = _NightSettings()
+    for key, value in settings.items():
+        setattr(night, key, value)
+    return overview, SimpleNamespace(accounts=accounts, settings=night)
 
 
 class DailyCardTests(unittest.TestCase):
@@ -236,17 +330,33 @@ class DailyCardTests(unittest.TestCase):
         facts = self.chips(self.page.daily_facts)
         self.assertIn("밤 8시간 · 갈래 8", facts)
         self.assertIn("낮 스캔 안 함", facts)
-        self.assertIn("하루에 한 바퀴의 267%", self.page.daily_share.text())
+        self.assertEqual(self.page.project_label.text(), "프로젝트 · 밤")
+        self.assertEqual(self.page.project_text.text(), "밤 8시간에 3시간")
+        self.assertEqual(self.page.backup_text.text(), "백업 계정 없음")
 
-    def test_a_short_day_names_what_to_raise(self):
+    def test_a_short_night_names_what_to_raise_for_projects(self):
         overview, config = _daily_config({"acct1": 20})
         self.page.show_overview(overview, config.settings, config)
-        self.assertIn("하루에 안 됨", self.page.daily_verdict.text())
+        self.assertIn("프로젝트가 밤에 안 끝남", self.page.daily_verdict.text())
         self.assertEqual(self.page.daily_verdict.kind, "tier_alert")
         levers = self.chips(self.page.daily_levers)
-        self.assertIn("계정 안 스레드 8 → 16", levers)
-        self.assertIn("낮 스캔 켜기", levers)
+        self.assertEqual(levers, ["계정 안 스레드 8 → 16"])
+        lead = self.page.daily_levers.itemAt(0).widget()
+        self.assertEqual(lead.text(), "프로젝트가 밤에 끝나려면")
         self.assertIn("가장 긴 갈래 20시간", self.chips(self.page.daily_facts))
+
+    def test_projects_at_night_and_backups_by_day_draw_two_bars(self):
+        """2026-12-17 "백업은 낮 동안 천천히, 밤엔 프로젝트 한 바퀴 다 나오면 그때 백업" - 막대가 몫마다."""
+
+        overview, config = _daily_config({"acct1": 6, "acct2": 9}, backups=("acct2",), daytime_scan=True,
+                                          daytime_walk_workers=8)
+        self.page.show_overview(overview, config.settings, config)
+        self.assertEqual(self.page.daily_verdict.text(), "밤 프로젝트 · 낮 백업으로 됨")
+        self.assertEqual(self.page.backup_label.text(), "백업 · 남은 밤 + 낮")
+        self.assertRegex(self.page.backup_text.text(), r"하루에 한 바퀴의 \d+%")
+        self.assertEqual(len(self.page.backup_bar.parts), 2)
+        self.assertIn("남은 밤", self.page.backup_bar.toolTip())
+        self.assertEqual(self.chips(self.page.daily_levers), [])
 
     def test_the_bar_stops_before_the_full_pass_line_when_short(self):
         from smvwp.gui.overview_widgets import FitBar

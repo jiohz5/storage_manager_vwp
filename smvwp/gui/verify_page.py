@@ -2,7 +2,10 @@
 
 값은 야간 스캔이 요약에 남긴 것이다 (`verify_files`, 요약의 `verify`) - 창이 다시 재지 않는다.
 결과 파일 내용만 사람이 '결과 보기' 를 누를 때 그 하나의 끝부분을 작업 스레드에서 읽는다
-(`verify_files.read_tail`) - 스캔 중에는 어떤 파일도 열지 않는다."""
+(`verify_files.read_tail`) - 스캔 중에는 어떤 파일도 열지 않는다.
+
+상세 스캔 탭에서는 화면 머리에서 고른 계정 하나의 검증만 (2026-12-17 사용자 "항상 모든 것은 선택한
+계정 내에서 - 계정 상관없이 모두 합친 값은 원하던 바가 아냐"). 예전에는 모든 계정의 검증을 한 표에."""
 
 from __future__ import annotations
 
@@ -114,7 +117,7 @@ class TailDialog(QDialog):
 
 
 class VerifyPage(QWidget):
-    """검증별 - 모든 계정의 검증을 새것부터. 종류로 거른다."""
+    """검증별 - 고른 계정의 검증을 새것부터. 종류로 거른다."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -155,19 +158,25 @@ class VerifyPage(QWidget):
         self._runs: List[verify_files.Run] = []
         self._names = {}
         self._roots = {}
+        self._account = None   # 고른 계정 (없으면 받은 계정 전부 - 시험)
         self.retranslate()
 
     def retranslate(self) -> None:
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in VERIFY_COLUMN_KEYS])
         self.open_btn.setText(i18n.t("verify.open"))
 
-    def show_runs(self, snapshot, accounts) -> None:
-        """스냅샷의 계정마다 요약 `verify` 줄 -> 폴더 · 종류마다 한 줄."""
+    def show_runs(self, snapshot, accounts, account=None) -> None:
+        """스냅샷의 계정마다 요약 `verify` 줄 -> 폴더 · 종류마다 한 줄. `account` 면 그 계정 것만 - 계정
+        칸은 숨는다."""
 
-        self._names = {account.account_id: account.name for account in accounts}
-        self._roots = {account.account_id: account.path for account in accounts}
+        self._names = {item.account_id: item.name for item in accounts}
+        self._roots = {item.account_id: item.path for item in accounts}
+        self._account = account
+        self.table.setColumnHidden(V_ACCOUNT, account is not None)
         rows = []
         for entry in (snapshot.accounts if snapshot else ()):
+            if account is not None and entry.account_id != account.account_id:
+                continue
             for path, kind, role, size_kb, mtime in getattr(entry, "verify", None) or ():
                 rows.append((entry.account_id, path, kind, role, size_kb, mtime))
         self._runs = verify_files.group(rows)
@@ -195,14 +204,16 @@ class VerifyPage(QWidget):
         self.open_btn.setEnabled(False)
         if not runs:
             self.band.setVisible(False)
-            self.caption.setText(i18n.t("verify.none"))
+            self.caption.setText(i18n.t("verify.none_account", account=self._account.name)
+                                 if self._account is not None else i18n.t("verify.none"))
             return
         newest = max(run.latest for run in runs)
         recent = sum(1 for run in runs if newest - run.latest <= RECENT_SECONDS)
         self.band.setVisible(True)
         self.band.caption.setText(i18n.t("verify.band.title"))
         self.band.set_value(str(len(runs)))
-        self.band.sub.setText(i18n.t("verify.band.sub", accounts=len({run.account_id for run in runs})))
+        self.band.sub.setText(self._account.name if self._account is not None
+                              else i18n.t("verify.band.sub", accounts=len({run.account_id for run in runs})))
         counts = {}
         for run in runs:
             counts[run.kind] = counts.get(run.kind, 0) + 1

@@ -1,7 +1,8 @@
-"""상세 스캔 탭의 '사람별' 쪽 - 모든 계정을 사람으로 모아, 사람마다 정리 대상까지.
+"""상세 스캔 탭의 '사람별' 쪽 - 고른 계정을 사람으로 나눠, 사람마다 정리 대상까지.
 
-계정 하나의 사람별(`scan_pages.OwnersPage`)은 계정 상세 창에 남는다. 여기는 계정을
-고르지 않는다 - "누구에게 무엇부터 말하나" 는 계정을 넘나든다 (`people`).
+2026-12-17 사용자 "항상 모든 것은 선택한 계정 내에서 보여 줘야지, 계정 상관없이 모두 합친 값은 원하던
+바가 아냐" - 화면 머리에서 고른 계정 하나 (`show_account`). 예전에는 모든 계정을 사람으로 모았다
+(`show_people` 는 받은 계정 전부를 그대로 - 시험이 쓴다). 계정 하나면 '계정별 몫' 칸은 숨는다.
 
 - 위 띠: 가장 많이 쓰는 사람, 사람별 몫 막대, 알약(사람 수 · 오래 안 건드린 합).
 - 위 표: 사람 - 모든 계정 합(막대), 지난 스캔 대비, 계정별 몫, 오래 안 건드린 것.
@@ -117,6 +118,7 @@ class PeoplePage(QWidget):
         self._redraw_timer.setInterval(REDRAW_MS)
         self._redraw_timer.timeout.connect(self._redraw)
         self._accounts: list = []
+        self.scope = ""   # 고른 계정 이름 (`show_account`)
         self.people: List[people.Person] = []
         self.pending = 0
         self.viewer: Optional[path_actions.ListViewer] = None
@@ -126,13 +128,21 @@ class PeoplePage(QWidget):
         self.spots.setHorizontalHeaderLabels([i18n.t(key) for key in SPOT_COLUMN_KEYS])
 
     # -- 받기 --
-    def show_account(self, snapshot, _account=None) -> None:
-        """탭이 부르는 이름 그대로 - 계정은 보지 않는다 (모든 계정)."""
+    def show_account(self, snapshot, account=None) -> None:
+        """화면 머리에서 고른 계정 하나 (없으면 스냅샷의 계정 전부)."""
 
-        self.show_people(list(getattr(snapshot, "accounts", None) or []))
+        entries = list(getattr(snapshot, "accounts", None) or [])
+        if account is not None:
+            entries = [entry for entry in entries if entry.account_id == account.account_id]
+        self.show_people(entries, account.name if account is not None else "")
 
-    def show_people(self, accounts) -> None:
+    def show_people(self, accounts, scope: str = "") -> None:
+        """`scope` 는 계정 하나의 이름 - 그 계정 안의 사람별이면 계정 칸을 숨긴다."""
+
         self._accounts = list(accounts)
+        self.scope = scope
+        self.table.setColumnHidden(PEOPLE_ACCOUNTS, bool(scope))
+        self.spots.setColumnHidden(SPOT_ACCOUNT, bool(scope))
         self.lookup.request(people.candidate_paths(self._accounts))
         self._redraw()
 
@@ -170,7 +180,8 @@ class PeoplePage(QWidget):
             return
         self.one_btn.setEnabled(True)
         self.all_btn.setEnabled(True)
-        self.caption.setText(i18n.t("people.caption", count=len(self._accounts)))
+        self.caption.setText(i18n.t("people.caption_account", account=self.scope) if self.scope
+                             else i18n.t("people.caption", count=len(self._accounts)))
         band.setVisible(True)
         band.caption.setText(i18n.t("people.band.title"))
         total = sum(who.total_kb for who in sized)
@@ -290,7 +301,7 @@ class PeoplePage(QWidget):
     # -- 리포트 --
     def report_text(self, everyone: bool = True) -> str:
         chosen = self.people if everyone else [who for who in [self.selected_person()] if who]
-        return people.report_text(chosen, self.pending if everyone else 0)
+        return people.report_text(chosen, self.pending if everyone else 0, scope=self.scope)
 
     def show_report(self, everyone: bool = True) -> Optional[path_actions.ListViewer]:
         from .. import usage_log
@@ -298,9 +309,12 @@ class PeoplePage(QWidget):
         if not self.people or (not everyone and self.selected_person() is None):
             return None
         usage_log.note(usage_log.PEOPLE_REPORTED, "all" if everyone else "one")
-        title = i18n.t("people.report.title") if everyone else \
-            f"{i18n.t('people.report.title')} - {self.selected_name()}"
-        stem = "smvwp_people" if everyone else f"smvwp_people_{self.selected_name()}"
+        base = (i18n.t("people.report.title_account", account=self.scope) if self.scope
+                else i18n.t("people.report.title"))
+        title = base if everyone else f"{base} - {self.selected_name()}"
+        stem = f"smvwp_people_{self.scope}" if self.scope else "smvwp_people"
+        if not everyone:
+            stem += f"_{self.selected_name()}"
         if self.viewer is not None:
             self.viewer.close()
         self.viewer = path_actions.ListViewer(self.report_text(everyone), title, stem, self.window())

@@ -160,8 +160,11 @@ def age_text(spot: Spot, now: Optional[float] = None) -> str:
 
 
 def report_text(people: List[Person], pending: int = 0, now: Optional[float] = None,
-                count: int = TOP_SHOWN) -> str:
+                count: int = TOP_SHOWN, scope: str = "") -> str:
     """사람마다 한 덩이 - 전 계정 합계·증감, 계정별 몫, 정리 대상 상위 폴더·파일.
+
+    `scope` 는 계정 하나의 이름 - 그 계정 안의 사람별이면 (상세 스캔 탭, 2026-12-17) 제목과 합계가 그
+    계정을 말하고 계정별 몫 줄은 없다.
 
     대상 줄은 `크기  계정  마지막 수정  [오래됨]  전체 경로` - 경로가 맨 끝이다
     (길이가 제각각이라 앞에 두면 다른 칸이 줄을 못 맞춘다)."""
@@ -170,19 +173,21 @@ def report_text(people: List[Person], pending: int = 0, now: Optional[float] = N
 
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     old_mark = i18n.t("people.old")
-    out = [i18n.t("people.report.title"), i18n.t("paths.report.made", stamp=stamp),
+    title = i18n.t("people.report.title_account", account=scope) if scope else i18n.t("people.report.title")
+    out = [title, i18n.t("paths.report.made", stamp=stamp),
            i18n.t("people.report.head", people=len(people), days=OLD_DAYS)]
     if pending:
         out.append(i18n.t("people.report.pending", count=pending))
     out.append("")
     for who in people:
-        head = i18n.t("people.report.person", name=who.name,
-                      total=formatting.format_kb(who.total_kb) if who.total_kb is not None
-                      else i18n.t("common.none"))
+        total = (formatting.format_kb(who.total_kb) if who.total_kb is not None
+                 else i18n.t("common.none"))
+        head = (i18n.t("people.report.person_in", name=who.name, account=scope, total=total) if scope
+                else i18n.t("people.report.person", name=who.name, total=total))
         if who.delta_kb is not None:
             head += i18n.t("people.report.delta", delta=formatting.format_kb_delta(who.delta_kb))
         out.append(head)
-        if who.accounts:
+        if who.accounts and not scope:
             out.append("  " + i18n.t("people.report.accounts") + " " + " · ".join(
                 f"{name} {formatting.format_kb(kb)}" for name, kb in who.accounts))
         old = who.old_kb(now)

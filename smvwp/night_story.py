@@ -101,6 +101,13 @@ class Story:
     def journaled(self) -> bool:
         return bool(self.blocks)
 
+    def only(self, account_id: str) -> "Story":
+        """그 계정의 칸만 남긴 이야기 (요약 쪽은 고른 계정 하나 - 2026-12-17). 실행의 때 · 안전장치는 그대로."""
+
+        from dataclasses import replace
+
+        return replace(self, blocks=[block for block in self.blocks if block.account_id == account_id])
+
     @property
     def running(self) -> bool:
         return self.ended is None

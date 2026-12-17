@@ -440,6 +440,23 @@ class PageTests(unittest.TestCase):
         self.assertIn("proj +120.0 GB", texts)
         self.assertIn("견줄 바퀴 없음 1", texts)   # pd_backup - 첫 바퀴
 
+    def test_the_chosen_account_only_without_the_account_column(self):
+        """2026-12-17 "항상 모든 것은 선택한 계정 내에서 - 계정 상관없이 모두 합친 값은 원하던 바가 아냐"."""
+
+        from smvwp.gui.recent_page import RECENT_ACCOUNT, RECENT_PATH
+
+        with patch("smvwp.gui.path_actions.OwnerLookup.request"):
+            self.page.shrunk_check.setChecked(True)
+            self.page.show_history(self.history, self.accounts, now=NOW, account=self.accounts[1])
+        self.assertEqual(self.texts(RECENT_PATH), ["old"])
+        self.assertTrue(self.page.table.isColumnHidden(RECENT_ACCOUNT))
+        self.assertTrue(self.page.caption.text().startswith("pd_backup · "))
+        texts = [chip.text() for chip in self.page.account_chips]
+        self.assertNotIn("proj +120.0 GB", texts)
+        with patch("smvwp.gui.path_actions.OwnerLookup.request"):
+            self.page.show_history(self.history, self.accounts, now=NOW, account=self.accounts[0])
+        self.assertEqual(self.texts(RECENT_PATH), ["sim/run7", "lib/big.gds"])
+
     def test_right_click_goes_to_the_accounts_growth_or_large_files(self):
         from smvwp.gui.scan_pages import TAB_GROWTH, TAB_LARGE
 

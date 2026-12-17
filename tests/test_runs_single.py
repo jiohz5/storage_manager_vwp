@@ -1,7 +1,8 @@
-"""run 폴더별 - 한 계정씩, 고르기 전에는 '어느 계정의 run 을 볼까요?' (2026-12-08 실기).
+"""run 폴더별 - 늘 위에서 고른 계정 하나 (2026-12-17 사용자 "항상 모든 것은 선택한 계정 내에서 보여 줘야지,
+계정 상관없이 모두 합친 값은 원하던 바가 아냐 - 계정 선택 기반한 내용을 보여 줄 것").
 
-'모든 계정' 이 기본이라 쪽을 열 때마다 계정 전부의 run 을 한 표에 그려 느렸다. 이제 처음 열면
-계정을 고르라 하고, 고르면(여기서든 위 콤보로든) 그 계정부터 그린다.
+예전(2026-12-08)에는 처음 열면 '어느 계정의 run 을 볼까요?' 를 묻고, '모든 계정' 을 켜면 계정 전부의 run 을
+한 표에 그렸다. 둘 다 없앴다 - 쪽을 열면 화면 머리의 계정 고르기가 고른 계정을 바로 그린다.
 """
 
 import unittest
@@ -22,6 +23,7 @@ class RunsSingleAccountTests(test_cleanup_guide.ScanTabGuideTests):
     test_the_guide_is_the_second_page_of_the_detail_scan = None
     test_the_guide_shows_the_confirmed_backup_without_any_link = None
     test_run_folders_start_with_one_account_and_open_inside = None
+    test_the_guide_follows_the_chosen_account_only = None
 
     def setUp(self):
         super().setUp()
@@ -36,49 +38,21 @@ class RunsSingleAccountTests(test_cleanup_guide.ScanTabGuideTests):
         self.tab._draw_page(TAB_RUNS, force=True)
         return self.tab.runs_page
 
-    def items(self, page):
-        combo = page.pick_combo
-        return [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())]
-
-    def test_opening_asks_which_account_and_draws_nothing_yet(self):
+    def test_opening_draws_the_chosen_account_without_asking(self):
+        self.tab.scan_account_combo.setCurrentIndex(self.tab.scan_account_combo.findData("a1"))
         page = self.open_runs()
-        self.assertFalse(page.all_check.isChecked())
-        self.assertTrue(page.picking())
-        self.assertFalse(page.table.isVisibleTo(page))
-        self.assertEqual(page.table.rowCount(), 0)
-        items = self.items(page)
-        self.assertEqual(items[0][1], "")
-        # run 합계가 큰 계정부터, run 수와 합계까지 - 백업 계정은 run 이 없다.
-        self.assertEqual([data for _text, data in items[1:]], ["a1", "b1"])
-        self.assertIn("run 1개", items[1][0])
-        self.assertIn("run 없음", items[2][0])
-
-    def test_picking_draws_that_account_and_moves_the_selector_above(self):
-        self.tab.scan_account_combo.setCurrentIndex(self.tab.scan_account_combo.findData("b1"))
-        page = self.open_runs()
-        self.assertTrue(page.picking(), "다른 쪽에서 고른 계정으로 바로 그리지 않는다")
-        page._on_pick(page.pick_combo.findData("a1"))
-        self.assertEqual(self.tab.scan_account_combo.currentData(), "a1")
-        self.assertFalse(page.picking())
+        self.assertFalse(hasattr(page, "all_check"), "'모든 계정' 은 없다")
+        self.assertFalse(hasattr(page, "pick_combo"), "'어느 계정의 run 을 볼까요?' 는 없다")
         self.assertTrue(page.table.isVisibleTo(page))
         self.assertEqual(page.table.rowCount(), 1)
 
-    def test_the_placeholder_is_not_a_pick(self):
+    def test_choosing_another_account_above_redraws_only_that_account(self):
         page = self.open_runs()
-        page._on_pick(0)
-        self.assertTrue(page.picking())
-
-    def test_choosing_above_while_on_runs_is_a_pick(self):
-        page = self.open_runs()
+        self.tab.scan_account_combo.setCurrentIndex(self.tab.scan_account_combo.findData("b1"))
+        self.tab._on_scan_account_chosen()
+        self.assertEqual(page.table.rowCount(), 0, "백업 계정은 run 이 없다")
         self.tab.scan_account_combo.setCurrentIndex(self.tab.scan_account_combo.findData("a1"))
         self.tab._on_scan_account_chosen()
-        self.assertFalse(page.picking())
-        self.assertEqual(page.table.rowCount(), 1)
-
-    def test_every_account_draws_without_picking(self):
-        page = self.open_runs()
-        page.all_check.setChecked(True)
-        self.assertFalse(page.picking())
         self.assertEqual(page.table.rowCount(), 1)
 
     def test_the_redraw_check_holds_only_the_shown_accounts_runs(self):
@@ -86,12 +60,11 @@ class RunsSingleAccountTests(test_cleanup_guide.ScanTabGuideTests):
 
         from smvwp.gui.scan_pages import TAB_RUNS
 
-        page = self.open_runs()
-        self.assertEqual(self.tab._page_input(TAB_RUNS)[4], ())
-        page._on_pick(page.pick_combo.findData("a1"))
-        shown = self.tab._page_input(TAB_RUNS)[4]
-        self.assertEqual([item[0] for item in shown], ["a1"])
-        self.assertIsInstance(shown[0][3], dict)
+        self.tab.scan_account_combo.setCurrentIndex(self.tab.scan_account_combo.findData("a1"))
+        self.open_runs()
+        shown = self.tab._page_input(TAB_RUNS)[2]
+        self.assertEqual(shown[0], "a1")
+        self.assertIsInstance(shown[3], dict)
 
 
 if __name__ == "__main__":  # pragma: no cover

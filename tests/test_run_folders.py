@@ -317,17 +317,15 @@ class PageTests(_Case):
         self.assertIn("새로 만들어진 run 폴더 1", chips)
         self.assertIn("지워진 run 폴더 1", chips)
 
-    def test_all_accounts_puts_every_account_in_one_table(self):
+    def test_there_is_no_all_accounts_table(self):
+        """2026-12-17 "항상 모든 것은 선택한 계정 내에서" - 계정 칸은 늘 숨고, 고른 계정의 run 만."""
+
         from smvwp.gui import scan_pages
 
         other = config_module.Account(name="other", path="/acct", account_id="a1")
-        accounts = [self.config.accounts[0], other]
-        self.page.show_account(self.snapshot, self.config.accounts[0], accounts)
-        self.page.all_check.setChecked(True)
-        self.assertFalse(self.page.table.isColumnHidden(scan_pages.RUN_ACCOUNT))
-        self.assertEqual(self.page.table.rowCount(), 12)
-        self.assertEqual(set(self.cells(scan_pages.RUN_ACCOUNT)), {"proj", "other"})
-        self.page.all_check.setChecked(False)
+        self.page.show_account(self.snapshot, self.config.accounts[0], [self.config.accounts[0], other])
+        self.assertFalse(hasattr(self.page, "all_check"))
+        self.assertTrue(self.page.table.isColumnHidden(scan_pages.RUN_ACCOUNT))
         self.assertEqual(self.page.table.rowCount(), 6)
 
     def test_the_list_can_be_handed_over(self):
