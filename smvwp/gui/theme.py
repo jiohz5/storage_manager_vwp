@@ -174,7 +174,26 @@ CHIPS = {
     "tier_full": ("#f3e5f5", "#5a1780"),
     # 옆 메뉴 '오류 보고' 의 빨간 숫자 - 꽉 찬 빨강에 흰 글자 (등급 알약보다 세게, 눈에 띄라고).
     "alarm": ("#c62828", "#ffffff"),
+    # 크기 단위 (`widgets.CellDelegate` 가 `3.2 TB` 의 단위를 알약으로) - 2026-12-18 사용자 "단위 GB · TB ·
+    # MB 별 컬러 알약을 눈에 띄게". 한 색조(남보라)의 옅음 -> 짙음 - 클수록 짙다 (등급 · 변화 색과 안 섞인다).
+    "unit_kb": ("#eef2f6", "#5a6f85"),
+    "unit_mb": ("#e6e4fd", "#3b2f9e"),
+    "unit_gb": ("#c4bdf9", "#271d7a"),
+    "unit_tb": ("#4f46e5", "#ffffff"),
+    "unit_pb": ("#241f73", "#ffffff"),
+    # run 트리의 몫 범례 (`SHARE_HEAT` 의 줄 바탕과 같은 색)
+    "share_1": ("#f1eeff", "#3b2fc0"),
+    "share_2": ("#e3ddff", "#2f2499"),
+    "share_3": ("#d2c9ff", "#231a7a"),
 }
+# 크기 몫의 열기 - run 트리에서 run 안 몫이 큰 폴더의 줄 바탕과 몫 막대 (2026-12-18 사용자 "용량별 색상
+# 하이라이트로, 비중으로"). `(몫 하한, 줄 바탕, 막대)` 큰 것부터. 단위 알약과 같은 남보라 한 색조 - 크기
+# 이야기는 한 색으로 (등급 · 변화 색과 안 섞인다).
+SHARE_HEAT = (
+    (0.50, "#d2c9ff", "#3b2fc0"),
+    (0.20, "#e3ddff", "#5b50e6"),
+    (0.05, "#f1eeff", "#8b80f0"),
+)
 # 등급 색 - 막대·선(`TIER_FILL`)은 `tiers.py` 그대로, 글자(`TIER_TEXT`)는 같은 색조의
 # 짙은 쪽, 행 바탕(`ROW_TINTS`)은 `tiers.py` 그대로.
 TIER_FILL = dict(tiers.LABELS)
@@ -227,7 +246,7 @@ TOKEN_NAMES = (
     "GOOD_TEXT", "GOOD_SOFT", "WARN_SOFT",
     "CHANGE_UP", "CHANGE_UP_FILL", "CHANGE_DOWN", "CHANGE_DOWN_FILL",
     "SCAN_DONE", "SCAN_DOING", "SCAN_WAITING", "SCAN_UNSEEN", "NIGHT_SLOTS", "ACCOUNT_COLORS", "ACCOUNT_OTHER",
-    "CHIPS", "TIER_FILL", "TIER_TEXT", "ROW_TINTS", "TREEMAP",
+    "CHIPS", "TIER_FILL", "TIER_TEXT", "ROW_TINTS", "TREEMAP", "SHARE_HEAT",
     "SURFACE_RAISED", "EDGE_LIGHT", "EDGE_DARK", "RAISED_TOP", "RAISED_BOTTOM", "INPUT_BG",
     "ACCENT_FILL_TOP", "ACCENT_FILL_BOTTOM", "ACCENT_EDGE",
     "SIDEBAR_TOP", "SIDEBAR_BOTTOM", "SIDEBAR_EDGE", "HUES",
@@ -301,7 +320,20 @@ DARK_TOKENS = {
         "tier_emergency": ("#321c2f", "#fda4af"),
         "tier_full": ("#2a2748", "#e9d5ff"),
         "alarm": ("#be123c", "#ffffff"),
+        "unit_kb": ("#1a2335", _DARK_TEXT_MUTED),
+        "unit_mb": ("#1f2150", "#c7c2ff"),
+        "unit_gb": ("#353083", "#e4e1ff"),
+        "unit_tb": ("#5b50f0", "#ffffff"),
+        "unit_pb": ("#a39dff", "#0b0f1c"),
+        "share_1": ("#161a3d", "#c7c2ff"),
+        "share_2": ("#1f2257", "#dcd9ff"),
+        "share_3": ("#2b2d74", "#ffffff"),
     },
+    "SHARE_HEAT": (
+        (0.50, "#2b2d74", "#b8b3ff"),
+        (0.20, "#1f2257", "#958eff"),
+        (0.05, "#161a3d", "#7c74f5"),
+    ),
     "TIER_FILL": {
         tiers.NORMAL: "#34d399",
         tiers.WARN: "#fbbf24",

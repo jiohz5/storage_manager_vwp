@@ -38,7 +38,7 @@ from typing import Callable, Dict, Iterable, List, Mapping, Optional, Set
 
 from ..qt import sip
 from ..qt.QtCore import QPoint, Qt, QTimer, pyqtSignal
-from ..qt.QtGui import QFontDatabase
+from ..qt.QtGui import QColor, QFontDatabase
 from ..qt.QtWidgets import (
     QApplication,
     QDialog,
@@ -59,7 +59,7 @@ from ..qt.QtWidgets import (
 
 from .. import i18n
 from ..scheduler import ThreadWorker, emit_safely
-from . import widgets
+from . import theme, widgets
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +68,8 @@ logger = logging.getLogger(__name__)
 FULL_PATH_ROLE = Qt.UserRole + 40
 # 큰 파일 표는 파일이다 - 터미널은 그 파일이 든 폴더에서 연다.
 IS_FILE_ROLE = Qt.UserRole + 41
+# 지금 없는 경로의 줄이라 취소선을 그었다 (`mark_gone_row`).
+GONE_ROLE = Qt.UserRole + 42
 # 주인이 몰려 오는 동안 기다렸다가 한 번에 채운다 (ms) - `PathTable._fill_owner`.
 OWNER_FLUSH_MS = 250
 
@@ -439,6 +441,9 @@ class OwnerLookup(ThreadWorker):
         return bool(wanted) and self.start(wanted)
 
     def _work(self, paths: List[str]):
+        from .. import path_check
+
+        gone, present = [], []
         for path in paths:
             if path not in self._known:
                 try:
@@ -447,7 +452,17 @@ class OwnerLookup(ThreadWorker):
                     owner, mtime = "?", None
                 self._mtimes[path] = mtime
                 self._known[path] = owner
+                # 없어진 것은 새로고침의 확인과 같이 기억한다 - 그래야 표가 그 줄을 '없어짐' 으로 맨
+                # 아래에 두고 합계에서 뺀다. 예전에는 주인 칸만 '없음', 마지막 수정 '-' 로 다른 줄과
+                # 섞여 남았다 (2026-12-18 사용자 "지금 기준으로 삭제되거나 정리되면 취소선을 긋든가 해서
+                # 유효하지 않은 데이터로 구분").
+                if owner == i18n.t("paths.owner.gone"):
+                    gone.append(path)
+                elif owner != "?":
+                    present.append(path)
             emit_safely(self, "found", path, self._known[path])
+        if gone or present:
+            path_check.record(gone=gone, present=present)
         return len(paths)
 
 
@@ -478,6 +493,36 @@ class PathRecheck(ThreadWorker):
                 OwnerLookup._mtimes[path] = seen.mtime
                 OwnerLookup._known[path] = owner
         return result
+
+
+def mark_gone_row(table, row: int, gone: bool) -> None:
+    """지금 없는 경로의 줄 - 칸마다 취소선과 흐린 글자 (칸에 붙어 정렬해도 줄을 따라간다), 경로가 든 칸의
+    툴팁에 언제 없다고 봤나. 그 줄의 크기 · 날짜는 없어지기 전에 스캔이 잰 값이라 유효하지 않다."""
+
+    from .. import path_check
+
+    for column in range(table.columnCount()):
+        item = table.item(row, column)
+        if item is None or bool(item.data(GONE_ROLE)) == gone:
+            continue
+        font = item.font()
+        font.setStrikeOut(gone)
+        item.setFont(font)
+        item.setData(Qt.ForegroundRole, QColor(theme.TEXT_FAINT) if gone else None)
+        item.setData(GONE_ROLE, True if gone else None)
+        path = item.data(FULL_PATH_ROLE)
+        if not path:
+            continue
+        tip = item.toolTip().split("\n\n" + GONE_TIP_MARK)[0].split(GONE_TIP_MARK)[0]
+        if gone:
+            when = path_check.gone_at(path)
+            tip = (tip + "\n\n" if tip else "") + GONE_TIP_MARK + i18n.t(
+                "paths.gone_tip", time=datetime.fromtimestamp(when).strftime("%m-%d %H:%M") if when else "-")
+        item.setToolTip(tip)
+
+
+# 경로 칸 툴팁에서 '지금 없음' 덧붙임을 가르는 표 (다시 그을 때 겹치지 않게)
+GONE_TIP_MARK = "✕ "
 
 
 class PathTable:
@@ -646,6 +691,7 @@ class PathTable:
         if self.owner_column is None:
             return
         missing = []
+        gone = i18n.t("paths.owner.gone")
         # 칸을 하나씩 바꿀 때마다 표 전체 칸 폭을 다시 재지 않게 (`widgets.TableHold`).
         with widgets.TableHold(table):
             for row in range(table.rowCount()):
@@ -661,6 +707,8 @@ class PathTable:
                         path, self.owners.mtime(path), known is not None))
                 if known is None:
                     missing.append(path)
+                elif known == gone:
+                    mark_gone_row(table, row, True)
         self.owners.request(missing)
         # 표를 새로 채웠다 - 찾기 글 · 고른 주인이 있으면 새 줄에도 (없으면 숨길 것이 없다).
         if self.filtering:
@@ -697,6 +745,7 @@ class PathTable:
         table = self.table
         if not pending or sip.isdeleted(table) or self.owner_column is None:
             return
+        gone = i18n.t("paths.owner.gone")
         # 칸을 바꾸는 동안 줄이 다시 정렬되면 남은 줄을 건너뛴다. 또 값에 맞추는 칸이 있으면
         # 칸 하나 바꿀 때마다 표 전체 폭을 다시 쟀다 - 모아 채워도 줄 수의 제곱 (run 80줄 1.2초,
         # 2026-12-08). 둘 다 `TableHold` 가 멈추고 끝에 한 번만 한다.
@@ -709,6 +758,7 @@ class PathTable:
                     if self.age_column is not None:
                         table.setItem(row, self.age_column,
                                       age_item(path, self.owners.mtime(path), True))
+                    mark_gone_row(table, row, pending[path] == gone)
         if self.filtering:
             self.apply_filter()   # 주인이 와서 고른 주인에 들거나 빠진 줄
 

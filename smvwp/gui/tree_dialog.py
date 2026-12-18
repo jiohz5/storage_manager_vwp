@@ -251,6 +251,8 @@ class TreeDialog(QDialog):
         for column, width in ((COL_SHARE, 150), (COL_CHANGE, 170), (COL_COLD, 170)):
             header.setSectionResizeMode(column, QHeaderView.Interactive)
             self.tree.setColumnWidth(column, width)
+        # 크기 칸의 단위 알약 (`widgets.UnitDelegate`) - 막대 칸은 아래 것이 이긴다.
+        self.tree.setItemDelegate(widgets.UnitDelegate(self.tree))
         self.cells = widgets.ChangeBarDelegate(self.tree)
         for column in (COL_SHARE, COL_CHANGE, COL_COLD):
             self.tree.setItemDelegateForColumn(column, self.cells)

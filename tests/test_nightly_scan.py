@@ -541,6 +541,13 @@ class NightlyScanOrchestratorTests(unittest.TestCase):
         config_module.set_account_kind(
             self.config, self.account.account_id, config_module.ACCOUNT_KIND_PROJECT
         )
+        # 대조는 백업 계정을 연결한 계정만 (2026-12-18) - 연결 대상은 꺼 둔다 (이 밤에 재지 않게).
+        backup_path = self.tmp_root / "bk"
+        backup_path.mkdir()
+        backup = config_module.add_account(self.config, "project_a_backup", str(backup_path),
+                                           data_dir=self.data_dir, kind=config_module.ACCOUNT_KIND_BACKUP)
+        config_module.set_backup_link(self.config, self.account.account_id, backup.account_id)
+        backup.enabled = False
         self.run_at(datetime(2026, 7, 31, 23, 0))
         with scan_store.session(self.data_dir) as conn:
             saved = [row[0] for row in conn.execute("SELECT account_id FROM health_results")]

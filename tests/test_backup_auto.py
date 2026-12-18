@@ -1,4 +1,7 @@
-"""연결을 안 해 둔 실기에서도 백업 대조가 돈다 - 역할·연결 없이 백업 계정을 찾는다.
+"""백업 대조 - 연결한 백업 계정에서 찾는다 (2026-12-18 부터 연결이 없으면 대조하지 않는다).
+
+아래 '왜' 는 2026-12-04 의 것 - 연결이 없어도 찾던 때. 2026-12-18 사용자 "백업 계정과 매칭 안 된 계정은
+별도의 백업 계정을 쓰는 것이 아니니 관련 표현도 제거" 로 저절로 찾기는 없앴다 (`LinkOnlyTests`).
 
 ## 왜
 
@@ -114,21 +117,26 @@ class LooksLikeBackupTests(unittest.TestCase):
             self.account("old_backup", kind=config_module.ACCOUNT_KIND_PROJECT)))
 
 
-class AutoLinkTests(_Accounts):
-    def test_an_unlinked_project_is_matched_against_the_backup_account(self):
+class LinkOnlyTests(_Accounts):
+    """2026-12-18 사용자 "백업 계정과 매칭 안 된 계정은 별도의 백업 계정을 쓰는 것이 아니니 관련 표현도
+    제거" - 대조는 백업 계정을 연결해 둔 계정만. 예전(2026-12-04 ~ 12-17)에는 연결이 없으면 백업처럼
+    보이는 계정 전부에서 저절로 찾았다."""
+
+    def link(self, project, backup):
+        config_module.set_backup_link(self.config, project.account_id, backup.account_id)
+
+    def test_an_unlinked_project_is_not_compared(self):
         proj = self.add("layout_proj", config_module.ACCOUNT_KIND_PROJECT)
         bak = self.add("layout_store", config_module.ACCOUNT_KIND_BACKUP)
         self.complete(proj, project_sizes(proj.path.replace("\\", "/")))
         self.complete(bak, mirror_sizes(bak.path.replace("\\", "/")))
-        item = self.verdicts()[("layout_proj", "01_run_0908")]
-        self.assertEqual(item.status, health.BACKED_UP)
-        self.assertEqual(item.mirror_account_id, bak.account_id)
-        self.assertTrue(item.auto_link)
+        self.assertEqual(self.summary().items, [], "연결이 없는데 백업 쪽에서 찾았다")
+        self.assertEqual(health.link_plan(self.config), [])
 
     def test_a_linked_project_says_where_and_that_it_was_not_guessed(self):
         proj = self.add("layout_proj", config_module.ACCOUNT_KIND_PROJECT)
         bak = self.add("layout_store", config_module.ACCOUNT_KIND_BACKUP)
-        config_module.set_backup_link(self.config, proj.account_id, bak.account_id)
+        self.link(proj, bak)
         self.complete(proj, project_sizes(proj.path.replace("\\", "/")))
         self.complete(bak, mirror_sizes(bak.path.replace("\\", "/")))
         item = self.verdicts()[("layout_proj", "01_run_0908")]
@@ -136,11 +144,12 @@ class AutoLinkTests(_Accounts):
         self.assertEqual(item.mirror_account_id, bak.account_id)
         self.assertFalse(item.auto_link)
 
-    def test_accounts_without_a_role_are_checked(self):
-        """실기의 모양 - 아무 역할도 정하지 않았다. 이름이 backup 인 계정이 백업 쪽."""
+    def test_a_linked_account_without_a_role_is_checked(self):
+        """프로젝트 쪽은 역할을 정하지 않았다 (연결 대상은 늘 역할 '백업' - `config.set_backup_link`)."""
 
         proj = self.add("pd_top")
-        bak = self.add("pd_backup")
+        bak = self.add("pd_backup", config_module.ACCOUNT_KIND_BACKUP)
+        self.link(proj, bak)
         self.complete(proj, project_sizes(proj.path.replace("\\", "/")))
         self.complete(bak, mirror_sizes(bak.path.replace("\\", "/")))
         verdicts = self.verdicts()
@@ -152,7 +161,8 @@ class AutoLinkTests(_Accounts):
 
     def test_the_item_that_did_not_go_is_named(self):
         proj = self.add("pd_top")
-        bak = self.add("pd_backup")
+        bak = self.add("pd_backup", config_module.ACCOUNT_KIND_BACKUP)
+        self.link(proj, bak)
         self.complete(proj, project_sizes(proj.path.replace("\\", "/")))
         mirror = mirror_sizes(bak.path.replace("\\", "/"))
         del mirror[next(path for path in mirror if path.endswith("/lvs"))]
@@ -161,41 +171,33 @@ class AutoLinkTests(_Accounts):
         self.assertEqual(item.status, health.PARTIAL)
         self.assertEqual(item.missing_items, ["lvs"])
 
-    def test_it_looks_in_every_backup_account(self):
+    def test_only_the_linked_backup_is_looked_in(self):
+        """다른 백업 계정에 사본이 있어도 연결한 곳만 본다 - 찾아 맞추지 않는다."""
+
         proj = self.add("pd_top")
-        first = self.add("pd_backup")
-        second = self.add("cae_backup")
+        first = self.add("pd_backup", config_module.ACCOUNT_KIND_BACKUP)
+        second = self.add("cae_backup", config_module.ACCOUNT_KIND_BACKUP)
+        self.link(proj, first)
         self.complete(proj, project_sizes(proj.path.replace("\\", "/")))
         self.complete(first, {first.path.replace("\\", "/"): 1})
         self.complete(second, mirror_sizes(second.path.replace("\\", "/")))
         item = self.verdicts()[("pd_top", "01_run_0908")]
-        self.assertEqual(item.status, health.BACKED_UP)
-        self.assertEqual(item.mirror_account_id, second.account_id)
+        self.assertNotEqual(item.status, health.BACKED_UP)
+        self.assertNotEqual(item.mirror_account_id, second.account_id)
 
-    def test_with_no_backup_account_at_all_nothing_is_guessed(self):
-        """백업 쪽 계정이 하나도 없으면 프로젝트는 예전처럼 '연결 없음', 미정 계정은 조용히."""
+    def test_a_project_without_a_link_says_nothing_about_backup(self):
+        """예전에는 백업 쪽 계정이 없으면 프로젝트를 '연결 없음' 으로 남겼다 - 그것도 백업 말이다."""
 
         proj = self.add("layout_proj", config_module.ACCOUNT_KIND_PROJECT)
         other = self.add("pd_top")
         self.complete(proj, project_sizes(proj.path.replace("\\", "/")))
         self.complete(other, project_sizes(other.path.replace("\\", "/")))
-        verdicts = self.verdicts()
-        self.assertEqual({item.status for key, item in verdicts.items() if key[0] == "layout_proj"},
-                         {health.NO_LINK})
-        self.assertFalse([key for key in verdicts if key[0] == "pd_top"])
+        self.assertEqual(self.summary().items, [])
 
-    def test_an_unscanned_backup_account_is_not_taken_as_missing(self):
-        """찾아본 백업 계정이 아직 한 번도 안 돌았으면 '안 보임' 이라고 겁주지 않는다."""
-
+    def test_a_newer_scan_of_the_linked_backup_is_compared_again(self):
         proj = self.add("pd_top")
-        self.add("pd_backup")
-        self.complete(proj, project_sizes(proj.path.replace("\\", "/")))
-        statuses = {item.status for item in self.summary().items}
-        self.assertEqual(statuses, {health.NO_LINK})
-
-    def test_a_newer_scan_of_a_guessed_backup_is_compared_again(self):
-        proj = self.add("pd_top")
-        bak = self.add("pd_backup")
+        bak = self.add("pd_backup", config_module.ACCOUNT_KIND_BACKUP)
+        self.link(proj, bak)
         self.complete(proj, project_sizes(proj.path.replace("\\", "/")))
         mirror = mirror_sizes(bak.path.replace("\\", "/"))
         partial = {path: kb for path, kb in mirror.items() if not path.endswith("/lvs")}
@@ -211,7 +213,8 @@ class WatchListTests(_Accounts):
 
     def test_backup_item_names_are_left_for_the_backup_side(self):
         proj = self.add("pd_top")
-        bak = self.add("pd_backup")
+        bak = self.add("pd_backup", config_module.ACCOUNT_KIND_BACKUP)
+        config_module.set_backup_link(self.config, proj.account_id, bak.account_id)
         self.complete(proj, project_sizes(proj.path.replace("\\", "/")))
         self.complete(bak, {bak.path.replace("\\", "/"): 1})
         health.save_results(self.data_dir, self.config)
@@ -241,7 +244,8 @@ class WatchListTests(_Accounts):
         from unittest.mock import patch
 
         proj = self.add("pd_top")
-        bak = self.add("pd_backup")
+        bak = self.add("pd_backup", config_module.ACCOUNT_KIND_BACKUP)
+        config_module.set_backup_link(self.config, proj.account_id, bak.account_id)
         self.complete(proj, project_sizes(proj.path.replace("\\", "/")))
         self.complete(bak, {bak.path.replace("\\", "/"): 1})
         health.save_results(self.data_dir, self.config)

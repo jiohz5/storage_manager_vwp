@@ -790,7 +790,13 @@ class LargeFilesTableTests(_GuiCase):
         from smvwp.gui import theme
         from smvwp.gui.scan_pages import LARGE_CHANGE, LARGE_SHARE
 
-        self._snapshot_with([("/a/huge", 500_000, 500_000)], measured_kb=1_000_000)
+        # 가짜 경로라 주인 찾기가 '없어짐' 으로 보고 줄을 흐리게 긋는다 (2026-12-18) - 여기서는 찾지 않고,
+        # 앞 시험이 찾아 둔 것도 잊는다.
+        from smvwp.gui import path_actions
+
+        path_actions.OwnerLookup._known.pop("/a/huge", None)
+        with patch("smvwp.gui.path_actions.OwnerLookup.request"):
+            self._snapshot_with([("/a/huge", 500_000, 500_000)], measured_kb=1_000_000)
         table = self.tab.large_page.table
         warn = QColor(theme.tier_text(tiers.WARN)).name()
         self.assertEqual(table.item(0, LARGE_SHARE).foreground().color().name(), warn)

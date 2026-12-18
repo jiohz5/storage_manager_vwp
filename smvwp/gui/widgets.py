@@ -216,6 +216,8 @@ def read_only_table(columns=0, headers=None, row_height: int = 30,
     table.setShowGrid(False)
     table.setWordWrap(False)
     table.setTextElideMode(Qt.ElideMiddle)
+    # 크기 글의 단위 알약 - 따로 칸 그리기를 거는 표는 그것이 이긴다 (그것도 `CellDelegate`).
+    table.setItemDelegate(UnitDelegate(table))
     header = table.horizontalHeader()
     header.setHighlightSections(False)
     if stretch_column is not None and columns:
@@ -371,7 +373,25 @@ def bar_color(kind: str) -> str:
     if kind in theme.HUES:
         # 구역 색 - 계정마다 다른 색이 필요한 막대 (계정별 찾은 용량 몫).
         return theme.HUES[kind][0]
+    if kind.startswith("share") and kind[5:].isdigit():
+        # 몫의 열기 (`share_level`) - share3 이 가장 짙다
+        return theme.SHARE_HEAT[3 - int(kind[5:])][2]
     return theme.tier_color(kind)
+
+
+def share_level(share: float) -> int:
+    """몫(0~1) -> 열기 0~3 (`theme.SHARE_HEAT` 의 하한 5% · 20% · 50%)."""
+
+    for level, (floor, _tint, _bar) in zip((3, 2, 1), theme.SHARE_HEAT):
+        if share >= floor:
+            return level
+    return 0
+
+
+def share_tint(level: int) -> str:
+    """열기의 줄 바탕 (0 이면 빈 글 - 칠하지 않는다)."""
+
+    return theme.SHARE_HEAT[3 - level][1] if level else ""
 
 
 def paint_chip(painter, left: float, middle: float, text: str, kind: str,
@@ -394,6 +414,59 @@ def paint_chip(painter, left: float, middle: float, text: str, kind: str,
     return width
 
 
+# 크기 단위 알약 - `3.2 TB` 의 단위를 색 알약으로 (2026-12-18 사용자 "표현에서 항상 단위 GB · TB · MB 별
+# 컬러 알약 아이콘을 적용해 눈에 띄게"). `1.2 TB` 와 `1.2 GB` 는 글자로는 한 자 차이라 훑을 때 같아 보였다.
+# 색은 한 색조의 옅음 -> 짙음 (클수록 짙다 - `theme.CHIPS` 의 unit_*).
+UNIT_TEXT = re.compile(r"^(.*\d)\s(KB|MB|GB|TB|PB)$")
+UNIT_KINDS = {"KB": "unit_kb", "MB": "unit_mb", "GB": "unit_gb", "TB": "unit_tb", "PB": "unit_pb"}
+UNIT_HEIGHT = 15
+UNIT_GAP = 4
+
+
+def unit_split(text) -> Optional[tuple]:
+    """`'3.2 TB'` -> `('3.2', 'TB')`, 크기 글이 아니면 None (`'+1.0 GB'` 도 된다)."""
+
+    match = UNIT_TEXT.match(text) if isinstance(text, str) else None
+    return (match.group(1), match.group(2)) if match else None
+
+
+def _unit_font(font) -> QFont:
+    font = QFont(font)
+    font.setPixelSize(theme.FONT_CAPTION - 1)
+    font.setBold(True)
+    return font
+
+
+def unit_width(unit: str, font) -> float:
+    """단위 알약의 폭 - `paint_chip` 이 낮은 알약(18 아래)에 주는 여백과 같게."""
+
+    return QFontMetrics(_unit_font(font)).horizontalAdvance(unit) + 12
+
+
+def draw_sized_text(painter, rect: QRectF, text: str, right: bool, ink) -> bool:
+    """크기 글이면 숫자와 단위 알약을 그리고 True, 아니면 아무것도 안 하고 False. 칸이 좁으면 False
+    (부르는 쪽이 글을 줄여 그린다)."""
+
+    split = unit_split(text)
+    if split is None:
+        return False
+    number, unit = split
+    font = QFont(painter.font())
+    metrics = QFontMetrics(font)
+    pill = unit_width(unit, font)
+    number_width = metrics.horizontalAdvance(number)
+    total = number_width + UNIT_GAP + pill
+    if total > rect.width() + 1:
+        return False
+    left = rect.right() - total if right else rect.left()
+    painter.setPen(ink)
+    painter.drawText(QRectF(left, rect.top(), number_width + 2, rect.height()),
+                     Qt.AlignLeft | Qt.AlignVCenter, number)
+    paint_chip(painter, left + number_width + UNIT_GAP, rect.center().y(), unit, UNIT_KINDS[unit], UNIT_HEIGHT)
+    painter.setFont(font)
+    return True
+
+
 class CellDelegate(QStyledItemDelegate):
     """표 칸 하나를 글자와 그림으로 - 증감 막대, 비중 막대, 알약, 두 색 경로.
 
@@ -412,6 +485,7 @@ class CellDelegate(QStyledItemDelegate):
       글과 같으면 알약만 그린다 (`지난번 못 잼`, `목록에 없던 파일`).
     - `PATH_ROLE` - 참이면 경로의 마지막 조각만 굵게, 앞의 폴더는 흐리게.
     - `SPARK_ROLE` - 값 목록 (오래된 것부터). 칸 안에 작은 추세선, 끝점에 점.
+    - 글이 크기(`3.2 TB`)면 단위를 색 알약으로 (`draw_sized_text`).
 
     글자색은 칸의 전경색을 따른다 (`setForeground`) - 시험과 다른 화면이 그 값을 읽는다."""
 
@@ -445,6 +519,11 @@ class CellDelegate(QStyledItemDelegate):
             extra += QFontMetrics(font).horizontalAdvance(chip[0]) + 26 - text_width
         if index.data(self.BAR_ROLE):
             extra += self.BAR_MIN + 10
+        split = unit_split(index.data(Qt.DisplayRole))
+        if split is not None:
+            # 글자 ' TB' 대신 틈 + 알약
+            extra += max(0, int(UNIT_GAP + unit_width(split[1], option.font)
+                                - QFontMetrics(QFont(option.font)).horizontalAdvance(" " + split[1])) + 2)
         return QSize(size.width() + extra, size.height())
 
     def paint(self, painter, option, index) -> None:
@@ -504,7 +583,9 @@ class CellDelegate(QStyledItemDelegate):
         bar = index.data(self.BAR_ROLE)
         if bar and text:
             fraction, kind = bar
-            text_width = metrics.horizontalAdvance(text)
+            split = unit_split(text)
+            text_width = metrics.horizontalAdvance(text) if split is None else (
+                metrics.horizontalAdvance(split[0]) + UNIT_GAP + unit_width(split[1], opt.font))
             track = QRectF(rect.left(), middle - self.BAR_HEIGHT / 2,
                            max(0.0, rect.width() - text_width - 10), self.BAR_HEIGHT)
             if track.width() >= 12:
@@ -538,6 +619,8 @@ class CellDelegate(QStyledItemDelegate):
                 Qt.AlignLeft | Qt.AlignVCenter,
                 QFontMetrics(bold).elidedText(name, Qt.ElideMiddle, int(rect.right() - left)),
             )
+        elif text and draw_sized_text(painter, rect, text, right, ink):
+            pass
         elif text:
             painter.setPen(ink)
             # 들어가는 글은 줄이지 않는다. 막대 옆 숫자는 칸을 글 폭에 딱 맞춰 그리는데,
@@ -595,6 +678,33 @@ CellDelegate._paint_spark = _paint_spark
 
 class ChangeBarDelegate(CellDelegate):
     """증감 칸 - `CellDelegate` 의 증감 막대를 쓰는 칸 (예전 이름을 그대로 둔다)."""
+
+
+class UnitDelegate(CellDelegate):
+    """표의 기본 칸 그리기 (`read_only_table`) - 크기 글이면 단위 알약 (`CellDelegate`), 아니면 Qt 그대로.
+
+    그림 역할이 있는 칸도 `CellDelegate` 로. 아이콘 · 확인 칸이 있는 칸은 Qt 그대로 (글을 아이콘 위에
+    겹쳐 그리지 않게)."""
+
+    _ROLES = (CellDelegate.VALUE_ROLE, CellDelegate.BAR_ROLE, CellDelegate.CHIP_ROLE,
+              CellDelegate.PATH_ROLE, CellDelegate.SPARK_ROLE)
+
+    def _ours(self, index) -> bool:
+        if index.data(Qt.DecorationRole) is not None or index.data(Qt.CheckStateRole) is not None:
+            return False
+        return unit_split(index.data(Qt.DisplayRole)) is not None or any(
+            index.data(role) for role in self._ROLES)
+
+    def paint(self, painter, option, index) -> None:
+        if self._ours(index):
+            CellDelegate.paint(self, painter, option, index)
+        else:
+            QStyledItemDelegate.paint(self, painter, option, index)
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt 규약
+        if self._ours(index):
+            return CellDelegate.sizeHint(self, option, index)
+        return QStyledItemDelegate.sizeHint(self, option, index)
 
 
 class UsageBar(QWidget):

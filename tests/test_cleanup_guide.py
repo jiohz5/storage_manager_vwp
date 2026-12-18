@@ -46,7 +46,8 @@ def run_row(path, kb, newest_days_ago, cold=None):
             "newest": NOW - newest_days_ago * DAY, "cold": cold}
 
 
-ACCOUNTS = [config_module.Account(name="proj", path="/p", account_id="a1"),
+# proj 는 proj_backup 에 연결해 둔 계정이다 - '백업 먼저' 는 연결이 있을 때만 (2026-12-18).
+ACCOUNTS = [config_module.Account(name="proj", path="/p", account_id="a1", backup_account_id="b1"),
             config_module.Account(name="proj_backup", path="/b", account_id="b1")]
 
 
@@ -69,14 +70,14 @@ class StepTests(unittest.TestCase):
         self.assertTrue(guide.empty)
 
     def test_a_confirmed_backup_is_a_candidate_with_where_it_was_found(self):
-        guide = build([run_health(health.BACKED_UP, "/p/t/01_run_a", mirror="/b/2026/t/gds", auto=True)])
+        guide = build([run_health(health.BACKED_UP, "/p/t/01_run_a", mirror="/b/2026/t/gds")])
         step = guide.step(cleanup_guide.STEP_BACKED_UP)
         self.assertEqual(step.count, 1)
         item = step.items[0]
         self.assertEqual(item.path, "/p/t/01_run_a/BACKUP")
         self.assertEqual(item.size_kb, 100 * GB)
         self.assertEqual(item.mirror_account, "proj_backup")
-        self.assertTrue(item.auto_link)
+        self.assertFalse(item.auto_link)
         self.assertEqual(guide.reclaimable_kb, 100 * GB)
 
     def test_missing_and_short_backups_come_second(self):
@@ -87,6 +88,27 @@ class StepTests(unittest.TestCase):
         self.assertEqual(step.total_kb, 150 * GB)
         self.assertEqual(step.items[0].missing, ["gds", "lvs"])
         self.assertEqual(guide.reclaimable_kb, 0)
+
+    def test_backup_first_only_for_accounts_with_a_linked_backup(self):
+        """2026-12-18 사용자 "정리 지침의 백업 먼저는 백업 계정이 연동된 경우만 해당". 연결이 없으면 대조가
+        백업처럼 보이는 계정에서 저절로 찾는다 - 거기 없다는 것만으로 '백업 먼저' 라고 하지 않는다."""
+
+        unlinked = [config_module.Account(name="proj", path="/p", account_id="a1"),
+                    config_module.Account(name="proj_backup", path="/b", account_id="b1")]
+        items = [run_health(health.MISSING, "/p/t/02_run_b", missing=["gds"], auto=True),
+                 run_health(health.PARTIAL, "/p/t/03_run_c", backup_kb=50 * GB),
+                 run_health(health.BACKED_UP, "/p/t/01_run_a", mirror="/b/t/gds", auto=True)]
+        guide = cleanup_guide.build(health.HealthSummary(items=items), SimpleNamespace(accounts=[]), unlinked,
+                                    cold_days=180, now=NOW)
+        self.assertEqual(guide.step(cleanup_guide.STEP_BACKUP_FIRST).count, 0)
+        self.assertEqual(guide.step(cleanup_guide.STEP_BACKED_UP).count, 0,
+                         "연결이 없으면 '백업 확인' 도 말하지 않는다 (별도의 백업 계정을 쓰는 것이 아니다)")
+        self.assertEqual(guide.reclaimable_kb, 0)
+        # 연결해 둔 계정이어도 대조가 저절로 찾은 결과(연결 전에 남긴 옛 대조)면 싣지 않는다
+        stale = build([run_health(health.MISSING, "/p/t/02_run_b", missing=["gds"], auto=True),
+                       run_health(health.BACKED_UP, "/p/t/01_run_a", mirror="/b/t/gds", auto=True)])
+        self.assertEqual(stale.step(cleanup_guide.STEP_BACKUP_FIRST).count, 0)
+        self.assertEqual(stale.step(cleanup_guide.STEP_BACKED_UP).count, 0)
 
     def test_runs_before_backup_are_not_listed_in_the_backup_steps(self):
         guide = build([run_health(health.NO_BACKUP_DIR, "/p/t/04_run_d", backup_kb=None),
@@ -270,7 +292,7 @@ class BriefingTests(unittest.TestCase):
         i18n.set_language("ko")
 
     def test_the_briefing_groups_by_account_and_says_check_first(self):
-        guide = build([run_health(health.BACKED_UP, "/p/t/01_run_a", mirror="/b/2026/t/gds", auto=True),
+        guide = build([run_health(health.BACKED_UP, "/p/t/01_run_a", mirror="/b/2026/t/gds"),
                        run_health(health.BACKED_UP, "/p/t/02_run_b", backup_kb=50 * GB,
                                   mirror="/b/2026/t/lvs")])
         text = cleanup_guide.briefing_text(guide, "261205")
@@ -282,7 +304,7 @@ class BriefingTests(unittest.TestCase):
         self.assertIn("proj", text)
         self.assertIn("/p/t/01_run_a/BACKUP", text)
         self.assertIn("proj_backup: /b/2026/t/gds", text)
-        self.assertIn("연결 없이 찾음", text)
+        self.assertNotIn("연결 없이", text)
         self.assertNotIn("지워도 됩니다", text)
 
 
@@ -324,7 +346,7 @@ class GuidePageTests(_Gui):
 
     def guide(self):
         return build(
-            [run_health(health.BACKED_UP, "/p/t/01_run_a", mirror="/b/2026/t/gds", auto=True)],
+            [run_health(health.BACKED_UP, "/p/t/01_run_a", mirror="/b/2026/t/gds")],
             [entry(runs=[run_row("/p/t/09_run_z", 200 * GB, 400)])])
 
     def test_the_cards_show_each_step_and_the_band_the_candidates(self):
@@ -336,7 +358,7 @@ class GuidePageTests(_Gui):
         self.assertEqual((card.count, card.size_kb), (1, 100 * GB))
         self.assertEqual(page.cards[cleanup_guide.STEP_IDLE_RUNS].count, 1)
         self.assertEqual(page.band.value.text(), formatting.format_kb(100 * GB))
-        self.assertTrue(any("연결 없이" in text for text in page.band.chip_texts()))
+        self.assertFalse(any("연결 없이" in text for text in page.band.chip_texts()))
         self.assertEqual(page.table.rowCount(), 1)
         self.assertTrue(page.brief_btn.isVisibleTo(page))
 
@@ -627,9 +649,12 @@ class ScanTabGuideTests(_Gui):
         self.addCleanup(tmp.cleanup)
         self.data_dir = Path(tmp.name) / "data"
         self.config = config_module.load_config(self.data_dir)
+        # proj 는 proj_backup 에 연결해 둔 계정 (연결이 없으면 대조하지 않는다 - 2026-12-18)
         self.config.accounts = [
-            config_module.Account(name="proj", path="/p", account_id="a1"),
-            config_module.Account(name="proj_backup", path="/b", account_id="b1")]
+            config_module.Account(name="proj", path="/p", account_id="a1", backup_account_id="b1",
+                                  kind=config_module.ACCOUNT_KIND_PROJECT),
+            config_module.Account(name="proj_backup", path="/b", account_id="b1",
+                                  kind=config_module.ACCOUNT_KIND_BACKUP)]
         sizes = {"/p/t": 900 * GB, "/p/t/01_run_a": 800 * GB, "/p/t/01_run_a/BACKUP": 600 * GB,
                  "/p/t/01_run_a/BACKUP/gds": 600 * GB, "/p/t/01_run_a/work": 150 * GB,
                  "/p/t/01_run_a/work/pnr": 120 * GB}
@@ -705,7 +730,7 @@ class ScanTabGuideTests(_Gui):
         self.assertIn("proj_backup", page.band.caption.text())
         self.assertEqual(self.tab._guide_account_id(), "b1")
 
-    def test_the_guide_shows_the_confirmed_backup_without_any_link(self):
+    def test_the_guide_shows_the_confirmed_backup_of_a_linked_account(self):
         from smvwp.gui.scan_pages import TAB_GUIDE
 
         self.tab.show_page(TAB_GUIDE)
@@ -713,6 +738,20 @@ class ScanTabGuideTests(_Gui):
         self.tab._draw_page(TAB_GUIDE, force=True)
         card = self.tab.guide_page.cards[cleanup_guide.STEP_BACKED_UP]
         self.assertEqual((card.count, card.size_kb), (1, 600 * GB))
+
+    def test_without_a_link_the_guide_says_nothing_about_backup(self):
+        """2026-12-18 사용자 "매칭 안 된 계정은 별도의 백업 계정을 쓰는 것이 아니니 관련 표현도 제거" -
+        예전에는 연결이 없어도 백업처럼 보이는 계정에서 찾아 '백업 확인' 에 실었다."""
+
+        from smvwp.gui.scan_pages import TAB_GUIDE
+
+        self.config.accounts[0].backup_account_id = ""
+        self.tab.show_page(TAB_GUIDE)
+        self.ready()
+        self.tab._draw_page(TAB_GUIDE, force=True)
+        for step in (cleanup_guide.STEP_BACKED_UP, cleanup_guide.STEP_BACKUP_FIRST):
+            card = self.tab.guide_page.cards[step]
+            self.assertEqual((card.count, card.size_kb), (0, 0), step)
 
     def test_run_folders_start_with_one_account_and_open_inside(self):
         """run 폴더별은 고른 계정 하나 - '모든 계정' 은 없다 (2026-12-17)."""

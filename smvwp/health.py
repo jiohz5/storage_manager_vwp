@@ -351,32 +351,21 @@ class LinkPlan:
 
 
 def link_plan(config) -> List[LinkPlan]:
-    """켜진 계정 중 대조할 것과 어디서 찾을지.
+    """켜진 계정 중 대조할 것과 어디서 찾을지 - **백업 계정을 연결해 둔 계정만**, 그 백업 계정에서.
 
-    - 연결해 둔 백업 계정이 있으면 그것만.
-    - 없으면 백업 쪽으로 보이는 켜진 계정 전부(`looks_like_backup`, 또는 누군가의
-      연결 대상). 대조 결과에 찾은 계정과 '저절로' 를 남긴다.
-    - 역할이 '미정' 인 계정도 대조한다 - 실기는 역할을 정해 두지 않는다. 다만 찾을
-      백업 쪽 계정이 하나도 없으면 미정 계정은 빼고 프로젝트만 '연결 없음' 으로.
-    - 백업 쪽 계정은 대조하지 않는다. 거기에도 run 사본이 있어 같은 과제가 두 번 나온다."""
+    예전에는 연결이 없으면 백업 쪽으로 보이는 켜진 계정 전부(`looks_like_backup`)에서 저절로 찾았고
+    (2026-12-04, `auto`), 백업이 있는 프로젝트는 '연결 없음' 으로 남겼다. 2026-12-18 사용자 "백업 계정과
+    매칭 안 된 계정은 별도의 백업 계정을 쓰는 것이 아니니 '무엇부터 할까' 등에서 관련 표현도 제거" -
+    연결이 없는 계정은 대조하지 않는다. 그러면 '백업 먼저' · '백업 확인' · run 표의 백업 칸 · 홈의 백업
+    줄 어디에도 그 계정의 백업 말이 나오지 않는다 (남겨 둔 옛 결과도 대조할 계정만 읽으니 함께 빠진다).
+    백업 쪽 계정(누군가의 연결 대상)은 대조하지 않는다 - 거기에도 run 사본이 있어 같은 과제가 두 번 나온다."""
 
     from . import config as config_module
 
     accounts = config_module.enabled_accounts(config)
     targets = {account.backup_account_id for account in accounts if account.backup_account_id}
-    side = [account.account_id for account in accounts
-            if looks_like_backup(account) or account.account_id in targets]
-    plans: List[LinkPlan] = []
-    for account in accounts:
-        if account.account_id in side:
-            continue
-        if account.backup_account_id:
-            plans.append(LinkPlan(account, [account.backup_account_id]))
-        elif side:
-            plans.append(LinkPlan(account, list(side), auto=True))
-        elif account.kind_is_project:
-            plans.append(LinkPlan(account, []))
-    return plans
+    return [LinkPlan(account, [account.backup_account_id]) for account in accounts
+            if account.backup_account_id and account.account_id not in targets]
 
 
 def backup_item_names(sizes: Dict[str, int]) -> Set[str]:

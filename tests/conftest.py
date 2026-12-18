@@ -40,3 +40,15 @@ def _free_new_widgets_on_the_main_thread():
     yield
     if before >= 0 and _top_level_count() > before or before < 0 <= _top_level_count():
         gc.collect()
+
+
+@pytest.fixture(autouse=True)
+def _forget_gone_paths():
+    """'없어짐' 기억(`path_check`)은 프로세스에 하나다. 주인을 찾다 없는 경로를 보면 거기 적는데
+    (2026-12-18 - 지워진 줄을 구분), 시험은 없는 가짜 경로를 많이 쓴다 - 앞 시험이 본 것이 뒤 시험의 표를
+    '없어짐' 으로 바꾸지 않게 시험마다 비운다."""
+
+    from smvwp import path_check
+
+    path_check.forget_all()
+    yield

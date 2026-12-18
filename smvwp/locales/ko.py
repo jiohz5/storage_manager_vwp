@@ -1343,7 +1343,8 @@ STRINGS = {
     "paths.save.failed": "저장하지 못했습니다: {error}",
     "paths.report.path": "전체 경로",
     "paths.report.made": "만든 때: {stamp} (Storage Manager)",
-    "paths.owner.gone": "없음",
+    "paths.owner.gone": "없어짐",
+    "paths.gone_tip": "지금 없음 ({time} 에 확인) - 지워졌거나 옮겨졌습니다. 이 줄의 크기 · 날짜는 그 전에 스캔이 잰 값이라 유효하지 않습니다 (합계에서 뺌). 주인 고르기에서 '없어짐' 을 끄면 숨깁니다.",
     "paths.removed": "없어짐",
     "paths.removed_tip": "새로고침({time})에서 없는 것을 확인했습니다 · 스캔이 잰 크기 {size} 는 합계에서 뺐습니다",
     "paths.chip.removed": "새로고침에 없어진 것 {count} · {size}",
@@ -1917,7 +1918,7 @@ STRINGS = {
     "search.info": (
         "밤 크기 스캔이 계정을 끝까지 잴 때 본 이름을 목록으로 남깁니다 - 따로 훑지 않고, 파일 내용은 보지 않습니다.\n"
         "목록은 그 계정을 마지막으로 끝까지 잰 때의 것이라 며칠 묵을 수 있습니다. 찾은 것의 주인 · 마지막 수정은 "
-        "지금 다시 보고, 없어졌으면 주인 칸이 '없음' 입니다.\n"
+        "지금 다시 보고, 없어졌으면 주인 칸이 '없어짐' 이고 줄에 취소선이 그어집니다.\n"
         "목록은 스캔을 도는 계정의 권한으로 만들어져, 자기가 못 여는 폴더의 이름도 보일 수 있습니다.\n"
         "※ PIN은 운영체제 권한이나 암호화가 아니라 화면 노출을 제한하는 장치입니다."
     ),
@@ -2367,8 +2368,6 @@ STRINGS = {
     "guide.empty": "지금 기록으로는 정리할 것이 보이지 않습니다. 스캔이 한 바퀴 돌면 채워집니다.",
     "guide.chip.no_health": "백업 대조 못 읽음",
     "guide.chip.no_health_tip": "대조 결과를 읽지 못해 1·2 단계가 비어 있습니다 - 없는 것이 아니라 모르는 것입니다.",
-    "guide.chip.auto": "연결 없이 찾음 {count}",
-    "guide.chip.auto_tip": "연결해 둔 백업 계정이 없어 백업 쪽으로 보이는 계정(역할 '백업' 또는 이름에 backup·bak)에서 찾았습니다.",
     "guide.chip.coarse": "run 이름만 {count}",
     "guide.chip.coarse_tip": "BACKUP 아래 항목이 기록에 없어 run 폴더 이름으로만 맞췄습니다 - 다음 스캔부터 항목 단위로 봅니다.",
     "guide.card.numbers": "{count}건 · {size}",
@@ -2376,7 +2375,7 @@ STRINGS = {
     "guide.step.backed_up": "백업 확인 - 정리 후보",
     "guide.step.backed_up.tip": "run/BACKUP 아래 폴더가 백업 쪽 계정에 같은 이름, 95% 이상 크기로 있습니다.\n프로젝트 쪽 BACKUP 은 정리 후보입니다 - 지우기 전에 두 곳을 확인하세요.",
     "guide.step.backup_first": "백업 먼저",
-    "guide.step.backup_first.tip": "BACKUP 은 있는데 백업 쪽에서 안 보이거나 크기가 모자랍니다.\n지금 사라지면 복구할 곳이 없습니다 - 정리 전에 백업부터.",
+    "guide.step.backup_first.tip": "BACKUP 은 있는데 연결해 둔 백업 계정에서 안 보이거나 크기가 모자랍니다.\n지금 사라지면 복구할 곳이 없습니다 - 정리 전에 백업부터.\n백업 계정을 연결한 계정만 봅니다.",
     "guide.step.idle_runs": "오래 안 바뀐 run",
     "guide.step.idle_runs.tip": "그 아래 가장 새 파일도 기준 날수 넘게 그대로인 run 입니다.\n끝난 과제일 가능성이 큽니다 - 만든 사람에게 물어보세요.",
     "guide.step.cold": "오래된 큰 폴더",
@@ -2423,7 +2422,6 @@ STRINGS = {
     "guide.brief.caution": "run/BACKUP 아래가 백업 쪽 계정에 같은 이름·비슷한 크기로 있습니다. 이름과 크기를 견준 결과이니 지우기 전에 두 곳을 확인해 주세요.",
     "guide.brief.account": "■ {account} - {count}건 {size}",
     "guide.brief.item": "  - {label}  BACKUP {size}\n      {path}\n      → {mirror}{flags}",
-    "guide.brief.auto": "연결 없이 찾음",
     "guide.brief.coarse": "run 이름으로만 맞춤",
     "guide.brief.more": "… 그 밖에 {count}건 (목록 저장으로 전부)",
     # run 폴더 - 백업 칸과 run 안 큰 폴더.
@@ -2445,11 +2443,11 @@ STRINGS = {
     "runs.inside.shallow": "다음 스캔부터 run 안을 더 깊이 기록합니다",
     "runs.inside.loading": "{run} 안을 읽는 중…",
     "runs.inside.hint": "run 을 고르면 그 안의 큰 폴더가 여기 나옵니다",
-    "runs.inside.open": "run 안 보기",
-    "runs.inside.open_tip": (
-        "고른 run 안의 큰 폴더(설정 detail_scan_run_min_kb, 1GB 넘는 것)를 나무로 띄웁니다.\n"
-        "열어 둔 채 표에서 다른 run 을 고르면 따라 바뀝니다. 오른쪽 버튼 메뉴에도 있습니다."),
-    "runs.inside.window": "run 안 큰 폴더",
+    "runs.inside.open": "Run 디렉토리 트리구조로 살펴보기",
+    "runs.inside.open_tip": "고른 run 안의 폴더(설정 detail_scan_run_min_kb, 1GB 넘는 것)를 트리구조로 띄웁니다.\nrun 안 몫이 클수록 줄이 진합니다 (5% · 20% · 50% 넘음).\n열어 둔 채 표에서 다른 run 을 고르면 따라 바뀝니다. 오른쪽 버튼 메뉴에도 있습니다.",
+    "runs.inside.window": "Run 디렉토리 트리구조",
     "runs.inside.col.folder": "폴더",
     "runs.inside.col.share": "run 안 몫",
+    "runs.inside.legend": "run 안 몫",
+    "runs.inside.legend_tip": "줄 색 - 그 폴더가 run 전체에서 차지하는 몫. 진할수록 큽니다 (5% · 20% · 50% 넘음).",
 }

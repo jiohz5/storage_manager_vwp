@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from typing import Optional
 
 from ..qt.QtCore import Qt, pyqtSignal
-from ..qt.QtGui import QColor
+from ..qt.QtGui import QBrush, QColor
 from ..qt.QtWidgets import (
     QApplication,
     QDialog,
@@ -2028,6 +2028,8 @@ MANY_FILES = 10000
 INSIDE_COLUMN_KEYS = ["runs.inside.col.folder", "runs.col.size", "runs.inside.col.share",
                       "dirs.col.files", "runs.col.cold", "runs.col.touched"]
 (IN_FOLDER, IN_SIZE, IN_SHARE, IN_FILES, IN_COLD, IN_TOUCHED) = range(6)
+# run 트리의 줄 열기 0~3 (`widgets.share_level`) - 시험이 읽는다.
+SHARE_LEVEL_ROLE = Qt.UserRole + 60
 
 # 백업 칸의 알약 - 상태마다 글과 종류 (`health`). 정렬은 위험한 것이 위로.
 # 값에 맞추는 칸 - 이름 칸 말고 전부.
@@ -2094,6 +2096,15 @@ class RunInsidePanel(QFrame):
         self.note.setObjectName("muted")
         head.addWidget(self.note)
         head.addStretch(1)
+        # 색 범례 - run 안 몫이 클수록 진한 줄 (`widgets.share_level`)
+        self.legend = QLabel()
+        self.legend.setObjectName("muted")
+        head.addWidget(self.legend)
+        self.legend_chips = []
+        for level in (1, 2, 3):
+            chip = overview_widgets.Chip(f"{theme.SHARE_HEAT[3 - level][0] * 100:.0f}%↑", f"share_{level}")
+            head.addWidget(chip)
+            self.legend_chips.append(chip)
         box.addLayout(head)
         self.tree = QTreeWidget()
         self.tree.setColumnCount(len(INSIDE_COLUMN_KEYS))
@@ -2117,6 +2128,9 @@ class RunInsidePanel(QFrame):
 
     def retranslate(self) -> None:
         self.tree.setHeaderLabels([i18n.t(key) for key in INSIDE_COLUMN_KEYS])
+        self.legend.setText(i18n.t("runs.inside.legend"))
+        for widget in [self.legend] + self.legend_chips:
+            widget.setToolTip(i18n.t("runs.inside.legend_tip"))
 
     def show_hint(self) -> None:
         self.tree.clear()
@@ -2166,7 +2180,17 @@ class RunInsidePanel(QFrame):
                 item.setToolTip(IN_FOLDER, path)
                 item.setText(IN_SIZE, formatting.format_kb(kb))
                 item.setData(IN_SIZE, widgets.CellDelegate.BAR_ROLE, (kb / biggest, "accent"))
-                item.setText(IN_SHARE, f"{min(100.0, kb / total * 100):.0f}%")
+                # run 안 몫이 클수록 진한 줄 · 몫 막대 (2026-12-18 사용자 "용량별 색상 하이라이트로, 비중으로")
+                share = min(1.0, kb / total)
+                level = widgets.share_level(share)
+                item.setText(IN_SHARE, f"{share * 100:.0f}%")
+                item.setData(IN_SHARE, widgets.CellDelegate.BAR_ROLE,
+                             (share, f"share{level}" if level else "neutral"))
+                item.setData(IN_FOLDER, SHARE_LEVEL_ROLE, level)
+                if level:
+                    tint = QBrush(QColor(widgets.share_tint(level)))
+                    for column in range(len(INSIDE_COLUMN_KEYS)):
+                        item.setBackground(column, tint)
                 files = row["file_count"]
                 item.setText(IN_FILES, f"{files:,}" if files is not None else dash)
                 cold = row["cold_kb"]
@@ -2563,8 +2587,6 @@ class RunsPage(QWidget):
                 found.mirror_account_id) or "-", path=found.mirror_path))
         if found.missing_items:
             tips.append(i18n.t("runs.backup.missing_tip", names=", ".join(found.missing_items[:8])))
-        if found.auto_link:
-            tips.append(i18n.t("guide.chip.auto_tip"))
         item.setToolTip("\n".join(tips))
         return item
 

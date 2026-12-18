@@ -365,9 +365,6 @@ class GuidePage(QWidget):
         if not guide.health_known:
             chips.append((i18n.t("guide.chip.no_health"), "stale", i18n.t("guide.chip.no_health_tip")))
         backed = guide.step(cleanup_guide.STEP_BACKED_UP)
-        auto = sum(1 for item in backed.items if item.auto_link)
-        if auto:
-            chips.append((i18n.t("guide.chip.auto", count=auto), "soft", i18n.t("guide.chip.auto_tip")))
         coarse = sum(1 for item in backed.items if item.coarse)
         if coarse:
             chips.append((i18n.t("guide.chip.coarse", count=coarse), "stale", i18n.t("guide.chip.coarse_tip")))
@@ -449,8 +446,6 @@ class GuidePage(QWidget):
             where = item.mirror_account or "-"
             cell.setText(i18n.t("guide.why.mirror", account=where))
             tip = [i18n.t("guide.why.mirror_tip", path=item.mirror_path or "-")]
-            if item.auto_link:
-                tip.append(i18n.t("guide.chip.auto_tip"))
             if item.coarse:
                 cell.setData(widgets.CellDelegate.CHIP_ROLE, (i18n.t("guide.why.coarse"), "stale"))
                 tip.append(i18n.t("guide.chip.coarse_tip"))

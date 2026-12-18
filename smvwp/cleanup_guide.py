@@ -10,6 +10,10 @@
    쪽 BACKUP 은 정리 후보다 (따로 브리핑 - `briefing_text`).
 2. 백업 먼저 - BACKUP 은 있는데 백업 쪽에서 안 보이거나 모자란다. 지금 사라지면 복구할
    곳이 없다 - 정리 전에 백업부터.
+
+1 · 2 는 **백업 계정을 연결해 둔 계정만** (2026-12-18 사용자 "정리 지침의 백업 먼저는 백업 계정이
+연동된 경우만 해당", "매칭 안 된 계정은 별도의 백업 계정을 쓰는 것이 아니니 관련 표현도 제거").
+대조(`health.link_plan`)도 연결한 계정만 하지만, 그 전에 남긴 결과(연결 없이 찾던 때)가 와도 뺀다.
 3. 오래 안 바뀐 run - 그 아래 가장 새 파일도 기준 날수(180일) 넘게 그대로. 끝난 과제일
    가능성이 크다 - 만든 사람에게 묻는다.
 4. 오래된 큰 폴더 - 거의 통째로 기준 날수 넘게 그대로인 큰 폴더 (`scan_store.cold_folders`).
@@ -156,8 +160,11 @@ def build(health_summary, snapshot, accounts, cold_days: int = 180,
     taken: Dict[str, int] = {}
 
     backed, first = [], []
+    linked = {account.account_id for account in accounts if getattr(account, "backup_account_id", "")}
     for item in (health_summary.items if health_summary is not None else ()):
         if item.status not in (health.BACKED_UP,) + tuple(health.RISKY):
+            continue
+        if item.auto_link or item.account_id not in linked:
             continue
         backup_dir = workflow.backup_dir_for(item.run_path)
         guide_item = GuideItem(
@@ -299,8 +306,6 @@ def briefing_text(guide: Guide, scanned_at: str = "") -> str:
         for item in items:
             where = item.mirror_account or "-"
             flags = []
-            if item.auto_link:
-                flags.append(i18n.t("guide.brief.auto"))
             if item.coarse:
                 flags.append(i18n.t("guide.brief.coarse"))
             lines.append(i18n.t("guide.brief.item", label=item.label,

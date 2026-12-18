@@ -499,10 +499,9 @@ class RememberedCheckTests(_ScannedPairCase):
         self.reads(cache)
         config_module.set_backup_link(self.config, self.project.account_id, "")
         summary, reads = self.reads(cache)
-        # 연결을 끊어도 백업 역할의 계정이 있으면 거기서 저절로 찾는다 (`health.link_plan`).
-        self.assertEqual(reads, 2)
-        self.assertTrue(summary.items)
-        self.assertTrue(all(item.auto_link for item in summary.items))
+        # 연결을 끊으면 대조하지 않는다 - 백업 역할의 계정이 있어도 저절로 찾지 않는다 (2026-12-18).
+        self.assertEqual(reads, 0)
+        self.assertEqual(summary.items, [])
 
 
 class StoredResultsTests(_ScannedPairCase):
@@ -641,6 +640,8 @@ class OneBackupSideForManyProjectsTests(_ScannedPairCase):
                 self.config, f"layout_proj{number}", str(folder), data_dir=self.data_dir,
                 kind=config_module.ACCOUNT_KIND_PROJECT,
             )
+            # 같은 백업 계정에 연결한 프로젝트 여럿 (연결이 없으면 대조하지 않는다 - 2026-12-18)
+            config_module.set_backup_link(self.config, account.account_id, self.backup.account_id)
             self.complete(account.account_id, 1, {
                 f"/p{number}/과제A": 900 * GB,
                 f"/p{number}/과제A/LAYOUT": 800 * GB,
@@ -666,8 +667,7 @@ class OneBackupSideForManyProjectsTests(_ScannedPairCase):
             self.assertEqual(item.status, health.BACKED_UP, item.account_name)
             self.assertEqual(item.mirror_account_id, self.backup.account_id)
             self.assertEqual(item.mirror_path, "/bk/과제A/01_run_0908")
-        self.assertFalse(by_account[self.project.account_id].auto_link)      # 연결해 둔 것
-        self.assertTrue(all(by_account[item.account_id].auto_link for item in self.others))
+        self.assertFalse(any(item.auto_link for item in summary.items))      # 모두 연결해 둔 것
 
     def test_saving_after_a_scan_also_indexes_it_once(self):
         result, built = self.indexed(lambda: health.save_results(self.data_dir, self.config))

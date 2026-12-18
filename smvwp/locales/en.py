@@ -1324,6 +1324,7 @@ STRINGS = {
     "paths.report.path": "Full path",
     "paths.report.made": "Made: {stamp} (Storage Manager)",
     "paths.owner.gone": "gone",
+    "paths.gone_tip": "Not there now (checked {time}) - deleted or moved. Size and dates on this row are from the scan before that and no longer valid (left out of totals). Untick 'gone' in the owner picker to hide them.",
     "paths.removed": "Removed",
     "paths.removed_tip": "Refresh ({time}) found it missing · its scanned size {size} is left out of the totals",
     "paths.chip.removed": "Removed since scan {count} · {size}",
@@ -1912,7 +1913,7 @@ STRINGS = {
         "The nightly size scan keeps the names it saw while measuring an account to the end - no extra pass, "
         "and file contents are never read.\n"
         "A list is from the last full pass over that account, so it can be a few days old. Owner and last "
-        "change of each hit are looked up now; if it is gone the owner reads 'gone'.\n"
+        "change of each hit are looked up now; if it is gone the owner reads 'gone' and the row is struck through.\n"
         "Lists are built with the scanning account's rights, so names in folders you cannot open may show.\n"
         "* The PIN limits UI exposure only; it is not an OS permission boundary or encryption."
     ),
@@ -2362,8 +2363,6 @@ STRINGS = {
     "guide.empty": "Nothing to clean up shows in the current records. This fills in after a full scan.",
     "guide.chip.no_health": "backup check unread",
     "guide.chip.no_health_tip": "The backup check could not be read, so steps 1 and 2 are empty - unknown, not none.",
-    "guide.chip.auto": "found without a link {count}",
-    "guide.chip.auto_tip": "No backup account is linked, so accounts that look like backups (role 'backup' or backup/bak in the name) were searched.",
     "guide.chip.coarse": "run name only {count}",
     "guide.chip.coarse_tip": "Items under BACKUP were not recorded, so only the run folder name was matched - item-level from the next scan.",
     "guide.card.numbers": "{count} · {size}",
@@ -2371,7 +2370,7 @@ STRINGS = {
     "guide.step.backed_up": "Backup confirmed - candidates",
     "guide.step.backed_up.tip": "Folders under run/BACKUP exist on the backup side with the same names and at least 95% of the size.\nThe project-side BACKUP is a cleanup candidate - check both places before deleting.",
     "guide.step.backup_first": "Back up first",
-    "guide.step.backup_first.tip": "BACKUP exists but is missing or short on the backup side.\nIf it disappears now there is nothing to restore from - back it up before any cleanup.",
+    "guide.step.backup_first.tip": "There is a BACKUP but the linked backup account does not show it, or it is short.\nIf it disappears now there is nothing to restore from - back up before cleaning.\nOnly accounts with a linked backup account.",
     "guide.step.idle_runs": "Idle runs",
     "guide.step.idle_runs.tip": "Runs whose newest file is older than the threshold.\nLikely finished tasks - ask whoever made them.",
     "guide.step.cold": "Old big folders",
@@ -2418,7 +2417,6 @@ STRINGS = {
     "guide.brief.caution": "The folders under run/BACKUP exist on the backup side with the same names and similar sizes. This compares names and sizes - please check both places before deleting.",
     "guide.brief.account": "■ {account} - {count} · {size}",
     "guide.brief.item": "  - {label}  BACKUP {size}\n      {path}\n      → {mirror}{flags}",
-    "guide.brief.auto": "found without a link",
     "guide.brief.coarse": "matched by run name only",
     "guide.brief.more": "… {count} more (save the list for all)",
     # Run folders - backup column and big folders inside a run.
@@ -2440,11 +2438,11 @@ STRINGS = {
     "runs.inside.shallow": "The next scan records deeper inside runs",
     "runs.inside.loading": "Reading inside {run}…",
     "runs.inside.hint": "Choose a run to see its big folders here",
-    "runs.inside.open": "Inside run",
-    "runs.inside.open_tip": (
-        "Shows the big folders inside the chosen run (setting detail_scan_run_min_kb, over 1 GB)\n"
-        "as a tree. Leave it open and choose another run - it follows. Also on the right-click menu."),
-    "runs.inside.window": "Big folders inside a run",
+    "runs.inside.open": "Browse the run as a directory tree",
+    "runs.inside.open_tip": "Shows the folders inside the chosen run (setting detail_scan_run_min_kb, over 1 GB) as a tree.\nThe bigger the share of the run, the deeper the row colour (over 5% · 20% · 50%).\nLeave it open and choose another run - it follows. Also on the right-click menu.",
+    "runs.inside.window": "Run directory tree",
     "runs.inside.col.folder": "Folder",
     "runs.inside.col.share": "Share of run",
+    "runs.inside.legend": "share of run",
+    "runs.inside.legend_tip": "Row colour - the folder's share of the whole run. Deeper means bigger (over 5% · 20% · 50%).",
 }
