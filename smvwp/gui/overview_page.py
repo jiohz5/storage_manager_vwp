@@ -921,15 +921,20 @@ class OverviewPage(QWidget):
             self.project_bar.set_parts([], "")
             self.project_text.setText(i18n.t("daily.project.none"))
         self.project_text.setToolTip(self.project_bar.toolTip())
-        self.backup_label.setText(i18n.t("daily.backup.label"))
+        # 낮 스캔을 켜 두면 백업은 평일 낮만 (2026-12-18) - 남은 밤 몫은 없다.
+        self.backup_label.setText(i18n.t("daily.backup.label" if daily.backup_at_night else "daily.backup.label_day"))
         if daily.backups:
             night, day = daily.backup_night_share, daily.day_share
-            self.backup_bar.set_parts(
-                [(night, theme.SCAN_DONE), (day, theme.SCAN_DOING)],
-                i18n.t("daily.backup.tip", count=daily.backups, left=scan_plan.left_text(daily.left_night_seconds),
-                       night_need=scan_plan.left_text(daily.backup_seconds), night=daily_pass.percent(night),
-                       day_hours=f"{daily.day_hours:g}", day_need=scan_plan.left_text(daily.day_seconds),
-                       day=daily_pass.percent(day)))
+            if daily.backup_at_night:
+                tip = i18n.t("daily.backup.tip", count=daily.backups,
+                             left=scan_plan.left_text(daily.left_night_seconds),
+                             night_need=scan_plan.left_text(daily.backup_seconds), night=daily_pass.percent(night),
+                             day_hours=f"{daily.day_hours:g}", day_need=scan_plan.left_text(daily.day_seconds),
+                             day=daily_pass.percent(day))
+            else:
+                tip = i18n.t("daily.backup.tip_day", count=daily.backups, day_hours=f"{daily.day_hours:g}",
+                             day_need=scan_plan.left_text(daily.day_seconds), day=daily_pass.percent(day))
+            self.backup_bar.set_parts([(night, theme.SCAN_DONE), (day, theme.SCAN_DOING)], tip)
             self.backup_text.setText(i18n.t("daily.backup.text", percent=daily_pass.percent(daily.backup_share)))
         else:
             self.backup_bar.set_parts([], "")

@@ -476,6 +476,8 @@ WHY_KILLED = "killed"              # 실행째 끊김 - 부모 프로세스가 �
 WHY_ERROR = "error"                # 재다 오류 - E 코드와 글
 WHY_ERROR_UNKNOWN = "error_unknown"
 WHY_CARRY = "carry"                # 시간창 끝 · 멈춤으로 멈춤 - 다음 실행이 잇는다
+WHY_BACKUP_DAY = "backup_day"      # 평일 밤 · 주말 - 백업 계정은 평일 낮에만 (2026-12-18)
+WHY_NO_ROOTS = "no_roots"          # 백업 계정인데 담기는 위치가 없어 재지 않음
 
 
 def explain(story: Story) -> None:
@@ -509,10 +511,14 @@ def explain(story: Story) -> None:
                 block.why = (WHY_ERROR_UNKNOWN, {})
         elif outcome == OUT_CARRY:
             block.why = (WHY_CARRY, {"end": _clock(block.ended or story.ended)})
+        elif outcome == OUT_SKIPPED and block.note == journal.NOTE_NO_ROOTS:
+            block.why = (WHY_NO_ROOTS, {})
 
 
 def _why_not_reached(story: Story, block: Block, lane: List[Block], died: Optional[Block],
                      end: str) -> Tuple[str, Dict[str, str]]:
+    if block.note == journal.NOTE_BACKUP_DAY:
+        return WHY_BACKUP_DAY, {}
     if block.note == journal.NOTE_PROJECTS_FIRST:
         return WHY_PROJECTS_FIRST, {"names": block.note_detail or "-"}
     if story.running:

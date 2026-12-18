@@ -197,6 +197,10 @@ class NightTests(unittest.TestCase):
                 os.utime(folder, (OLD, OLD))
             config_module.add_account(self.config, name, str(self.tmp / name), data_dir=self.data_dir,
                                       kind=kind)
+        # 밤에 백업이 도는 것은 낮 스캔을 끈 때뿐이고, 백업 계정은 담기는 위치 아래만 잰다 (판 .18.3)
+        self.config.settings.daytime_scan = False
+        config_module.set_backup_roots(self.config, self.config.accounts[0].account_id,
+                                       [str(self.tmp / "bak" / "chip")])
 
     def night(self, day):
         nightly_scan.run_nightly_scan(

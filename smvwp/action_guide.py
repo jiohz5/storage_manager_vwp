@@ -138,6 +138,9 @@ def card(action) -> dict:
         metric = formatting.format_kb(action.size_kb)
         detail = i18n.t("priority.detail.cold", name=action.path.rsplit("/", 1)[-1],
                         days=action.count)
+    elif action.kind == priority.ACT_NO_ROOTS:
+        chip = (i18n.t("priority.chip.no_roots"), "tier_warn")
+        detail = i18n.t("priority.detail.no_roots")
     else:
         chip = (i18n.t("priority.chip.surge"), "change_up")
         metric = formatting.format_kb_delta(action.delta_kb)
@@ -210,6 +213,8 @@ def headline(action) -> str:
             size=formatting.format_kb(action.size_kb),
             pct=f"{action.pct:.0f}" if action.pct is not None else "-",
         )
+    if action.kind == priority.ACT_NO_ROOTS:
+        return i18n.t("priority.item.no_roots", account=action.account)
     if action.kind == priority.ACT_COLD:
         return i18n.t(
             "priority.item.cold",
@@ -246,6 +251,7 @@ def build(action, detail=None) -> Guide:
         priority.ACT_BIG_FILE: _big_file,
         priority.ACT_SURGE: _surge,
         priority.ACT_COLD: _cold,
+        priority.ACT_NO_ROOTS: _no_roots,
     }.get(action.kind)
     if builder is not None:
         builder(guide, action, detail)
@@ -586,6 +592,14 @@ def _surge(guide: Guide, action, detail) -> None:
     guide.why = i18n.t("guide.surge.why")
     guide.steps = [i18n.t(f"guide.surge.step{n}") for n in (1, 2, 3)]
     _growth_rows(guide, detail, "guide.evidence.surge")
+
+
+def _no_roots(guide: Guide, action, detail) -> None:
+    """백업 계정에 담기는 위치가 없다 - 계정 설정에서 적으면 평일 낮에 그 아래 새로 쓰인 것만 잰다."""
+
+    guide.situation.append(i18n.t("guide.no_roots.situation", account=action.account))
+    guide.why = i18n.t("guide.no_roots.why")
+    guide.steps = [i18n.t(f"guide.no_roots.step{n}") for n in (1, 2, 3)]
 
 
 def _cold(guide: Guide, action, detail) -> None:

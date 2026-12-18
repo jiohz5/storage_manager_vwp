@@ -36,6 +36,7 @@ from ..qt.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
@@ -743,6 +744,8 @@ class AccountDialog(QDialog):
         칸을 비워 두지 않고 꺼진 알약을 두는 이유: 빈 칸은 "연결 안 됨"으로
         읽히지만 실제로는 "이 성격에는 해당 없음"이다. 둘은 다른 상태다."""
 
+        if account.kind_is_backup:
+            return self._make_roots_chip(account)
         linked = (config_module.find_account(self._config, account.backup_account_id)
                   if account.backup_account_id else None)
         text = linked.name if linked is not None else i18n.t("accounts.backup_link_none")
@@ -756,6 +759,44 @@ class AccountDialog(QDialog):
             return chip
         chip.setMenu(self._backup_menu(account, backups, chip))
         return chip
+
+    def _make_roots_chip(self, account: config_module.Account) -> ChipButton:
+        """백업 계정 - '담기는 위치' 알약. 누르면 위치를 적는 창 (`edit_roots`).
+
+        백업 계정은 계정 전체가 아니라 이 위치 아래만, 평일 낮에, 새로 쓰인 것만 잰다 (2026-12-18).
+        위치가 없으면 재지 않는다 - 그래서 비어 있으면 점선 알약으로 눈에 띄게."""
+
+        roots = list(account.backup_roots or [])
+        text = (i18n.t("accounts.roots.chip", count=len(roots)) if roots
+                else i18n.t("accounts.roots.none"))
+        chip = ChipButton(text, "backup" if roots else "unset")
+        chip.setToolTip("\n".join([i18n.t("accounts.roots.tip")] + roots))
+        account_id = account.account_id
+        chip.clicked.connect(lambda _checked=False: self.edit_roots(account_id))
+        return chip
+
+    def edit_roots(self, account_id: str, ask=None) -> bool:
+        """담기는 위치를 적는 창 - 한 줄에 하나. 바뀌었으면 True. `ask` 는 시험이 창 대신 넣는다
+        (`(글, 눌렀나)` 를 돌려주는 함수)."""
+
+        account = config_module.find_account(self._config, account_id)
+        if account is None or not account.kind_is_backup:
+            return False
+        current = "\n".join(account.backup_roots or []) or account.path.rstrip("/") + "/"
+        ask = ask or (lambda text: QInputDialog.getMultiLineText(
+            self, i18n.t("accounts.roots.title", name=account.name),
+            i18n.t("accounts.roots.label", path=account.path), text))
+        text, ok = ask(current)
+        if not ok:
+            return False
+        try:
+            changed = config_module.set_backup_roots(self._config, account_id, str(text).splitlines())
+        except config_module.ConfigError as exc:
+            QMessageBox.critical(self, i18n.t("accounts.save_failed"), str(exc))
+            return False
+        if changed:
+            QTimer.singleShot(0, self._reload_list)
+        return changed
 
     def _backup_menu(self, account, backups, parent) -> QMenu:
         menu = QMenu(parent)
@@ -797,6 +838,10 @@ class AccountDialog(QDialog):
             link = self._backup_menu(account, backups, menu)
             link.setTitle(i18n.t("accounts.menu.backup"))
             menu.addMenu(link)
+        if account.kind_is_backup:
+            roots = menu.addAction(i18n.t("accounts.menu.roots"))
+            roots.setData("roots")
+            roots.triggered.connect(lambda _checked=False: self.edit_roots(account_id))
         menu.addSeparator()
         remove = menu.addAction(icons.icon("x", theme.DANGER), i18n.t("accounts.menu.remove"))
         remove.setData("remove")

@@ -23,6 +23,12 @@
   갈래, 스레드가 밤보다 적은 만큼 느리게 (`daytime_walk_workers / checkpoint_workers`) - 낮은 부하
   안전장치가 쉬게도 하니 넉넉히 잡지 않는다. 1 이 넘으면 하루에 백업 한 바퀴.
 - 스레드는 16 까지만 권한다 (`USEFUL_THREADS`) - 그 위는 빨라지지 않고 서버 CPU 만 더 쓴다.
+
+2026-12-18 사용자 "백업 계정 스캐닝은 평일 주간에 새로 생긴 dir 기준으로만" · "평일 밤이건 주말이건
+프로젝트 계정들 위주로". 낮 스캔을 켜 두면 백업은 **평일 낮만** 센다 - 남은 밤은 백업에 쓰지 않는다
+(`nightly_scan.night_projects_only`). 백업 계정은 계정 설정의 담기는 위치 아래만 재므로
+(`nightly_scan.scan_roots`), 위치가 없어 재지 않는 백업 계정은 세지 않는다. 낮 스캔이 꺼져 있으면 예전처럼
+프로젝트 뒤 남은 밤에.
 """
 
 from __future__ import annotations
@@ -78,6 +84,7 @@ class DailyPass:
     day_lanes: int = 1
     day_seconds: float = 0.0       # 낮 짜임으로 백업 몫 (낮은 백업을 맡는다)
     day_slower: float = 1.0        # 낮이 밤보다 몇 배 느린가 (스레드 비)
+    backup_at_night: bool = True   # 밤에 백업도 도나 - 낮 스캔이 꺼져 있을 때만 (켜 두면 백업은 평일 낮만)
     longest: Optional[Lane] = None         # 프로젝트 몫에서 가장 긴 갈래 (프로젝트가 없으면 None)
     backup_longest: Optional[Lane] = None  # 밤 백업 몫에서 가장 긴 갈래
     levers: List[Tuple[str, str, str]] = field(default_factory=list)   # (열쇠, 글, 툴팁)
@@ -118,7 +125,7 @@ class DailyPass:
 
     @property
     def backup_night_share(self) -> float:
-        if self.backup_seconds <= 0:
+        if self.backup_seconds <= 0 or not self.backup_at_night:
             return 0.0
         return self.left_night_seconds / self.backup_seconds
 
@@ -158,7 +165,7 @@ class DailyPass:
     def verdict(self) -> str:
         if not self.accounts:
             return VERDICT_NONE
-        if self.night_share >= 1:
+        if self.night_share >= 1 and (self.backup_at_night or self.backup_seconds <= 0):
             return VERDICT_NIGHT
         if not self.short_of:
             return VERDICT_DAY
@@ -225,8 +232,9 @@ def build(overview: scan_overview.Overview, config, cron=None) -> DailyPass:
     settings = config.settings
     items = {item.account_id: item for item in overview.accounts
              if item.state != scan_overview.UNSEEN}
+    # 담기는 위치가 없는 백업 계정은 재지 않는다 (`nightly_scan.scan_roots`) - 셀 것도 없다.
     accounts = [account for account in config_module.enabled_accounts(config)
-                if account.account_id in items]
+                if account.account_id in items and nightly_scan.scan_roots(account) != []]
     result = DailyPass()
     if not accounts:
         return result
@@ -248,9 +256,12 @@ def build(overview: scan_overview.Overview, config, cron=None) -> DailyPass:
     result.per_volume = per_volume
     result.volumes = len(nightly_scan.group_accounts_by_volume(accounts))
 
+    result.backup_at_night = not nightly_scan.night_projects_only(False, settings)
     phases, lanes = _phases(accounts, seconds, nightly_scan.off_shift(False), parallel, per_volume)
     result.phase_seconds = [(share, phase_seconds) for share, phase_seconds, _longest in phases]
-    result.night_seconds = sum(phase_seconds for _share, phase_seconds, _longest in phases)
+    # 밤이 맡는 몫만 - 낮 스캔을 켜 두면 백업은 밤에 돌지 않는다.
+    result.night_seconds = sum(phase_seconds for share, phase_seconds, _longest in phases
+                               if share == SHARE_PROJECT or result.backup_at_night)
     result.night_lanes = lanes
     for share, _phase_seconds, longest in phases:
         if share == SHARE_PROJECT:

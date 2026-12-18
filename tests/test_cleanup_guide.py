@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from smvwp import cleanup_guide, health, i18n, scan_store
 from smvwp import config as config_module
@@ -334,6 +335,11 @@ class _Gui(unittest.TestCase):
 
     def setUp(self):
         i18n.set_language("ko")
+        # 시험 경로(/p/t/...)는 실제로 없다 - 주인 찾기가 뒤에서 '없어짐' 으로 적으면 표가 다시 그려져 그 줄의
+        # 백업 칸이 비었다 (PySide6 CI 에서만, 스레드가 먼저 끝날 때). 주인 찾기는 이 시험들의 일이 아니다.
+        lookup = patch("smvwp.gui.path_actions.OwnerLookup.request")
+        lookup.start()
+        self.addCleanup(lookup.stop)
 
 
 class GuidePageTests(_Gui):

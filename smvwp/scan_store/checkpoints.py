@@ -226,6 +226,27 @@ def seed_checkpoints(
     conn.commit()
 
 
+def seeded_roots(conn: sqlite3.Connection, account_id: str, kind: str, generation: int) -> List[str]:
+    """그 세대에 처음 깐 체크포인트 경로들 (쪼개져 생긴 자식은 빼고) - 잴 범위가 바뀌었나 보려고."""
+
+    return [row[0] for row in conn.execute(
+        "SELECT path FROM scan_checkpoints WHERE account_id = ? AND kind = ? AND generation = ? "
+        "AND parent_id IS NULL ORDER BY path", (account_id, kind, generation))]
+
+
+def reset_generation(conn: sqlite3.Connection, account_id: str, kind: str, generation: int) -> None:
+    """**끝나지 않은** 세대 하나를 처음부터 - 체크포인트와 그 세대에 이미 넣은 결과를 지운다 (우리 DB 의
+    줄일 뿐 파일은 건드리지 않는다). 잴 범위가 바뀐 백업 계정(`nightly_scan.scan_roots`)이 쓴다 - 계정 전체로
+    깔아 둔 세대를 '담기는 위치' 로 이어 재면 두 범위가 섞인다."""
+
+    conn.execute("DELETE FROM scan_checkpoints WHERE account_id = ? AND kind = ? AND generation = ?",
+                 (account_id, kind, generation))
+    for table in ("baseline_results", "baseline_large_files", "baseline_large_dirs",
+                  "baseline_verify_files", "baseline_owners"):
+        conn.execute(f"DELETE FROM {table} WHERE account_id = ? AND generation = ?", (account_id, generation))
+    conn.commit()
+
+
 def is_seeded(conn: sqlite3.Connection, account_id: str, kind: str, generation: int) -> bool:
     """이 (계정, 종류, 세대)에 체크포인트가 이미 한 번이라도 깔렸는지.
 

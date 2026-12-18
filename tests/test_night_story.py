@@ -96,6 +96,15 @@ class NightRunJournalTests(unittest.TestCase):
             path = root / name
             path.mkdir()
             self.accounts[name] = config_module.add_account(self.config, name, str(path), data_dir=self.data_dir)
+        # 밤에 백업이 뒤 몫으로 도는 것은 낮 스캔을 끈 때뿐이고, 백업 계정은 담기는 위치 아래만 잰다 (판 .18.3)
+        self.config.settings.daytime_scan = False
+        backup = self.accounts["pd_backup"]
+        config_module.set_account_kind(self.config, backup.account_id, config_module.ACCOUNT_KIND_BACKUP)
+        roots = []
+        for name in ("d1", "d2"):
+            (root / "pd_backup" / name).mkdir()
+            roots.append(str(root / "pd_backup" / name).replace("\\", "/"))
+        config_module.set_backup_roots(self.config, backup.account_id, roots)
         config_module.save_config(self.data_dir, self.config)
         self.lister = lambda path: [f"{path}/d1", f"{path}/d2"]
 

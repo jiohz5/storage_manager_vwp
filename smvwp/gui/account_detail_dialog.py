@@ -66,6 +66,8 @@ HEALTH_COLUMN_KEYS = ("detail.health.col.task", "detail.health.col.status",
 OPEN_ACCOUNT = "account"
 OPEN_TREE = "tree"
 OPEN_TREND = "trend"
+# 계정 관리(설정) 창 - 백업 계정의 담기는 위치를 적으라는 안내가 연다 (`priority.ACT_NO_ROOTS`).
+OPEN_SETTINGS = "settings"
 
 class DetailReader(ThreadWorker):
     THREAD_NAME = "smvwp-account-detail"

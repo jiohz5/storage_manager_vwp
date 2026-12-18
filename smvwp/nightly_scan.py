@@ -39,6 +39,7 @@ NetApp 은 볼륨 단위로 처리 능력이 갈리므로, 같은 볼륨을 여�
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import logging
 import os
 import threading
@@ -497,18 +498,26 @@ def off_shift(daytime: bool) -> Callable[[config_module.Account], bool]:
 
 
 def night_projects_only(daytime: bool, settings) -> bool:
-    """밤(주말 포함)에 뒤 몫(백업)을 열려면 프로젝트 몫이 모두 바퀴를 끝내야 하나 - 프로젝트가 늘 먼저일 때
-    (`strict_shift`). 2026-12-18 사용자 "밤엔 백업 계정 안 돌고 프로젝트 계정만 돌 거란 기대". 예전에는
-    프로젝트가 오류로 끝나도 몫이 '끝났다' 로 보여 밤에 백업이 돌기 시작했다."""
+    """밤(주말 포함)은 프로젝트만 - 뒤 몫(백업)을 아예 열지 않나 (`strict_shift` 일 때).
+
+    2026-12-18 사용자 "백업 계정 스캐닝은 평일 주간에 새로 생긴 dir 기준으로만" · "평일 밤이건 주말이건
+    프로젝트 계정들 위주로". 판 .18.1 은 프로젝트가 모두 바퀴를 끝내면 남은 밤에 백업을 열었고, 그 전에는
+    프로젝트가 오류로 끝나도 몫이 '끝났다' 로 보여 밤에 백업이 돌았다. 낮 스캔이 꺼져 있으면 백업이 돌 때가
+    밤뿐이라 예전처럼 프로젝트 뒤에 연다."""
 
     return strict_shift(daytime, settings)
 
 
-def projects_unfinished(outcomes) -> List[str]:
-    """앞 몫에서 바퀴를 못 끝낸 계정 이름 - 경로를 못 본 계정은 빼고 (그것은 돌아도 끝낼 수 없다)."""
+def scan_roots(account) -> Optional[List[str]]:
+    """백업 계정이면 잴 위치들 - 계정 설정의 '담기는 위치' (`Account.backup_roots`), 아니면 None (계정 전체).
 
-    return [outcome.account_name for outcome in outcomes
-            if outcome.baseline_status not in (DRAIN_DONE, BASELINE_UNAVAILABLE, BASELINE_SKIPPED)]
+    백업 계정은 계정 전체를 재지 않는다 (2026-12-18 사용자 "계정 전체가 아니라 계정 설정에 담기는 위치를
+    줄 거야"). 빈 목록이면 그 백업 계정은 재지 않는다 - 홈이 계정 설정에서 적으라고 알린다. 그 아래도 새로
+    쓰인 것만 읽는다 (폴더 기억 `dir_memo` - 바뀌지 않은 폴더는 다시 읽지 않는다)."""
+
+    if not health.looks_like_backup(account):
+        return None
+    return [str(root) for root in (getattr(account, "backup_roots", None) or []) if root]
 
 
 def _journal_note(conn, run_id: str, account_ids, note: str) -> None:
@@ -649,7 +658,27 @@ def _process_baseline(
     # 체크포인트를 깔 때만이 아니라 **이어 잴 때도** 먼저 본다. 마운트가 빠진 밤에
     # 이어 재면 깔려 있던 체크포인트가 전부 '사라진 경로' 로 0 이 되어 결국 빈
     # 세대가 완료된다.
-    top_dirs = top_level_lister(account.path)
+    roots = scan_roots(account)
+    if roots:
+        # 백업 계정 - 계정 설정의 '담기는 위치' 아래만 (`scan_roots`). 없는 위치는 빼고 알린다.
+        top_dirs = [root for root in roots if os.path.isdir(root)]
+        if len(top_dirs) < len(roots):
+            logger.warning("%s: 담기는 위치 가운데 없는 것이 있습니다 (%s) - 있는 것만 잽니다", account.name,
+                           ", ".join(root for root in roots if root not in top_dirs))
+        if not top_dirs:
+            logger.warning("%s: 담기는 위치를 하나도 볼 수 없어 이번엔 건너뜁니다", account.name)
+            scan_store.mark_unavailable(conn, account.account_id, UNAVAILABLE_UNREADABLE,
+                                        ", ".join(roots)[:300], _utc_iso(clock()))
+            return BASELINE_UNAVAILABLE, generation
+        seeded = set(scan_store.seeded_roots(conn, account.account_id, scan_store.BASELINE, generation))
+        # 계정 전체(또는 다른 위치)로 깔아 둔 세대이거나 위치가 새로 늘었다. 위치 하나가 잠깐 안 보이는
+        # 것만으로는 처음부터 하지 않는다 - 다른 위치에서 쌓은 것을 버리지 않게.
+        if seeded and (seeded - set(roots) or set(top_dirs) - seeded):
+            # 섞지 않고 위치로 처음부터 (우리 DB 줄만 지운다)
+            logger.info("%s: 잴 범위가 바뀌어 세대 %s 를 담기는 위치로 처음부터 잽니다", account.name, generation)
+            scan_store.reset_generation(conn, account.account_id, scan_store.BASELINE, generation)
+    else:
+        top_dirs = top_level_lister(account.path)
     unseen = _unavailable_reason(conn, account, state, top_dirs)
     if unseen is not None:
         reason, detail = unseen
@@ -806,22 +835,41 @@ def finish_generation(conn, data_dir: Path, account, generation: int, settings,
     # 이때의 사용량을 남긴다 - 다음 밤들이 "그 뒤로 얼마나 변했나" 를 보고 많이 변한
     # 계정을 먼저 돈다 (`scan_order`).
     record_scan_usage(data_dir, account.account_id, conn=conn)
-    # 계정 바로 아래 폴더의 크기를 오래 남긴다 - 결과는 두 바퀴만 남는다. 기록 실패가
-    # 세대를 끝내지 못하게 하지는 않는다.
+    # 잰 범위 - 계정 전체면 빈 글, 백업 계정은 담기는 위치 (`scan_roots`). 앞 바퀴와 범위가 다르면 견주지
+    # 않는다 - 계정 전체로 잰 앞 바퀴와 위치만 잰 이 바퀴를 견주면 위치 밖이 모두 '줄었다' 가 된다.
+    roots = scan_roots(account)
+    scope = json.dumps(sorted(roots)) if roots else ""
+    scope_key = SCOPE_META + account.account_id
     try:
-        scan_store.record_folder_history(conn, account.account_id, generation, account.path, finished)
+        same_scope = (scan_store.get_meta(conn, scope_key) or "") == scope
+    except Exception:  # pragma: no cover - 방어적 처리
+        same_scope = not scope
+    # 계정 바로 아래 폴더의 크기를 오래 남긴다 - 결과는 두 바퀴만 남는다. 기록 실패가
+    # 세대를 끝내지 못하게 하지는 않는다. 위치만 잰 백업 계정은 남기지 않는다 (계정 바로 아래가 아니다).
+    try:
+        if not roots:
+            scan_store.record_folder_history(conn, account.account_id, generation, account.path, finished)
         scan_store.prune_folder_history(conn, settings.folder_history_days)
     except Exception:  # pragma: no cover - 방어적 처리
         logger.exception("폴더 이력을 남기지 못했습니다: %s", account.name)
     # 바로 앞 바퀴와 견줘 크게 바뀐 폴더 · 큰 파일 (`scan_store.changes`, '최근 늘어난 곳') - 옛 세대를
     # 지우기 전에. 폴더 이력 다음이어야 앞 바퀴를 끝낸 때를 폴더 이력에서 찾는다.
     try:
-        recorded = scan_store.changes.record(conn, account.account_id, generation, finished, account.path)
+        if same_scope:
+            recorded = scan_store.changes.record(conn, account.account_id, generation, finished, account.path)
+        else:
+            recorded = 0
+            logger.info("%s: 잰 범위가 앞 바퀴와 달라 바뀐 곳을 견주지 않습니다", account.name)
         scan_store.changes.prune(conn)
         if recorded:
             logger.info("바뀐 곳 %s: %d줄", account.name, recorded)
     except Exception:  # pragma: no cover - 방어적 처리
         logger.exception("바뀐 곳을 남기지 못했습니다: %s", account.name)
+    if not same_scope:
+        try:
+            scan_store.set_meta(conn, scope_key, scope)
+        except Exception:  # pragma: no cover - 방어적 처리
+            logger.exception("잰 범위를 남기지 못했습니다: %s", account.name)
     scan_store.prune_old_generations(conn, account.account_id, settings.detail_scan_keep_generations)
 
 
@@ -849,6 +897,9 @@ def _unavailable_reason(conn, account, state, top_dirs) -> "Optional[tuple[str, 
         return UNAVAILABLE_EMPTY, ""
     return None
 
+
+# 바퀴를 끝낸 범위 (`finish_generation`) - `scan_meta` 열쇠 앞머리 + 계정 id, 값은 담기는 위치 JSON (전체면 빈 글).
+SCOPE_META = "scan_scope:"
 
 # 계정 경로를 이 밤에 볼 수 없어 건너뛰었다 (`_unavailable_reason`).
 BASELINE_UNAVAILABLE = "unavailable"
@@ -1673,8 +1724,10 @@ def run_nightly_scan(
         # 자식도 듣는다 (2026-12-16).
     if day_cron:
         # 매시 뜬다 - 이번 하루에 잴 것이 없으면 잠금도 보고서도 건드리지 않고 물러난다.
+        # 담기는 위치가 없는 백업 계정은 재지 않는다 (`scan_roots`) - 그것 때문에 매시 빈 실행을 열지 않게.
         remaining, _done = _skip_done_tonight(
-            data_dir, config_module.enabled_accounts(config), local_now, settings)
+            data_dir, [account for account in config_module.enabled_accounts(config)
+                       if scan_roots(account) != []], local_now, settings)
         if not remaining:
             return RunSummary(started=False, status=STATUS_NOT_STARTED,
                               reason="이번 하루에 잴 계정을 다 쟀습니다 - 22시 밤 실행까지 쉽니다")
@@ -2078,6 +2131,15 @@ def _scan_under_lock(
     skipped: List[AccountOutcome] = []
     if not bypass_window or skip_done:
         accounts, skipped = _skip_done_tonight(data_dir, accounts, local_now, settings)
+    # 담기는 위치를 적지 않은 백업 계정은 재지 않는다 (`scan_roots`) - 홈이 계정 설정에서 적으라고 알린다.
+    rootless = [account for account in accounts if scan_roots(account) == []]
+    if rootless:
+        accounts = [account for account in accounts if scan_roots(account) != []]
+        skipped += [AccountOutcome(account_id=account.account_id, account_name=account.name,
+                                   baseline_status=BASELINE_SKIPPED, baseline_generation=0)
+                    for account in rootless]
+        logger.info("담기는 위치가 없는 백업 계정 %d개는 재지 않습니다 (계정 설정에서 적으세요): %s",
+                    len(rootless), ", ".join(account.name for account in rootless[:5]))
     phases = shift_phases(accounts, deferred_ids)
     per_volume = night_per_volume(settings, bool(daytime), bool(weekend_night))
     plans = [_plan_groups(phase, parallel_accounts, per_volume) for phase in phases]
@@ -2143,6 +2205,9 @@ def _scan_under_lock(
                 scan_store.run_accounts.plan(conn, run_id, _plan_rows(ranked, phases, plans, skipped))
             except Exception:  # 기록 실패가 스캔을 막지 않는다
                 logger.warning("지난밤 기록(차례)을 남기지 못했습니다", exc_info=True)
+            if rootless:
+                _journal_note(conn, run_id, [account.account_id for account in rootless],
+                              scan_store.run_accounts.note_text(scan_store.run_accounts.NOTE_NO_ROOTS))
             # 진행 보기가 '무슨 스캔이 몇으로 어디를' 읽는 판 - 우리 몫도 몇 초마다 잰다.
             scan_now.BOARD.begin(
                 data_dir, run_id, role=scan_now.ROLE_RUN, live=True, triggered_by=triggered_by,
@@ -2177,14 +2242,11 @@ def _scan_under_lock(
                     if deadline_reached():
                         status = STATUS_PAUSED
                         break
-                    unfinished = projects_unfinished(parts[-1]) if night_projects_only(daytime, settings) else []
-                    if unfinished:
-                        # 밤은 프로젝트만 - 프로젝트 몫이 오류 등으로 끝나도 '다 끝났다' 가 아니다.
-                        logger.info("밤 - 프로젝트 %d개가 바퀴를 못 끝내(%s) 백업 %d개는 이 밤에 돌지 않습니다",
-                                    len(unfinished), ", ".join(unfinished[:5]), len(phase))
+                    if night_projects_only(daytime, settings):
+                        # 평일 밤 · 주말은 프로젝트만 - 백업은 평일 낮에만 (2026-12-18).
+                        logger.info("밤 · 주말은 프로젝트만 - 백업 %d개는 평일 낮에 잽니다", len(phase))
                         _journal_note(conn, run_id, [account.account_id for account in phase],
-                                      scan_store.run_accounts.note_text(
-                                          scan_store.run_accounts.NOTE_PROJECTS_FIRST, ", ".join(unfinished)))
+                                      scan_store.run_accounts.note_text(scan_store.run_accounts.NOTE_BACKUP_DAY))
                         break
                 outcomes: List[AccountOutcome] = []
                 parts.append(outcomes)

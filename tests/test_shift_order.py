@@ -7,11 +7,16 @@
 예전 순서는 계정 종류를 보지 않았다. 그리고 밤에는 볼륨 갈래마다 따로 돌아, 백업만 있는
 볼륨의 갈래가 밤에 백업을 재 버렸다 - 순서만 바꿔서는 낮에 잴 백업이 남지 않는다. 그래서
 몫이 아닌 계정은 몫인 계정이 **다 끝난 뒤에** 따로 돈다.
+
+2026-12-18 (판 .18.3) 사용자 "평일 밤이건 주말이건 프로젝트 계정들 위주로" - 낮 스캔을 켜 두면 밤은 백업을
+아예 열지 않는다. 밤에 프로젝트 뒤 백업이 도는 짜임은 낮 스캔을 끈 때의 것이라 밤 시험은 낮 스캔을 끈다.
+백업 계정은 계정 설정의 담기는 위치 아래만 재므로 (`nightly_scan.scan_roots`) 시험 계정마다 위치를 준다.
 """
 
 import threading
 import unittest
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -79,6 +84,10 @@ class _KindHarness(_ScanHarness):
         self.config.settings.detail_scan_weekend_through = False
         for account in self.accounts:
             account.kind = config_module.ACCOUNT_KIND_PROJECT
+            # 백업이 되는 시험이 있어 모두에게 담기는 위치 (프로젝트는 쓰지 않는다)
+            landing = Path(account.path) / "in"
+            landing.mkdir()
+            account.backup_roots = [str(landing).replace("\\", "/")]
         self.accounts[2].kind = config_module.ACCOUNT_KIND_BACKUP
         patcher = patch.object(loadwatch.VolumeGate, "POLL_SECONDS", 0.0)
         patcher.start()
@@ -105,6 +114,19 @@ class _KindHarness(_ScanHarness):
 
 
 class NightTests(_KindHarness, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        # 밤에 백업이 도는 것은 낮 스캔을 끈 때뿐이다 (판 .18.3)
+        self.config.settings.daytime_scan = False
+
+    def test_with_the_daytime_scan_on_the_night_never_starts_a_backup(self):
+        """판 .18.1 은 프로젝트가 다 끝나면 남은 밤에 백업을 열었다."""
+
+        self.config.settings.daytime_scan = True
+        summary = self._run(now=self.WEEKDAY_NIGHT, parallel_accounts=3)
+        self.assertEqual(sorted(self.starts()), ["a", "b"], "백업 c 는 평일 낮에")
+        self.assertEqual(sorted(o.account_name for o in summary.accounts), ["a", "b"])
+
     def test_backups_start_only_after_every_project_is_done(self):
         summary = self._run(now=self.WEEKDAY_NIGHT, parallel_accounts=3)
         self.assertEqual(summary.status, nightly_scan.STATUS_COMPLETED)

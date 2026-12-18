@@ -301,6 +301,7 @@ def _read_plan(data_dir, config, samples, cache=None, step=lambda _key: None):
     용량 표는 이 프로그램의 본체다. 우선순위 계산 하나 때문에 그것까지 못 보게
     되면 훨씬 나쁜 실패가 된다 - 예측을 그렇게 다루는 것과 같은 이유다."""
 
+    from . import config as config_module
     from . import health, nightly_scan, priority
 
     step("dashboard.step.health")
@@ -333,6 +334,11 @@ def _read_plan(data_dir, config, samples, cache=None, step=lambda _key: None):
                 account.account_id: account.name for account in config.accounts
             },
             settings=config.settings,
+            rootless_backups=[
+                (account.name, account.account_id)
+                for account in config_module.enabled_accounts(config)
+                if nightly_scan.scan_roots(account) == []
+            ],
         )
     except Exception:
         logger.exception("처리 우선순위 계산 실패 (대시보드는 계속합니다)")

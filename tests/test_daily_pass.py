@@ -7,6 +7,10 @@
 2026-12-17 사용자 "백업 계정은 낮 동안 천천히, 밤엔 프로젝트가 한 바퀴 다 나오면 그때 백업" · "프로젝트
 계정이 x32 여야 한 바퀴가 다 돈다면 부하에 위험한가" - 프로젝트(밤)와 백업(남은 밤 + 낮)을 따로 판정하고,
 스레드는 16 까지만 권한다 (부하 시험에서 x32 는 x16 보다 빠르지 않다).
+
+2026-12-18 사용자 "백업 계정 스캐닝은 평일 주간에 새로 생긴 dir 기준으로만" · "평일 밤이건 주말이건 프로젝트
+계정들 위주로" - 낮 스캔을 켜 두면 백업은 평일 낮만 센다 (남은 밤은 없다). 담기는 위치가 없는 백업 계정은
+재지 않으니 세지 않는다.
 """
 
 import unittest
@@ -31,9 +35,10 @@ def settings(**extra):
     return SimpleNamespace(**values)
 
 
-def account(name, volume, backup=False):
+def account(name, volume, backup=False, roots=True):
     return SimpleNamespace(account_id=name, name=name, path=f"/{volume}/{name}", enabled=True,
-                           kind_is_backup=backup, kind_is_project=not backup)
+                           kind_is_backup=backup, kind_is_project=not backup,
+                           backup_roots=[f"/{volume}/{name}/in"] if backup and roots else [])
 
 
 def build(spec, cron=None, **extra):
@@ -91,8 +96,28 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(result.levers, [])
         self.assertAlmostEqual(result.day_slower, 2.0)
         self.assertAlmostEqual(result.day_seconds, 12 * HOUR)   # 낮은 백업만, 두 배 느리게
-        self.assertAlmostEqual(result.backup_share, 3 / 6 + 15.75 / 12)
+        self.assertAlmostEqual(result.backup_share, 15.75 / 12)  # 남은 밤은 백업에 쓰지 않는다 (12-18)
         self.assertEqual(daily_pass.verdict_text(result), "밤 프로젝트 · 낮 백업으로 됨")
+
+    def test_with_the_daytime_scan_on_the_backup_gets_no_night(self):
+        """사용자 "평일 밤이건 주말이건 프로젝트 계정들 위주로" - 판 .18.2 까지는 프로젝트가 끝나고 남은 밤
+        3시간을 백업 몫에 쳤다. 이제 밤은 프로젝트만 - 밤 몫 · 밤만으로 됨 판정에 백업이 없다."""
+
+        result = build([("a", "v1", 5), ("b_backup", "v2", 6, True)], daytime_scan=True,
+                       checkpoint_workers=16, daytime_walk_workers=8)
+        self.assertFalse(result.backup_at_night)
+        self.assertEqual(result.backup_night_share, 0.0)
+        self.assertAlmostEqual(result.night_seconds, 5 * HOUR, msg="밤은 프로젝트 몫만")
+        small = build([("a", "v1", 1), ("b_backup", "v2", 1, True)], daytime_scan=True)
+        self.assertNotEqual(small.verdict, daily_pass.VERDICT_NIGHT, "백업은 밤에 안 도니 '밤만으로 됨' 이 아니다")
+        self.assertEqual(small.verdict, daily_pass.VERDICT_DAY)
+
+    def test_a_backup_without_a_location_is_not_counted(self):
+        """담기는 위치가 없는 백업 계정은 재지 않는다 (`nightly_scan.scan_roots`) - 셀 것도 없다."""
+
+        result = build([("a", "v1", 5), ("b_backup", "v2", 6, True, False)], daytime_scan=True)
+        self.assertEqual((result.accounts, result.backups), (1, 0))
+        self.assertEqual(result.verdict, daily_pass.VERDICT_NIGHT)
 
     def test_the_daytime_does_not_count_projects(self):
         """낮은 백업 몫 - 프로젝트만 있으면 낮 몫이 없다 (프로젝트는 밤에 끝나야 한다)."""
@@ -162,11 +187,11 @@ class VerdictTests(unittest.TestCase):
     def test_the_daytime_adds_its_share_slower_by_its_threads(self):
         """낮 6:15~22:00 (15.75시간), 스레드 4/8 이라 두 배 느리게, 백업만."""
 
-        result = build([("a", "v1", 4), ("b_backup", "v2", 10, True)], daytime_scan=True, daytime_walk_workers=4)
+        result = build([("a", "v1", 4), ("b_backup", "v2", 6, True)], daytime_scan=True, daytime_walk_workers=4)
         self.assertAlmostEqual(result.day_hours, 15.75)
         self.assertAlmostEqual(result.day_slower, 2.0)
-        self.assertAlmostEqual(result.day_seconds, 20 * HOUR)
-        self.assertAlmostEqual(result.backup_share, 4 / 10 + 15.75 / 20)
+        self.assertAlmostEqual(result.day_seconds, 12 * HOUR)
+        self.assertAlmostEqual(result.backup_share, 15.75 / 12)
         self.assertEqual(result.verdict, daily_pass.VERDICT_DAY)
         self.assertNotIn("day", keys(result))
 

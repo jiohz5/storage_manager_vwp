@@ -161,33 +161,66 @@ class NightErrorTests(_Night):
         self.assertTrue(values["code"].startswith("E-"))
         self.assertEqual(feedback.normalize(values["code"]), values["code"], "fb 로 바로 풀 수 있는 코드")
 
-    def test_at_night_backups_wait_until_every_project_finished(self):
-        """사용자 "밤엔 백업 계정 안 돌고 프로젝트 계정만". 예전에는 프로젝트가 오류로 끝나도 백업이 돌았다."""
+    def give_backup_a_location(self) -> str:
+        """pd_backup 을 '데이터 백업' 으로, 담기는 위치 하나를 적는다 (2026-12-18)."""
 
-        with self.failing("project_a"):
-            self.run_night()
+        backup = self.accounts["pd_backup"]
+        config_module.set_account_kind(self.config, backup.account_id, config_module.ACCOUNT_KIND_BACKUP)
+        landing = Path(backup.path) / "landing"
+        landing.mkdir(exist_ok=True)
+        config_module.set_backup_roots(self.config, backup.account_id, [str(landing).replace("\\", "/")])
+        config_module.save_config(self.data_dir, self.config)
+        return str(landing).replace("\\", "/")
+
+    def test_at_night_a_backup_never_runs_even_when_projects_are_done(self):
+        """사용자 "평일 밤이건 주말이건 프로젝트 계정들 위주로" · "백업은 평일 주간에". 판 .18.1 은 프로젝트가
+        모두 끝나면 남은 밤에 백업을 열었다."""
+
+        self.give_backup_a_location()
+        self.run_night()
         rows = self.rows()
+        self.assertEqual(rows["project_a"]["status"], journal.DONE)
+        self.assertEqual(rows["project_b"]["status"], journal.DONE)
         self.assertEqual(rows["pd_backup"]["phase"], 1)
-        self.assertEqual(rows["pd_backup"]["status"], journal.PLANNED, "백업은 그 밤에 시작하지 않는다")
-        code, names = journal.split_note(rows["pd_backup"]["note"])
-        self.assertEqual((code, names), (journal.NOTE_PROJECTS_FIRST, "project_a"))
+        self.assertEqual(rows["pd_backup"]["status"], journal.PLANNED, "백업은 밤에 시작하지 않는다")
+        self.assertEqual(journal.split_note(rows["pd_backup"]["note"])[0], journal.NOTE_BACKUP_DAY)
         story = night_story.load(self.data_dir, guard_events=[])
         backup = {block.name: block for block in story.blocks}["pd_backup"]
         self.assertEqual(backup.outcome, night_story.OUT_NOT_REACHED)
-        self.assertEqual(backup.why, (night_story.WHY_PROJECTS_FIRST, {"names": "project_a"}))
+        self.assertEqual(backup.why, (night_story.WHY_BACKUP_DAY, {}))
 
     def test_without_the_gate_the_backup_would_have_run(self):
         """막는 것은 문 (`night_projects_only`) 이다 - 갈래가 오류 뒤에도 이어 도니 문이 없으면 백업이 돈다."""
 
+        self.give_backup_a_location()
         with self.failing("project_a"), patch.object(nightly_scan, "night_projects_only", return_value=False):
             self.run_night()
         self.assertEqual(self.rows()["pd_backup"]["status"], journal.DONE)
 
-    def test_backups_run_when_the_projects_are_done(self):
+    def test_with_the_daytime_scan_off_backups_run_after_the_projects(self):
+        """낮 스캔을 끄면 백업이 돌 때가 밤뿐이다 - 예전처럼 프로젝트 뒤에."""
+
+        self.give_backup_a_location()
+        self.config.settings.daytime_scan = False
         self.run_night()
         rows = self.rows()
         self.assertEqual({name: row["status"] for name, row in rows.items()},
                          {name: journal.DONE for name in self.names})
+
+    def test_a_backup_without_a_location_is_not_scanned_and_says_why(self):
+        """사용자 "계정 전체가 아니라 계정 설정에 담기는 위치를 줄 거야" - 없으면 재지 않고 까닭을 남긴다."""
+
+        self.config.settings.daytime_scan = False   # 밤에 백업이 돌 수 있을 때도
+        self.run_night()
+        rows = self.rows()
+        self.assertEqual(rows["pd_backup"]["status"], journal.SKIPPED)
+        self.assertEqual(journal.split_note(rows["pd_backup"]["note"])[0], journal.NOTE_NO_ROOTS)
+        story = night_story.load(self.data_dir, guard_events=[])
+        backup = {block.name: block for block in story.blocks}["pd_backup"]
+        self.assertEqual(backup.why, (night_story.WHY_NO_ROOTS, {}))
+        with scan_store.session(self.data_dir) as conn:
+            state = scan_store.get_account_state(conn, self.accounts["pd_backup"].account_id)
+        self.assertIsNone(state.last_completed_generation, "한 번도 재지 않았다")
 
     def test_each_account_says_where_its_time_went(self):
         """걷기 · DB 넣기 · 잠김 쉼 · 이름 목록 - 부하 시험보다 느리면 어디서 잃는지."""

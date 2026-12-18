@@ -53,6 +53,7 @@ ACT_CLEANUP = "cleanup"          # 정리하면 자리가 빈다
 ACT_BIG_FILE = "big_file"        # 파일 하나가 지나치게 크다
 ACT_SURGE = "surge"              # 갑자기 늘었다
 ACT_COLD = "cold"                # 크고 거의 통째로 오래 안 바뀐 폴더가 있다
+ACT_NO_ROOTS = "no_roots"        # 백업 계정에 담기는 위치가 없어 재지 않는다 (계정 설정에서 적기)
 
 # 목록에 실을 최대 줄 수. 이보다 많으면 그것은 목록이 아니라 표이고, 표가
 # 되는 순간 "무엇부터" 라는 물음이 다시 사라진다.
@@ -211,6 +212,7 @@ def build(
     scan_accounts: Sequence = (),
     accounts_by_id: Optional[dict] = None,
     settings=None,
+    rootless_backups: Sequence = (),
 ) -> Plan:
     """흩어진 사실들을 "무엇부터" 하나로 모은다.
 
@@ -220,6 +222,8 @@ def build(
     - `scan_accounts` - `nightly_scan.StatusSnapshot.accounts`.
     - `accounts_by_id` - 계정 이름을 찾기 위한 `{id: 이름}`.
     - `settings` - 급증·정리의 문턱 (`notable`). 안 주면 기본 설정.
+    - `rootless_backups` - 담기는 위치가 없어 재지 않는 백업 계정 `[(이름, id), ...]`
+      (`nightly_scan.scan_roots`). 계정 설정에서 적으라는 줄이 된다.
 
     종류마다 함수 하나가 줄을 만들고, 여기서는 모아서 순서만 정한다. 넣는
     순서(사용률 → 백업 → 정리 → 스캔)는 순위가 같을 때의 순서가 되므로 바꾸지
@@ -241,6 +245,9 @@ def build(
     )
     scan_lines, plan.accounts_without_scan = _scan_actions(scan_accounts, settings)
     actions += scan_lines
+    # 백업 계정은 계정 설정의 '담기는 위치' 아래만 잰다 (2026-12-18) - 없으면 재지 않으니 적으라고.
+    actions += [Action(kind=ACT_NO_ROOTS, level=LEVEL_HIGH, account=name, account_id=account_id)
+                for name, account_id in rootless_backups]
 
     actions.sort(key=_rank)
     plan.actions = actions[:MAX_ACTIONS]

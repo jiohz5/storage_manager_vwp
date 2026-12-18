@@ -370,7 +370,11 @@ class ActionDialog(QDialog):
         self.scan_btn.clicked.connect(self._go_to_scan)
         self.copy_path_btn = QPushButton(i18n.t("guide.btn.copy_path"))
         self.copy_path_btn.clicked.connect(self._copy_path)
-        for button in (self.account_btn, self.tree_btn, self.scan_btn, self.copy_path_btn):
+        # 백업 계정의 담기는 위치를 적으라는 안내 - 계정 관리 창으로 (`priority.ACT_NO_ROOTS`).
+        self.settings_btn = QPushButton(i18n.t("guide.btn.settings"))
+        self.settings_btn.setProperty("role", "run")
+        self.settings_btn.clicked.connect(self._open_settings)
+        for button in (self.settings_btn, self.account_btn, self.tree_btn, self.scan_btn, self.copy_path_btn):
             buttons.addWidget(button)
         buttons.addStretch(1)
         close_btn = QPushButton(i18n.t("common.close"))
@@ -434,11 +438,13 @@ class ActionDialog(QDialog):
             widget.setVisible(has_commands)
 
         has_account = bool(guide.account_id)
+        settings = guide.kind == priority.ACT_NO_ROOTS
+        self.settings_btn.setVisible(settings)
         self.account_btn.setVisible(has_account)
-        self.tree_btn.setVisible(has_account)
+        self.tree_btn.setVisible(has_account and not settings)
         # 스캔이 안 돈 계정 안내는 상세 스캔 탭이 곧 할 일이다.
         self.scan_btn.setVisible(
-            has_account or guide.kind == action_guide.KIND_UNSCANNED
+            (has_account and not settings) or guide.kind == action_guide.KIND_UNSCANNED
         )
         # 경로가 나올 수 없는 안내에는 복사 버튼을 두지 않는다.
         self.copy_path_btn.setVisible(bool(guide.evidence_columns or guide.path))
@@ -551,6 +557,12 @@ class ActionDialog(QDialog):
         from .account_detail_dialog import OPEN_TREE
 
         self.open_requested.emit(OPEN_TREE, self.guide.account_id)
+        self.accept()
+
+    def _open_settings(self) -> None:
+        from .account_detail_dialog import OPEN_SETTINGS
+
+        self.open_requested.emit(OPEN_SETTINGS, self.guide.account_id)
         self.accept()
 
     def _forward_scan(self, account_id: str) -> None:

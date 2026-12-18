@@ -2650,9 +2650,11 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, lambda: self._open_now(kind, account_id))
 
     def _open_now(self, kind: str, account_id: str) -> None:
-        from .account_detail_dialog import OPEN_ACCOUNT, OPEN_TREE, OPEN_TREND
+        from .account_detail_dialog import OPEN_ACCOUNT, OPEN_SETTINGS, OPEN_TREE, OPEN_TREND
 
-        if kind == OPEN_ACCOUNT:
+        if kind == OPEN_SETTINGS:
+            self._open_account_dialog()
+        elif kind == OPEN_ACCOUNT:
             self._open_account_detail_for(account_id)
         elif kind == OPEN_TREE:
             self._open_tree_page(account_id)

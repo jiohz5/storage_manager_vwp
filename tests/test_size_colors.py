@@ -148,6 +148,7 @@ class RunTreeTests(unittest.TestCase):
     def test_rows_are_coloured_by_their_share_of_the_run(self):
         from smvwp.gui import theme, widgets
         from smvwp.gui.scan_pages import IN_FOLDER, IN_SHARE, IN_SIZE, SHARE_LEVEL_ROLE
+        from smvwp.qt.QtCore import Qt
 
         panel = self.page.inside
         panel.show_rows("/p/t/01_run_a", "t / 01_run_a", 800 * GB, self.ROWS, GB)
@@ -160,7 +161,8 @@ class RunTreeTests(unittest.TestCase):
         self.assertEqual(sim.background(IN_SIZE).color().name(), theme.SHARE_HEAT[0][1])
         self.assertEqual(sim.background(IN_FOLDER).color().name(), theme.SHARE_HEAT[0][1], "줄 전체")
         self.assertEqual(pnr.background(IN_FOLDER).color().name(), theme.SHARE_HEAT[2][1])
-        self.assertEqual(log.background(IN_FOLDER).style(), 0, "작은 몫은 칠하지 않는다")
+        # PySide6 는 열거형이 0 과 같지 않다 - 클래스에서 읽는다
+        self.assertEqual(log.background(IN_FOLDER).style(), Qt.NoBrush, "작은 몫은 칠하지 않는다")
         self.assertEqual(sim.data(IN_SHARE, widgets.CellDelegate.BAR_ROLE), (0.5, "share3"))
         self.assertEqual(widgets.bar_color("share3"), theme.SHARE_HEAT[0][2])
         self.assertEqual(sim.text(IN_SHARE), "50%")

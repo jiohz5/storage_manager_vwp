@@ -38,6 +38,8 @@ NOTE_LANE_DIED = "lane_died"          # 그 갈래(볼륨 프로세스)가 죽�
 NOTE_NO_END = "no_end"                # 끝을 적지 못함 (실행이 끝날 때 아직 도는 중으로 남음)
 NOTE_PROJECTS_FIRST = "projects_first"  # 밤 - 프로젝트 몫이 다 끝나지 않아 백업 차례를 열지 않음
 NOTE_RESTARTED = "restarted"          # 갈래가 죽은 뒤 새 프로세스로 이어 돔
+NOTE_BACKUP_DAY = "backup_day"        # 평일 밤 · 주말 - 백업 계정은 평일 낮에만 (2026-12-18)
+NOTE_NO_ROOTS = "no_roots"            # 백업 계정인데 계정 설정에 담기는 위치가 없어 재지 않음
 NOTE_CHARS = 300
 
 

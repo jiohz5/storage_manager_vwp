@@ -354,6 +354,12 @@ class NightlyWatchTests(unittest.TestCase):
         self.config.settings.scan_engine = config_module.SCAN_ENGINE_PYTHON
         self.proj = config_module.add_account(self.config, "pd_top", str(proj), data_dir=self.data_dir)
         self.bak = config_module.add_account(self.config, "pd_backup", str(bak), data_dir=self.data_dir)
+        # 대조는 연결한 계정만 (2026-12-18, 판 .18.2) · 백업 계정은 담기는 위치 아래만 (판 .18.3) ·
+        # 낮 스캔을 끄면 백업이 밤에 프로젝트 뒤에 돈다 - 두 밤을 그대로 보려고.
+        config_module.set_account_kind(self.config, self.bak.account_id, config_module.ACCOUNT_KIND_BACKUP)
+        config_module.set_backup_link(self.config, self.proj.account_id, self.bak.account_id)
+        config_module.set_backup_roots(self.config, self.bak.account_id, [str(bak / "2026")])
+        self.config.settings.daytime_scan = False
         config_module.save_config(self.data_dir, self.config)
 
     def tearDown(self):

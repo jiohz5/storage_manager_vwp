@@ -450,6 +450,11 @@ class Account:
     # 보고서에 표시만 하고, 나중에 "BACKUP 하위가 저기에 정말 들어갔는가"를
     # 대조하는 데 쓴다.
     backup_account_id: str = ""
+    # 백업 계정일 때, 그 안에서 백업이 담기는 위치 (계정 경로 아래 절대 경로들). 백업 계정은 평일 낮에
+    # 이 아래만, 새로 쓰인 것만 잰다 - 계정 전체는 재지 않는다 (2026-12-18 사용자 "백업 계정 스캐닝은
+    # 평일 주간에 새로 생긴 dir 기준으로만" · "계정 전체가 아니라 계정 설정에 담기는 위치를 줄 거야").
+    # 비어 있으면 그 백업 계정은 재지 않고 홈이 적으라고 알린다 (`nightly_scan.scan_roots`).
+    backup_roots: List[str] = field(default_factory=list)
 
     @property
     def kind_is_project(self) -> bool:
@@ -892,6 +897,47 @@ def set_account_kind(config: AppConfig, account_id: str, kind: str) -> bool:
     account.kind = kind
     if kind != ACCOUNT_KIND_PROJECT:
         account.backup_account_id = ""
+    if kind != ACCOUNT_KIND_BACKUP:
+        account.backup_roots = []
+    return True
+
+
+def _clean_root(path: str) -> str:
+    text = str(path or "").strip().replace("\\", "/")
+    while "//" in text:
+        text = text.replace("//", "/")
+    return text.rstrip("/") or text
+
+
+def set_backup_roots(config: AppConfig, account_id: str, roots) -> bool:
+    """백업 계정의 '담기는 위치' 들을 정한다. 바뀌었으면 True.
+
+    위치는 그 계정 경로이거나 그 아래여야 한다 (다른 계정을 재게 되지 않게). 빈 줄은 버리고, 같은 것 ·
+    다른 위치 아래에 든 것은 하나로 (두 번 재지 않게). 백업 계정이 아니면 `ConfigError`."""
+
+    account = find_account(config, account_id)
+    if account is None:
+        return False
+    if not account.kind_is_backup:
+        raise ConfigError(i18n.t("accounts.roots.not_backup"))
+    base = _clean_root(account.path)
+    cleaned: List[str] = []
+    for raw in roots or ():
+        root = _clean_root(raw)
+        if not root:
+            continue
+        # 실기는 `/...`. 개발 PC 의 시험 경로(`C:/...`)도 받는다.
+        if not (root.startswith("/") or (len(root) > 2 and root[1] == ":" and root[2] == "/")):
+            raise ConfigError(i18n.t("accounts.roots.absolute", path=root))
+        if root != base and not root.startswith(base + "/"):
+            raise ConfigError(i18n.t("accounts.roots.outside", path=root, base=base))
+        cleaned.append(root)
+    cleaned = sorted(set(cleaned))
+    kept = [root for root in cleaned
+            if not any(other != root and root.startswith(other + "/") for other in cleaned)]
+    if kept == list(account.backup_roots or []):
+        return False
+    account.backup_roots = kept
     return True
 
 

@@ -277,7 +277,9 @@ def _daily_config(hours, backups=(), **settings):
 
     accounts = [SimpleNamespace(account_id=f"a{index}", name=f"acct{index}", path=f"/v{index}/acct{index}",
                                 enabled=True, kind_is_backup=f"acct{index}" in backups,
-                                kind_is_project=f"acct{index}" not in backups)
+                                kind_is_project=f"acct{index}" not in backups,
+                                # 백업 계정은 담기는 위치 아래만 잰다 (판 .18.3) - 없으면 재지도 세지도 않는다
+                                backup_roots=[f"/v{index}/acct{index}/in"])
                 for index in range(9)]
     overview = _overview()
     for item in overview.accounts:
@@ -352,11 +354,20 @@ class DailyCardTests(unittest.TestCase):
                                           daytime_walk_workers=8)
         self.page.show_overview(overview, config.settings, config)
         self.assertEqual(self.page.daily_verdict.text(), "밤 프로젝트 · 낮 백업으로 됨")
-        self.assertEqual(self.page.backup_label.text(), "백업 · 남은 밤 + 낮")
+        # 2026-12-18 (판 .18.3) "평일 밤이건 주말이건 프로젝트 계정들 위주로" - 백업은 평일 낮만
+        self.assertEqual(self.page.backup_label.text(), "백업 · 평일 낮")
         self.assertRegex(self.page.backup_text.text(), r"하루에 한 바퀴의 \d+%")
         self.assertEqual(len(self.page.backup_bar.parts), 2)
-        self.assertIn("남은 밤", self.page.backup_bar.toolTip())
+        self.assertEqual(self.page.backup_bar.parts[0][0], 0.0, "남은 밤 몫은 없다")
+        self.assertIn("평일 낮에만", self.page.backup_bar.toolTip())
+        self.assertNotIn("남은 밤", self.page.backup_bar.toolTip())
         self.assertEqual(self.chips(self.page.daily_levers), [])
+
+    def test_with_the_daytime_scan_off_the_backup_bar_keeps_the_left_night(self):
+        overview, config = _daily_config({"acct1": 2, "acct2": 4}, backups=("acct2",))
+        self.page.show_overview(overview, config.settings, config)
+        self.assertEqual(self.page.backup_label.text(), "백업 · 남은 밤 + 낮")
+        self.assertIn("남은 밤", self.page.backup_bar.toolTip())
 
     def test_the_bar_stops_before_the_full_pass_line_when_short(self):
         from smvwp.gui.overview_widgets import FitBar
