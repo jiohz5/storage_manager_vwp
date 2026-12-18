@@ -189,6 +189,25 @@ class NightErrorTests(_Night):
         self.assertEqual(backup.outcome, night_story.OUT_NOT_REACHED)
         self.assertEqual(backup.why, (night_story.WHY_BACKUP_DAY, {}))
 
+    def test_when_the_projects_are_already_done_tonight_the_backup_still_waits(self):
+        """같은 밤 두 번째 실행 (주말 토요일 22시 cron · setup_cron 이 다시 띄운 것) 은 이 밤에 끝낸 프로젝트를
+        건너뛰어 백업만 남는다. 판 .18.3 은 문을 '둘째 몫 앞' 에만 두어 백업이 첫 몫이 되면 밤에 돌았다
+        (2026-12-19 사용자 "왜 아직 백업 계정을 밤에 돌고 있었지")."""
+
+        self.give_backup_a_location()
+        done = datetime(2026, 12, 15, 22, 30).astimezone(timezone.utc).isoformat()
+        with scan_store.session(self.data_dir) as conn:
+            for name in ("project_a", "project_b"):
+                scan_store.mark_generation_completed(conn, self.accounts[name].account_id, 1, completed_at=done)
+        self.run_night()
+        rows = self.rows()
+        self.assertEqual(rows["project_a"]["status"], journal.SKIPPED)
+        self.assertEqual(rows["pd_backup"]["status"], journal.PLANNED, "백업만 남아도 밤에는 시작하지 않는다")
+        self.assertEqual(journal.split_note(rows["pd_backup"]["note"])[0], journal.NOTE_BACKUP_DAY)
+        with scan_store.session(self.data_dir) as conn:
+            state = scan_store.get_account_state(conn, self.accounts["pd_backup"].account_id)
+        self.assertIsNone(state.last_completed_generation, "백업은 재지 않았다")
+
     def test_without_the_gate_the_backup_would_have_run(self):
         """막는 것은 문 (`night_projects_only`) 이다 - 갈래가 오류 뒤에도 이어 도니 문이 없으면 백업이 돈다."""
 

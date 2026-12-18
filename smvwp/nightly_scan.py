@@ -2242,12 +2242,14 @@ def _scan_under_lock(
                     if deadline_reached():
                         status = STATUS_PAUSED
                         break
-                    if night_projects_only(daytime, settings):
-                        # 평일 밤 · 주말은 프로젝트만 - 백업은 평일 낮에만 (2026-12-18).
-                        logger.info("밤 · 주말은 프로젝트만 - 백업 %d개는 평일 낮에 잽니다", len(phase))
-                        _journal_note(conn, run_id, [account.account_id for account in phase],
-                                      scan_store.run_accounts.note_text(scan_store.run_accounts.NOTE_BACKUP_DAY))
-                        break
+                # 평일 밤 · 주말은 프로젝트만 - 백업은 평일 낮에만 (2026-12-18). 뒤 몫이 첫 몫일 때도 - 같은 밤
+                # 두 번째 실행 (주말 토요일 22시 · setup_cron 이 다시 띄움) 은 이 밤에 끝낸 프로젝트를 건너뛰어
+                # 백업만 남는다. 판 .18.3 은 이 문을 둘째 몫 앞에만 두어 그때 백업이 밤에 돌았다 (2026-12-19).
+                if phase[0].account_id in deferred_ids and night_projects_only(daytime, settings):
+                    logger.info("밤 · 주말은 프로젝트만 - 백업 %d개는 평일 낮에 잽니다", len(phase))
+                    _journal_note(conn, run_id, [account.account_id for account in phase],
+                                  scan_store.run_accounts.note_text(scan_store.run_accounts.NOTE_BACKUP_DAY))
+                    break
                 outcomes: List[AccountOutcome] = []
                 parts.append(outcomes)
                 if run_parallel and in_processes:
