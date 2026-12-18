@@ -13,7 +13,7 @@ from ..qt.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
 from ..qt.QtGui import QColor, QPainter, QPen
 from ..qt.QtWidgets import QLabel, QSizePolicy, QToolTip, QWidget
 
-from .. import tiers
+from .. import formatting, tiers
 from . import theme
 from .paint_guard import safe_paint
 
@@ -609,3 +609,248 @@ class FitBar(QWidget):
         marker = self.marker_x()
         painter.drawLine(QPointF(marker, 0), QPointF(marker, height))
         painter.end()
+
+
+def blend(color: str, alpha: float, ground: Optional[str] = None) -> str:
+    """`color` 를 바탕(`ground`, 기본은 눌린 면) 위에 `alpha` 만큼 - 칸 글자색을 고르려면 섞은 색이 있어야 한다."""
+
+    top, base = QColor(color), QColor(ground or theme.SURFACE_SUNKEN)
+    alpha = max(0.0, min(1.0, alpha))
+    mixed = QColor(
+        round(base.red() * (1 - alpha) + top.red() * alpha),
+        round(base.green() * (1 - alpha) + top.green() * alpha),
+        round(base.blue() * (1 - alpha) + top.blue() * alpha),
+    )
+    return mixed.name()
+
+
+class PassBar(QWidget):
+    """이 바퀴 - 앞서 잰 몫은 계정 색을 옅게, 이 밤에 잰 몫은 짙게 (사이 2px 틈) + 오른쪽 글자.
+
+    2026-12-18 사용자 "계정별로 색상 구분해서 몇 % 돌았는지 · 하루 만에 몇 % 돌았는지"."""
+
+    TEXT_WIDTH = 138
+
+    def __init__(self, before: float, tonight: float, color: str, text: str, parent=None):
+        super().__init__(parent)
+        self.before = max(0.0, min(1.0, before))
+        self.tonight = max(0.0, min(1.0 - self.before, tonight))
+        self._color = color
+        self.text = text
+        self.setMinimumWidth(self.TEXT_WIDTH + 90)
+        self.setStyleSheet("background: transparent;")
+
+    def sizeHint(self) -> QSize:
+        return QSize(self.TEXT_WIDTH + 130, 26)
+
+    @safe_paint
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        track = max(0, self.width() - self.TEXT_WIDTH - 10)
+        top = (self.height() - 8) / 2
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(theme.BORDER))
+        painter.drawRoundedRect(QRectF(0, top, track, 8), 4, 4)
+        before = track * self.before
+        if before > 0:
+            painter.setBrush(QColor(blend(self._color, 0.4, theme.SURFACE)))
+            painter.drawRoundedRect(QRectF(0, top, max(4.0, before), 8), 4, 4)
+        if self.tonight > 0:
+            gap = 2.0 if before > 0 else 0.0
+            painter.setBrush(QColor(self._color))
+            painter.drawRoundedRect(QRectF(before + gap, top, max(4.0, track * self.tonight - gap), 8), 4, 4)
+        painter.setPen(QColor(theme.TEXT))
+        painter.drawText(QRectF(track + 8, 0, self.TEXT_WIDTH, self.height()),
+                         Qt.AlignRight | Qt.AlignVCenter, self.text)
+        painter.end()
+
+
+class HourRow:
+    """시간대별 표의 한 줄 - 계정 하나. `cells` 는 `{칸 번호: (폴더, KB)}`."""
+
+    def __init__(self, account_id: str, name: str, color: str, cells, total: str, total_sub: str, tip: str = ""):
+        self.account_id = account_id
+        self.name = name
+        self.color = color
+        self.cells = dict(cells)
+        self.total = total
+        self.total_sub = total_sub
+        self.tip = tip
+
+
+class HourGrid(QWidget):
+    """시간대별로 어느 계정이 얼마나 - 줄은 계정 (색 · 이름), 칸은 시간 (폴더 수 · 크기), 오른쪽은 계정의 합,
+    아래는 시간의 합. 칸은 그 계정 색으로, 많이 잰 칸일수록 짙게.
+
+    2026-12-18 사용자 "상세 스캔 한 바퀴가 눈에 잘 안 들어와 - 22시부터 07시까지 시간대별로 무슨 계정을
+    얼마나 했는지 숫자나 계정명을 잘 써서". 글자는 늘 칸 색 위에서 읽히는 쪽 (`theme.ink_on`)."""
+
+    NAME_WIDTH = 150
+    CELL_WIDTH = 60
+    TOTAL_WIDTH = 150
+    HEAD_HEIGHT = 22
+    ROW_HEIGHT = 36
+    GAP = 2
+
+    account_clicked = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.hours: List[datetime] = []
+        self.rows: List[HourRow] = []
+        self.sums: List[Tuple[int, int]] = []
+        self.sum_label = ""
+        self.sum_total = ("", "")
+        self.now_index: Optional[int] = None
+        self.tips = {}
+        self.setMouseTracking(True)
+        self.setStyleSheet("background: transparent;")
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+
+    def set_grid(self, hours: Sequence[datetime], rows: Sequence[HourRow], sum_label: str,
+                 sum_total: Tuple[str, str], cell_tip, now_index: Optional[int] = None) -> None:
+        """`cell_tip(줄, 시각, 폴더, KB) -> 글` 이 칸마다 툴팁을 만든다."""
+
+        self.hours = list(hours)
+        self.rows = list(rows)
+        self.sum_label = sum_label
+        self.sum_total = sum_total
+        self.now_index = now_index
+        self.sums = [(sum(row.cells.get(i, (0, 0))[0] for row in self.rows),
+                      sum(row.cells.get(i, (0, 0))[1] for row in self.rows)) for i in range(len(self.hours))]
+        self.tips = {}
+        for r, row in enumerate(self.rows):
+            for i, hour in enumerate(self.hours):
+                dirs, kb = row.cells.get(i, (0, 0))
+                self.tips[(r, i)] = cell_tip(row, hour, dirs, kb)
+        self.setFixedSize(self.sizeHint())
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        width = self.NAME_WIDTH + self.CELL_WIDTH * max(1, len(self.hours)) + self.TOTAL_WIDTH
+        return QSize(width, self.HEAD_HEIGHT + self.ROW_HEIGHT * (len(self.rows) + 1) + 4)
+
+    def _peak(self) -> int:
+        return max([dirs for row in self.rows for dirs, _kb in row.cells.values()] or [0])
+
+    def cell_rect(self, row: int, column: int) -> QRectF:
+        return QRectF(self.NAME_WIDTH + column * self.CELL_WIDTH + self.GAP / 2,
+                      self.HEAD_HEIGHT + row * self.ROW_HEIGHT + self.GAP / 2,
+                      self.CELL_WIDTH - self.GAP, self.ROW_HEIGHT - self.GAP)
+
+    def at(self, x: float, y: float) -> Tuple[Optional[int], Optional[int]]:
+        """`(줄, 칸)` - 이름 칸이면 칸은 -1, 합계 칸이면 칸 수. 표 밖이면 None."""
+
+        row = int((y - self.HEAD_HEIGHT) // self.ROW_HEIGHT) if y >= self.HEAD_HEIGHT else None
+        if row is None or row >= len(self.rows):
+            return None, None
+        if x < self.NAME_WIDTH:
+            return row, -1
+        column = int((x - self.NAME_WIDTH) // self.CELL_WIDTH)
+        return row, min(column, len(self.hours))
+
+    @staticmethod
+    def _two_lines(painter: QPainter, rect: QRectF, first: str, second: str, ink: str, faint: str,
+                   align=Qt.AlignHCenter) -> None:
+        half = rect.height() / 2
+        font = painter.font()
+        font.setPixelSize(theme.FONT_CAPTION)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor(ink))
+        painter.drawText(QRectF(rect.left() + 3, rect.top() + 1, rect.width() - 6, half),
+                         align | Qt.AlignBottom, first)
+        font.setBold(False)
+        font.setPixelSize(theme.FONT_CAPTION - 1)
+        painter.setFont(font)
+        painter.setPen(QColor(faint))
+        painter.drawText(QRectF(rect.left() + 3, rect.top() + half, rect.width() - 6, half - 1),
+                         align | Qt.AlignTop, second)
+
+    @safe_paint
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        font = painter.font()
+        font.setPixelSize(theme.FONT_CAPTION)
+        painter.setFont(font)
+        right = self.NAME_WIDTH + self.CELL_WIDTH * len(self.hours)
+        # 머리 - 시각 (날이 바뀌는 0시는 날짜)
+        painter.setPen(QColor(theme.TEXT_MUTED))
+        for i, hour in enumerate(self.hours):
+            label = hour.strftime("%m/%d") if hour.hour == 0 and i else hour.strftime("%H")
+            painter.drawText(QRectF(self.NAME_WIDTH + i * self.CELL_WIDTH, 0, self.CELL_WIDTH, self.HEAD_HEIGHT),
+                             Qt.AlignCenter, label)
+        peak = max(1, self._peak())
+        for r, row in enumerate(self.rows):
+            y = self.HEAD_HEIGHT + r * self.ROW_HEIGHT
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(row.color))
+            painter.drawRoundedRect(QRectF(4, y + (self.ROW_HEIGHT - 12) / 2, 12, 12), 3, 3)
+            painter.setPen(QColor(theme.TEXT))
+            font.setBold(True)
+            font.setPixelSize(theme.FONT_CAPTION + 1)
+            painter.setFont(font)
+            name = painter.fontMetrics().elidedText(row.name, Qt.ElideRight, self.NAME_WIDTH - 28)
+            painter.drawText(QRectF(22, y, self.NAME_WIDTH - 26, self.ROW_HEIGHT), Qt.AlignLeft | Qt.AlignVCenter, name)
+            for i in range(len(self.hours)):
+                rect = self.cell_rect(r, i)
+                dirs, kb = row.cells.get(i, (0, 0))
+                fill = blend(row.color, 0.18 + 0.67 * dirs / peak) if dirs else theme.SURFACE_SUNKEN
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(fill))
+                painter.drawRoundedRect(rect, 4, 4)
+                if dirs:
+                    ink = theme.ink_on(fill)
+                    self._two_lines(painter, rect, f"{dirs:,}", formatting.format_kb(kb).replace(" ", ""),
+                                    ink, ink)
+            self._two_lines(painter, QRectF(right + 8, y, self.TOTAL_WIDTH - 8, self.ROW_HEIGHT),
+                            row.total, row.total_sub, theme.TEXT, theme.TEXT_MUTED, Qt.AlignLeft)
+        # 합계 줄
+        y = self.HEAD_HEIGHT + len(self.rows) * self.ROW_HEIGHT
+        pen = QPen(QColor(theme.BORDER_STRONG))
+        pen.setWidthF(1.0)
+        painter.setPen(pen)
+        painter.drawLine(QPointF(0, y + 1), QPointF(right + self.TOTAL_WIDTH, y + 1))
+        font.setBold(True)
+        font.setPixelSize(theme.FONT_CAPTION)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.TEXT_MUTED))
+        painter.drawText(QRectF(4, y, self.NAME_WIDTH - 8, self.ROW_HEIGHT), Qt.AlignLeft | Qt.AlignVCenter,
+                         self.sum_label)
+        for i, (dirs, kb) in enumerate(self.sums):
+            if dirs:
+                rect = QRectF(self.NAME_WIDTH + i * self.CELL_WIDTH, y, self.CELL_WIDTH, self.ROW_HEIGHT)
+                self._two_lines(painter, rect, f"{dirs:,}", formatting.format_kb(kb).replace(" ", ""),
+                                theme.TEXT, theme.TEXT_MUTED)
+        self._two_lines(painter, QRectF(right + 8, y, self.TOTAL_WIDTH - 8, self.ROW_HEIGHT),
+                        self.sum_total[0], self.sum_total[1], theme.TEXT, theme.TEXT_MUTED, Qt.AlignLeft)
+        # 지금 시각 칸
+        if self.now_index is not None and 0 <= self.now_index < len(self.hours):
+            pen = QPen(QColor(theme.ACCENT))
+            pen.setWidthF(2.0)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(QRectF(self.NAME_WIDTH + self.now_index * self.CELL_WIDTH + 1, 1,
+                                           self.CELL_WIDTH - 2, y + self.ROW_HEIGHT - 2), 5, 5)
+        painter.end()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt 규약
+        row, column = self.at(event.pos().x(), event.pos().y())
+        if row is None:
+            QToolTip.hideText()
+            return
+        if column == -1 or column == len(self.hours):
+            text = self.rows[row].tip
+        else:
+            text = self.tips.get((row, column), "")
+        if text:
+            QToolTip.showText(event.globalPos(), text, self)
+        else:
+            QToolTip.hideText()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 규약
+        row, _column = self.at(event.pos().x(), event.pos().y())
+        if row is not None:
+            self.account_clicked.emit(self.rows[row].account_id)

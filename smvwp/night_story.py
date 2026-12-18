@@ -12,15 +12,21 @@
 - '못 미침' - 차례만 깔리고 시작 못 한 계정 (그 밤이 끝났다).
 - '끊김' - 시작했는데 끝 기록이 없다 (실행이 끝났는데도). 프로세스가 죽었다.
 - 이 표가 생기기 전 실행이면 `journaled=False` - 화면은 '다음 스캔부터' 라고 말한다.
+
+2026-12-18 사용자 "계정별로 몇 % 돌았는지 · 하루 만에 몇 % · 이 정도면 한 바퀴에 밤 몇 번 · 왜 끝 기록이
+없는지 · 차례 전에 끝난 이유는" · "22시부터 07시까지 시간대별로 무슨 계정을 얼마나 했는지". 그래서
+- 계정마다 그 실행의 시간대별 양 (`Block.hours` - 체크포인트의 `scanned_at` 으로, 끝 기록이 없어도 보인다),
+- 결과의 까닭 (`Block.why` - 밤 기록의 `note` 와 실행의 끝, 같은 갈래 앞 계정으로 푼다),
+- 시간을 어디에 썼나 (걷기 · DB 넣기 · 잠김 쉼 · 이름 목록 - `run_accounts.Clock`).
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import scan_order, scan_store, scan_window
 from .scan_store import run_accounts as journal
@@ -64,6 +70,49 @@ class Block:
     partial_dirs: Optional[int] = None
     left_dirs: Optional[int] = None
     outcome: str = OUT_NOT_REACHED
+    position: int = 0
+    note: str = ""                       # 밤 기록의 까닭 코드 (`run_accounts.NOTE_*`)
+    note_detail: str = ""
+    items: Optional[int] = None          # 걸은 파일 + 폴더
+    walk_seconds: Optional[float] = None
+    save_seconds: Optional[float] = None
+    wait_seconds: Optional[float] = None
+    index_seconds: Optional[float] = None
+    # 그 실행에서 시간마다 끝낸 폴더 `[(현지 시각의 정시, 폴더, KB)]`
+    hours: List[Tuple[datetime, int, int]] = field(default_factory=list)
+    # 결과의 까닭 `(열쇠, 값)` - 화면 글 `night.why.<열쇠>` (`explain`)
+    why: Tuple[str, Dict[str, str]] = ("", {})
+
+    @property
+    def tonight_dirs(self) -> int:
+        """그 실행에서 끝낸 폴더 - 시간대별 합 (끝 기록이 없어도)."""
+
+        return sum(dirs for _hour, dirs, _kb in self.hours)
+
+    @property
+    def tonight_kb(self) -> int:
+        return sum(kb for _hour, _dirs, kb in self.hours)
+
+    @property
+    def items_per_second(self) -> Optional[float]:
+        """걷는 동안의 빠르기 (파일 + 폴더 / 초) - 부하 시험의 '초당 항목' 과 같은 셈."""
+
+        if not self.items or not self.walk_seconds:
+            return None
+        return self.items / self.walk_seconds
+
+    def time_split(self) -> List[Tuple[str, float]]:
+        """`[(걷기|넣기|쉼|이름|그밖, 초)]` - 계정이 시작해서 끝나기까지 + 이름 목록. 모르면 빈 것."""
+
+        total = self.seconds
+        if total is None or self.walk_seconds is None:
+            return []
+        walk = float(self.walk_seconds or 0)
+        wait = float(self.wait_seconds or 0)
+        save = max(0.0, float(self.save_seconds or 0) - wait)
+        other = max(0.0, total - walk - save - wait)
+        return [(SPLIT_WALK, walk), (SPLIT_SAVE, save), (SPLIT_WAIT, wait),
+                (SPLIT_INDEX, float(self.index_seconds or 0)), (SPLIT_OTHER, other)]
 
     @property
     def backup(self) -> bool:
@@ -80,6 +129,14 @@ class Block:
         """그 실행에서 못 잰 폴더 + 일부만 읽은 폴더."""
 
         return int(self.failed_dirs or 0) + int(self.partial_dirs or 0)
+
+
+SPLIT_WALK = "walk"
+SPLIT_SAVE = "save"
+SPLIT_WAIT = "wait"
+SPLIT_INDEX = "index"
+SPLIT_OTHER = "other"
+SPLITS = (SPLIT_WALK, SPLIT_SAVE, SPLIT_WAIT, SPLIT_INDEX, SPLIT_OTHER)
 
 
 @dataclass
@@ -141,6 +198,33 @@ class Story:
 
         return max([row for row, _block in self.placed()], default=0) + 1
 
+    def hour_axis(self, end_hour: int = 7) -> List[datetime]:
+        """시간대별 표의 칸 (현지 정시) - 실행이 시작한 시부터 끝난 시까지. 도는 중인 밤이면 시간창이
+        끝나는 `end_hour` 시까지 (남은 시간이 빈 칸으로 보이게). 실행이 없으면 일한 시간만."""
+
+        hours = sorted({hour for block in self.blocks for hour, _dirs, _kb in block.hours})
+        if self.started is None:
+            return hours
+        opens = _floor(self.started)
+        last = self.ended or self.now or self.started
+        closes = _floor(last)
+        if last - closes > timedelta(minutes=5):
+            closes += timedelta(hours=1)
+        if self.running and self.mode != MODE_DAY:
+            morning = closes.replace(hour=end_hour)
+            if morning < closes:
+                morning += timedelta(days=1)
+            closes = max(closes, morning)
+        if hours:
+            opens = min(opens, hours[0])
+            closes = max(closes, hours[-1] + timedelta(hours=1))
+        out = []
+        at = opens
+        while at < closes and len(out) < MAX_HOURS:
+            out.append(at)
+            at += timedelta(hours=1)
+        return out
+
     def counts(self) -> Dict[str, int]:
         return dict(Counter(block.outcome for block in self.blocks))
 
@@ -166,6 +250,14 @@ class Story:
         return min(times) if times else None
 
 
+# 시간대별 표가 칸으로 보일 시간의 상한 (주말은 금 22시 ~ 월 06시 - 그때는 앞쪽부터 이만큼)
+MAX_HOURS = 60
+
+
+def _floor(moment: datetime) -> datetime:
+    return moment.replace(minute=0, second=0, microsecond=0)
+
+
 def _local(stamp) -> Optional[datetime]:
     return scan_window.local_time_of(stamp) if stamp else None
 
@@ -179,7 +271,7 @@ def _mode_of(run) -> str:
     return MODE_WEEKEND if run["weekend_night"] else MODE_NIGHT
 
 
-def _outcome(status: str, run_running: bool) -> str:
+def _outcome(status: str, run_running: bool, note: str = "") -> str:
     if status == journal.DONE:
         return OUT_DONE
     if status == journal.INTERRUPTED:
@@ -191,6 +283,9 @@ def _outcome(status: str, run_running: bool) -> str:
     if status == journal.SKIPPED:
         return OUT_SKIPPED
     if status == journal.RUNNING:
+        # 갈래가 죽었거나 끝을 못 적은 줄은 실행이 아직 돌아도 끊긴 것이다 (`nightly_scan._lane_died`)
+        if note in (journal.NOTE_LANE_DIED, journal.NOTE_NO_END):
+            return OUT_CUT
         return OUT_RUNNING if run_running else OUT_CUT
     return OUT_NOT_REACHED
 
@@ -219,15 +314,23 @@ def load(data_dir: Path, guard_events: Optional[list] = None) -> Optional[Story]
         started=_local(run["started_at"]), ended=_local(run["ended_at"]),
         parallel=int(run["parallel_accounts"] or 1) if "parallel_accounts" in run.keys() else 1,
     )
-    for row in rows:
+    for position, row in enumerate(rows):
+        keys = row.keys()
+        code, detail = journal.split_note(row["note"] if "note" in keys else None)
         story.blocks.append(Block(
             account_id=row["account_id"], name=row["account_name"], share=row["share"],
             reason=row["reason"], deferred=bool(row["deferred"]), phase=int(row["phase"] or 0),
             lane=int(row["lane"] or 0), volume=row["volume"] or "", status=row["status"],
             started=_local(row["started_at"]), ended=_local(row["ended_at"]),
             done_dirs=row["done_dirs"], failed_dirs=row["failed_dirs"], partial_dirs=row["partial_dirs"],
-            left_dirs=row["left_dirs"], outcome=_outcome(row["status"], running),
+            left_dirs=row["left_dirs"], outcome=_outcome(row["status"], running, code),
+            position=position, note=code, note_detail=detail,
+            items=_column(row, "items"), walk_seconds=_column(row, "walk_seconds"),
+            save_seconds=_column(row, "save_seconds"), wait_seconds=_column(row, "wait_seconds"),
+            index_seconds=_column(row, "index_seconds"),
         ))
+    _add_hours(data_dir, story, rows)
+    explain(story)
     if guard_events is None:
         from . import loadguard
 
@@ -237,6 +340,194 @@ def load(data_dir: Path, guard_events: Optional[list] = None) -> Optional[Story]
             guard_events = []
     _add_guard(story, guard_events)
     return story
+
+
+@dataclass
+class Pace:
+    """계정 하나의 이 밤 빠르기와 한 바퀴 어림 (현황 '이 밤 계정마다' 의 '이 바퀴' · '한 바퀴' 칸).
+
+    폴더는 체크포인트 수 - 바퀴의 잴 폴더 수(`total`)와 같은 셈이라 비율이 맞는다. 폴더마다 크기가
+    달라 어림이다 (화면이 '어림' 이라 말한다)."""
+
+    total: int                 # 이번 바퀴에 잴 폴더
+    done: int                  # 이번 바퀴에 잰 폴더 (이 밤 것 포함)
+    tonight: int               # 이 밤에 잰 폴더
+    worked_hours: float        # 이 밤에 그 계정을 잰 시간
+    night_hours: float         # 밤 시간창의 길이
+    per_hour: Optional[float]  # 시간마다 폴더
+    per_night: Optional[int]   # 밤 내내 그 계정만 잰다면 한 밤에 폴더 몇
+    nights_per_pass: Optional[int]   # 그 빠르기로 한 바퀴에 밤 몇 번
+    nights_left: Optional[int]       # 남은 폴더에 밤 몇 번
+
+    @property
+    def done_fraction(self) -> float:
+        return min(1.0, self.done / self.total) if self.total else 0.0
+
+    @property
+    def tonight_fraction(self) -> float:
+        """이 바퀴 가운데 이 밤에 잰 몫 (앞 바퀴를 끝내고 새 바퀴로 넘어갔으면 넘는 몫은 자른다)."""
+
+        return min(self.done_fraction, self.tonight / self.total) if self.total else 0.0
+
+
+def pace(block: Block, total: int, done: int, night_hours: float,
+         now: Optional[datetime] = None) -> Optional[Pace]:
+    """`block` 의 이 밤 빠르기로 한 바퀴 (`total` 폴더) 에 밤이 몇 번 드나. 이 밤에 못 돌았으면 None."""
+
+    if block.started is None:
+        return None
+    tonight = block.tonight_dirs or int(block.done_dirs or 0)
+    seconds = block.seconds
+    if seconds is None:
+        seconds = max(0.0, ((now or datetime.now()) - block.started).total_seconds())
+    hours = seconds / 3600.0
+    per_hour = tonight / hours if tonight and hours >= 0.05 else None
+    per_night = int(per_hour * night_hours) if per_hour and night_hours > 0 else None
+    total = max(int(total or 0), int(done or 0))
+    nights = left = None
+    if per_night:
+        nights = max(1, -(-total // per_night)) if total else None
+        left = -(-max(0, total - int(done or 0)) // per_night)
+    return Pace(total=total, done=int(done or 0), tonight=tonight, worked_hours=hours,
+                night_hours=night_hours, per_hour=per_hour, per_night=per_night,
+                nights_per_pass=nights, nights_left=left)
+
+
+def colors(story: "Story", palette: Sequence[str], other: str) -> Dict[str, str]:
+    """계정마다 한 색 - 이 실행에서 시작한 차례대로 `palette` 를 앞에서부터 (색이 계정을 따라가고,
+    새로 시작한 계정이 앞 계정의 색을 바꾸지 않는다). 모자라면 `other`, 시작 못 한 계정도 `other`."""
+
+    out: Dict[str, str] = {}
+    started = sorted((block for block in story.blocks if block.started is not None),
+                     key=lambda block: (block.started, block.position))
+    for block in started:
+        out[block.account_id] = palette[len(out)] if len(out) < len(palette) else other
+    for block in story.blocks:
+        out.setdefault(block.account_id, other)
+    return out
+
+
+def _column(row, name: str):
+    return row[name] if name in row.keys() else None
+
+
+# 끝난 계정의 시간대별 양 - `{"run": (자료 폴더, 실행), (계정, 시작, 끝): [...]}` (실행이 바뀌면 비운다)
+_HOURS_CACHE: Dict = {}
+
+
+def _add_hours(data_dir: Path, story: Story, rows) -> None:
+    """계정마다 그 실행에서 시간마다 끝낸 폴더 (체크포인트의 `scanned_at`). 끝 기록이 없는(도는 중 ·
+    끊긴) 계정은 잰 폴더 수도 이것으로 채운다. 못 읽어도 이야기는 선다."""
+
+    started = {row["account_id"]: (row["started_at"], row["ended_at"], row["status"])
+               for row in rows if row["started_at"]}
+    if not started:
+        return
+    if _HOURS_CACHE.get("run") != (str(data_dir), story.run_id):
+        _HOURS_CACHE.clear()
+        _HOURS_CACHE["run"] = (str(data_dir), story.run_id)
+    try:
+        with scan_store.session(Path(data_dir)) as conn:
+            for block in story.blocks:
+                if block.account_id not in started:
+                    continue
+                since, until, status = started[block.account_id]
+                # 끝난 계정은 바뀌지 않는다 - 도는 밤에 1분마다 다시 읽을 때 도는 계정만 센다
+                key = (block.account_id, since, until)
+                hours = _HOURS_CACHE.get(key)
+                if hours is None:
+                    hours = journal.hourly(conn, block.account_id, since, until)
+                    if until and status != journal.RUNNING:
+                        _HOURS_CACHE[key] = hours
+                for hour, dirs, kb in hours:
+                    local = _local(f"{hour}:00:00+00:00")
+                    if local is not None:
+                        block.hours.append((local.replace(minute=0, second=0, microsecond=0), dirs, kb))
+                if block.done_dirs is None and block.hours:
+                    block.done_dirs = block.tonight_dirs
+    except Exception:  # pragma: no cover - 방어적 처리 (시간대별은 덤이다)
+        import logging
+
+        logging.getLogger(__name__).debug("시간대별 양을 읽지 못했습니다", exc_info=True)
+
+
+def _clock(moment: Optional[datetime]) -> str:
+    return moment.strftime("%H:%M") if moment else "?"
+
+
+def _took(seconds: Optional[float]) -> str:
+    if seconds is None:
+        return "?"
+    minutes = int(seconds // 60)
+    return f"{minutes // 60}h{minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
+
+
+# 결과의 까닭 열쇠 (`Block.why`) - 화면 글 `night.why.<열쇠>`
+WHY_WAITING = "waiting"            # 지금 도는 실행 - 아직 차례를 기다림
+WHY_PROJECTS_FIRST = "projects_first"  # 밤 - 프로젝트가 바퀴를 못 끝내 백업 차례를 열지 않음
+WHY_AFTER_PROJECTS = "after_projects"  # 밤 - 프로젝트 몫이 시간창 끝까지 감
+WHY_LANE_DIED = "lane_died"        # 같은 갈래의 앞 계정에서 프로세스가 죽음
+WHY_STOPPED = "stopped"            # 멈춤 요청 · 잠금 잃음으로 실행이 끝남
+WHY_RUN_ERROR = "run_error"        # 실행이 오류로 끝남
+WHY_WINDOW = "window"              # 시간창 끝 - 같은 갈래 앞 계정들이 시간을 다 씀
+WHY_DIED_HERE = "died_here"        # 이 계정을 재던 갈래 프로세스가 죽음 (끝 코드)
+WHY_NO_END = "no_end"              # 끝을 적지 못함 (DB 잠김 등)
+WHY_KILLED = "killed"              # 실행째 끊김 - 부모 프로세스가 죽었거나 장비가 다시 켜짐
+WHY_ERROR = "error"                # 재다 오류 - E 코드와 글
+WHY_ERROR_UNKNOWN = "error_unknown"
+WHY_CARRY = "carry"                # 시간창 끝 · 멈춤으로 멈춤 - 다음 실행이 잇는다
+
+
+def explain(story: Story) -> None:
+    """계정마다 결과의 까닭 (`Block.why`) - 밤 기록의 까닭과 실행의 끝, 같은 갈래 앞 계정으로."""
+
+    lanes: Dict[Tuple[int, int], List[Block]] = {}
+    for block in story.blocks:
+        lanes.setdefault((block.phase, block.lane), []).append(block)
+    died = {key: next((b for b in blocks if b.note == journal.NOTE_LANE_DIED), None)
+            for key, blocks in lanes.items()}
+    end = _clock(story.ended)
+    for block in story.blocks:
+        outcome = block.outcome
+        if outcome == OUT_NOT_REACHED:
+            block.why = _why_not_reached(story, block, lanes.get((block.phase, block.lane), []),
+                                         died.get((block.phase, block.lane)), end)
+        elif outcome == OUT_CUT:
+            if block.note == journal.NOTE_LANE_DIED:
+                block.why = (WHY_DIED_HERE, {"detail": block.note_detail or "-"})
+            elif block.note == journal.NOTE_NO_END:
+                block.why = (WHY_NO_END, {"end": end})
+            else:
+                block.why = (WHY_KILLED, {"end": end})
+        elif outcome == OUT_FAILED:
+            if block.note_detail:
+                code, _sep, text = block.note_detail.partition(" ")
+                if not code.startswith("E-"):
+                    code, text = "", block.note_detail
+                block.why = (WHY_ERROR, {"code": code or "-", "text": text or "-"})
+            else:
+                block.why = (WHY_ERROR_UNKNOWN, {})
+        elif outcome == OUT_CARRY:
+            block.why = (WHY_CARRY, {"end": _clock(block.ended or story.ended)})
+
+
+def _why_not_reached(story: Story, block: Block, lane: List[Block], died: Optional[Block],
+                     end: str) -> Tuple[str, Dict[str, str]]:
+    if block.note == journal.NOTE_PROJECTS_FIRST:
+        return WHY_PROJECTS_FIRST, {"names": block.note_detail or "-"}
+    if story.running:
+        return WHY_WAITING, {}
+    if died is not None and died.position < block.position:
+        return WHY_LANE_DIED, {"name": died.name, "at": _clock(died.ended)}
+    if story.status == "stopped":
+        return WHY_STOPPED, {"end": end}
+    if story.status == "error":
+        return WHY_RUN_ERROR, {"end": end}
+    if block.phase > 0 and story.mode in NIGHT_MODES:
+        return WHY_AFTER_PROJECTS, {"end": end}
+    ahead = [other for other in lane if other.position < block.position and other.started is not None]
+    text = " · ".join(f"{other.name} {_took(other.seconds if other.ended else None)}" for other in ahead)
+    return WHY_WINDOW, {"end": end, "ahead": text or "-"}
 
 
 def _add_guard(story: Story, events) -> None:

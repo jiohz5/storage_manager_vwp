@@ -30,9 +30,10 @@ import logging
 import os
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from . import procio, scan_store, snapshots, sqlite_db, walker
 
@@ -414,6 +415,51 @@ def list_immediate_subdirs(path: str, skip_snapshots: bool = True) -> List[str]:
         return []
 
 
+# 계정마다 그 실행에서 시간을 어디에 썼나 (`scan_store.run_accounts.Clock`) - 체크포인트마다 걷기 ·
+# 넣기 · 잠김 쉼을 더한다. 2026-12-18 사용자 "수십 테라 몇 개 계정 정도는 하루 만에 돌 거란 기대 -
+# 색인이나 다른 기능 때문인지도 확인". 부하 시험은 걷기만 잰다 - 실제 밤이 그보다 느리면 어디서
+# 잃는지가 이것으로 보인다. 같은 계정을 같은 프로세스의 스레드 여럿이 더하므로 잠금 안에서.
+_CLOCKS: Dict[str, "scan_store.run_accounts.Clock"] = {}
+_CLOCK_LOCK = threading.Lock()
+
+
+def begin_clock(account_id: str) -> "scan_store.run_accounts.Clock":
+    clock = scan_store.run_accounts.Clock()
+    with _CLOCK_LOCK:
+        _CLOCKS[account_id] = clock
+    return clock
+
+
+def take_clock(account_id: str) -> Optional["scan_store.run_accounts.Clock"]:
+    """모은 것을 꺼낸다 (다시 꺼내면 None)."""
+
+    with _CLOCK_LOCK:
+        return _CLOCKS.pop(account_id, None)
+
+
+def clock_add(account_id: Optional[str], walk: float = 0.0, save: float = 0.0, wait: float = 0.0,
+              items: int = 0, note: str = "") -> None:
+    if not account_id:
+        return
+    with _CLOCK_LOCK:
+        clock = _CLOCKS.get(account_id)
+        if clock is None:
+            return
+        clock.walk_seconds += walk
+        clock.save_seconds += save
+        clock.wait_seconds += wait
+        clock.items += int(items or 0)
+        if note and not clock.note:
+            clock.note = note
+
+
+def _account_of(checkpoint) -> Optional[str]:
+    try:
+        return checkpoint["account_id"]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
 def process_one_checkpoint(
     conn,
     checkpoint,
@@ -463,6 +509,8 @@ def process_one_checkpoint(
 
     chunk = names.chunk(checkpoint["id"]) if names is not None and engine == ENGINE_PYTHON else None
     walk_memo = memo.load(path) if memo is not None and engine == ENGINE_PYTHON else None
+    account_id = _account_of(checkpoint)
+    walk_started = time.monotonic()
     try:
         outcome = measure_tree(
             path, timeout_seconds, max_depth=max_depth, engine=engine, workers=workers,
@@ -475,6 +523,8 @@ def process_one_checkpoint(
         if chunk is not None:
             chunk.discard()
         raise
+    clock_add(account_id, walk=time.monotonic() - walk_started,
+              items=int(getattr(outcome, "file_count", 0) or 0) + int(getattr(outcome, "dir_count", 0) or 0))
     if walk_memo is not None:
         memo.save(walk_memo)
         if walk_memo.reused:
@@ -510,10 +560,14 @@ def process_one_checkpoint(
     # (`_save_inputs`). 예전에는 DELETE · INSERT 뒤에 물어 그동안 스캔 DB 쓰기 잠금을 쥔 채였다 -
     # 다른 볼륨 프로세스 · 수집기 · 창이 그만큼 기다렸다 (2026-12-13 검토). 잠겨 다시 할 때도
     # 다시 묻지 않는다.
-    owner_names, subdirs = _save_inputs(path, outcome)
-    return _write_retrying(
-        conn, path, lambda: _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds,
-                                          owner_names, subdirs))
+    save_started = time.monotonic()
+    try:
+        owner_names, subdirs = _save_inputs(path, outcome)
+        return _write_retrying(
+            conn, path, lambda: _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds,
+                                              owner_names, subdirs), account_id=account_id)
+    finally:
+        clock_add(account_id, save=time.monotonic() - save_started)
 
 
 # 잰 것을 넣으려는데 스캔 DB 가 잠겨 있으면(남이 쓰기 잠금을 `CONNECT_TIMEOUT_SECONDS` 넘게 쥠)
@@ -533,8 +587,9 @@ def _mark_empty(conn, checkpoint, generation) -> str:
     return scan_store.STATUS_DONE
 
 
-def _write_retrying(conn, path: str, write):
-    """`write()` 를 한 트랜잭션으로. 잠겨서 못 하면 되돌리고 쉬었다 다시 (`SAVE_RETRY_WAITS`)."""
+def _write_retrying(conn, path: str, write, account_id: Optional[str] = None):
+    """`write()` 를 한 트랜잭션으로. 잠겨서 못 하면 되돌리고 쉬었다 다시 (`SAVE_RETRY_WAITS`).
+    쉰 시간은 그 계정의 시계에 (`clock_add`)."""
 
     waits = list(SAVE_RETRY_WAITS)
     attempt = 0
@@ -552,6 +607,7 @@ def _write_retrying(conn, path: str, write):
             logger.warning("잰 것을 넣으려는데 스캔 DB 가 잠겨 있습니다 - %.0f초 뒤 다시 (%d/%d): %s",
                            wait, attempt, len(SAVE_RETRY_WAITS), path)
             _sleep(wait)
+            clock_add(account_id, wait=wait)
 
 
 def _finish_names(chunk, path: str, outcome) -> None:

@@ -168,6 +168,9 @@ class _FakePool:
         future.set_result(fn(job))
         return future
 
+    def shutdown(self, wait=True, cancel_futures=False):
+        pass
+
 
 class ChildProcessTests(unittest.TestCase):
     """볼륨 묶음이 자식 프로세스로 돌 때 - 허용 수는 풀을 만들 때 넘긴 공유 값으로 본다."""

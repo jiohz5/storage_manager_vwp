@@ -145,6 +145,12 @@ SCAN_WAITING = "#d5dde6"
 SCAN_UNSEEN = "#ef6c00"
 # 한 밤에 차례로 도는 계정들 - 같은 파랑의 짙고 옅은 단계 (바탕 쪽으로 갈수록 뒤).
 NIGHT_SLOTS = ("#0145f2", "#3d6cf5", "#7da2ff", "#b7caff")
+# 계정마다 한 색 - 현황의 '이 밤 계정마다' 와 '시간대별' 이 같은 계정을 같은 색으로 (2026-12-18 사용자
+# "계정별로 색상 구분해서"). 색약에도 이웃끼리 갈리게 검증된 순서 그대로 (파랑 · 주황 · 청록 · 노랑 ·
+# 분홍 · 초록 · 보라 · 빨강) - 순서를 바꾸거나 색을 지어 늘리지 않는다. 아홉째부터는 `ACCOUNT_OTHER`
+# (이름 글자가 늘 옆에 있어 색만으로 가리지 않는다).
+ACCOUNT_COLORS = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647")
+ACCOUNT_OTHER = "#9aa7b6"
 # 알약(칩) `(배경, 글자)`. 글자는 배경 위에서 4.5:1 이 넘는 것으로 골랐다.
 CHIPS = {
     "done": ("#e6edfe", "#0139cc"),
@@ -220,7 +226,7 @@ TOKEN_NAMES = (
     "DANGER", "DANGER_SOFT", "DANGER_BORDER", "TOOLTIP_BG", "TOOLTIP_TEXT",
     "GOOD_TEXT", "GOOD_SOFT", "WARN_SOFT",
     "CHANGE_UP", "CHANGE_UP_FILL", "CHANGE_DOWN", "CHANGE_DOWN_FILL",
-    "SCAN_DONE", "SCAN_DOING", "SCAN_WAITING", "SCAN_UNSEEN", "NIGHT_SLOTS",
+    "SCAN_DONE", "SCAN_DOING", "SCAN_WAITING", "SCAN_UNSEEN", "NIGHT_SLOTS", "ACCOUNT_COLORS", "ACCOUNT_OTHER",
     "CHIPS", "TIER_FILL", "TIER_TEXT", "ROW_TINTS", "TREEMAP",
     "SURFACE_RAISED", "EDGE_LIGHT", "EDGE_DARK", "RAISED_TOP", "RAISED_BOTTOM", "INPUT_BG",
     "ACCENT_FILL_TOP", "ACCENT_FILL_BOTTOM", "ACCENT_EDGE",
@@ -277,6 +283,8 @@ DARK_TOKENS = {
     "SCAN_WAITING": "#1a2438",
     "SCAN_UNSEEN": "#fb923c",
     "NIGHT_SLOTS": ("#a885ff", "#8b6cf0", "#6b58c9", "#4c3d99"),
+    "ACCOUNT_COLORS": ("#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"),
+    "ACCOUNT_OTHER": "#5b6b85",
     "CHIPS": {
         "done": ("#24224b", "#cdb8ff"),
         "doing": ("#7444ee", "#ffffff"),

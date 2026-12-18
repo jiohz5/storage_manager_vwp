@@ -1,0 +1,545 @@
+"""현황 - 계정마다 이 밤 몇 % · 몇 밤에 한 바퀴 · 시간대별 · 결과의 까닭 (2026-12-18).
+
+사용자: "현황에서 계정별로 색상 구분해서 몇 % 돌았는지 · 하루 만에 몇 % 돌았는지 · 이 정도면 한 번 돌 때
+야간 몇 타임으로 가능한지 · 왜 끝 기록이 없는지 · 차례 전에 끝난 이유는" · "밤엔 백업 계정 안 돌고 프로젝트
+계정만 돌 거란 기대 - 색인이나 다른 기능 때문인지도 확인" · "22시부터 07시까지 시간대별로 무슨 계정을 얼마나
+했는지" · "상세 스캔 결과에 오류도 있었음".
+
+- 계정 하나의 예외가 갈래(볼륨 묶음)를 끝내지 않는다 - 뒤 계정은 돈다 (예전: 모두 '차례 전에 끝남').
+- 갈래 프로세스가 죽으면 그 갈래만 멈추고 남은 계정은 새 프로세스로 잇는다 (예전: 풀 하나라 모든 갈래가 같이).
+- 밤은 프로젝트가 모두 바퀴를 끝내야 백업 (예전: 프로젝트가 오류로 끝나도 백업이 돌기 시작).
+- 밤 기록이 까닭(`note`)과 시간을 어디에 썼나(걷기 · DB 넣기 · 잠김 쉼 · 이름 목록)를 남긴다.
+- 현황에 계정 색 · '이 밤 +%' · '한 바퀴 N밤' · '걷기 %' · 까닭 · 시간대별 칸.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import os
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from smvwp import config as config_module
+from smvwp import detail_scan, feedback, night_story, nightly_scan, scan_order, scan_store
+from smvwp.scan_store import run_accounts as journal
+from tests.test_nightly_scan import FakeCommandRunner
+
+try:
+    from smvwp.qt.QtWidgets import QApplication as _probe   # PyQt5 또는 PySide6
+    HAVE_QT = _probe is not None
+except ImportError:  # pragma: no cover - Qt 없는 환경
+    HAVE_QT = False
+
+
+def _iso(local: datetime) -> str:
+    return local.astimezone(timezone.utc).isoformat()
+
+
+class JournalColumnsTests(unittest.TestCase):
+    """밤 기록이 까닭 · 시간 · 시간대별 양을 남긴다."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.data_dir = Path(self._tmp.name)
+        self.conn = scan_store.connect(self.data_dir)
+        self.addCleanup(self.conn.close)
+        scan_store.start_run(self.conn, "r1", "cron")
+        journal.plan(self.conn, "r1", [
+            journal.PlanRow(name, name, position, 0, 0, "v", journal.SHARE_PROJECT, scan_order.REASON_AGE, False)
+            for position, name in enumerate(("a", "b", "c"))])
+
+    def test_end_keeps_the_reason_and_where_the_time_went(self):
+        since = journal.started(self.conn, "r1", "a")
+        clock = journal.Clock(items=1234, walk_seconds=60.04, save_seconds=12.0, wait_seconds=5.0)
+        journal.ended(self.conn, "r1", "a", journal.FAILED, None, since,
+                      note=journal.note_text(journal.NOTE_ERROR, "E-AAAAA-BBBBB-OE OperationalError: locked"),
+                      clock=clock)
+        journal.index_done(self.conn, "r1", "a", 7.25)
+        row = {row["account_id"]: row for row in journal.rows(self.conn, "r1")}["a"]
+        self.assertEqual(journal.split_note(row["note"]),
+                         ("error", "E-AAAAA-BBBBB-OE OperationalError: locked"))
+        self.assertEqual((row["items"], row["walk_seconds"], row["save_seconds"], row["wait_seconds"],
+                          row["index_seconds"]), (1234, 60.0, 12.0, 5.0, 7.2))
+
+    def test_a_note_goes_only_on_rows_in_that_state(self):
+        journal.started(self.conn, "r1", "a")
+        count = journal.set_note(self.conn, "r1", ["a", "b"], journal.NOTE_LANE_DIED,
+                                 only_status=journal.RUNNING, ended_at="2026-12-18T01:00:00+00:00")
+        self.assertEqual(count, 1)
+        rows = {row["account_id"]: row for row in journal.rows(self.conn, "r1")}
+        self.assertEqual(rows["a"]["note"], journal.NOTE_LANE_DIED)
+        self.assertEqual(rows["a"]["ended_at"], "2026-12-18T01:00:00+00:00")
+        self.assertIsNone(rows["b"]["note"])
+        self.assertEqual(journal.statuses(self.conn, "r1"), {"a": journal.RUNNING, "b": journal.PLANNED,
+                                                             "c": journal.PLANNED})
+
+    def test_hourly_counts_finished_folders_per_hour(self):
+        scan_store.seed_checkpoints(self.conn, "a", "baseline", 1, [f"/a/{n}" for n in range(5)])
+        ids = [row["id"] for row in self.conn.execute(
+            "SELECT id FROM scan_checkpoints WHERE account_id = 'a' ORDER BY path")]
+        stamps = ["2026-12-17T13:10:00+00:00", "2026-12-17T13:50:00+00:00", "2026-12-17T14:05:00+00:00",
+                  "2026-12-17T16:00:00+00:00"]
+        for checkpoint_id, stamp in zip(ids, stamps):
+            scan_store.mark_done(self.conn, checkpoint_id, size_kb=100)
+            self.conn.execute("UPDATE scan_checkpoints SET scanned_at = ? WHERE id = ?", (stamp, checkpoint_id))
+        self.conn.commit()
+        self.assertEqual(journal.hourly(self.conn, "a", "2026-12-17T13:00:00+00:00", "2026-12-17T15:00:00+00:00"),
+                         [("2026-12-17T13", 2, 200), ("2026-12-17T14", 1, 100)])
+
+
+class _Night(unittest.TestCase):
+    """한 볼륨에 계정 몇 - 밤 실행을 du 흉내로."""
+
+    names = ("project_a", "project_b", "pd_backup")
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.data_dir = root / "data"
+        detail_scan.reset_priority_prefix()
+        self.config = config_module.load_config(self.data_dir)
+        self.config.settings.scan_engine = config_module.SCAN_ENGINE_DU
+        self.config.settings.detail_scan_weekend_through = False
+        self.config.settings.parallel_accounts = 1
+        self.accounts = {}
+        for name in self.names:
+            path = root / name
+            path.mkdir()
+            self.accounts[name] = config_module.add_account(self.config, name, str(path), data_dir=self.data_dir)
+        config_module.save_config(self.data_dir, self.config)
+        self.lister = lambda path: [f"{path}/d1", f"{path}/d2"]
+
+    def run_night(self, **patches):
+        tuesday_night = datetime(2026, 12, 15, 23, 0)
+        with patch("smvwp.detail_scan.subprocess.run", side_effect=FakeCommandRunner()):
+            return nightly_scan.run_nightly_scan(
+                self.data_dir, self.config, triggered_by="cron", clock=lambda: tuesday_night,
+                top_level_lister=self.lister)
+
+    def rows(self):
+        with scan_store.session(self.data_dir) as conn:
+            run = scan_store.latest_run(conn)
+            return {row["account_name"]: row for row in journal.rows(conn, run["run_id"])}
+
+
+class NightErrorTests(_Night):
+    def failing(self, bad: str):
+        real = nightly_scan._process_baseline
+
+        def baseline(conn, data_dir, account, *args):
+            if account.name == bad:
+                raise RuntimeError("디스크가 사라짐")
+            return real(conn, data_dir, account, *args)
+
+        return patch.object(nightly_scan, "_process_baseline", side_effect=baseline)
+
+    def test_one_accounts_error_does_not_end_its_lane(self):
+        """예전에는 예외가 갈래 밖으로 나가 같은 갈래 뒤 계정이 모두 '차례 전에 끝남' 이 됐다."""
+
+        with self.failing("project_a"):
+            self.run_night()
+        rows = self.rows()
+        self.assertEqual(rows["project_a"]["status"], journal.FAILED)
+        self.assertEqual(rows["project_b"]["status"], journal.DONE, "같은 갈래 뒤 계정도 돈다")
+        code, detail = journal.split_note(rows["project_a"]["note"])
+        self.assertEqual(code, journal.NOTE_ERROR)
+        self.assertRegex(detail, r"^E-[0-9A-Z]{5}-")
+        self.assertIn("RuntimeError: 디스크가 사라짐", detail)
+
+        story = night_story.load(self.data_dir, guard_events=[])
+        failed = {block.name: block for block in story.blocks}["project_a"]
+        self.assertEqual(failed.outcome, night_story.OUT_FAILED)
+        key, values = failed.why
+        self.assertEqual(key, night_story.WHY_ERROR)
+        self.assertTrue(values["code"].startswith("E-"))
+        self.assertEqual(feedback.normalize(values["code"]), values["code"], "fb 로 바로 풀 수 있는 코드")
+
+    def test_at_night_backups_wait_until_every_project_finished(self):
+        """사용자 "밤엔 백업 계정 안 돌고 프로젝트 계정만". 예전에는 프로젝트가 오류로 끝나도 백업이 돌았다."""
+
+        with self.failing("project_a"):
+            self.run_night()
+        rows = self.rows()
+        self.assertEqual(rows["pd_backup"]["phase"], 1)
+        self.assertEqual(rows["pd_backup"]["status"], journal.PLANNED, "백업은 그 밤에 시작하지 않는다")
+        code, names = journal.split_note(rows["pd_backup"]["note"])
+        self.assertEqual((code, names), (journal.NOTE_PROJECTS_FIRST, "project_a"))
+        story = night_story.load(self.data_dir, guard_events=[])
+        backup = {block.name: block for block in story.blocks}["pd_backup"]
+        self.assertEqual(backup.outcome, night_story.OUT_NOT_REACHED)
+        self.assertEqual(backup.why, (night_story.WHY_PROJECTS_FIRST, {"names": "project_a"}))
+
+    def test_without_the_gate_the_backup_would_have_run(self):
+        """막는 것은 문 (`night_projects_only`) 이다 - 갈래가 오류 뒤에도 이어 도니 문이 없으면 백업이 돈다."""
+
+        with self.failing("project_a"), patch.object(nightly_scan, "night_projects_only", return_value=False):
+            self.run_night()
+        self.assertEqual(self.rows()["pd_backup"]["status"], journal.DONE)
+
+    def test_backups_run_when_the_projects_are_done(self):
+        self.run_night()
+        rows = self.rows()
+        self.assertEqual({name: row["status"] for name, row in rows.items()},
+                         {name: journal.DONE for name in self.names})
+
+    def test_each_account_says_where_its_time_went(self):
+        """걷기 · DB 넣기 · 잠김 쉼 · 이름 목록 - 부하 시험보다 느리면 어디서 잃는지."""
+
+        self.run_night()
+        row = self.rows()["project_a"]
+        for column in ("walk_seconds", "save_seconds", "wait_seconds", "items"):
+            self.assertIsNotNone(row[column], column)
+        self.assertGreaterEqual(row["walk_seconds"], 0.0)
+        self.assertIsNone(detail_scan.take_clock(self.accounts["project_a"].account_id), "끝에 꺼내 비운다")
+
+    def test_a_checkpoint_that_cannot_be_saved_leaves_its_reason(self):
+        real = detail_scan.process_one_checkpoint
+
+        def save(conn, checkpoint, *args, **kwargs):
+            if "project_b" in checkpoint["path"]:
+                raise detail_scan.sqlite_db.sqlite3.OperationalError("database is locked")
+            return real(conn, checkpoint, *args, **kwargs)
+
+        with patch.object(nightly_scan.detail_scan, "process_one_checkpoint", side_effect=save):
+            self.run_night()
+        row = self.rows()["project_b"]
+        self.assertEqual(row["status"], journal.FAILED)
+        code, detail = journal.split_note(row["note"])
+        self.assertEqual(code, journal.NOTE_CHECKPOINT)
+        self.assertIn("database is locked", detail)
+        self.assertIn("project_b", detail, "어느 폴더에서")
+
+
+class _Pool:
+    """프로세스 풀 흉내 - 묶음마다 따로 만들어지는지 세고, 처음 받은 `bad` 묶음은 죽인다."""
+
+    made = []
+    bad = ""
+    data_dir = None
+
+    def __init__(self, max_workers=None, mp_context=None, initializer=None, initargs=()):
+        _Pool.made.append(self)
+        self.max_workers = max_workers
+
+    def submit(self, fn, job):
+        future = concurrent.futures.Future()
+        names = [account.name for account in job.accounts]
+        if _Pool.bad and _Pool.bad in names:
+            _Pool.bad = ""
+            # 자식이 그 계정을 시작하고 죽었다
+            with scan_store.session(_Pool.data_dir) as conn:
+                journal.started(conn, job.run_id, job.accounts[0].account_id)
+            future.set_exception(concurrent.futures.process.BrokenProcessPool("자식이 갑자기 끝남"))
+            return future
+        future.set_result(fn(job))
+        return future
+
+    def shutdown(self, wait=True, cancel_futures=False):
+        pass
+
+
+class LaneDiedTests(unittest.TestCase):
+    """묶음 하나의 프로세스가 죽어도 - 다른 묶음은 그대로, 그 묶음의 남은 계정은 새 프로세스로."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.data_dir = root / "data"
+        self.config = config_module.load_config(self.data_dir)
+        self.config.settings.scan_engine = config_module.SCAN_ENGINE_PYTHON
+        for name in ("a1", "a2", "b1"):
+            path = root / name
+            (path / "d").mkdir(parents=True)
+            (path / "d" / "f.bin").write_bytes(b"x" * 9000)
+            config_module.add_account(self.config, name, str(path), data_dir=self.data_dir)
+        config_module.save_config(self.data_dir, self.config)
+        self.by_name = {account.name: account for account in self.config.accounts}
+        with scan_store.session(self.data_dir) as conn:
+            scan_store.start_run(conn, "r1", "cron")
+            journal.plan(conn, "r1", [
+                journal.PlanRow(account.account_id, account.name, position, 0, lane, "v", journal.SHARE_PROJECT,
+                                scan_order.REASON_AGE, False)
+                for position, (account, lane) in enumerate(
+                    ((self.by_name["a1"], 0), (self.by_name["a2"], 0), (self.by_name["b1"], 1)))])
+        _Pool.made, _Pool.data_dir = [], self.data_dir
+
+    def run_lanes(self, bad: str):
+        _Pool.bad = bad
+        groups = [[self.by_name["a1"], self.by_name["a2"]], [self.by_name["b1"]]]
+        outcomes = []
+        with patch.object(concurrent.futures, "ProcessPoolExecutor", _Pool), \
+                patch.object(nightly_scan, "_child_logging"), \
+                patch.object(nightly_scan.os, "getppid", side_effect=nightly_scan.os.getpid), \
+                patch.object(nightly_scan.scan_lock, "read_lock",
+                             return_value=type("L", (), {"run_id": "r1"})()):
+            status = nightly_scan._run_groups_in_processes(
+                self.data_dir, list(self.config.accounts), self.config.settings, "r1", None, lambda: False,
+                outcomes, nightly_scan._ActiveCounter(), groups)
+        with scan_store.session(self.data_dir) as conn:
+            rows = {row["account_name"]: row for row in journal.rows(conn, "r1")}
+        return status, outcomes, rows
+
+    def test_each_volume_lane_has_its_own_pool(self):
+        """예전에는 풀 하나 - 자식 하나가 죽으면 풀이 깨져 다른 묶음의 자식까지 거뒀다."""
+
+        status, outcomes, _rows = self.run_lanes(bad="")
+        self.assertEqual(status, nightly_scan.STATUS_COMPLETED)
+        self.assertEqual(len(_Pool.made), 2)
+        self.assertEqual([pool.max_workers for pool in _Pool.made], [1, 1])
+        self.assertEqual(sorted(outcome.account_name for outcome in outcomes), ["a1", "a2", "b1"])
+
+    def test_a_dead_lane_notes_why_and_carries_on_with_the_rest(self):
+        status, outcomes, rows = self.run_lanes(bad="a1")
+        self.assertEqual(sorted(outcome.account_name for outcome in outcomes), ["a2", "b1"],
+                         "죽은 묶음의 남은 계정 a2 는 새 프로세스로, 다른 묶음 b1 은 그대로")
+        self.assertEqual(status, nightly_scan.STATUS_PAUSED, "a1 은 끝을 못 냈다")
+        code, detail = journal.split_note(rows["a1"]["note"])
+        self.assertEqual(code, journal.NOTE_LANE_DIED)
+        self.assertIn("BrokenProcessPool", detail)
+        self.assertIsNotNone(rows["a1"]["ended_at"])
+        self.assertEqual(rows["a2"]["status"], journal.DONE)
+
+        story = night_story.load(self.data_dir, guard_events=[])
+        dead = {block.name: block for block in story.blocks}["a1"]
+        self.assertEqual(dead.why[0], night_story.WHY_DIED_HERE)
+
+
+class StoryReasonTests(unittest.TestCase):
+    """까닭 · 시간대별 · 빠르기 · 한 바퀴 어림 (화면 없이)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.data_dir = Path(self._tmp.name)
+        self.at = datetime(2026, 12, 15, 22, 0)
+
+    def add_run(self, status="completed", hours=9, rows=()):
+        hour = timedelta(hours=1)
+        with scan_store.session(self.data_dir) as conn:
+            scan_store.start_run(conn, "r1", "cron")
+            conn.execute("UPDATE scan_runs SET started_at = ?, ended_at = ?, status = ?, mode = 'night', "
+                         "parallel_accounts = 1 WHERE run_id = 'r1'",
+                         (_iso(self.at), _iso(self.at + hours * hour), status))
+            plan = [journal.PlanRow(name, name, position, phase, 0, "v",
+                                    journal.SHARE_BACKUP if phase else journal.SHARE_PROJECT,
+                                    scan_order.REASON_AGE, bool(phase))
+                    for position, (name, phase, *_rest) in enumerate(rows)]
+            journal.plan(conn, "r1", plan)
+            for name, _phase, start, end, state, note in rows:
+                conn.execute("UPDATE scan_run_accounts SET started_at = ?, ended_at = ?, status = ?, note = ? "
+                             "WHERE run_id = 'r1' AND account_id = ?",
+                             (_iso(self.at + start * hour) if start is not None else None,
+                              _iso(self.at + end * hour) if end is not None else None, state, note, name))
+            conn.commit()
+
+    def blocks(self):
+        return {block.name: block for block in night_story.load(self.data_dir, guard_events=[]).blocks}
+
+    def test_not_reached_says_who_used_the_window(self):
+        self.add_run(rows=[("p1", 0, 0, 5, journal.DONE, None), ("p2", 0, 5, 9, journal.INTERRUPTED, None),
+                           ("p3", 0, None, None, journal.PLANNED, None)])
+        key, values = self.blocks()["p3"].why
+        self.assertEqual(key, night_story.WHY_WINDOW)
+        self.assertEqual(values["ahead"], "p1 5h00m · p2 4h00m")
+
+    def test_cut_without_an_end_says_so(self):
+        self.add_run(rows=[("p1", 0, 0, 3, journal.RUNNING, journal.NOTE_NO_END),
+                           ("p2", 0, 0, None, journal.RUNNING, None)])
+        blocks = self.blocks()
+        self.assertEqual(blocks["p1"].why[0], night_story.WHY_NO_END)
+        self.assertEqual(blocks["p2"].why[0], night_story.WHY_KILLED)
+
+    def test_not_reached_after_a_lane_died_names_the_account(self):
+        self.add_run(rows=[("p1", 0, 0, 2, journal.RUNNING, journal.note_text(journal.NOTE_LANE_DIED, "exit -9")),
+                           ("p2", 0, None, None, journal.PLANNED, None)])
+        self.assertEqual(self.blocks()["p2"].why, (night_story.WHY_LANE_DIED, {"name": "p1", "at": "00:00"}))
+
+    def test_hours_come_from_the_folders_measured_even_without_an_end(self):
+        self.add_run(rows=[("p1", 0, 0, None, journal.RUNNING, None)])
+        with scan_store.session(self.data_dir) as conn:
+            scan_store.seed_checkpoints(conn, "p1", "baseline", 1, [f"/p1/{n}" for n in range(3)])
+            for n, row in enumerate(conn.execute("SELECT id FROM scan_checkpoints ORDER BY path").fetchall()):
+                scan_store.mark_done(conn, row["id"], size_kb=1024)
+                stamp = self.at + timedelta(minutes=30 + 60 * (n // 2))
+                conn.execute("UPDATE scan_checkpoints SET scanned_at = ? WHERE id = ?", (_iso(stamp), row["id"]))
+            conn.commit()
+        block = self.blocks()["p1"]
+        self.assertEqual(block.hours, [(self.at, 2, 2048), (self.at + timedelta(hours=1), 1, 1024)])
+        self.assertEqual(block.done_dirs, 3, "끝 기록이 없어도 잰 폴더를 센다")
+        self.assertEqual((block.tonight_dirs, block.tonight_kb), (3, 3072))
+
+    def test_pace_turns_tonight_into_nights_per_pass(self):
+        block = night_story.Block("p", "p", "project", "age", False, 0, 0, "v", journal.DONE,
+                                  self.at, self.at + timedelta(hours=2), outcome=night_story.OUT_CARRY)
+        block.hours = [(self.at, 300, 0), (self.at + timedelta(hours=1), 300, 0)]
+        pace = night_story.pace(block, total=10000, done=2600, night_hours=8)
+        self.assertEqual((pace.per_hour, pace.per_night), (300.0, 2400))
+        self.assertEqual((pace.nights_per_pass, pace.nights_left), (5, 4))
+        self.assertAlmostEqual(pace.tonight_fraction, 0.06)
+        self.assertAlmostEqual(pace.done_fraction, 0.26)
+
+    def test_time_split_shows_walk_db_wait_index_other(self):
+        block = night_story.Block("p", "p", "project", "age", False, 0, 0, "v", journal.DONE,
+                                  self.at, self.at + timedelta(seconds=100), outcome=night_story.OUT_DONE)
+        block.items, block.walk_seconds, block.save_seconds, block.wait_seconds = 6000, 60.0, 30.0, 10.0
+        block.index_seconds = 5.0
+        self.assertEqual(dict(block.time_split()), {"walk": 60.0, "save": 20.0, "wait": 10.0, "index": 5.0,
+                                                    "other": 10.0})
+        self.assertEqual(block.items_per_second, 100.0)
+
+    def test_colors_follow_the_account_in_start_order(self):
+        self.add_run(rows=[("p1", 0, 1, 2, journal.DONE, None), ("p2", 0, 0, 1, journal.DONE, None),
+                           ("p3", 0, None, None, journal.PLANNED, None)])
+        story = night_story.load(self.data_dir, guard_events=[])
+        self.assertEqual(night_story.colors(story, ("#1", "#2"), "#0"), {"p2": "#1", "p1": "#2", "p3": "#0"})
+
+    def test_the_hour_axis_runs_from_the_start_to_the_morning(self):
+        self.add_run(status="running", rows=[("p1", 0, 0, None, journal.RUNNING, None)])
+        story = night_story.load(self.data_dir, guard_events=[])
+        story.now = self.at + timedelta(hours=2, minutes=30)
+        axis = story.hour_axis(end_hour=7)
+        self.assertEqual((axis[0], axis[-1], len(axis)),
+                         (self.at, self.at + timedelta(hours=8), 9), "22시부터 06시 칸까지 (07시에 끝)")
+
+
+@unittest.skipUnless(HAVE_QT, "Qt 없음")
+class OverviewHoursTests(unittest.TestCase):
+    """현황 - 계정 색 · 이 밤 +% · 한 바퀴 N밤 · 걷기 % · 까닭 · 시간대별 칸."""
+
+    def setUp(self):
+        from tests.test_gui_smoke import _app
+        from tests.test_overview_cards import _overview, _Settings
+        from smvwp import i18n
+        from smvwp.gui.overview_page import OverviewPage
+
+        _app()
+        i18n.set_language("ko")
+        self.page = OverviewPage()
+        self.page.resize(1400, 1000)
+        self.page.show_overview(_overview(), _Settings())
+
+    def tearDown(self):
+        self.page.deleteLater()
+
+    def story(self):
+        start = datetime(2026, 12, 2, 22, 0)
+        hour = timedelta(hours=1)
+
+        def block(account_id, outcome, started, ended, hours, why=("", {})):
+            made = night_story.Block(account_id=account_id, name=f"acct{account_id[1:]}", share="project",
+                                     reason="age", deferred=False, phase=0, lane=0, volume="v", status="",
+                                     started=started, ended=ended, outcome=outcome, why=why)
+            made.hours = hours
+            made.done_dirs = made.tonight_dirs if hours else None
+            return made
+
+        a4 = block("a4", night_story.OUT_RUNNING, start, None,
+                   [(start, 10, 1024 ** 2), (start + hour, 20, 2 * 1024 ** 2)])
+        a5 = block("a5", night_story.OUT_FAILED, start + hour, start + 2 * hour, [(start + hour, 5, 1024)],
+                   why=(night_story.WHY_ERROR, {"code": "E-ABCDE-FGHJK-OE", "text": "OperationalError: locked"}))
+        # 한 시간 가운데 걷기 20분 · DB 넣기 15분 (그 가운데 잠김 쉼 10분) · 이름 목록 0 · 그 밖 25분
+        a5.items, a5.walk_seconds, a5.save_seconds, a5.wait_seconds, a5.index_seconds = 3600, 1200.0, 900.0, 600.0, 0
+        a7 = block("a7", night_story.OUT_NOT_REACHED, None, None, [],
+                   why=(night_story.WHY_PROJECTS_FIRST, {"names": "acct5"}))
+        return night_story.Story(run_id="r1", mode=night_story.MODE_NIGHT, status="running", started=start,
+                                 ended=None, parallel=1, now=start + 2 * hour + timedelta(minutes=30),
+                                 blocks=[a4, a5, a7])
+
+    def texts(self, row, column):
+        from smvwp.gui.overview_page import Chip, QLabel
+
+        widget = self.page.night_table.cellWidget(row, column)
+        if widget is None:
+            item = self.page.night_table.item(row, column)
+            return [item.text()] if item is not None else []
+        return [label.text() for label in widget.findChildren(QLabel) if not isinstance(label, Chip)] + \
+            [chip.text() for chip in widget.findChildren(Chip)]
+
+    def test_the_night_table_shows_tonights_share_nights_speed_and_why(self):
+        from smvwp.gui import overview_page as module, theme
+        from smvwp.gui.overview_widgets import PassBar
+
+        self.page.show_night(self.story())
+        table = self.page.night_table
+        names = [table.item(row, module.N_ACCOUNT).text() for row in range(3)]
+        self.assertEqual(names, ["acct4", "acct5", "acct7"])
+        color = table.item(0, module.N_ACCOUNT).data(module.Qt.DecorationRole)
+        self.assertEqual(color.name(), theme.ACCOUNT_COLORS[0], "계정 색 - 시작한 차례로")
+        self.assertEqual(table.item(1, module.N_ACCOUNT).data(module.Qt.DecorationRole).name(),
+                         theme.ACCOUNT_COLORS[1])
+        bar = table.cellWidget(0, module.N_PASS)
+        self.assertIsInstance(bar, PassBar)
+        self.assertEqual(bar.text, "40% · 이 밤 +30%", "a4 는 100 가운데 40 - 그 가운데 30 이 이 밤")
+        # 이 밤 2.5시간에 30개 -> 시간당 12 · 밤 8시간이면 96개 -> 한 바퀴 100 은 2밤, 남은 60 은 1밤
+        self.assertEqual(self.texts(0, module.N_NIGHTS), ["남은 1밤", "2밤"])
+        self.assertIn("시간당 12", table.cellWidget(0, module.N_NIGHTS).toolTip())
+        self.assertEqual(self.texts(0, module.N_SPEED), ["-"], "도는 중 - 시간은 계정을 끝낼 때 남는다")
+        self.assertEqual(self.texts(1, module.N_SPEED), ["3/초", "걷기 33%"])
+        tip = table.cellWidget(1, module.N_SPEED).toolTip()
+        for word in ("걸은 파일 + 폴더 3,600개", "걷기 20분 (33%)", "DB 넣기 5분 (8%)", "DB 잠김 쉼 10분 (17%)",
+                     "그 밖 25분 (42%)"):
+            self.assertIn(word, tip)
+        self.assertNotIn("이름 목록", tip.split("\n")[1], "쓰지 않은 것은 빼고")
+        self.assertEqual(self.texts(1, module.N_RESULT), ["E-ABCDE-FGHJK-OE", "오류"])
+        self.assertIn("OperationalError: locked", table.cellWidget(1, module.N_RESULT).toolTip())
+        self.assertEqual(self.texts(2, module.N_RESULT), ["프로젝트 먼저", "차례 전에 끝남"])
+        self.assertIn("acct5", table.cellWidget(2, module.N_RESULT).toolTip())
+        self.assertEqual(self.texts(2, module.N_NIGHTS), ["-"])
+
+    def test_the_hour_card_has_a_row_per_account_and_a_cell_per_hour(self):
+        from smvwp.gui import theme
+
+        self.page.show_night(self.story())
+        grid = self.page.hours_grid
+        self.assertFalse(self.page.hours_scroll.isHidden())
+        self.assertEqual([row.name for row in grid.rows], ["acct4", "acct5"], "이 밤에 잰 계정만")
+        self.assertEqual(grid.rows[0].color, theme.ACCOUNT_COLORS[0])
+        self.assertEqual(grid.hours[0].hour, 22)
+        self.assertEqual(grid.hours[-1].hour, 5, "06시 끝 시간창 - 05시 칸까지")
+        self.assertEqual(grid.rows[0].cells, {0: (10, 1024 ** 2), 1: (20, 2 * 1024 ** 2)})
+        self.assertEqual(grid.rows[0].total, "폴더 30")
+        self.assertIn("3.0 GB", grid.rows[0].total_sub)
+        self.assertIn("바퀴의 30%", grid.rows[0].total_sub)
+        self.assertEqual(grid.sums[1], (25, 2 * 1024 ** 2 + 1024))
+        self.assertEqual(grid.now_index, 2, "00시 칸이 지금")
+        self.assertIn("폴더 20개", grid.tips[(0, 1)])
+        self.assertIn("재지 않음", grid.tips[(1, 0)])
+        self.assertFalse(grid.grab().isNull())
+        picked = []
+        self.page.account_selected.connect(picked.append)
+        grid.account_clicked.emit("a5")
+        self.assertEqual(picked, ["a5"])
+
+    def test_chips_in_the_table_are_not_clipped(self):
+        """'내용에 맞춤' 은 칸 위젯을 보지 않고, 칸 위젯은 안쪽 여백만큼 덜 받아 '프로젝트' 알약이 잘렸다."""
+
+        from smvwp.gui import overview_page as module
+        from smvwp.gui.overview_page import Chip
+
+        self.page.show_night(self.story())
+        self.page.show()
+        _probe.processEvents()
+        table = self.page.night_table
+        for column in (module.N_SHARE, module.N_NIGHTS, module.N_SPEED, module.N_RESULT):
+            for row in range(table.rowCount()):
+                widget = table.cellWidget(row, column)
+                for chip in (widget.findChildren(Chip) if widget is not None else []):
+                    with self.subTest(column=column, row=row, text=chip.text()):
+                        self.assertGreaterEqual(chip.width(), chip.sizeHint().width())
+
+    def test_without_a_run_the_hour_card_says_so(self):
+        self.page.show_night(None)
+        self.assertTrue(self.page.hours_scroll.isHidden())
+        self.assertIn("아직 실행 기록이 없습니다", self.page.hours_empty.text())
+
+
+if __name__ == "__main__":
+    unittest.main()

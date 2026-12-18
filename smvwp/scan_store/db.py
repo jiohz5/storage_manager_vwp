@@ -468,6 +468,16 @@ def db_path(data_dir: Path) -> Path:
 # 열을 더해 주지 않으므로, 기존 데이터 디렉터리에서도 열리도록 따로 채운다.
 # (데이터를 지우고 다시 만들게 하면 그동안 쌓인 스캔 이력이 날아간다.)
 _COLUMNS_ADDED = {
+    # 계정마다 그 밤에 시간을 어디에 썼나 · 왜 그렇게 끝났나 (`run_accounts.ended`, 2026-12-18 사용자
+    # "왜 끝 기록이 없는지 · 차례 전에 끝난 이유는 · 색인이나 다른 기능 때문인지도 확인").
+    "scan_run_accounts": {
+        "note": "TEXT",            # 끝난 까닭 코드 (`run_accounts.NOTE_*`) + '|' + 세부
+        "items": "INTEGER",        # 걸은 파일 + 폴더 수
+        "walk_seconds": "REAL",    # 파일서버를 걸은 시간 (체크포인트마다 더함)
+        "save_seconds": "REAL",    # 잰 것을 스캔 DB 에 넣은 시간 (잠김을 기다린 것 포함)
+        "wait_seconds": "REAL",    # 그 가운데 DB 가 잠겨 쉬었다 다시 한 시간
+        "index_seconds": "REAL",   # 바퀴를 끝내고 이름 목록(찾기 색인)을 이은 시간
+    },
     # 그 프로젝트의 `run/BACKUP` 아래 이름 (JSON 목록) - 다시 대조하지 않는 프로젝트의 디렉터리를
     # 읽지 않고 백업 쪽 '깊어도 남길 이름' 을 모은다 (`health.save_results`, 2026-12-11).
     "health_results": {

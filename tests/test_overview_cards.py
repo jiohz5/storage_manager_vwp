@@ -101,7 +101,7 @@ class OverviewCardTests(unittest.TestCase):
 
     def test_each_part_is_a_card(self):
         cards = self.page.cards
-        self.assertEqual(list(cards), ["pass", "night", "daily", "plan", "schedule", "accounts", "runs"])
+        self.assertEqual(list(cards), ["pass", "hours", "night", "daily", "plan", "schedule", "accounts", "runs"])
         for name, card in cards.items():
             with self.subTest(card=name):
                 self.assertEqual(card.objectName(), "card")

@@ -21,10 +21,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Optional
 
 from ..qt.QtCore import Qt, pyqtSignal
+from ..qt.QtGui import QColor
 from ..qt.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -39,7 +40,9 @@ from ..qt.QtWidgets import (
 
 from .. import daily_pass, formatting, i18n, night_story, scan_overview, scan_plan, scan_window, tiers
 from . import theme, widgets
-from .overview_widgets import Chip, FitBar, MiniBar, SegmentBar, Swatch, TimelineBar, WeekPlan
+from .overview_widgets import (
+    Chip, FitBar, HourGrid, HourRow, MiniBar, PassBar, SegmentBar, Swatch, TimelineBar, WeekPlan,
+)
 from .shell import IconTile, InfoTip
 
 def state_colors(state: str):
@@ -76,8 +79,18 @@ COLUMN_KEYS = (
 # '이 밤 계정마다' 표
 NIGHT_COLUMN_KEYS = ("overview.night.col.account", "overview.night.col.share", "overview.night.col.span",
                      "overview.night.col.took", "overview.night.col.dirs", "overview.night.col.pass",
-                     "overview.night.col.result")
-(N_ACCOUNT, N_SHARE, N_SPAN, N_TOOK, N_DIRS, N_PASS, N_RESULT) = range(7)
+                     "overview.night.col.nights", "overview.night.col.speed", "overview.night.col.result")
+(N_ACCOUNT, N_SHARE, N_SPAN, N_TOOK, N_DIRS, N_PASS, N_NIGHTS, N_SPEED, N_RESULT) = range(9)
+# 한 바퀴에 밤 몇 번 -> 알약 (하룻밤이면 초록, 사나흘이면 노랑, 그보다 길면 주황)
+def _nights_kind(nights: int) -> str:
+    return "tier_normal" if nights <= 1 else ("tier_warn" if nights <= 3 else "tier_alert")
+
+
+# 걷는 데 쓴 몫 -> 알약 (나머지는 DB 넣기 · 잠김 쉼 · 이름 목록 · 그 밖 - 툴팁에 나눠서)
+def _walk_kind(share: float) -> str:
+    return "tier_normal" if share >= 0.7 else ("tier_warn" if share >= 0.4 else "tier_alert")
+
+
 NIGHT_ROW = 36
 # 결과 -> 알약 종류 (요약의 `SummaryPage.NIGHT_OUTCOME_CHIPS` 와 같은 색)
 NIGHT_RESULT_CHIPS = {
@@ -292,7 +305,7 @@ class OverviewPage(QWidget):
 
         box.setSpacing(16)
         self.cards = {}
-        for name, build in (("pass", self._build_pass), ("night", self._build_night),
+        for name, build in (("pass", self._build_pass), ("hours", self._build_hours), ("night", self._build_night),
                             ("daily", self._build_daily),
                             ("plan", self._build_plan),
                             ("schedule", self._build_schedule),
@@ -351,8 +364,28 @@ class OverviewPage(QWidget):
         section.addLayout(legend)
         return card
 
+    def _build_hours(self):
+        """시간대별 - 22시 → 07시 칸마다 어느 계정이 폴더 몇 개 · 얼마를 쟀나 (`HourGrid`)."""
+
+        card, section = _card()
+        self.hours_title = _label("sectionTitle")
+        self.hours_tip = InfoTip()
+        section.addLayout(_head("clock", self.hours_title, self.hours_tip))
+        self.hours_grid = HourGrid()
+        self.hours_grid.account_clicked.connect(self.account_selected.emit)
+        self.hours_scroll = QScrollArea()
+        self.hours_scroll.setFrameShape(QFrame.NoFrame)
+        self.hours_scroll.setWidgetResizable(False)
+        self.hours_scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        self.hours_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.hours_scroll.setWidget(self.hours_grid)
+        section.addWidget(self.hours_scroll)
+        self.hours_empty = _label("caption", wrap=True)
+        section.addWidget(self.hours_empty)
+        return card
+
     def _build_night(self):
-        """이 밤 계정마다 - 계정마다 한 줄 (몫 · 때 · 걸린 시간 · 잰 폴더 · 이 바퀴 · 결과)."""
+        """이 밤 계정마다 - 계정마다 한 줄 (몫 · 때 · 걸린 시간 · 잰 폴더 · 이 바퀴 · 한 바퀴 · 빠르기 · 결과)."""
 
         card, section = _card()
         self.night_title = _label("sectionTitle")
@@ -521,6 +554,8 @@ class OverviewPage(QWidget):
         self.runs_title.setText(i18n.t("overview.runs.title"))
         self.runs_empty.setText(i18n.t("overview.runs.empty"))
         self.night_tip.set_text(i18n.t("overview.night.tip"))
+        self.hours_title.setText(i18n.t("overview.hours.title"))
+        self.hours_tip.set_text(i18n.t("overview.hours.tip"))
         self.night_table.setHorizontalHeaderLabels([i18n.t(key) for key in NIGHT_COLUMN_KEYS])
         self._show_night()
         if self._overview is not None:
@@ -592,6 +627,7 @@ class OverviewPage(QWidget):
             self.night_empty.setVisible(True)
             table.setVisible(False)
             table.blockSignals(False)
+            self._show_hours()
             return
         when = i18n.t(f"night.title.{story.mode}")
         self.night_title.setText(i18n.t("overview.night.title_now") if story.running
@@ -609,13 +645,16 @@ class OverviewPage(QWidget):
         if not story.journaled:
             self.night_empty.setText(i18n.t("night.not_journaled"))
             table.blockSignals(False)
+            self._show_hours()
             return
         coverage = {item.account_id: item for item in (self._overview.accounts if self._overview else ())}
+        palette = self._palette(story)
         blocks = self._night_rows(story)
         table.setRowCount(len(blocks))
         for row, block in enumerate(blocks):
             name = QTableWidgetItem(block.name)
             name.setData(ACCOUNT_ROLE, block.account_id)
+            name.setData(Qt.DecorationRole, QColor(palette[block.account_id]))
             name.setToolTip(i18n.t("night.tip.why", reason=i18n.t(f"night.reason.{block.reason}")))
             table.setItem(row, N_ACCOUNT, name)
             table.setCellWidget(row, N_SHARE, _chip_cell(i18n.t(f"night.share.{block.share}"), block.share))
@@ -641,20 +680,175 @@ class OverviewPage(QWidget):
                                             left=block.left_dirs or 0))
             table.setItem(row, N_DIRS, dirs_item)
             item = coverage.get(block.account_id)
-            if item is None:
-                table.setItem(row, N_PASS, QTableWidgetItem("-"))
+            pace = None
+            if item is None or item.state == scan_overview.UNSEEN:
+                table.setItem(row, N_PASS, QTableWidgetItem(
+                    "-" if item is None else scan_overview.progress_text(item)))
             else:
-                color, _track = state_colors(item.state)
-                table.setCellWidget(row, N_PASS, MiniBar(
-                    item.fraction if item.state != scan_overview.UNSEEN else 1.0, color,
-                    scan_overview.progress_text(item)))
-            table.setCellWidget(row, N_RESULT, _chip_cell(
-                i18n.t(f"night.result.{block.outcome}"), NIGHT_RESULT_CHIPS.get(block.outcome, "soft")))
-        table.setColumnWidth(N_PASS, 180)
-        table.horizontalHeader().setSectionResizeMode(N_PASS, QHeaderView.Fixed)
+                pace = night_story.pace(block, item.total_dirs, item.done_dirs, self._night_hours(), story.now)
+                table.setCellWidget(row, N_PASS, self._pass_bar(item, pace, palette[block.account_id]))
+            self._show_nights(row, pace)
+            self._show_speed(row, block)
+            self._show_result(row, block)
+        self._fit_widget_columns(table, (N_SHARE, N_PASS, N_NIGHTS, N_SPEED))
         table.setFixedHeight(table.horizontalHeader().height() + NIGHT_ROW * len(blocks) + 6)
         table.blockSignals(False)
         self.mark_account(self._marked)
+        self._show_hours()
+
+    @staticmethod
+    def _fit_widget_columns(table, columns) -> None:
+        """알약 · 막대가 든 칸 - '내용에 맞춤' 은 칸 위젯을 보지 않아 알약이 잘렸다. 위젯이 바라는 너비로."""
+
+        header = table.horizontalHeader()
+        for column in columns:
+            width = header.sectionSizeHint(column)
+            for row in range(table.rowCount()):
+                widget = table.cellWidget(row, column)
+                item = table.item(row, column)
+                if widget is not None:
+                    # 알약의 글꼴 · 안쪽 여백은 꾸밈(stylesheet)이 입혀져야 너비에 든다
+                    for child in widget.findChildren(QWidget):
+                        child.ensurePolished()
+                    widget.ensurePolished()
+                    if widget.layout() is not None:
+                        widget.layout().invalidate()
+                    # 칸 위젯은 칸 너비에서 안쪽 여백(양옆 `CELL_WIDGET_PAD`)을 뺀 만큼만 받는다
+                    width = max(width, widget.sizeHint().width() + 2 * theme.CELL_WIDGET_PAD + 2)
+                elif item is not None:
+                    width = max(width, table.fontMetrics().horizontalAdvance(item.text()) + 24)
+            header.setSectionResizeMode(column, QHeaderView.Fixed)
+            table.setColumnWidth(column, width)
+
+    def _palette(self, story) -> dict:
+        return night_story.colors(story, theme.ACCOUNT_COLORS, theme.ACCOUNT_OTHER)
+
+    def _night_hours(self) -> float:
+        start, end = scan_plan.window_hours(self._settings)
+        return float((end - start) % 24 or 24)
+
+    @staticmethod
+    def _percent(fraction: float) -> int:
+        return int(round(fraction * 100))
+
+    def _pass_bar(self, item, pace, color: str) -> PassBar:
+        """이 바퀴 - 앞서 잰 몫은 옅게, 이 밤 몫은 짙게. 글은 `38% · 이 밤 +12%`."""
+
+        done = item.fraction
+        if pace is None or not pace.tonight:
+            bar = PassBar(done, 0.0, color, f"{self._percent(done)}%")
+        else:
+            tonight = pace.tonight_fraction
+            bar = PassBar(done - tonight, tonight, color, i18n.t(
+                "overview.night.pass_text", done=self._percent(done), tonight=max(1, self._percent(tonight))))
+        bar.setToolTip(i18n.t("overview.night.pass_tip", done=f"{item.done_dirs:,}", total=f"{item.total_dirs:,}",
+                              tonight=f"{pace.tonight if pace else 0:,}"))
+        return bar
+
+    def _show_nights(self, row: int, pace) -> None:
+        """한 바퀴 - 이 밤 빠르기로 밤 몇 번 (알약) · 남은 밤."""
+
+        table = self.night_table
+        if pace is None or not pace.nights_per_pass:
+            table.setItem(row, N_NIGHTS, QTableWidgetItem("-"))
+            return
+        if pace.nights_left:
+            note = i18n.t("overview.night.nights_left", left=pace.nights_left)
+        else:
+            note = i18n.t("overview.night.nights_done")
+        tip = i18n.t("overview.night.nights_tip", hours=f"{pace.worked_hours:.1f}", tonight=f"{pace.tonight:,}",
+                     per_hour=f"{int(pace.per_hour or 0):,}", night=f"{pace.night_hours:.0f}",
+                     per_night=f"{pace.per_night:,}", total=f"{pace.total:,}", nights=pace.nights_per_pass,
+                     remaining=f"{max(0, pace.total - pace.done):,}", left=pace.nights_left or 0)
+        table.setCellWidget(row, N_NIGHTS, _chip_cell(
+            i18n.t("overview.night.nights", nights=pace.nights_per_pass), _nights_kind(pace.nights_per_pass),
+            note=note, tip=tip))
+
+    def _show_speed(self, row: int, block) -> None:
+        """빠르기 - 걷는 동안 초당 항목, 그리고 시간의 몇 %를 걸었나 (나머지는 툴팁에 나눠서)."""
+
+        table = self.night_table
+        split = block.time_split()
+        rate = block.items_per_second
+        if not split or rate is None:
+            item = QTableWidgetItem("-")
+            item.setToolTip(i18n.t("overview.night.speed_none"))
+            table.setItem(row, N_SPEED, item)
+            return
+        total = sum(seconds for _part, seconds in split) or 1.0
+        walk = dict(split)[night_story.SPLIT_WALK] / total
+        parts = " · ".join(
+            i18n.t(f"overview.night.split.{part}", took=self._took(seconds), share=self._percent(seconds / total))
+            for part, seconds in split if seconds >= 1 or part == night_story.SPLIT_WALK)
+        tip = i18n.t("overview.night.speed_tip", items=f"{block.items or 0:,}", parts=parts)
+        table.setCellWidget(row, N_SPEED, _chip_cell(
+            i18n.t("overview.night.walk_share", share=self._percent(walk)), _walk_kind(walk),
+            note=self._rate(rate), tip=tip, note_first=True))
+
+    @staticmethod
+    def _rate(rate: float) -> str:
+        if rate >= 1000:
+            return i18n.t("overview.night.rate_k", value=f"{rate / 1000:.1f}")
+        return i18n.t("overview.night.rate", value=f"{rate:.0f}")
+
+    def _show_result(self, row: int, block) -> None:
+        """결과 알약 + 짧은 까닭 (툴팁에 다 쓴 까닭)."""
+
+        key, values = block.why
+        note = i18n.t(f"night.why_short.{key}", **values) if key else ""
+        tip = i18n.t(f"night.why.{key}", **values) if key else ""
+        self.night_table.setCellWidget(row, N_RESULT, _chip_cell(
+            i18n.t(f"night.result.{block.outcome}"), NIGHT_RESULT_CHIPS.get(block.outcome, "soft"),
+            note=note, tip=tip))
+
+    def _show_hours(self) -> None:
+        """시간대별 - 계정마다 한 줄, 시간마다 한 칸. 이 밤에 잰 계정만, 시작한 차례로."""
+
+        story = self._story
+        blocks = [block for block in (story.blocks if story is not None else ()) if block.hours]
+        self.hours_scroll.setVisible(bool(blocks))
+        self.hours_empty.setVisible(not blocks)
+        if not blocks:
+            self.hours_empty.setText(i18n.t("overview.hours.empty") if story is not None and story.journaled
+                                     else i18n.t("overview.night.empty"))
+            return
+        palette = self._palette(story)
+        _start, end_hour = scan_plan.window_hours(self._settings)
+        hours = story.hour_axis(end_hour)
+        index = {hour: i for i, hour in enumerate(hours)}
+        coverage = {item.account_id: item for item in (self._overview.accounts if self._overview else ())}
+        rows = []
+        blocks.sort(key=lambda block: (block.started or datetime.max, block.position))
+        for block in blocks:
+            cells = {index[hour]: (dirs, kb) for hour, dirs, kb in block.hours if hour in index}
+            item = coverage.get(block.account_id)
+            share = ""
+            if item is not None and item.total_dirs:
+                share = i18n.t("overview.hours.of_pass",
+                               share=max(1, self._percent(min(1.0, block.tonight_dirs / item.total_dirs))))
+            size = formatting.format_kb(block.tonight_kb)
+            tip = i18n.t("overview.hours.row_tip", name=block.name, result=i18n.t(f"night.result.{block.outcome}"),
+                         dirs=f"{block.tonight_dirs:,}", size=size)
+            rows.append(HourRow(block.account_id, block.name, palette[block.account_id], cells,
+                                i18n.t("overview.hours.dirs", dirs=f"{block.tonight_dirs:,}"),
+                                f"{size} · {share}" if share else size, tip))
+        total_dirs = sum(block.tonight_dirs for block in blocks)
+        total_kb = sum(block.tonight_kb for block in blocks)
+        now_index = None
+        if story.running and story.now is not None:
+            now_index = index.get(story.now.replace(minute=0, second=0, microsecond=0))
+
+        def cell_tip(row, hour, dirs, kb):
+            span = f"{hour:%m/%d %H}:00 – {(hour + timedelta(hours=1)):%H}:00"
+            if not dirs:
+                return i18n.t("overview.hours.cell_none", name=row.name, span=span)
+            return i18n.t("overview.hours.cell", name=row.name, span=span, dirs=f"{dirs:,}",
+                          size=formatting.format_kb(kb))
+
+        self.hours_grid.set_grid(hours, rows, i18n.t("overview.hours.sum"),
+                                 (i18n.t("overview.hours.dirs", dirs=f"{total_dirs:,}"),
+                                  formatting.format_kb(total_kb)), cell_tip, now_index)
+        self.hours_scroll.setFixedHeight(self.hours_grid.height() + 18)
 
     def _night_account_at(self, row: int) -> str:
         item = self.night_table.item(row, N_ACCOUNT)
@@ -930,11 +1124,24 @@ class OverviewPage(QWidget):
         self.account_opened.emit(self._account_at(row))
 
 
-def _chip_cell(text: str, kind: str) -> QWidget:
+def _chip_cell(text: str, kind: str, note: str = "", tip: str = "", note_first: bool = False) -> QWidget:
+    """표 칸 - 알약 하나, `note` 면 옆에 흐린 글 (`note_first` 면 글 먼저). 툴팁은 칸 전체에."""
+
     container = QWidget()
     container.setStyleSheet("background: transparent;")
     box = QHBoxLayout(container)
     box.setContentsMargins(4, 6, 4, 6)
-    box.addWidget(Chip(text, kind))
+    box.setSpacing(6)
+    widgets_in = [Chip(text, kind)]
+    if note:
+        label = _label("caption", note)
+        label.setObjectName("" if note_first else "caption")
+        widgets_in.insert(0 if note_first else 1, label)
+    for widget in widgets_in:
+        box.addWidget(widget, 0, Qt.AlignVCenter)
+        if tip:
+            widget.setToolTip(tip)
+    if tip:
+        container.setToolTip(tip)
     box.addStretch(1)
     return container

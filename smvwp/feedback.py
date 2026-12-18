@@ -172,6 +172,22 @@ def code_for(record: logging.LogRecord, with_numbers: bool = True) -> str:
     return "-".join(parts)
 
 
+def exception_code(exc: BaseException) -> str:
+    """예외 하나의 코드 `E-XXXXX-YYYYY-OE` - 우리 코드에서 난 마지막 자리 · 그것을 부른 자리 · 종류.
+
+    로그 줄 없이 화면에 까닭과 함께 보일 때 (`nightly_scan` 이 밤 기록에 남긴다). `fb` 가 같은 길로 푼다."""
+
+    frames: List[Tuple[str, int]] = []
+    tb = exc.__traceback__
+    while tb is not None:
+        frames.append((tb.tb_frame.f_code.co_filename, tb.tb_lineno))
+        tb = tb.tb_next
+    ours = [frame for frame in frames if _ours(frame[0])]
+    parts = ["E"] + [site_code(rel_path(filename), lineno) for filename, lineno in reversed(ours[-2:])]
+    parts.append(type_code(type(exc)))
+    return "-".join(parts)
+
+
 def _long_message(record: logging.LogRecord) -> str:
     try:
         text = record.getMessage()
