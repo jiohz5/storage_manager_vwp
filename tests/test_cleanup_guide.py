@@ -582,7 +582,7 @@ class RunInsideTests(_Gui):
     def test_the_right_click_menu_opens_it_too(self):
         page, asked = self.two_runs()
         row = self.row_of(page, "/p/t/02_run_b")
-        [(label, call, shown)] = page.paths.menu_actions
+        [(label, call, shown, _icon)] = page.paths.menu_actions
         self.assertEqual(label(), i18n.t("runs.inside.open"))
         self.assertTrue(shown(row))
         call(row)

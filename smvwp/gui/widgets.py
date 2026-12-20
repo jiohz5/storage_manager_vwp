@@ -11,8 +11,8 @@ import re
 from typing import Optional
 
 from ..qt import sip
-from ..qt.QtCore import QEasingCurve, QEvent, QObject, QRectF, QSize, Qt, QVariantAnimation
-from ..qt.QtGui import QColor, QFont, QFontMetrics, QPainter
+from ..qt.QtCore import QEasingCurve, QEvent, QObject, QRectF, QSize, Qt, QVariantAnimation, pyqtSignal
+from ..qt.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter
 from ..qt.QtWidgets import (
     QApplication,
     QFrame,
@@ -184,6 +184,21 @@ def badge_cell(tier: str, pct: Optional[float]) -> QWidget:
     return container
 
 
+HOVER_ALPHA = 0.07   # 마우스가 올라간 줄 (`RowHover`) - 고른 줄보다 옅게
+
+
+def paint_hover(painter, option, index) -> None:
+    """마우스가 올라간 줄이면 그 칸 바탕을 옅게 (고른 줄은 선택색 그대로). 칸 그리개마다 맨 먼저 부른다."""
+
+    widget = option.widget if hasattr(option, "widget") else None
+    if (widget is None or option.state & QStyle.State_Selected
+            or widget.property(RowHover.PROPERTY) != index.row()):
+        return
+    hover = QColor(theme.ACCENT)
+    hover.setAlphaF(HOVER_ALPHA)
+    painter.fillRect(option.rect, hover)
+
+
 class RowHover(QObject):
     """마우스가 올라간 **줄 전체**를 옅게 (2026-12-21 "테이블별로 grid 가 필요없을지").
 
@@ -192,6 +207,8 @@ class RowHover(QObject):
     따라가게 한다. 줄 번호는 표의 속성(`PROPERTY`)에 두고 칸 그리개(`CellDelegate`)가 그 줄 바탕을 칠한다."""
 
     PROPERTY = "smvwpHoverRow"
+    # 줄이 바뀌면 (-1 은 표 밖) - 줄 끝 단추(`path_actions.RowActions`)가 따라간다.
+    changed = pyqtSignal(int)
 
     def __init__(self, table: QTableWidget):
         super().__init__(table)
@@ -199,13 +216,31 @@ class RowHover(QObject):
         table.setProperty(self.PROPERTY, -1)
         table.viewport().setMouseTracking(True)
         table.viewport().installEventFilter(self)
+        # 마우스는 그대로인데 줄이 움직이는 때 - 굴리기 · 다시 채우기 · 정렬. 커서 밑 줄을 다시 본다.
+        table.verticalScrollBar().valueChanged.connect(self.recheck)
+        model = table.model()
+        model.rowsRemoved.connect(self.recheck)
+        model.layoutChanged.connect(self.recheck)
+        model.modelReset.connect(self.recheck)
 
-    def set_row(self, row: int) -> None:
+    def set_row(self, row: int, force: bool = False) -> None:
         table = self._table
-        if sip.isdeleted(table) or table.property(self.PROPERTY) == row:
+        if sip.isdeleted(table) or (table.property(self.PROPERTY) == row and not force):
             return
         table.setProperty(self.PROPERTY, row)
         table.viewport().update()
+        self.changed.emit(row)
+
+    def recheck(self, *_args) -> None:
+        """커서 밑의 줄을 다시 - 커서가 표 밖이거나 표가 안 보이면 -1."""
+
+        table = self._table
+        if sip.isdeleted(table):
+            return
+        viewport = table.viewport()
+        point = viewport.mapFromGlobal(QCursor.pos())
+        inside = viewport.isVisible() and viewport.rect().contains(point)
+        self.set_row(table.rowAt(point.y()) if inside else -1, force=True)
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 규약
         kind = event.type()
@@ -525,6 +560,8 @@ class CellDelegate(QStyledItemDelegate):
     - `PATH_ROLE` - 참이면 경로의 마지막 조각만 굵게, 앞의 폴더는 흐리게, run 조각은 또렷이.
       칸보다 길면 폴더 조각을 통째로 뺀다 (`path_fit` - 글자 가운데에서 자르지 않는다).
     - `SPARK_ROLE` - 값 목록 (오래된 것부터). 칸 안에 작은 추세선, 끝점에 점.
+    - `OWNER_ROLE` - 참이면 주인 이름을 그 사람의 색(`theme.owner_color`) 알약으로 - 아직 찾는
+      중(`…`)이거나 없어진 것은 글자 그대로.
     - 글이 크기(`3.2 TB`)면 단위를 색 알약으로 (`draw_sized_text`).
 
     글자색은 칸의 전경색을 따른다 (`setForeground`) - 시험과 다른 화면이 그 값을 읽는다."""
@@ -534,9 +571,9 @@ class CellDelegate(QStyledItemDelegate):
     CHIP_ROLE = Qt.UserRole + 9
     PATH_ROLE = Qt.UserRole + 10
     SPARK_ROLE = Qt.UserRole + 11   # [값, ...] 오래된 것부터 - 칸 안의 작은 추세선
+    OWNER_ROLE = Qt.UserRole + 12   # 참이면 글(주인 이름)을 그 사람의 색 알약으로 (`paint_owner`)
     INSET = 6
     ALPHA = 0.22
-    HOVER_ALPHA = 0.07   # 마우스가 올라간 줄 (`RowHover`) - 고른 줄보다 옅게
     PAD = 8
     BAR_HEIGHT = 6
     BAR_MIN = 48
@@ -560,6 +597,9 @@ class CellDelegate(QStyledItemDelegate):
             extra += QFontMetrics(font).horizontalAdvance(chip[0]) + 26 - text_width
         if index.data(self.BAR_ROLE):
             extra += self.BAR_MIN + 10
+        if index.data(self.OWNER_ROLE):
+            # 알약의 안쪽 여백 · 점 · 틈, 그리고 칸 여백(`PAD`) 양쪽 - Qt 의 글 폭에는 없는 몫
+            extra += OWNER_PAD * 2 + OWNER_DOT + OWNER_GAP + self.PAD
         split = unit_split(index.data(Qt.DisplayRole))
         if split is not None:
             # 글자 ' TB' 대신 틈 + 알약
@@ -574,11 +614,7 @@ class CellDelegate(QStyledItemDelegate):
         selected = bool(opt.state & QStyle.State_Selected)
         # 바탕·선택·초점은 스타일이 그대로 그린다 (QSS 의 선택색). 글자만 비워 둔다.
         opt.text = ""
-        if (not selected and opt.widget is not None
-                and opt.widget.property(RowHover.PROPERTY) == index.row()):
-            hover = QColor(theme.ACCENT)
-            hover.setAlphaF(self.HOVER_ALPHA)
-            painter.fillRect(option.rect, hover)
+        paint_hover(painter, option, index)
         style = opt.widget.style() if opt.widget is not None else QApplication.style()
         style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
 
@@ -649,6 +685,8 @@ class CellDelegate(QStyledItemDelegate):
 
         if text and index.data(self.PATH_ROLE) and "/" in text:
             self._paint_path(painter, rect, text, opt.font, ink)
+        elif text and index.data(self.OWNER_ROLE) and is_person(text):
+            paint_owner(painter, rect, text, opt.font, ink, right)
         elif text and draw_sized_text(painter, rect, text, right, ink):
             pass
         elif text:
@@ -661,6 +699,46 @@ class CellDelegate(QStyledItemDelegate):
                 text if fits else metrics.elidedText(text, opt.textElideMode, int(rect.width())),
             )
         painter.restore()
+
+
+# 주인 알약 - 앞에 그 사람 색 점, 바탕은 같은 색을 옅게 (글자는 늘 글자색 - 색 글씨는 읽기 어렵다).
+OWNER_PAD = 8
+OWNER_DOT = 7
+OWNER_GAP = 6
+OWNER_FILL_ALPHA = 0.18
+OWNER_WAITING = "…"
+
+
+def is_person(text: str) -> bool:
+    """주인 칸의 글이 사람 이름인가 - 찾는 중(`…`) · 없어짐 · 빈 칸이 아니면."""
+
+    text = (text or "").strip()
+    return bool(text) and text != OWNER_WAITING and text != i18n.t("paths.owner.gone")
+
+
+def paint_owner(painter, rect, text: str, font, ink, right: bool = False) -> float:
+    """주인 이름을 그 사람의 색 알약으로 (`theme.owner_color`). 그린 폭을 돌려준다."""
+
+    color = QColor(theme.owner_color(text))
+    metrics = QFontMetrics(font)
+    width = min(rect.width(), OWNER_PAD * 2 + OWNER_DOT + OWNER_GAP + metrics.horizontalAdvance(text))
+    height = max(14.0, min(22.0, rect.height() - 8))
+    left = rect.right() - width if right else rect.left()
+    pill = QRectF(left, rect.center().y() - height / 2, width, height)
+    fill = QColor(color)
+    fill.setAlphaF(OWNER_FILL_ALPHA)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(fill)
+    painter.drawRoundedRect(pill, height / 2, height / 2)
+    painter.setBrush(color)
+    painter.drawEllipse(QRectF(pill.left() + OWNER_PAD, pill.center().y() - OWNER_DOT / 2, OWNER_DOT, OWNER_DOT))
+    text_left = pill.left() + OWNER_PAD + OWNER_DOT + OWNER_GAP
+    room = max(0.0, pill.right() - OWNER_PAD - text_left + 1)
+    painter.setFont(font)
+    painter.setPen(ink)
+    shown = text if metrics.horizontalAdvance(text) <= room else metrics.elidedText(text, Qt.ElideRight, int(room))
+    painter.drawText(QRectF(text_left, pill.top(), room + 1, pill.height()), Qt.AlignLeft | Qt.AlignVCenter, shown)
+    return width
 
 
 def _paint_path(self, painter, rect, text, font, ink) -> None:
@@ -752,7 +830,7 @@ class UnitDelegate(CellDelegate):
     겹쳐 그리지 않게)."""
 
     _ROLES = (CellDelegate.VALUE_ROLE, CellDelegate.BAR_ROLE, CellDelegate.CHIP_ROLE,
-              CellDelegate.PATH_ROLE, CellDelegate.SPARK_ROLE)
+              CellDelegate.PATH_ROLE, CellDelegate.SPARK_ROLE, CellDelegate.OWNER_ROLE)
 
     def _ours(self, index) -> bool:
         if index.data(Qt.DecorationRole) is not None or index.data(Qt.CheckStateRole) is not None:
@@ -764,6 +842,7 @@ class UnitDelegate(CellDelegate):
         if self._ours(index):
             CellDelegate.paint(self, painter, option, index)
         else:
+            paint_hover(painter, option, index)   # 글자만인 칸도 줄 강조는 같이
             QStyledItemDelegate.paint(self, painter, option, index)
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt 규약

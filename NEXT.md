@@ -5,7 +5,7 @@
 > [OPERATIONS.md](OPERATIONS.md)에 있습니다. 이 문서는 **아직 안 끝난 것**만 담습니다.
 > (예전 판은 시험 490개 시절의 것이라 거의 다 끝났거나 바뀌었습니다 - 지웠습니다.)
 
-## 현재 상태 (2026-12-21, 판 `2026.12.21.2`)
+## 현재 상태 (2026-12-21, 판 `2026.12.21.3`)
 
 - 브랜치 `main`. 전체 시험 2,200여 개 (정순·역순 둘 다 돌린다 - 언어·테마가 전역 상태).
 - 개발 PC는 Windows + Python 3.10, 반입 대상은 RHEL 8.1 + Python 3.12, 폐쇄망.
@@ -26,6 +26,23 @@
   김에 홈 표 '추세' 칸이 표를 다시 그린 뒤 창 바탕색 띠가 되던 것 (`Sparkline` 투명).
 - 실기 확인: 1080 화면에서 계정관리 창 저장 줄, 원격 화면에서 쪽 바꿈이 느린지, 로그의
   `쓰기 잠금을 오래 쥠:` 줄 (`diagnose` 가 자리별로 모음) - 누가 스캔 DB 를 오래 잠그는지.
+
+## 표 쓰기 편하게 - 줄 끝 단추 · 주인 알약 · 큰 파일 run 묶기 · 상태 카드 접기 (2026-12-21, 판 .21.3) - 실기 확인 대기
+
+- 사용자 "모두 진행해" (.21.2 보고의 사용성 제안 넷).
+- 줄 끝 단추 `path_actions.RowActions` - `widgets.RowHover.changed` 를 따라 줄 끝(뷰포트 오른쪽)에 뜬다.
+  표마다 더한 동작(`menu_actions` 네 번째 칸이 아이콘 이름) · 사람별 · 터미널 · 복사. 줄 번호는 누르는
+  순간의 것 - 정렬 · 거르기에도 맞다. `RowHover.recheck` 가 굴리기 · 다시 채우기 · 정렬 때 커서 밑 줄을
+  다시 본다. 줄 강조는 `widgets.paint_hover` - `UnitDelegate` 의 글자만인 칸도.
+- 주인 알약 `CellDelegate.OWNER_ROLE` + `widgets.paint_owner`, 색은 `theme.owner_color` (이름 crc32 ->
+  `ACCOUNT_COLORS` 여덟). 찾는 중(`…`) · 없어짐은 글자 그대로 (`widgets.is_person`). `PathTable.on_owner`
+  를 단 표(상세 스캔의 주인 칸 있는 쪽)는 주인 칸 두 번 누르기 · 메뉴 · 줄 끝 단추로 사람별
+  (`ScanTab._open_person` -> `PeoplePage.select_person`, 주인이 늦게 오면 `_wanted` 로 기다림).
+- 큰 파일 run 묶기 `large_files.by_run` / `run_of` (가장 깊은 `_run_` 폴더, 계정 경로 자체의 이름은
+  안 봄 - run 깊이 고정 가정 없음). `LargeFilesPage.mode` (`Segmented`), 칸 머리 `LARGE_GROUP_KEYS`.
+- 상태 카드 접기 `ScanTab.status_details` / `status_toggle` / `compact_speed_chip` / `compact_warn_chip`,
+  `STATUS_FULL_PAGES` = 현황 · 요약. 사람이 펼친 것(`_status_open`)은 접을 때까지.
+- 시험: `tests/test_row_tools.py`.
 
 ## 경로는 폴더 조각 단위로 줄임 · 표 가로선과 줄 강조 (2026-12-21, 판 .21.2) - 실기 확인 대기
 

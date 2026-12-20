@@ -129,7 +129,8 @@ class RecentPage(QWidget):
             table, RECENT_PATH, RECENT_OWNER, title=self.caption.text,
             file_stem=lambda: f"smvwp_recent_{self.period.current()}", size_column=RECENT_SIZE)
         self.paths.menu_actions.append(
-            (lambda: i18n.t("recent.menu.account"), self._open_account, lambda row: self._row_item(row) is not None))
+            (lambda: i18n.t("recent.menu.account"), self._open_account, lambda row: self._row_item(row) is not None,
+             "trend"))
         layout.addLayout(self.paths.bar(self.caption))
         layout.addWidget(table, 1)
         self.retranslate()

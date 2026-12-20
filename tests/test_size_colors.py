@@ -141,7 +141,7 @@ class RunTreeTests(unittest.TestCase):
         self.assertEqual(i18n.t("runs.inside.open"), "Run 디렉토리 트리구조로 살펴보기")
         self.page.enable_inside(True)
         self.assertEqual(self.page.inside_btn.text(), "Run 디렉토리 트리구조로 살펴보기")
-        [(label, _call, _shown)] = self.page.paths.menu_actions
+        [(label, _call, _shown, _icon)] = self.page.paths.menu_actions
         self.assertEqual(label(), "Run 디렉토리 트리구조로 살펴보기")
         self.assertIn("트리구조", i18n.t("runs.inside.window"))
 

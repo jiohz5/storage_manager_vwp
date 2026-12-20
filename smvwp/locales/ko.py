@@ -1199,6 +1199,10 @@ STRINGS = {
         "부하를 줄 수 있으므로 업무 시간에는 주의해서 사용하세요."
     ),
     "scan.btn.stop": "안전 중지",
+    "scan.status.more": "자세히",
+    "scan.status.less": "접기",
+    "scan.status.toggle_tip": "시작 시각 · 세기 알약 · cron 줄을 펼치거나 접습니다. 표가 있는 쪽은 접힌 채 시작합니다 (같은 것이 옆 메뉴 아래 상태 칸에도 있습니다).",
+    "scan.status.cron_warn": "cron 확인",
     "scan.btn.stop_tooltip": (
         "실행 중인 스캔에 중지를 요청합니다. 강제 종료가 아니라 다음 "
         "체크포인트에서 스스로 멈추고, 완료한 작업은 그대로 보존됩니다."
@@ -1325,6 +1329,16 @@ STRINGS = {
     ),
     "large.heading": "{account}: 큰 순서로 {count}개",
     "large.heading_notable": " · 눈에 띄는 것 {notable}개",
+    "large.mode.files": "파일",
+    "large.mode.runs": "run 으로 묶기",
+    "large.mode.tip": "run 으로 묶으면 같은 run 의 큰 파일이 한 줄 (합계 · 파일 수) - 정리 부탁은 보통 run 단위입니다. run 밖의 파일은 든 폴더로 묶습니다.",
+    "large.menu.run_files": "이 run 의 파일만 보기",
+    "large.group.heading": "{account}: 큰 파일 {files}개가 run · 폴더 {count}곳에",
+    "large.group.run": "run",
+    "large.group.dir": "폴더",
+    "large.group.tip": "큰 파일 {count}개 · 가장 큰 것 {name}",
+    "large.group.files": "{count}개",
+    "large.group.new": "새 {count}",
     "large.legend": (
         "주황 칸이 눈에 띈 까닭입니다 - 계정 비중 {share}% 이상 · 지난 스캔의 {ratio}배 이상 · "
         "지난 목록에 없던 파일"
@@ -1352,6 +1366,7 @@ STRINGS = {
     ),
     "paths.menu.terminal": "여기서 터미널 열기",
     "paths.menu.copy": "전체 경로 복사",
+    "paths.menu.person": "사람별에서 보기 · {name}",
     "paths.btn.copy": "목록 복사",
     "paths.btn.copy_tip": "표 전체를 글로 복사합니다 (크기·주인·전체 경로). 메신저나 메일에 붙여 넣으세요.",
     "paths.btn.view": "목록 보기",
@@ -1375,6 +1390,7 @@ STRINGS = {
     "paths.report.path": "전체 경로",
     "paths.report.made": "만든 때: {stamp} (Storage Manager)",
     "paths.owner.gone": "없어짐",
+    "paths.owner.tip": "두 번 누르면 사람별에서 이 사람의 정리 대상",
     "paths.gone_tip": "지금 없음 ({time} 에 확인) - 지워졌거나 옮겨졌습니다. 이 줄의 크기 · 날짜는 그 전에 스캔이 잰 값이라 유효하지 않습니다 (합계에서 뺌). 주인 고르기에서 '없어짐' 을 끄면 숨깁니다.",
     "paths.removed": "없어짐",
     "paths.removed_tip": "새로고침({time})에서 없는 것을 확인했습니다 · 스캔이 잰 크기 {size} 는 합계에서 뺐습니다",
@@ -1399,6 +1415,8 @@ STRINGS = {
     "large.col.size": "크기",
     "large.col.share": "계정 비중",
     "large.col.change": "지난 스캔 대비",
+    "large.col.group": "run · 폴더",
+    "large.col.files": "파일 수",
     "large.none": "{account}: 100MB 이상인 파일이 아직 없습니다.",
     "large.no_scan": "계정을 선택하면 가장 큰 파일이 표시됩니다.",
     "large.new": "목록에 없던 파일",

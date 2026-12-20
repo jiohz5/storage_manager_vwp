@@ -17,7 +17,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import List, Optional, Tuple
+
+from . import workflow
 
 # 계정 전체에서 이 비율을 넘게 차지하면 그 자체로 눈에 띈다.
 SHARE_ALERT_PCT = 5.0
@@ -108,3 +110,59 @@ def build(rows, account_total_kb: Optional[int] = None) -> List[LargeFile]:
         )
         for row in rows
     ]
+
+
+@dataclass
+class RunGroup:
+    """큰 파일을 run 하나로 묶은 줄 (`by_run`). run 밖의 파일은 그 파일이 든 폴더로 묶는다."""
+
+    path: str
+    is_run: bool
+    files: int = 0
+    size_kb: int = 0
+    share_pct: Optional[float] = None
+    # 지난 상위 목록에 없던 파일 수 (`LargeFile.is_new_to_the_list`).
+    new_files: int = 0
+    biggest: str = ""
+
+
+def run_of(path: str, root: str = "") -> Tuple[str, bool]:
+    """그 파일이 든 가장 깊은 run 폴더 `(경로, True)` - 없으면 든 폴더 `(경로, False)`.
+
+    run 깊이는 계정마다 다르다 - 정해진 깊이를 보지 않고 위로 올라가며 이름에 `_run_` 이 든 폴더를
+    찾는다 (`workflow.is_run_dir`). 계정 경로 자체(`root`)의 이름은 보지 않는다 - 그 위 어딘가에
+    `_run_` 이 있으면 계정 전체가 run 하나로 묶였다."""
+
+    parts = path.split("/")
+    start = len(root.rstrip("/").split("/")) if root and path.startswith(root.rstrip("/") + "/") else 1
+    for index in range(len(parts) - 2, start - 1, -1):
+        if workflow.is_run_dir(parts[index]):
+            return "/".join(parts[:index + 1]), True
+    return (path.rsplit("/", 1)[0] if "/" in path else ""), False
+
+
+def by_run(files: List[LargeFile], root: str = "",
+           account_total_kb: Optional[int] = None) -> List[RunGroup]:
+    """큰 파일을 run (없으면 든 폴더) 하나에 한 줄로 - 합계가 큰 것부터.
+
+    2026-12-21: 큰 파일 상위 열다섯 가운데 열둘이 같은 모델의 run 셋에서 나왔다. 정리 부탁은 보통
+    run 단위라 파일 줄 열둘보다 run 줄 셋이 실제 일에 맞다."""
+
+    groups: dict = {}
+    biggest: dict = {}   # 묶음마다 가장 큰 파일의 크기
+    for item in files:
+        key, is_run = run_of(item.path, root)
+        group = groups.get(key)
+        if group is None:
+            group = groups[key] = RunGroup(path=key, is_run=is_run)
+        group.files += 1
+        group.size_kb += item.size_kb
+        if item.is_new_to_the_list:
+            group.new_files += 1
+        if item.size_kb > biggest.get(key, -1):
+            biggest[key] = item.size_kb
+            group.biggest = item.path
+    for group in groups.values():
+        if account_total_kb:
+            group.share_pct = group.size_kb / account_total_kb * 100.0
+    return sorted(groups.values(), key=lambda group: (-group.size_kb, group.path))

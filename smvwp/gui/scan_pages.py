@@ -45,6 +45,7 @@ from ..qt.QtWidgets import (
 from .. import formatting, i18n, large_files, night_story, path_check, people, scan_digest, scan_store, tiers
 from .. import partial_read, path_fit, workflow
 from . import overview_widgets, path_actions, theme, visuals, widgets
+from .shell import Segmented
 
 # 세부 탭. 순서가 곧 화면 순서다 (옆 메뉴의 하위 메뉴도) - 현황(`overview_page`)이 먼저 열린다.
 # 계정별 다음은 고른 계정 하나를 보는 쪽들 - 화면 머리 오른쪽에 계정 고르기가 선다. 정리
@@ -114,6 +115,9 @@ LARGE_COLUMN_KEYS = [
     "paths.col.age",
 ]
 (LARGE_PATH, LARGE_SIZE, LARGE_SHARE, LARGE_CHANGE, LARGE_OWNER, LARGE_AGE) = range(6)
+# run 으로 묶어 볼 때 (`LargeFilesPage.mode`) 바뀌는 칸 머리 - 경로 칸은 run · 폴더, 증감 칸은 파일 수.
+LARGE_GROUP_KEYS = {LARGE_PATH: "large.col.group", LARGE_CHANGE: "large.col.files"}
+LARGE_MODES = ("files", "runs")
 
 # 화면에 띄우는 줄 수. 반쪽 폭을 나눠 쓸 때는 12 줄로 묶었는데, 탭을 통째로
 # 쓰게 된 뒤로는 묶을 까닭이 없다. 저장소가 계정마다 20 개쯤 남기므로 사실상
@@ -1686,14 +1690,49 @@ class LargeFilesPage(QWidget):
             age_column=LARGE_AGE)
         at = layout.indexOf(self.caption)
         layout.removeWidget(self.caption)
-        layout.insertLayout(at, self.paths.bar(self.caption))
+        bar = self.paths.bar(self.caption)
+        # 파일 하나씩 / run 으로 묶기 (2026-12-21) - 상위 열다섯 가운데 열둘이 같은 모델의 run 셋에서
+        # 나오곤 한다. 정리 부탁은 run 단위라 run 한 줄(합계 · 파일 수)이 실제 일에 맞다.
+        self.mode = Segmented([(key, i18n.t(f"large.mode.{key}")) for key in LARGE_MODES])
+        self.mode.setToolTip(i18n.t("large.mode.tip"))
+        self.mode.chosen.connect(self._on_mode)
+        bar.insertWidget(1, self.mode)
+        layout.insertLayout(at, bar)
         layout.addWidget(table, 1)
         layout.addStretch(0)
+        # run 줄에서 - 그 run 의 파일만 (파일 보기로 돌아가 찾기 칸에 그 run).
+        self.paths.menu_actions.append((lambda: i18n.t("large.menu.run_files"), self.show_run_files,
+                                        lambda _row: self.mode.current() == "runs", "list"))
+        # 마지막으로 그린 것 - 묶기를 바꾸면 그대로 다시 그린다 (`show_files` 의 인자).
+        self._shown: Optional[tuple] = None
 
     def retranslate(self) -> None:
+        runs = self.mode.current() == "runs"
         self.table.setHorizontalHeaderLabels(
-            [i18n.t(key) for key in LARGE_COLUMN_KEYS]
+            [i18n.t(LARGE_GROUP_KEYS.get(column, key) if runs else key)
+             for column, key in enumerate(LARGE_COLUMN_KEYS)]
         )
+        for key in LARGE_MODES:
+            self.mode.set_text(key, i18n.t(f"large.mode.{key}"))
+
+    def _on_mode(self, _key: str) -> None:
+        self.retranslate()
+        if self._shown is not None:
+            self.show_files(*self._shown)
+
+    def show_run_files(self, row: int) -> None:
+        """run 줄 하나 -> 파일 보기로 돌아가 그 run 의 파일만 (찾기 칸에 그 run 경로)."""
+
+        path = self.paths.path_at(row)
+        if not path or self._shown is None:
+            return
+        root = self._shown[2]
+        words = (formatting.relative_path(path, root) or path).rstrip("/") + "/"
+        self.mode.set_current("files")
+        self._on_mode("files")
+        if self.paths.filter_edit is not None:
+            self.paths.filter_edit.setText(words)
+        self.paths.set_filter(words)
 
     def show_account(self, snapshot, account: Optional[object]) -> None:
         table = self.table
@@ -1721,6 +1760,7 @@ class LargeFilesPage(QWidget):
         `measured_at` 은 이 줄들을 잰 스캔 시각 - 확인보다 나중에 쟀으면 스캔이 맞다."""
 
         table = self.table
+        self._shown = (files, account_name, root, total_kb, limit, measured_at)
         # 채우는 동안은 정렬을 끈다 - 줄마다 다시 정렬하면 칸이 엉뚱한 줄에 꽂힌다.
         table.setSortingEnabled(False)
         table.setRowCount(0)
@@ -1737,6 +1777,9 @@ class LargeFilesPage(QWidget):
         live = [item for item in listed if item not in removed]
         shown = live + removed
         entry = SimpleNamespace(current_measured_kb=total_kb)
+        if self.mode.current() == "runs":
+            self._show_groups(live, removed, account_name, root, total_kb)
+            return
         notable = sum(1 for item in live if item.is_notable)
         heading = i18n.t("large.heading", account=account_name, count=len(shown))
         if notable:
@@ -1803,6 +1846,55 @@ class LargeFilesPage(QWidget):
             # 강조되지 않는다.
             mark_large_file_row(table, row, item, LARGE_PATH, LARGE_SHARE, LARGE_CHANGE)
         table.setSortingEnabled(True)   # 지금 고른 칸 · 차례로 다시 줄 세운다
+        self.paths.start_owners()
+        path_actions.fit_text_column(table, LARGE_SIZE, widgets.CellDelegate.BAR_MIN + 10)
+        path_actions.fit_text_column(table, LARGE_SHARE, widgets.CellDelegate.BAR_MIN + 10)
+        path_actions.fit_text_column(table, LARGE_CHANGE)
+        fit_table(table)
+
+    def _show_groups(self, live, removed, account_name: str, root: str, total_kb) -> None:
+        """run 으로 묶기 - run (없으면 든 폴더) 하나가 한 줄: 합계 · 계정 비중 · 파일 수 · 주인.
+
+        없어진 파일은 묶음에서 뺀다 (요약 띠의 '없어짐' 알약에 남는다). 두 번 누르면 run 폴더에서
+        터미널, 줄 끝 · 오른쪽 단추의 '이 run 의 파일만' 으로 파일 보기로 돌아간다."""
+
+        table = self.table
+        groups = large_files.by_run(live, root, total_kb)
+        self.caption.setText(
+            i18n.t("large.group.heading", account=account_name, files=len(live), count=len(groups))
+            + ("" if self._compact else _root_note(root)))
+        self._show_band(SimpleNamespace(current_measured_kb=total_kb), live, root, removed)
+        self.cells.scale = 0
+        table.setRowCount(len(groups))
+        dash = i18n.t("common.none")
+        biggest = max((group.size_kb for group in groups), default=0) or 1
+        share_scale = max([large_files.SHARE_ALERT_PCT * 2] + [group.share_pct or 0 for group in groups])
+        for row, group in enumerate(groups):
+            path_item = path_actions.path_item(formatting.relative_path(group.path, root) or group.path, group.path)
+            path_item.setData(widgets.CellDelegate.PATH_ROLE, True)
+            path_item.setData(widgets.CellDelegate.CHIP_ROLE, (
+                i18n.t("large.group.run" if group.is_run else "large.group.dir"), "done" if group.is_run else "soft"))
+            path_item.setToolTip(i18n.t(
+                "large.group.tip", count=group.files,
+                name=formatting.relative_path(group.biggest, group.path)) + "\n" + group.path)
+            table.setItem(row, LARGE_PATH, path_item)
+            size_item = widgets.NumericItem(formatting.format_kb(group.size_kb), group.size_kb)
+            size_item.setData(widgets.CellDelegate.BAR_ROLE, (group.size_kb / biggest, "accent"))
+            table.setItem(row, LARGE_SIZE, size_item)
+            share = group.share_pct
+            share_item = widgets.NumericItem(f"{share:.1f}%" if share is not None else dash, share or 0)
+            if share is not None:
+                share_item.setData(widgets.CellDelegate.BAR_ROLE, (
+                    share / share_scale, "attention" if share >= large_files.SHARE_ALERT_PCT else "neutral"))
+            table.setItem(row, LARGE_SHARE, share_item)
+            count_item = widgets.NumericItem(i18n.t("large.group.files", count=group.files), group.files)
+            if group.new_files:
+                count_item.setData(widgets.CellDelegate.CHIP_ROLE, (
+                    i18n.t("large.group.new", count=group.new_files), "change_up"))
+            table.setItem(row, LARGE_CHANGE, count_item)
+            for column in (LARGE_SIZE, LARGE_SHARE, LARGE_CHANGE):
+                table.item(row, column).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        table.setSortingEnabled(True)
         self.paths.start_owners()
         path_actions.fit_text_column(table, LARGE_SIZE, widgets.CellDelegate.BAR_MIN + 10)
         path_actions.fit_text_column(table, LARGE_SHARE, widgets.CellDelegate.BAR_MIN + 10)
@@ -2338,7 +2430,7 @@ class RunsPage(QWidget):
         layout.insertLayout(at, bar)
         self.inside = RunInsidePanel()   # 팝업 안에 든다 (`RunInsideDialog`)
         self.paths.menu_actions.append(
-            (lambda: i18n.t("runs.inside.open"), self._open_inside_at, lambda _row: self._inside_on))
+            (lambda: i18n.t("runs.inside.open"), self._open_inside_at, lambda _row: self._inside_on, "layers"))
         layout.addWidget(table, 1)
         layout.addStretch(0)
         table.itemSelectionChanged.connect(self._on_selection)

@@ -54,12 +54,13 @@ from ..qt.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QTableWidgetItem,
+    QToolButton,
     QVBoxLayout,
 )
 
 from .. import i18n
 from ..scheduler import ThreadWorker, emit_safely
-from . import theme, widgets
+from . import icons, theme, widgets
 
 logger = logging.getLogger(__name__)
 
@@ -528,8 +529,11 @@ GONE_TIP_MARK = "✕ "
 class PathTable:
     """경로 표 하나에 터미널·주인·목록 넘기기를 붙인다.
 
-    - 두 번 누르면 그 자리에서 터미널 (파일이면 그 파일이 든 폴더).
-    - 오른쪽 버튼: 터미널 열기 / 경로 복사.
+    - 두 번 누르면 그 자리에서 터미널 (파일이면 그 파일이 든 폴더). 주인 칸을 두 번 누르면 사람별의
+      그 사람 (`on_owner` 를 단 표만).
+    - 오른쪽 버튼: 터미널 열기 / 경로 복사. 같은 것이 마우스가 올라간 줄 끝에 작은 단추로도 선다
+      (`RowActions`, 2026-12-21 - 우클릭 · 두 번 누르기를 모르는 사람에게도 보이게).
+    - 주인 칸은 사람마다 늘 같은 색의 알약 (`widgets.CellDelegate.OWNER_ROLE`).
     - `owner_column` 칸은 주인이 오는 대로 채운다. 그 칸 머리를 누르면 주인 고르기 (`OwnerPicker`).
     - `bar()` 가 돌려주는 줄: 경로 · 주인 찾기 칸, 목록 복사·파일로 저장 단추.
     - 찾기 · 주인 고르기는 줄을 숨기기만 한다 (`apply_filter`) - 목록 넘기기 · 주인별 부탁은 보이는
@@ -557,8 +561,11 @@ class PathTable:
         # 온 주인을 모아 한 번에 채운다 (`_fill_owner`).
         self._owner_pending: Dict[str, str] = {}
         self._owner_timer = None
-        # 오른쪽 버튼 메뉴 맨 위에 더할 것 `(이름 글, 부를 것(줄), 보일까(줄))` - 표마다.
+        # 오른쪽 버튼 메뉴 맨 위에 더할 것 `(이름 글, 부를 것(줄), 보일까(줄)[, 아이콘 이름])` - 표마다.
+        # 줄 끝 단추(`RowActions`)에도 같은 것이 아이콘으로 선다 (아이콘이 없으면 `chev`).
         self.menu_actions: list = []
+        # 주인 이름을 고르면 (주인 칸 두 번 누르기 · 메뉴 · 줄 끝 단추) - 상세 스캔이 사람별로 옮긴다.
+        self.on_owner: Optional[Callable[[str], None]] = None
         table.cellDoubleClicked.connect(self._on_double_click)
         table.setContextMenuPolicy(Qt.CustomContextMenu)
         table.customContextMenuRequested.connect(self._on_menu)
@@ -575,6 +582,9 @@ class PathTable:
         self._filter_timer.timeout.connect(self.apply_filter)
         if owner_column is not None:
             table.horizontalHeader().sectionClicked.connect(self._on_header_clicked)
+        # 줄 끝 단추 - 줄 강조(`widgets.RowHover`)가 있는 표만 (읽기 표는 다 있다).
+        self.row_actions: Optional[RowActions] = (
+            RowActions(self) if getattr(table, "row_hover", None) is not None else None)
 
     # -- 줄 정보 --
     def path_at(self, row: int) -> Optional[str]:
@@ -592,6 +602,12 @@ class PathTable:
             return ""
         item = self.table.item(row, self.owner_column)
         return (item.text() if item is not None else "").strip()
+
+    def person_at(self, row: int) -> str:
+        """그 줄의 주인이 사람 이름이면 그 이름 (찾는 중 · 없어짐이면 빈 글) - 사람별로 갈 수 있나."""
+
+        owner = self.owner_at(row) if row >= 0 else ""
+        return owner if self.on_owner is not None and widgets.is_person(owner) else ""
 
     def shown_rows(self) -> List[int]:
         """거르고 남아 보이는 줄들 (위에서부터)."""
@@ -699,8 +715,11 @@ class PathTable:
                 if not path:
                     continue
                 known = self.owners.known(path)
-                item = QTableWidgetItem(known if known is not None else "…")
+                item = QTableWidgetItem(known if known is not None else widgets.OWNER_WAITING)
                 item.setData(FULL_PATH_ROLE, path)
+                item.setData(widgets.CellDelegate.OWNER_ROLE, True)
+                if self.on_owner is not None:
+                    item.setToolTip(i18n.t("paths.owner.tip"))
                 table.setItem(row, self.owner_column, item)
                 if self.age_column is not None:
                     table.setItem(row, self.age_column, age_item(
@@ -763,7 +782,10 @@ class PathTable:
             self.apply_filter()   # 주인이 와서 고른 주인에 들거나 빠진 줄
 
     # -- 동작 --
-    def _on_double_click(self, row: int, _column: int) -> None:
+    def _on_double_click(self, row: int, column: int) -> None:
+        if column == self.owner_column and self.person_at(row):
+            self.on_owner(self.person_at(row))
+            return
         path = self.path_at(row)
         if path:
             open_terminal(path, self.is_file_at(row), self.table)
@@ -775,9 +797,14 @@ class PathTable:
             return
         menu = QMenu(self.table)
         extra = {}
-        for label, call, shown in self.menu_actions:
+        for action in self.menu_actions:
+            label, call, shown = action[:3]
             if shown(row):
                 extra[menu.addAction(label())] = call
+        person = self.person_at(row)
+        if person:
+            extra[menu.addAction(i18n.t("paths.menu.person", name=person))] = (
+                lambda _row, name=person: self.on_owner(name))
         if extra:
             menu.addSeparator()
         terminal = menu.addAction(i18n.t("paths.menu.terminal"))
@@ -982,6 +1009,125 @@ class PathTable:
 
 # 찾기 칸을 치고 멈춘 뒤 거르기까지 (ms).
 FILTER_DELAY_MS = 200
+
+
+class RowActions(QFrame):
+    """마우스가 올라간 줄 끝에 뜨는 작은 단추 묶음 - 표마다 더한 동작 · 사람별 · 터미널 · 경로 복사.
+
+    2026-12-21 사용자 "이걸 어떻게 써먹을까 - 이용자한테 어떻게 사용성이 다가올까". 터미널 · 경로 복사 ·
+    run 트리는 우클릭과 두 번 누르기에만 있어 그것을 모르는 사람에게는 없는 기능이었다. 줄 위에 떠
+    있는 띠라 칸 폭을 먹지 않는다 (맨 끝 칸 - 보통 '마지막 수정' - 을 잠깐 가린다). 줄 번호는 누르는
+    순간의 것을 쓴다 - 정렬 · 거르기로 줄 내용이 바뀌어도 맞는다."""
+
+    MARGIN = 6
+    ICON = 15
+
+    def __init__(self, paths: "PathTable"):
+        table = paths.table
+        super().__init__(table.viewport())
+        self.setObjectName("rowActions")
+        self._paths = paths
+        self.row = -1
+        self._extras = 0
+        self._ink = ""
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(3, 2, 3, 2)
+        layout.setSpacing(1)
+        self.buttons: Dict[str, QToolButton] = {}
+        for key, name, tip in (("owner", "user", ""), ("terminal", "term", "paths.menu.terminal"),
+                               ("copy", "copy", "paths.menu.copy")):
+            button = self._button(key, name)
+            if tip:
+                button.setToolTip(i18n.t(tip))
+        self.buttons["owner"].clicked.connect(self._choose_owner)
+        self.buttons["terminal"].clicked.connect(self._open_terminal)
+        self.buttons["copy"].clicked.connect(self._copy)
+        self.hide()
+        table.row_hover.changed.connect(self.show_row)
+
+    def _button(self, key: str, icon_name: str) -> QToolButton:
+        button = QToolButton(self)
+        button.setAutoRaise(True)
+        button.setCursor(Qt.PointingHandCursor)
+        button.setProperty("iconName", icon_name)
+        self.layout().addWidget(button)
+        self.buttons[key] = button
+        return button
+
+    def _sync_extras(self) -> None:
+        """표가 나중에 더한 동작 (`menu_actions`) 을 맨 앞 단추로 - 늘어난 만큼만 만든다."""
+
+        actions = self._paths.menu_actions
+        while self._extras < len(actions):
+            index = self._extras
+            action = actions[index]
+            button = QToolButton(self)
+            button.setAutoRaise(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setProperty("iconName", action[3] if len(action) > 3 else "chev")
+            button.clicked.connect(lambda _checked=False, at=index: self._run_extra(at))
+            self.layout().insertWidget(index, button)
+            self.buttons[f"extra{index}"] = button
+            self._extras += 1
+            self._ink = ""   # 새 단추에도 아이콘
+
+    def _paint_icons(self) -> None:
+        """아이콘은 지금 화면 색으로 - 라이트 · 다크를 바꾸면 다음에 뜰 때 다시 그린다."""
+
+        if self._ink == theme.TEXT_MUTED:
+            return
+        self._ink = theme.TEXT_MUTED
+        for button in self.buttons.values():
+            button.setIcon(icons.icon(button.property("iconName") or "chev", theme.TEXT_MUTED, self.ICON))
+
+    def show_row(self, row: int) -> None:
+        """그 줄 끝에 - 줄이 없거나 경로가 없는 줄(머리 · 빈 줄)이면 숨긴다."""
+
+        paths = self._paths
+        table = paths.table
+        if sip.isdeleted(table) or sip.isdeleted(self):
+            return
+        if row < 0 or row >= table.rowCount() or table.isRowHidden(row) or not paths.path_at(row):
+            self.row = -1
+            self.hide()
+            return
+        self.row = row
+        self._sync_extras()
+        for index, action in enumerate(paths.menu_actions):
+            button = self.buttons[f"extra{index}"]
+            button.setToolTip(action[0]())
+            button.setVisible(bool(action[2](row)))
+        person = paths.person_at(row)
+        self.buttons["owner"].setVisible(bool(person))
+        self.buttons["owner"].setToolTip(i18n.t("paths.menu.person", name=person) if person else "")
+        self._paint_icons()
+        self.adjustSize()
+        viewport = table.viewport()
+        top = table.rowViewportPosition(row)
+        x = viewport.width() - self.width() - self.MARGIN
+        y = top + (table.rowHeight(row) - self.height()) // 2
+        self.move(max(0, x), max(0, y))
+        self.show()
+        self.raise_()
+
+    def _run_extra(self, index: int) -> None:
+        if self.row >= 0:
+            self._paths.menu_actions[index][1](self.row)
+
+    def _choose_owner(self) -> None:
+        person = self._paths.person_at(self.row)
+        if person:
+            self._paths.on_owner(person)
+
+    def _open_terminal(self) -> None:
+        path = self._paths.path_at(self.row) if self.row >= 0 else None
+        if path:
+            open_terminal(path, self._paths.is_file_at(self.row), self._paths.table)
+
+    def _copy(self) -> None:
+        path = self._paths.path_at(self.row) if self.row >= 0 else None
+        if path:
+            QApplication.clipboard().setText(path)
 _WILD = set("*?[")
 
 

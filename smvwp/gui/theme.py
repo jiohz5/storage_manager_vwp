@@ -76,6 +76,7 @@ weight를 Medium/Black으로 지정해도 렌더가 Normal/Bold와 픽셀 단위
 from __future__ import annotations
 
 import os
+import zlib
 from pathlib import Path
 from typing import Dict, Mapping, Optional, Tuple
 
@@ -404,6 +405,17 @@ def use(name: str) -> None:
 
 def mode() -> str:
     return _mode
+
+
+def owner_color(name: str) -> str:
+    """사람마다 늘 같은 색 - 이름에서 정한다 (어느 표에서나 같은 사람은 같은 색, 2026-12-21).
+
+    색은 계정 색과 같은 검증된 여덟 (`ACCOUNT_COLORS`) 에서 - 색을 지어 늘리지 않는다. 사람이 여덟을
+    넘으면 색이 겹치지만 알약 안에 이름이 늘 같이 있어 색만으로 가리지 않는다. 이름이 없으면 회색."""
+
+    if not name:
+        return ACCOUNT_OTHER
+    return ACCOUNT_COLORS[zlib.crc32(name.encode("utf-8")) % len(ACCOUNT_COLORS)]
 
 
 def is_dark() -> bool:
@@ -972,6 +984,10 @@ QTableWidget::item, QListWidget::item {{ padding: 9px 8px; border: none; }}
 /* 줄마다 아주 옅은 가로선 - 세로 격자는 없다 (`widgets.read_only_table(row_lines=True)`, 2026-12-21).
  * 넓은 표에서 눈이 줄을 잃지 않게. 마우스가 올라간 줄 전체 강조는 `widgets.RowHover`. */
 QTableWidget[rowLines="true"]::item {{ border-bottom: 1px solid {BORDER}; }}
+/* 마우스가 올라간 줄 끝의 작은 단추 묶음 (`path_actions.RowActions`) - 줄 위에 떠 있는 띠 */
+QFrame#rowActions {{ background: {SURFACE}; border: 1px solid {BORDER_STRONG}; border-radius: 8px; }}
+QFrame#rowActions QToolButton {{ background: transparent; border: none; border-radius: 6px; padding: 3px; }}
+QFrame#rowActions QToolButton:hover {{ background: {ACCENT_SOFT}; }}
 /* 칸에 위젯을 넣는 표는 세로 패딩을 뺀다.
  *
  * `::item` 의 패딩은 글자만 밀어 넣는 것이 아니라 **칸 위젯의 기하까지** 밀어
@@ -1116,7 +1132,8 @@ QFrame#sidebar {{
     border: none; border-right: 1px solid {SIDEBAR_EDGE};
 }}
 QScrollArea#sidebarScroll, QWidget#sidebarBody, QWidget#sidebarFoot,
-QWidget#pageHeader, QWidget#mainArea, QFrame#scanArea, QWidget#accountBar {{ background: transparent; border: none; }}
+QWidget#pageHeader, QWidget#mainArea, QFrame#scanArea, QWidget#accountBar,
+QWidget#statusDetails {{ background: transparent; border: none; }}
 QLabel#navGroup {{ color: {TEXT_FAINT}; font-size: {FONT_CAPTION}px; font-weight: {WEIGHT_BOLD}; }}
 QLabel#brandName {{ color: {TEXT}; font-size: {FONT_SUBTITLE}px; font-weight: {WEIGHT_HEAVY}; }}
 QLabel#navStatusTitle {{ color: {TEXT}; font-size: {FONT_CAPTION + 1}px; font-weight: {WEIGHT_BOLD}; }}

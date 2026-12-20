@@ -1177,6 +1177,10 @@ STRINGS = {
         "the target filesystem, so use it carefully during business hours."
     ),
     "scan.btn.stop": "Safe stop",
+    "scan.status.more": "More",
+    "scan.status.less": "Less",
+    "scan.status.toggle_tip": "Show or hide the start time, strength chips and cron line. Pages with tables start folded (the same appears in the sidebar status box).",
+    "scan.status.cron_warn": "Check cron",
     "scan.btn.stop_tooltip": (
         "Requests a stop for the running scan. This is not a forced kill - the "
         "scan stops at its next checkpoint and completed work is preserved."
@@ -1305,6 +1309,16 @@ STRINGS = {
     ),
     "large.heading": "{account}: {count} largest files",
     "large.heading_notable": " · {notable} stand out",
+    "large.mode.files": "Files",
+    "large.mode.runs": "Group by run",
+    "large.mode.tip": "Grouping by run puts a run's large files on one row (total and count) - cleanup requests are usually per run. Files outside runs group by their folder.",
+    "large.menu.run_files": "Show only this run's files",
+    "large.group.heading": "{account}: {files} large files in {count} runs or folders",
+    "large.group.run": "run",
+    "large.group.dir": "folder",
+    "large.group.tip": "{count} large files · biggest {name}",
+    "large.group.files": "{count}",
+    "large.group.new": "{count} new",
     "large.legend": (
         "Orange cells are why a file stands out - {share}% or more of the account, "
         "{ratio}x the last scan or more, not in the last list"
@@ -1332,6 +1346,7 @@ STRINGS = {
     ),
     "paths.menu.terminal": "Open a terminal here",
     "paths.menu.copy": "Copy full path",
+    "paths.menu.person": "Show in People · {name}",
     "paths.btn.copy": "Copy list",
     "paths.btn.copy_tip": "Copy the whole table as text (size, owner, full path) to paste into chat or mail.",
     "paths.btn.view": "View list",
@@ -1355,6 +1370,7 @@ STRINGS = {
     "paths.report.path": "Full path",
     "paths.report.made": "Made: {stamp} (Storage Manager)",
     "paths.owner.gone": "gone",
+    "paths.owner.tip": "Double-click to see this person's cleanup list under People",
     "paths.gone_tip": "Not there now (checked {time}) - deleted or moved. Size and dates on this row are from the scan before that and no longer valid (left out of totals). Untick 'gone' in the owner picker to hide them.",
     "paths.removed": "Removed",
     "paths.removed_tip": "Refresh ({time}) found it missing · its scanned size {size} is left out of the totals",
@@ -1379,6 +1395,8 @@ STRINGS = {
     "large.col.size": "Size",
     "large.col.share": "Share of account",
     "large.col.change": "vs last scan",
+    "large.col.group": "Run · folder",
+    "large.col.files": "Files",
     "large.none": "{account}: no file above 100MB yet.",
     "large.no_scan": "Pick an account to see its largest files.",
     "large.new": "not in the previous list",

@@ -118,6 +118,9 @@ class PeoplePage(QWidget):
         self._redraw_timer.setInterval(REDRAW_MS)
         self._redraw_timer.timeout.connect(self._redraw)
         self._accounts: list = []
+        # 다른 쪽에서 고른 사람 (`select_person`) - 주인이 아직 다 안 와 그 사람이 없으면 올 때 고른다.
+        self._wanted = ""
+        self.table.cellClicked.connect(lambda *_: setattr(self, "_wanted", ""))   # 사람이 직접 고르면 잊는다
         self._root = ""   # 계정 하나를 볼 때 그 경로 - 정리 대상 경로를 그 기준으로
         self.scope = ""   # 고른 계정 이름 (`show_account`)
         self.people: List[people.Person] = []
@@ -158,6 +161,12 @@ class PeoplePage(QWidget):
         item = self.table.item(row, PEOPLE_NAME) if row >= 0 else None
         return item.data(NAME_ROLE) if item is not None else None
 
+    def select_person(self, name: str) -> None:
+        """그 사람 줄을 고른다 - 다른 쪽 주인 알약에서 왔을 때 (`path_actions.PathTable.on_owner`)."""
+
+        self._wanted = name or ""
+        self._redraw()
+
     def selected_person(self) -> Optional[people.Person]:
         name = self.selected_name()
         return next((who for who in self.people if who.name == name), None)
@@ -166,9 +175,11 @@ class PeoplePage(QWidget):
     def _redraw(self) -> None:
         facts = self.lookup.facts(people.candidate_paths(self._accounts))
         self.people, self.pending = people.gather(self._accounts, facts)
-        keep = self.selected_name()
+        keep = self._wanted or self.selected_name()
         self._draw_band()
         self._draw_people(keep)
+        if self._wanted and self.selected_name() == self._wanted:
+            self._wanted = ""
         self._show_spots()
 
     def _draw_band(self) -> None:
@@ -220,6 +231,8 @@ class PeoplePage(QWidget):
         for row, who in enumerate(self.people):
             name = QTableWidgetItem(who.name)
             name.setData(NAME_ROLE, who.name)
+            # 다른 표의 주인 칸과 같은 색 알약 - 같은 사람은 어디서나 같은 색 (2026-12-21).
+            name.setData(widgets.CellDelegate.OWNER_ROLE, True)
             table.setItem(row, PEOPLE_NAME, name)
             total = widgets.NumericItem(
                 formatting.format_kb(who.total_kb) if who.total_kb is not None else dash, who.total_kb)

@@ -32,6 +32,7 @@ ICONS: Dict[str, str] = {
     "chev": '<path d="m9 6 6 6-6 6"/>',
     "back": '<path d="m15 6-6 6 6 6"/>',
     "down": '<path d="m6 9 6 6 6-6"/>',
+    "up": '<path d="m6 15 6-6 6 6"/>',
     "warn": '<path d="M12 4 21 20H3z"/><path d="M12 10v4"/><path d="M12 17h.01"/>',
     "check": '<path d="m5 12 5 5 9-10"/>',
     "x": '<path d="M6 6l12 12M18 6 6 18"/>',
