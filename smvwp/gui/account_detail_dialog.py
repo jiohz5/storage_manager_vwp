@@ -545,6 +545,7 @@ class AccountDetailDialog(QDialog):
         item = QTableWidgetItem(formatting.relative_path(path, root))
         if item.text() != path:
             item.setToolTip(path)
+        item.setData(widgets.CellDelegate.PATH_ROLE, True)   # 폴더 조각 단위로 줄임
         return item
 
     @staticmethod

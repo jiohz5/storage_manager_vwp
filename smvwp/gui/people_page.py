@@ -118,6 +118,7 @@ class PeoplePage(QWidget):
         self._redraw_timer.setInterval(REDRAW_MS)
         self._redraw_timer.timeout.connect(self._redraw)
         self._accounts: list = []
+        self._root = ""   # 계정 하나를 볼 때 그 경로 - 정리 대상 경로를 그 기준으로
         self.scope = ""   # 고른 계정 이름 (`show_account`)
         self.people: List[people.Person] = []
         self.pending = 0
@@ -134,6 +135,8 @@ class PeoplePage(QWidget):
         entries = list(getattr(snapshot, "accounts", None) or [])
         if account is not None:
             entries = [entry for entry in entries if entry.account_id == account.account_id]
+        # 계정 하나면 정리 대상 경로를 그 계정 기준으로 (다른 쪽 표와 같이 - 앞머리는 설명에 한 번만)
+        self._root = getattr(account, "path", "") if account is not None else ""
         self.show_people(entries, account.name if account is not None else "")
 
     def show_people(self, accounts, scope: str = "") -> None:
@@ -273,8 +276,11 @@ class PeoplePage(QWidget):
             self.spots_caption.setText(i18n.t("people.spots.none", name=who.name))
             fit_table(spots_table)
             return
-        self.spots_caption.setText(i18n.t("people.spots.caption", name=who.name,
-                                          count=len(who.spots)))
+        caption = i18n.t("people.spots.caption", name=who.name, count=len(who.spots))
+        root = self._root
+        if root:
+            caption += "  ·  " + i18n.t("scan.paths_under", root=root)
+        self.spots_caption.setText(caption)
         biggest = who.spots[0].size_kb or 1
         spots_table.setRowCount(len(who.spots))
         for row, spot in enumerate(who.spots):
@@ -283,7 +289,8 @@ class PeoplePage(QWidget):
             kind.setData(widgets.CellDelegate.CHIP_ROLE, (kind.text(), "soft" if is_dir else "done"))
             kind.setToolTip(i18n.t("people.kind.dir_tip" if is_dir else "people.kind.file_tip"))
             spots_table.setItem(row, SPOT_KIND, kind)
-            path = path_actions.path_item(spot.path, spot.path, is_file=not is_dir)
+            path = path_actions.path_item(formatting.relative_path(spot.path, root) if root else spot.path,
+                                          spot.path, is_file=not is_dir)
             path.setData(widgets.CellDelegate.PATH_ROLE, True)
             path.setToolTip(spot.path)
             spots_table.setItem(row, SPOT_PATH, path)

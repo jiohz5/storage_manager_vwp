@@ -969,6 +969,9 @@ QTableWidget, QListWidget {{
     outline: none;
 }}
 QTableWidget::item, QListWidget::item {{ padding: 9px 8px; border: none; }}
+/* 줄마다 아주 옅은 가로선 - 세로 격자는 없다 (`widgets.read_only_table(row_lines=True)`, 2026-12-21).
+ * 넓은 표에서 눈이 줄을 잃지 않게. 마우스가 올라간 줄 전체 강조는 `widgets.RowHover`. */
+QTableWidget[rowLines="true"]::item {{ border-bottom: 1px solid {BORDER}; }}
 /* 칸에 위젯을 넣는 표는 세로 패딩을 뺀다.
  *
  * `::item` 의 패딩은 글자만 밀어 넣는 것이 아니라 **칸 위젯의 기하까지** 밀어

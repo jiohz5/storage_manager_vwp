@@ -43,7 +43,7 @@ from ..qt.QtWidgets import (
 )
 
 from .. import formatting, i18n, large_files, night_story, path_check, people, scan_digest, scan_store, tiers
-from .. import partial_read, workflow
+from .. import partial_read, path_fit, workflow
 from . import overview_widgets, path_actions, theme, visuals, widgets
 
 # 세부 탭. 순서가 곧 화면 순서다 (옆 메뉴의 하위 메뉴도) - 현황(`overview_page`)이 먼저 열린다.
@@ -1121,7 +1121,8 @@ class SummaryPage(QWidget):
             return i18n.t(
                 "digest.item.large_file",
                 account=finding.account,
-                name=finding.path.rsplit("/", 1)[-1],
+                # 이름만이면 run 이 다른 같은 이름(`d3plot01`)이 구별되지 않는다 - run 을 곁들인다
+                name=path_fit.place_name(finding.path),
                 size=formatting.format_kb(finding.size_kb),
                 change=change,
             )
@@ -1129,7 +1130,7 @@ class SummaryPage(QWidget):
             return i18n.t(
                 "digest.item.cold",
                 account=finding.account,
-                name=finding.path.rsplit("/", 1)[-1],
+                name=path_fit.place_name(finding.path),
                 size=formatting.format_kb(finding.size_kb),
                 days=finding.count,
                 newest=formatting.epoch_date_text(finding.when),

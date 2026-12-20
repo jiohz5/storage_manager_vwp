@@ -346,6 +346,7 @@ class SearchDialog(QDialog):
             table.setItem(row, COL_NAME, path_actions.path_item(name, hit.path, not hit.is_dir))
             folder = path_actions.path_item(self._short(hit), hit.folder)
             folder.setToolTip(hit.folder)
+            folder.setData(widgets.CellDelegate.PATH_ROLE, True)   # 폴더 조각 단위로 줄임
             table.setItem(row, COL_FOLDER, folder)
             table.setItem(row, COL_ACCOUNT, path_actions.path_item(
                 self._account_name(hit.account_id), hit.path))

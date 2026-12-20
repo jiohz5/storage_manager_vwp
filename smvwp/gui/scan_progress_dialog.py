@@ -229,6 +229,7 @@ class ScanProgressDialog(QDialog):
         for index, row in enumerate(rows):
             path_item = QTableWidgetItem(row["path"])
             path_item.setToolTip(row["path"])
+            path_item.setData(widgets.CellDelegate.PATH_ROLE, True)   # 폴더 조각 단위로 줄임
             self.table.setItem(index, COL_PATH, path_item)
 
             status = row["status"]

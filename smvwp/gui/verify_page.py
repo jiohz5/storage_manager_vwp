@@ -232,6 +232,7 @@ class VerifyPage(QWidget):
             table.setItem(row, V_ACCOUNT, QTableWidgetItem(self._names.get(run.account_id, run.account_id)))
             folder = QTableWidgetItem(formatting.relative_path(run.folder, root))
             folder.setToolTip(run.folder)
+            folder.setData(widgets.CellDelegate.PATH_ROLE, True)   # 폴더 조각 단위로 줄임
             table.setItem(row, V_FOLDER, folder)
             when = QTableWidgetItem(_when(run.latest))
             when.setData(Qt.UserRole + 1, run.latest)

@@ -345,6 +345,8 @@ class UnreadDialog(QDialog):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(tip)
+                if column == COL_PATH:
+                    item.setData(widgets.CellDelegate.PATH_ROLE, True)   # 폴더 조각 단위로 줄임
                 if column == COL_STAGE:
                     background, foreground = theme.CHIPS.get(STAGE_CHIPS.get(place.stage, "soft"), theme.CHIPS["soft"])
                     item.setBackground(QColor(background))

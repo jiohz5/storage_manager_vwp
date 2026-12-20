@@ -11,7 +11,7 @@ import re
 from typing import Optional
 
 from ..qt import sip
-from ..qt.QtCore import QEasingCurve, QEvent, QRectF, QSize, Qt, QVariantAnimation
+from ..qt.QtCore import QEasingCurve, QEvent, QObject, QRectF, QSize, Qt, QVariantAnimation
 from ..qt.QtGui import QColor, QFont, QFontMetrics, QPainter
 from ..qt.QtWidgets import (
     QApplication,
@@ -29,7 +29,7 @@ from ..qt.QtWidgets import (
     QWidget,
 )
 
-from .. import i18n, tiers
+from .. import i18n, path_fit, tiers
 from ..formatting import tier_badge_text
 from . import theme
 from .paint_guard import safe_paint
@@ -184,8 +184,42 @@ def badge_cell(tier: str, pct: Optional[float]) -> QWidget:
     return container
 
 
+class RowHover(QObject):
+    """마우스가 올라간 **줄 전체**를 옅게 (2026-12-21 "테이블별로 grid 가 필요없을지").
+
+    넓은 표(큰 파일 · run 폴더별 · 최근 늘어난 곳)는 왼쪽 긴 경로에서 오른쪽 주인 · 날짜까지 눈이 줄을
+    잃었다. 세로 격자는 칸마다 선이 늘어 오히려 어지럽다 - 옅은 가로선(QSS `rowLines`)과 이 줄 강조로
+    따라가게 한다. 줄 번호는 표의 속성(`PROPERTY`)에 두고 칸 그리개(`CellDelegate`)가 그 줄 바탕을 칠한다."""
+
+    PROPERTY = "smvwpHoverRow"
+
+    def __init__(self, table: QTableWidget):
+        super().__init__(table)
+        self._table = table
+        table.setProperty(self.PROPERTY, -1)
+        table.viewport().setMouseTracking(True)
+        table.viewport().installEventFilter(self)
+
+    def set_row(self, row: int) -> None:
+        table = self._table
+        if sip.isdeleted(table) or table.property(self.PROPERTY) == row:
+            return
+        table.setProperty(self.PROPERTY, row)
+        table.viewport().update()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 규약
+        kind = event.type()
+        if kind == QEvent.MouseMove:
+            # Qt6 (PySide6) 는 `position()` (QPointF), Qt5 는 `pos()`
+            point = event.position() if hasattr(event, "position") else event.pos()
+            self.set_row(self._table.rowAt(int(point.y())))
+        elif kind == QEvent.Leave:
+            self.set_row(-1)
+        return False
+
+
 def read_only_table(columns=0, headers=None, row_height: int = 30,
-                    stretch_column: int = 0) -> QTableWidget:
+                    stretch_column: int = 0, row_lines: bool = True) -> QTableWidget:
     """읽기 전용 표 하나. **이 프로그램의 표는 전부 이것으로 만든다.**
 
     ## 왜 한 곳인가
@@ -200,6 +234,8 @@ def read_only_table(columns=0, headers=None, row_height: int = 30,
     - 고칠 수 없다 (이 도구는 보기만 한다), 행 단위로 고른다, 격자는 없다.
     - `stretch_column` 이 남는 폭을 가져가고 나머지는 내용대로 잡는다. None 이면
       폭 정책은 부르는 쪽이 정한다.
+    - 줄마다 아주 옅은 가로선 (`row_lines`, QSS `rowLines`) 과 마우스가 올라간 줄 전체 강조
+      (`RowHover`) - 세로 격자는 없다 (2026-12-21).
 
     `columns` 는 열 수, `headers` 는 머리글 목록 (주면 열 수도 거기서 정한다).
     """
@@ -216,6 +252,9 @@ def read_only_table(columns=0, headers=None, row_height: int = 30,
     table.setShowGrid(False)
     table.setWordWrap(False)
     table.setTextElideMode(Qt.ElideMiddle)
+    if row_lines:
+        table.setProperty("rowLines", True)
+    table.row_hover = RowHover(table)
     # 크기 글의 단위 알약 - 따로 칸 그리기를 거는 표는 그것이 이긴다 (그것도 `CellDelegate`).
     table.setItemDelegate(UnitDelegate(table))
     header = table.horizontalHeader()
@@ -483,7 +522,8 @@ class CellDelegate(QStyledItemDelegate):
     - `BAR_ROLE` - `(비율 0~1, 색 이름)`. 글자 왼쪽에 가는 막대 (비중·크기).
     - `CHIP_ROLE` - `(글, 알약 종류)`. 글자 앞에 알약 (새 폴더, 없어짐). 알약 글이 칸의
       글과 같으면 알약만 그린다 (`지난번 못 잼`, `목록에 없던 파일`).
-    - `PATH_ROLE` - 참이면 경로의 마지막 조각만 굵게, 앞의 폴더는 흐리게.
+    - `PATH_ROLE` - 참이면 경로의 마지막 조각만 굵게, 앞의 폴더는 흐리게, run 조각은 또렷이.
+      칸보다 길면 폴더 조각을 통째로 뺀다 (`path_fit` - 글자 가운데에서 자르지 않는다).
     - `SPARK_ROLE` - 값 목록 (오래된 것부터). 칸 안에 작은 추세선, 끝점에 점.
     - 글이 크기(`3.2 TB`)면 단위를 색 알약으로 (`draw_sized_text`).
 
@@ -496,6 +536,7 @@ class CellDelegate(QStyledItemDelegate):
     SPARK_ROLE = Qt.UserRole + 11   # [값, ...] 오래된 것부터 - 칸 안의 작은 추세선
     INSET = 6
     ALPHA = 0.22
+    HOVER_ALPHA = 0.07   # 마우스가 올라간 줄 (`RowHover`) - 고른 줄보다 옅게
     PAD = 8
     BAR_HEIGHT = 6
     BAR_MIN = 48
@@ -533,6 +574,11 @@ class CellDelegate(QStyledItemDelegate):
         selected = bool(opt.state & QStyle.State_Selected)
         # 바탕·선택·초점은 스타일이 그대로 그린다 (QSS 의 선택색). 글자만 비워 둔다.
         opt.text = ""
+        if (not selected and opt.widget is not None
+                and opt.widget.property(RowHover.PROPERTY) == index.row()):
+            hover = QColor(theme.ACCENT)
+            hover.setAlphaF(self.HOVER_ALPHA)
+            painter.fillRect(option.rect, hover)
         style = opt.widget.style() if opt.widget is not None else QApplication.style()
         style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
 
@@ -602,23 +648,7 @@ class CellDelegate(QStyledItemDelegate):
             right = True
 
         if text and index.data(self.PATH_ROLE) and "/" in text:
-            folder, name = text.rsplit("/", 1)
-            folder += "/"
-            bold = QFont(opt.font)
-            bold.setBold(True)
-            name_width = QFontMetrics(bold).horizontalAdvance(name)
-            room = max(0.0, rect.width() - name_width)
-            shown = metrics.elidedText(folder, Qt.ElideMiddle, int(room))
-            painter.setPen(QColor(theme.TEXT_MUTED) if ink == QColor(theme.TEXT) else ink)
-            painter.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter, shown)
-            painter.setFont(bold)
-            painter.setPen(ink)
-            left = rect.left() + metrics.horizontalAdvance(shown)
-            painter.drawText(
-                QRectF(left, rect.top(), rect.right() - left, rect.height()),
-                Qt.AlignLeft | Qt.AlignVCenter,
-                QFontMetrics(bold).elidedText(name, Qt.ElideMiddle, int(rect.right() - left)),
-            )
+            self._paint_path(painter, rect, text, opt.font, ink)
         elif text and draw_sized_text(painter, rect, text, right, ink):
             pass
         elif text:
@@ -631,6 +661,41 @@ class CellDelegate(QStyledItemDelegate):
                 text if fits else metrics.elidedText(text, opt.textElideMode, int(rect.width())),
             )
         painter.restore()
+
+
+def _paint_path(self, painter, rect, text, font, ink) -> None:
+    """경로를 폴더 조각으로 (`path_fit`) - 앞 폴더는 흐리게, run 은 또렷이, 이름은 굵게."""
+
+    bold = QFont(font)
+    bold.setBold(True)
+    plain_metrics, bold_metrics = QFontMetrics(font), QFontMetrics(bold)
+    parts = path_fit.fit(text, rect.width(), plain_metrics.horizontalAdvance, bold_metrics.horizontalAdvance)
+    plain_ink = ink == QColor(theme.TEXT)
+    colors = {
+        path_fit.DIR: QColor(theme.TEXT_MUTED) if plain_ink else ink,
+        path_fit.RUN: ink,
+        path_fit.LEAF: ink,
+        path_fit.SEP: QColor(theme.TEXT_FAINT),
+        path_fit.ELIDED: QColor(theme.TEXT_FAINT),
+    }
+    left = rect.left()
+    for part in parts:
+        strong = part.kind == path_fit.LEAF
+        metrics = bold_metrics if strong else plain_metrics
+        room = rect.right() - left
+        if room <= 0:
+            break
+        shown = part.text
+        if metrics.horizontalAdvance(shown) > room:
+            shown = metrics.elidedText(shown, Qt.ElideMiddle, int(room))
+        painter.setFont(bold if strong else font)
+        painter.setPen(colors.get(part.kind, ink))
+        painter.drawText(QRectF(left, rect.top(), room, rect.height()), Qt.AlignLeft | Qt.AlignVCenter, shown)
+        left += metrics.horizontalAdvance(shown)
+    painter.setFont(font)
+
+
+CellDelegate._paint_path = _paint_path
 
 
 # 추세선의 세로 폭은 그 폴더의 최저~최고지만, 최고값의 이만큼보다 좁히지 않는다 -
