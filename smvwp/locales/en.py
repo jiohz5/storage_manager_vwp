@@ -620,7 +620,7 @@ STRINGS = {
     "night.why_short.error": "{code}",
     "night.why.error": "Measuring failed: {text}\nSend code {code} as terminal feedback.",
     "night.why_short.error_unknown": "reason unknown",
-    "night.why.error_unknown": "Error - this run predates recording reasons.",
+    "night.why.error_unknown": "Ended in an error with no reason kept - before version 2026.12.21.5 an error while a worker picked a checkpoint or connected to the scan DB (mostly a locked DB) was not written down. See the K line of the diagnosis (who held the write lock long).",
     "night.why_short.carry": "paused {end}",
     "night.why.carry": "Paused at {end} (window end or stop) - the next run continues.",
     # -- Unread places (unread · unread_dialog) --

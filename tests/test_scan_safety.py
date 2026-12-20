@@ -195,6 +195,88 @@ class DrainFailureTests(_StoreCase):
         self.assertEqual(drained, nightly_scan.DRAIN_FAILED)
 
 
+class BusyDoesNotStopTheAccountTests(_StoreCase):
+    """스캔 DB 가 잠겨 한 체크포인트를 못 넣었다고 그 계정의 밤을 통째로 멈추지 않는다 (2026-12-21 실기
+    `E-DXHK6-NWBJ2-OE` - 프로젝트 계정들이 '오류' 로 그 밤을 잃음). 그 체크포인트는 대기로 두고 맨 뒤에
+    다시, 정해 둔 번만. 그리고 작업자가 어디서 죽든 까닭을 밤 기록에 남긴다 ('까닭 모름' 이 없게)."""
+
+    account = config_module.Account(name="a", path="/acct", account_id="a1")
+
+    def seed(self, paths):
+        with scan_store.session(self.data_dir) as conn:
+            scan_store.seed_checkpoints(conn, "a1", scan_store.BASELINE, 1, paths)
+
+    def drain(self, handle, workers=2):
+        detail_scan.begin_clock("a1")
+        self.addCleanup(detail_scan.take_clock, "a1")
+        return nightly_scan._drain_checkpoints(
+            self.data_dir, self.account, scan_store.BASELINE, 1, workers, handle,
+            lambda: False, lambda: False, None, None)
+
+    def locked_once(self, workers):
+        self.seed(["/acct/x", "/acct/y", "/acct/z"])
+        order = []
+
+        def handle(conn, checkpoint):
+            path = checkpoint["path"]
+            order.append(path)
+            if path == "/acct/x" and order.count(path) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            scan_store.mark_done(conn, checkpoint["id"], size_kb=1)
+
+        drained = self.drain(handle, workers)
+        self.assertEqual(drained, nightly_scan.DRAIN_DONE)
+        self.assertEqual(order.count("/acct/x"), 2)
+        self.assertEqual(order[-1], "/acct/x", "잠겨 못 넣은 것은 맨 뒤에 다시")
+        with scan_store.session(self.data_dir) as conn:
+            self.assertIsNone(scan_store.next_pending(conn, "a1", scan_store.BASELINE, 1))
+
+    def test_a_locked_save_is_put_back_and_done_at_the_end(self):
+        self.locked_once(workers=1)
+
+    def test_a_locked_save_is_put_back_with_several_workers_too(self):
+        self.locked_once(workers=2)
+
+    def test_a_lock_that_does_not_go_away_still_stops_it_with_the_reason(self):
+        self.seed(["/acct/x"])
+        tries = []
+
+        def handle(conn, checkpoint):
+            tries.append(checkpoint["path"])
+            raise sqlite3.OperationalError("database is locked")
+
+        drained = self.drain(handle, workers=2)
+        self.assertEqual(drained, nightly_scan.DRAIN_FAILED)
+        self.assertEqual(len(tries), nightly_scan.BUSY_PUT_BACKS + 1)
+        clock = detail_scan.take_clock("a1")
+        self.assertIn("E-", clock.note)
+        self.assertIn("database is locked", clock.note)
+
+    def test_other_errors_still_stop_at_once(self):
+        self.seed(["/acct/x", "/acct/y"])
+        tries = []
+
+        def handle(conn, checkpoint):
+            tries.append(checkpoint["path"])
+            raise ValueError("bad row")
+
+        self.assertEqual(self.drain(handle, workers=1), nightly_scan.DRAIN_FAILED)
+        self.assertEqual(tries, ["/acct/x"])
+
+    def test_a_worker_dying_outside_a_checkpoint_leaves_its_reason(self):
+        self.seed(["/acct/x", "/acct/y"])
+
+        def claim(self, conn, account_id, kind, generation):
+            raise sqlite3.OperationalError("database is locked")
+
+        with patch.object(nightly_scan._CheckpointDispatcher, "claim", claim):
+            drained = self.drain(lambda conn, checkpoint: None, workers=2)
+        self.assertEqual(drained, nightly_scan.DRAIN_FAILED)
+        clock = detail_scan.take_clock("a1")
+        self.assertTrue(clock.note, "까닭 모름이 되지 않게")
+        self.assertIn("database is locked", clock.note)
+
+
 class NoFinishWithWorkLeftTests(_ScanHarness, unittest.TestCase):
     def test_a_generation_with_pending_checkpoints_is_not_finished(self):
         with patch.object(nightly_scan, "_drain_checkpoints", return_value=nightly_scan.DRAIN_DONE), \

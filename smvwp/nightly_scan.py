@@ -228,17 +228,45 @@ class _CheckpointDispatcher:
     def __init__(self):
         self._lock = threading.Lock()
         self._claimed = set()
+        # 스캔 DB 가 잠겨 못 넣은 것 - 맨 뒤로 미룸 (`put_back`) / 이 실행에서는 놓음 (`give_up`).
+        # 둘 다 DB 에는 그대로 pending 이다 (다음 실행이 잇는다).
+        self._later = set()
+        self._given_up = set()
+        self._put_backs: Dict[int, int] = {}
 
     def claim(self, conn, account_id: str, kind: str, generation: int):
-        """다음 체크포인트를 잡는다. 남은 것이 없으면 None."""
+        """다음 체크포인트를 잡는다. 남은 것이 없으면 None. 미뤄 둔 것은 다른 것이 다 나간 뒤에."""
 
         with self._lock:
             row = scan_store.next_pending(
-                conn, account_id, kind, generation, exclude_ids=self._claimed
+                conn, account_id, kind, generation,
+                exclude_ids=self._claimed | self._later | self._given_up
             )
+            if row is None and self._later:
+                row = scan_store.next_pending(
+                    conn, account_id, kind, generation, exclude_ids=self._claimed | self._given_up
+                )
+                if row is not None:
+                    self._later.discard(row["id"])
             if row is not None:
                 self._claimed.add(row["id"])
             return row
+
+    def put_back(self, checkpoint_id) -> bool:
+        """잠겨 못 넣은 것을 맨 뒤로 - 정해 둔 번(`BUSY_PUT_BACKS`)을 넘으면 놓고 False."""
+
+        with self._lock:
+            count = self._put_backs.get(checkpoint_id, 0)
+            if count >= BUSY_PUT_BACKS:
+                self._given_up.add(checkpoint_id)
+                return False
+            self._put_backs[checkpoint_id] = count + 1
+            self._later.add(checkpoint_id)
+            return True
+
+    def given_up(self) -> int:
+        with self._lock:
+            return len(self._given_up)
 
     def release(self, checkpoint_id) -> None:
         with self._lock:
@@ -279,6 +307,9 @@ def _drain_checkpoints(
                 if should_stop() or deadline_reached():
                     interrupted.set()
                     return
+                if dispatcher.given_up() >= BUSY_GIVE_UPS:
+                    # 잠김이 가시지 않는다 - 더 걸어 봐야 넣지 못한다 (NFS 에 헛걸음만).
+                    return
                 checkpoint = dispatcher.claim(conn, account.account_id, kind, generation)
                 if checkpoint is None:
                     # 큐가 잠깐 비었다고 끝난 것이 아니다. 다른 작업자가 붙잡고
@@ -307,6 +338,14 @@ def _drain_checkpoints(
                 try:
                     handle(conn, checkpoint)
                 except Exception as exc:
+                    if sqlite_db.is_busy(exc) and dispatcher.put_back(checkpoint["id"]):
+                        # 잰 것을 넣다 스캔 DB 가 (넣기의 다시 하기 `detail_scan.SAVE_RETRY_WAITS` 를 다
+                        # 써도) 잠겨 있었다. 그 하나 때문에 계정의 밤을 멈추지 않는다 - 대기로 두고 다른
+                        # 것을 다 한 뒤 다시 (2026-12-21 실기 `E-DXHK6-NWBJ2-OE`, 프로젝트 계정들이
+                        # '오류' 로 그 밤을 잃음).
+                        logger.warning("스캔 DB 가 잠겨 넣지 못했습니다 - 대기로 두고 맨 뒤에 다시: %s",
+                                       checkpoint["path"])
+                        continue
                     # 예상 못한 오류(예: NFS 위의 "database is locked"). 예전에는
                     # 작업자가 여럿이면 이 예외가 스레드만 조용히 끝냈고, 다 죽으면
                     # 아무도 중단을 알리지 않아 체크포인트가 대기 중인데도 세대가
@@ -316,6 +355,10 @@ def _drain_checkpoints(
                     detail_scan.clock_add(account.account_id, note=_note(
                         scan_store.run_accounts.NOTE_CHECKPOINT, exc, checkpoint["path"]))
                     failed.set()
+                    if sqlite_db.is_busy(exc):
+                        # 다시 해도 잠겼던 것은 이 실행에서 놓는다 (대기로 남아 다음 실행이 잇는다) -
+                        # 다른 작업자는 남은 것을 계속 한다.
+                        continue
                     return
                 finally:
                     scan_now.BOARD.idle()
@@ -329,8 +372,11 @@ def _drain_checkpoints(
         # 옛 세대가 지워졌다 (2026-12-13 검토). 한 줄일 때는 예전대로 부른 쪽으로 올라간다.
         try:
             worker()
-        except Exception:
+        except Exception as exc:
             logger.exception("체크포인트 작업자가 멈췄습니다: %s", account.name)
+            # 체크포인트 밖(연결 · 집기)에서 난 것도 밤 기록에 까닭을 - 없으면 화면이 '까닭 모름'
+            # (2026-12-21 실기).
+            detail_scan.clock_add(account.account_id, note=_note(scan_store.run_accounts.NOTE_ERROR, exc))
             failed.set()
 
     if workers <= 1:
@@ -348,6 +394,12 @@ def _drain_checkpoints(
     if failed.is_set():
         return DRAIN_FAILED
     return DRAIN_INTERRUPTED if interrupted.is_set() else DRAIN_DONE
+
+
+# 잠겨 못 넣은 체크포인트를 맨 뒤로 미루는 번 (하나마다) - 넘으면 이 실행에서는 놓는다 (`_CheckpointDispatcher`).
+BUSY_PUT_BACKS = 2
+# 이만큼 놓았으면 잠김이 가시지 않는 것 - 그 계정의 작업자를 거둔다.
+BUSY_GIVE_UPS = 3
 
 
 # 두 몫을 차례로 돌 때 남기는 줄 - `diagnose` 가 진단 코드 O 칸으로 모은다 (`field_check._shift_order`).
@@ -774,6 +826,8 @@ def _process_baseline(
     if left is not None:
         logger.error("계정 %s: 다 비웠다는데 대기 체크포인트가 남았습니다 (%s) - 세대를 끝내지 않고 "
                      "다음 실행이 잇습니다", account.name, left["path"])
+        detail_scan.clock_add(account.account_id, note=scan_store.run_accounts.note_text(
+            scan_store.run_accounts.NOTE_CHECKPOINT, f"대기 남음 {left['path']}"))
         return DRAIN_FAILED, generation
 
     # 결과는 체크포인트를 처리하면서 이미 baseline_results에 들어갔다

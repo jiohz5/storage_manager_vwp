@@ -642,7 +642,7 @@ STRINGS = {
     "night.why_short.error": "{code}",
     "night.why.error": "재다 오류가 났습니다: {text}\n코드 {code} 를 터미널 피드백으로 알려 주세요.",
     "night.why_short.error_unknown": "까닭 모름",
-    "night.why.error_unknown": "오류 - 이 판 전의 실행이라 까닭이 남지 않았습니다.",
+    "night.why.error_unknown": "오류로 끝났는데 까닭이 남지 않았습니다 - 판 2026.12.21.5 전에는 작업 스레드가 체크포인트를 집거나 스캔 DB 에 붙다 난 오류(주로 DB 잠김)를 적지 않았습니다. 진단의 K 줄(쓰기 잠금을 오래 쥔 자리)을 보세요.",
     "night.why_short.carry": "{end} 멈춤",
     "night.why.carry": "{end} 에 시간창 끝 · 멈춤으로 멈췄습니다 - 다음 실행이 이어서 잽니다.",
     # -- 못 읽은 곳 (unread · unread_dialog) --
