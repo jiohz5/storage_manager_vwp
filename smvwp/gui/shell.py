@@ -24,7 +24,7 @@ from typing import Dict, List, Optional, Tuple
 from ..qt.QtCore import (
     QEvent, QLineF, QObject, QPropertyAnimation, QRectF, QSize, Qt, QTimer, pyqtSignal,
 )
-from ..qt.QtGui import QColor, QLinearGradient, QPainter, QPen
+from ..qt.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPen
 from ..qt.QtWidgets import (
     QAbstractButton,
     QFrame,
@@ -46,6 +46,20 @@ from .overview_widgets import Chip
 
 SIDEBAR_WIDTH = 252
 HOME, SCAN, REPORTS, ACCOUNTS = "home", "scan", "report", "accounts"
+
+# 상세 스캔 쪽마다 그림 (2026-12-20 사용자 "사이드바 메뉴가 심심해 좀 더 그래픽 요소 강화") - 예전에는 점 하나.
+SCAN_PAGE_ICONS = {
+    "scan.tab.overview": "gauge", "scan.tab.summary": "layers", "scan.tab.recent": "trend",
+    "scan.tab.accounts": "users", "scan.tab.guide": "listcheck", "scan.tab.growth": "bars",
+    "scan.tab.large": "file", "scan.tab.dirs": "folder", "scan.tab.runs": "play", "scan.tab.owners": "user",
+    "scan.tab.verify": "shield",
+}
+# 도구마다 칸 색 (`hue` 가 받는 이름 - 구역 · 등급 · 변화) - 오류 보고는 경보 색.
+TOOL_HUES = {
+    "load": "tier_warn", "trend": "change", "search": SCAN, "data": ACCOUNTS, "diagnose": HOME,
+    "report": "tier_alert",
+}
+TOOL_HUE_SPARE = (REPORTS, "tier_normal", "tier_emergency")
 
 
 def hue(name) -> Tuple[str, str, str, str]:
@@ -481,6 +495,36 @@ class SectionHead(_Item):
         self.setCheckable(False)
         self._active = False
         self._note = ""
+        self._progress: Optional[int] = None
+
+    def set_progress(self, percent: Optional[int]) -> None:
+        """오른쪽 작은 고리 - 이번 바퀴 몇 % (None 이면 고리 없이 글만)."""
+
+        value = None if percent is None else max(0, min(100, int(percent)))
+        if value != self._progress:
+            self._progress = value
+            self.update()
+
+    def progress(self) -> Optional[int]:
+        return self._progress
+
+    def _paint_ring(self, painter: QPainter, right: float) -> float:
+        """`right` 에 붙여 고리를 그리고 그 왼쪽 끝을 돌려준다."""
+
+        if self._progress is None:
+            return right
+        side = 16.0
+        rect = QRectF(right - side, (self.height() - side) / 2, side, side)
+        base = hue(self._color)[0]
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(tinted(theme.TEXT, 0.12), 3))
+        painter.drawEllipse(rect.adjusted(1.5, 1.5, -1.5, -1.5))
+        if self._progress:
+            pen = QPen(QColor(base), 3)
+            pen.setCapStyle(Qt.RoundCap)
+            painter.setPen(pen)
+            painter.drawArc(rect.adjusted(1.5, 1.5, -1.5, -1.5), 90 * 16, -int(360 * 16 * self._progress / 100))
+        return rect.left() - 6
 
     def set_active(self, active: bool) -> None:
         if active != self._active:
@@ -502,7 +546,7 @@ class SectionHead(_Item):
             painter.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 12, 12)
         paint_tile(painter, QRectF(7, (self.height() - 28) / 2, 28, 28), self._icon, self._color,
                    self._active)
-        right = self.width() - 10
+        right = self._paint_ring(painter, self.width() - 10)
         if self._note:
             _font(painter, theme.FONT_CAPTION)
             width = painter.fontMetrics().horizontalAdvance(self._note)
@@ -516,12 +560,51 @@ class SectionHead(_Item):
 
 
 class SubItem(_Item):
-    """하위 메뉴 한 줄 - 왼쪽 점이 지금 있는 곳이면 빛난다."""
+    """하위 메뉴 한 줄 - 왼쪽 줄기 위의 작은 그림 칸 (쪽마다 다른 그림), 지금 있는 곳이면 꽉 차 빛난다.
+
+    2026-12-20 사용자 "사이드바 메뉴가 심심해" - 예전에는 점 하나였다."""
 
     # 1080 화면(창 900px)에서 진단·오류 보고까지 굴리지 않고 보이게 줄인 높이 (2026-12-05).
     # 2026-12-06 '검색' 이 다시 보여 한 번 더 (28 -> 24, 도구 29 -> 27).
     # 2026-12-13 '검증별' 이 한 줄 늘어 도구 27 -> 26, 묶음 사이 8 -> 7.
     HEIGHT = 24
+    # 그림 칸 - 줄기(`SubList`, x=21)가 칸 가운데를 지난다.
+    NODE = QRectF(12.5, 3, 18, 18)
+
+    def __init__(self, color="home", icon: str = "", parent=None):
+        super().__init__(color, parent)
+        self._icon = icon
+
+    def icon(self) -> str:
+        return self._icon
+
+    def set_icon(self, name: str) -> None:
+        if name != self._icon:
+            self._icon = name
+            self.update()
+
+    def _paint_node(self, painter: QPainter) -> None:
+        base, ink, deep, _soft = hue(self._color)
+        node = self.NODE
+        if self.isChecked():
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(tinted(base, 0.28))
+            painter.drawRoundedRect(node.adjusted(-2.5, -2.5, 2.5, 2.5), 8, 8)
+            paint_tile(painter, node, self._icon or "dots", self._color, True)
+            return
+        # 줄기를 가리게 바탕을 먼저 (옆 메뉴 면) - 그 위에 구역 색을 옅게.
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(theme.SIDEBAR_BOTTOM))
+        painter.drawRoundedRect(node, 6, 6)
+        strong = self.underMouse()
+        painter.setBrush(tinted(base, 0.22 if strong else 0.12))
+        painter.setPen(QPen(tinted(base, 0.55 if strong else 0.32), 1))
+        painter.drawRoundedRect(node, 6, 6)
+        if self._icon:
+            side = 11.0
+            icons.paint(painter, self._icon,
+                        QRectF(node.center().x() - side / 2, node.center().y() - side / 2, side, side),
+                        ink if strong else tinted(ink, 0.8), 2.1)
 
     @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
@@ -529,18 +612,7 @@ class SubItem(_Item):
         painter.setRenderHint(QPainter.Antialiasing)
         rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
         self._paint_face(painter, rect, 9, 0.26)
-        _base, ink, _deep, _soft = hue(self._color)
-        middle = self.height() / 2
-        dot = QRectF(18, middle - 3.5, 7, 7)
-        if self.isChecked():
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(tinted(hue(self._color)[0], 0.28))
-            painter.drawEllipse(dot.adjusted(-3, -3, 3, 3))
-            painter.setBrush(QColor(ink))
-        else:
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(theme.BORDER_STRONG))
-        painter.drawEllipse(dot)
+        self._paint_node(painter)
         right = self._paint_badge(painter, self.width() - 10)
         _font(painter, theme.FONT_CAPTION + 1, self.isChecked())
         painter.setPen(QColor(theme.TEXT if self.isChecked() or self.underMouse() else theme.TEXT_MUTED))
@@ -553,14 +625,17 @@ class SubItem(_Item):
 
 
 class ToolItem(_Item):
-    """도구 - 창을 여는 것. 고른 상태가 없다."""
+    """도구 - 창을 여는 것. 고른 상태가 없다. 아이콘은 도구마다 색 칸에 (`TOOL_HUES`, 2026-12-20)."""
 
     HEIGHT = 26
 
-    def __init__(self, icon: str, parent=None):
-        super().__init__("home", parent)
+    def __init__(self, icon: str, color="home", parent=None):
+        super().__init__(color, parent)
         self._icon = icon
         self.setCheckable(False)
+
+    def hue_name(self):
+        return self._color
 
     @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
@@ -569,7 +644,8 @@ class ToolItem(_Item):
         rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
         self._paint_face(painter, rect, 9, 0.2)
         color = theme.TEXT if self.underMouse() else theme.TEXT_MUTED
-        icons.paint(painter, self._icon, QRectF(14, (self.height() - 16) / 2, 16, 16), color, 1.9)
+        paint_tile(painter, QRectF(11, (self.height() - 20) / 2, 20, 20), self._icon, self._color,
+                   self.underMouse())
         # 오른쪽 알약 (오류 보고의 빨간 숫자) - 이름은 그 왼쪽까지만.
         right = self._paint_badge(painter, self.width() - 8)
         _font(painter, theme.FONT_CAPTION + 1)
@@ -583,10 +659,11 @@ class ToolItem(_Item):
 
 
 class SubList(QWidget):
-    """하위 메뉴 묶음 - 왼쪽에 머리에서 내려오는 가는 줄."""
+    """하위 메뉴 묶음 - 머리 그림 칸에서 내려오는 줄기가 줄마다 그림 칸을 꿴다. 지금 있는 칸까지는 구역 색."""
 
-    def __init__(self, parent=None):
+    def __init__(self, color="scan", parent=None):
         super().__init__(parent)
+        self._color = color
         self.setAttribute(Qt.WA_StyledBackground, False)
         self.box = QVBoxLayout(self)
         self.box.setContentsMargins(0, 0, 0, 0)
@@ -595,18 +672,52 @@ class SubList(QWidget):
     @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
-        painter.setPen(QPen(QColor(theme.BORDER), 1))
-        painter.drawLine(21, 6, 21, self.height() - 6)
+        painter.setRenderHint(QPainter.Antialiasing)
+        x = 21.5
+        items = [self.box.itemAt(index).widget() for index in range(self.box.count())]
+        items = [item for item in items if item is not None and item.isVisible()]
+        bottom = items[-1].geometry().center().y() if items else self.height() - 6
+        lit = max((item.geometry().center().y() for item in items
+                   if getattr(item, "isChecked", lambda: False)()), default=None)
+        painter.setPen(QPen(QColor(theme.BORDER), 1.5))
+        painter.drawLine(QLineF(x, 0, x, bottom))
+        if lit is not None:
+            fill = QLinearGradient(0, 0, 0, max(1.0, lit))
+            base = hue(self._color)[0]
+            fill.setColorAt(0, tinted(base, 0.25))
+            fill.setColorAt(1, tinted(base, 0.85))
+            painter.setPen(QPen(QBrush(fill), 2))
+            painter.drawLine(QLineF(x, 0, x, lit))
         painter.end()
 
 
 class GroupLabel(QLabel):
-    """묶음 이름 (한눈에 · 관리 · 도구) - 작고 흐리게."""
+    """묶음 이름 (한눈에 · 관리 · 도구) - 작고 흐리게, 오른쪽으로 옅어지는 구분선 (2026-12-20)."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("navGroup")
         self.setContentsMargins(10, 0, 10, 2)
+
+    def draws_rule(self) -> bool:
+        return True
+
+    @safe_paint
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 규약
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        width = self.fontMetrics().horizontalAdvance(self.text())
+        left = self.contentsMargins().left() + width + 8
+        right = self.width() - self.contentsMargins().right()
+        if right - left > 12:
+            middle = self.contentsRect().center().y() + 0.5
+            fill = QLinearGradient(left, 0, right, 0)
+            fill.setColorAt(0, tinted(theme.TEXT_FAINT, 0.45))
+            fill.setColorAt(1, tinted(theme.TEXT_FAINT, 0.0))
+            painter.setPen(QPen(QBrush(fill), 1))
+            painter.drawLine(QLineF(left, middle, right, middle))
+        painter.end()
 
 
 # -- 옆 메뉴 아래 - 상세 스캔 상태 ------------------------------------------------
@@ -773,9 +884,9 @@ class Sidebar(QFrame):
         self.scan_head.clicked.connect(lambda: self.page_chosen.emit(SCAN, 0))
         self._scan_keys = list(scan_pages)
         self.scan_items: List[SubItem] = []
-        sub = SubList()
-        for index, _key in enumerate(self._scan_keys):
-            item = SubItem(SCAN)
+        sub = SubList(SCAN)
+        for index, key in enumerate(self._scan_keys):
+            item = SubItem(SCAN, SCAN_PAGE_ICONS.get(key, ""))
             item.clicked.connect(lambda _checked=False, i=index: self.page_chosen.emit(SCAN, i))
             sub.box.addWidget(item)
             self.scan_items.append(item)
@@ -799,8 +910,9 @@ class Sidebar(QFrame):
         self.tools_label = GroupLabel()
         self.tool_items: Dict[str, ToolItem] = {}
         items = []
+        spare = iter(TOOL_HUE_SPARE)
         for name, icon in tools:
-            item = ToolItem(icon)
+            item = ToolItem(icon, TOOL_HUES.get(name) or next(spare, HOME))
             item.clicked.connect(lambda _checked=False, n=name: self.tool_chosen.emit(n))
             self.tool_items[name] = item
             items.append(item)
@@ -859,6 +971,8 @@ class Sidebar(QFrame):
         self.scan_head.set_active(page == SCAN)
         for position, item in enumerate(self.scan_items):
             item.setChecked(page == SCAN and position == index)
+        if self.scan_items:
+            self.scan_items[0].parentWidget().update()   # 줄기의 빛나는 데까지
 
     def current(self) -> Tuple[str, int]:
         return self._current

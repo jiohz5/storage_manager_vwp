@@ -854,6 +854,7 @@ class MainWindow(QMainWindow):
             self._config.settings.detail_scan_window_start_hour, self._view_only,
         )
         self.sidebar.scan_head.set_note(f"{self._overview.percent}%" if self._overview is not None else "")
+        self.sidebar.scan_head.set_progress(self._overview.percent if self._overview is not None else None)
 
     def _build_tiles(self) -> QHBoxLayout:
         """타일 넷 - 가장 찬 곳(반원 계기판), 손볼 계정, 상세 스캔 한 바퀴, 지난 스캔 대비.
