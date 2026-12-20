@@ -2148,12 +2148,14 @@ class MainWindow(QMainWindow):
                 self.table.setCellWidget(row, COL_SCAN, self._scan_cell(account_id))
 
     def _show_change_tile(self, overview) -> None:
-        """'지난 스캔 대비' 타일 - 두 바퀴를 견줄 수 있는 계정의 변화 합, 늘어난 곳 합 / 줄어든
-        곳 합 두 칸, 가장 많이 변한 계정. 계정마다는 오른쪽 '용량 변화' 카드, 폴더까지는
-        상세 스캔 › 용량 변화 (타일을 누르면 간다).
+        """'지난 스캔 대비' 타일 - 가장 많이 변한 계정 하나(큰 숫자 · 옆 이름)와 늘어난 · 줄어든 계정
+        수 (막대 두 칸). 계정마다는 오른쪽 '용량 변화' 카드, 폴더까지는 상세 스캔 › 용량 변화 (타일을
+        누르면 간다).
 
-        합은 `change_kb` (`scan_store.comparable_change` - 두 바퀴 다 잰 곳끼리)를 더한 것이다.
-        못 잰 곳을 뺀 값이라 계정 크기의 차이와 다를 수 있다."""
+        **계정들을 더하지 않는다** (2026-12-21 사용자 "등록한 계정이 여러 파트 것일 수 있어 이들을
+        통계 내는 과정이 필요 없다" - 예전에는 큰 숫자가 모든 계정 변화의 합, 막대가 늘어난 곳 합 /
+        줄어든 곳 합이었다). 계정마다의 값은 `change_kb` (`scan_store.comparable_change` - 두 바퀴 다
+        잰 곳끼리)."""
 
         tile = self.tiles["change"]
         compared = [item for item in overview.accounts if item.change_kb is not None]
@@ -2164,28 +2166,34 @@ class MainWindow(QMainWindow):
             tile.bar.set_segments([])
             tile.detail.setText(i18n.t("home.changes.empty"))
             return
-        total = sum(item.change_kb for item in compared)
-        tile.value.setText(formatting.format_kb_delta(total))
-        self._set_change_look(tile.value, "up" if total > 0 else "down" if total < 0 else "")
-        tile.side.setVisible(True)
-        tile.side.setText(i18n.t("home.tile.change_of", count=len(compared)))
-        grew = [item.change_kb for item in compared if item.change_kb > 0]
-        shrank = [-item.change_kb for item in compared if item.change_kb < 0]
+        top = max(compared, key=lambda item: (abs(item.change_kb), item.change_kb))
+        tile.value.setText(formatting.format_kb_delta(top.change_kb))
+        self._set_change_look(tile.value, "up" if top.change_kb > 0 else "down" if top.change_kb < 0 else "")
+        tile.side.setVisible(top.change_kb != 0)
+        tile.side.setText(top.name)
+        tile.value.setToolTip(i18n.t(
+            "home.tile.change_top_up" if top.change_kb >= 0 else "home.tile.change_top_down",
+            name=top.name, delta=formatting.format_kb_delta(top.change_kb)))
+        grew = [item for item in compared if item.change_kb > 0]
+        shrank = [item for item in compared if item.change_kb < 0]
+
+        def names(items) -> str:
+            ordered = sorted(items, key=lambda item: -abs(item.change_kb))
+            return "\n".join(f"{item.name}  {formatting.format_kb_delta(item.change_kb)}" for item in ordered)
+
         segments = []
         if grew:
-            segments.append((sum(grew), 1.0, theme.CHANGE_UP_FILL, theme.BORDER, i18n.t(
-                "home.tile.change_grew", count=len(grew), delta=formatting.format_kb_delta(sum(grew)))))
+            segments.append((len(grew), 1.0, theme.CHANGE_UP_FILL, theme.BORDER,
+                             i18n.t("home.tile.change_grew", count=len(grew)) + "\n" + names(grew)))
         if shrank:
-            segments.append((sum(shrank), 1.0, theme.CHANGE_DOWN_FILL, theme.BORDER, i18n.t(
-                "home.tile.change_shrank", count=len(shrank), delta=formatting.format_kb_delta(-sum(shrank)))))
+            segments.append((len(shrank), 1.0, theme.CHANGE_DOWN_FILL, theme.BORDER,
+                             i18n.t("home.tile.change_shrank", count=len(shrank)) + "\n" + names(shrank)))
         tile.bar.set_segments(segments)
-        top = max(compared, key=lambda item: (abs(item.change_kb), item.change_kb))
         if top.change_kb == 0:
             tile.detail.setText(i18n.t("home.tile.change_flat"))
         else:
-            tile.detail.setText(i18n.t(
-                "home.tile.change_top_up" if top.change_kb > 0 else "home.tile.change_top_down",
-                name=top.name, delta=formatting.format_kb_delta(top.change_kb)))
+            tile.detail.setText(i18n.t("home.tile.change_counts", count=len(compared),
+                                       grew=len(grew), shrank=len(shrank)))
 
     @staticmethod
     def _set_change_look(label, change: str) -> None:

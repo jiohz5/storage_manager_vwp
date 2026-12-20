@@ -60,6 +60,12 @@ REASON_EMPTY = "empty"
 REASON_TIMEOUT = "timeout"
 _TIMEOUT_WORDS = ("초 내에 끝나지 않았", "timed out", "timeout")
 
+# 참고로만 띄우는 자리 (2026-12-21 사용자 "못 담은 데 - 1GB 미만이면 그냥 참고 차원으로, 상세 보기 하면
+# 이런 게 있었다 정도면. 보니까 home 의 . 으로 시작하는 폴더들이었다"). 못 연 자리 자체의 크기는 알 수
+# 없다 (들어가지 못했다) - 그래서 (1) 이름이 . 으로 시작하는 숨김 폴더 · 파일이거나 (2) 그 자리가 든
+# 폴더에서 읽은 양이 `MINOR_KB` 미만이면 참고. 계정 입구 · 맨 위 폴더를 통째로 못 연 것은 늘 알린다.
+MINOR_KB = 1024 * 1024
+
 
 @dataclass
 class Place:
@@ -73,6 +79,8 @@ class Place:
     checkpoint: str = ""    # 그 자리가 든 체크포인트 (맨 위 · 쪼갠 폴더)
     detail: str = ""        # 남은 글 그대로 (첫 줄)
     more: int = 0           # 같은 체크포인트에서 보기에 안 든 것 수
+    folder_kb: Optional[int] = None   # 그 자리가 든 폴더(체크포인트)에서 읽은 양 - 모르면 None
+    minor: bool = False     # 참고로만 (`is_minor`)
 
     @property
     def entered(self) -> Optional[bool]:
@@ -93,6 +101,26 @@ def _is_top(path: str, root: str) -> bool:
     if not root:
         return True
     return _parent(path) == root.rstrip("/")
+
+
+def is_hidden(path: str, root: str = "") -> bool:
+    """계정 아래 어느 한 마디라도 . 으로 시작하나 (`.cache`, `.local/share` ...) - 계정 경로 자체는 안 본다."""
+
+    base = root.rstrip("/")
+    rest = path[len(base):] if base and path.startswith(base + "/") else path
+    return any(part.startswith(".") and part not in (".", "..") for part in rest.split("/") if part)
+
+
+def is_minor(place: "Place", root: str = "") -> bool:
+    """참고로만 띄울 자리인가 - 숨김이거나 든 폴더가 1GB 미만. 계정 입구는 아니다."""
+
+    if place.stage == STAGE_ACCOUNT:
+        return False
+    if is_hidden(place.path, root):
+        return True
+    if place.stage == STAGE_TOP and place.folder_kb is None:
+        return False   # 맨 위 폴더를 통째로 못 잼 - 크기를 모른다
+    return place.folder_kb is not None and place.folder_kb < MINOR_KB
 
 
 def _first_line(text: str) -> str:
@@ -121,12 +149,16 @@ def from_account(snapshot, root: str = "") -> List[Place]:
         places.append(Place(account_id, name, stage, path, reason, checkpoint=path,
                             detail=_first_line(message)))
 
-    for path, message in getattr(snapshot, "partial_details", None) or ():
+    for item in getattr(snapshot, "partial_details", None) or ():
+        # `(경로, 글[, 읽은 KB])` - 읽은 양은 2026-12-21 부터 (예전 요약은 두 칸).
+        path, message = item[0], item[1]
+        folder_kb = item[2] if len(item) > 2 else None
         part = partial_read.describe(path, message)
         if not part.samples:
             reason = part.reasons[0][0] if part.reasons else partial_read.OTHER
             places.append(Place(account_id, name, STAGE_UNKNOWN, path, reason, checkpoint=path,
-                                detail=_first_line(message), more=max(0, (part.count or 1) - 1)))
+                                detail=_first_line(message), more=max(0, (part.count or 1) - 1),
+                                folder_kb=folder_kb))
             continue
         for index, (sample, reason) in enumerate(part.samples):
             kind = part.kind_of(index)
@@ -139,9 +171,11 @@ def from_account(snapshot, root: str = "") -> List[Place]:
             else:
                 stage = STAGE_UNKNOWN
             places.append(Place(account_id, name, stage, sample, reason, checkpoint=path,
-                                detail=_first_line(message)))
+                                detail=_first_line(message), folder_kb=folder_kb))
         if part.count and part.count > len(part.samples):
             places[-1].more = part.count - len(part.samples)
+    for place in places:
+        place.minor = is_minor(place, root)
     return places
 
 
@@ -151,9 +185,14 @@ def collect(snapshot, account_paths: Optional[Dict[str, str]] = None) -> List[Pl
     paths = account_paths or {}
     places: List[Place] = []
     for account in getattr(snapshot, "accounts", None) or ():
-        places += from_account(account, paths.get(getattr(account, "account_id", ""), ""))
+        account_id = getattr(account, "account_id", "")
+        # 계정을 준 만큼만 - 요약은 고른 계정 하나다 (예전에는 모든 계정 것을 셌다).
+        if account_paths is not None and account_id not in paths:
+            continue
+        places += from_account(account, paths.get(account_id, ""))
     order = {stage: index for index, stage in enumerate(STAGES)}
-    places.sort(key=lambda place: (order.get(place.stage, len(STAGES)), place.account, place.path))
+    # 참고(작은 · 숨김)는 맨 뒤 - 알릴 것부터.
+    places.sort(key=lambda place: (place.minor, order.get(place.stage, len(STAGES)), place.account, place.path))
     return places
 
 

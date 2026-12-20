@@ -201,15 +201,18 @@ class AccountsVisualTests(unittest.TestCase):
         ])
         self.page.show_accounts(snapshot, self.accounts, running=False)
 
-    def test_a_band_above_the_table_sums_the_round(self):
+    def test_a_band_above_the_table_shows_how_far_the_round_got(self):
+        """띠는 이번 바퀴의 진행 (디렉터리) - 계정들의 크기를 더하지 않는다 (2026-12-21)."""
+
         band = self.page.band
         self.assertTrue(band.isVisibleTo(self.page))
-        self.assertIn("TB", band.value.text())       # 1.66 TB
-        self.assertIn("57%", band.sub.text() + band.value.text() + " ".join(band.chip_texts()))
+        self.assertEqual(band.value.text(), "57%")       # 1,150 / 2,000
+        self.assertNotIn("TB", band.value.text() + band.sub.text())
         parts = self.page.share.parts()
-        self.assertEqual([part[0] for part in parts], [1200 * GB, 400 * GB, 100 * GB])
-        self.assertEqual(len({part[1] for part in parts}), 3)   # 계정마다 다른 색
+        self.assertEqual([part[0] for part in parts], [900, 250])   # 계정 순서 그대로, 끝낸 디렉터리 (0 은 빠짐)
+        self.assertEqual(len({part[1] for part in parts}), 2)   # 계정마다 다른 색
         self.assertIn("eda_pnr", parts[0][2])
+        self.assertIn("900/1,000", parts[0][2])
 
     def test_failures_and_pending_work_are_chips_on_the_band(self):
         chips = " ".join(self.page.band.chip_texts())

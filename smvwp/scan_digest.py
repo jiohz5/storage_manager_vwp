@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional
 
 from . import large_files as large_files_module
-from . import notable
+from . import notable, unread
 
 # `scan_store.PREVIOUS_UNMEASURED` - 지난 바퀴에 못 잰 곳 (scan_store 를 불러오지 않으려고 값만).
 PREVIOUS_UNMEASURED = "unmeasured"
@@ -120,6 +120,8 @@ class Finding:
     # 계정에서 차지하는 비중.
     compared: bool = True
     pct: Optional[float] = None
+    # 참고로만 (덜 센 곳이 모두 작은 폴더 안이거나 숨김 - `unread.is_minor`). 목록 맨 뒤.
+    minor: bool = False
 
 
 @dataclass
@@ -334,11 +336,14 @@ def _findings(accounts, settings) -> List[Finding]:
             )
         if entry.partial_paths:
             # 권한이 없어 덜 세어진 것이다. 모르고 보면 "안 늘었네"로 잘못
-            # 읽으므로 반드시 알려야 한다.
-            urgent.append(
+            # 읽으므로 반드시 알려야 한다 - 다만 못 읽은 곳이 모두 작은 폴더 안이거나 숨김(.)이면
+            # 참고로 맨 뒤에 (2026-12-21 사용자 "1GB 미만이면 참고 차원으로").
+            places = unread.from_account(entry)
+            minor = bool(places) and all(place.minor for place in places)
+            (normal if minor else urgent).append(
                 Finding(
                     kind=FINDING_PARTIAL, account=name, account_id=entry.account_id,
-                    count=len(entry.partial_paths), urgent=True,
+                    count=len(entry.partial_paths), urgent=not minor, minor=minor,
                 )
             )
 
@@ -381,5 +386,5 @@ def _findings(accounts, settings) -> List[Finding]:
     order = {FINDING_UNAVAILABLE: 0, FINDING_FAILED: 1}
     urgent.sort(key=lambda item: order.get(item.kind, 2))
     # 나머지는 큰 것부터.
-    normal.sort(key=lambda item: -(item.delta_kb or item.size_kb or 0))
+    normal.sort(key=lambda item: (item.minor, -(item.delta_kb or item.size_kb or 0)))
     return (urgent + normal)[:MAX_FINDINGS]

@@ -125,7 +125,10 @@ class ChangeTileTests(HomeCase):
         self.assertEqual(tile.property("hue"), "change")
         self.assertIsNotNone(tile.icon_tile)
 
-    def test_the_sum_the_split_and_the_account_that_changed_most(self):
+    def test_no_sum_across_accounts_only_the_account_that_changed_most_and_counts(self):
+        """계정을 가로지르는 합은 내지 않는다 (2026-12-21 사용자 "등록한 계정이 여러 파트 것일 수 있어
+        통계 내는 과정이 필요 없다") - 가장 많이 변한 계정 하나와 늘어난 · 줄어든 계정 수."""
+
         from smvwp import formatting
 
         tile = self.window.tiles["change"]
@@ -133,22 +136,24 @@ class ChangeTileTests(HomeCase):
             coverage("pd_top", 5 * self.TB), coverage("eda_pnr", 3 * self.TB),
             coverage("cae_lib", -1 * self.TB), coverage("new_one", None),
         ]))
-        self.assertEqual(tile.value.text(), formatting.format_kb_delta(7 * self.TB))
+        self.assertEqual(tile.value.text(), formatting.format_kb_delta(5 * self.TB))
         self.assertEqual(tile.value.property("change"), "up")
-        self.assertEqual(tile.side.text(), i18n.t("home.tile.change_of", count=3))
+        self.assertEqual(tile.side.text(), "pd_top")
         segments = tile.bar.segments()
-        self.assertEqual([segment[0] for segment in segments], [8 * self.TB, 1 * self.TB])
-        self.assertIn("pd_top", tile.detail.text())
-        self.assertIn(formatting.format_kb_delta(5 * self.TB), tile.detail.text())
+        self.assertEqual([segment[0] for segment in segments], [2, 1], "늘어난 · 줄어든 계정 수")
+        self.assertEqual(tile.detail.text(), i18n.t("home.tile.change_counts", count=3, grew=2, shrank=1))
+        words = " ".join([tile.value.text(), tile.side.text(), tile.detail.text()]
+                         + [segment[4] for segment in segments])
+        for total in (7, 8):
+            self.assertNotIn(formatting.format_kb_delta(total * self.TB), words, "계정들을 더한 합")
 
-    def test_a_shrinking_total_is_slate_and_says_shrank_most(self):
+    def test_a_shrinking_account_leads_in_slate(self):
         tile = self.window.tiles["change"]
         self.window._show_change_tile(SimpleNamespace(accounts=[
             coverage("a", 1 * self.TB), coverage("b", -4 * self.TB)]))
         self.assertEqual(tile.value.property("change"), "down")
         self.assertTrue(tile.value.text().startswith("-"), tile.value.text())
-        self.assertEqual(tile.detail.text().split(" · ")[0],
-                         i18n.t("home.tile.change_top_down", name="b", delta="").split(" · ")[0])
+        self.assertEqual(tile.side.text(), "b")
 
     def test_nothing_to_compare_yet_says_so(self):
         tile = self.window.tiles["change"]

@@ -32,6 +32,8 @@ import shutil
 import subprocess
 import tempfile
 import time
+import types
+import weakref
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Set
@@ -527,6 +529,23 @@ GONE_TIP_MARK = "✕ "
 
 
 class PathTable:
+    @property
+    def on_owner(self) -> Optional[Callable[[str], None]]:
+        """주인 이름을 받을 것 - 없거나 받던 쪽이 사라졌으면 None."""
+
+        held = self._on_owner
+        if isinstance(held, weakref.WeakMethod):
+            return held()
+        return held
+
+    @on_owner.setter
+    def on_owner(self, call: Optional[Callable[[str], None]]) -> None:
+        # 객체의 메서드(상세 스캔 탭의 `_open_person`)는 약하게 쥔다. 이 표의 신호 연결과 줄 끝 단추는
+        # Qt(C++)가 쥐어 파이썬 gc 가 못 보는 고리가 된다 - 강하게 쥐면 탭을 놓아도 풀리지 않는다
+        # (PySide6 CI 2026-12-21 `test_a_dropped_tab_is_freed_while_crontab_is_still_being_read`).
+        self._on_owner = weakref.WeakMethod(call) if isinstance(call, types.MethodType) else call
+
+
     """경로 표 하나에 터미널·주인·목록 넘기기를 붙인다.
 
     - 두 번 누르면 그 자리에서 터미널 (파일이면 그 파일이 든 폴더). 주인 칸을 두 번 누르면 사람별의
@@ -565,7 +584,7 @@ class PathTable:
         # 줄 끝 단추(`RowActions`)에도 같은 것이 아이콘으로 선다 (아이콘이 없으면 `chev`).
         self.menu_actions: list = []
         # 주인 이름을 고르면 (주인 칸 두 번 누르기 · 메뉴 · 줄 끝 단추) - 상세 스캔이 사람별로 옮긴다.
-        self.on_owner: Optional[Callable[[str], None]] = None
+        self._on_owner = None
         table.cellDoubleClicked.connect(self._on_double_click)
         table.setContextMenuPolicy(Qt.CustomContextMenu)
         table.customContextMenuRequested.connect(self._on_menu)

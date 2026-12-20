@@ -879,7 +879,11 @@ class SummaryPage(QWidget):
         self.growth_empty.setText(i18n.t("digest.no_compare"))
 
     def show_unread(self, places) -> None:
-        """'못 읽은 곳 N' 알약 - 없으면 숨긴다. 툴팁에 단계별 수."""
+        """'못 읽은 곳 N' 알약 - 없으면 숨긴다. 툴팁에 단계별 수.
+
+        작은 자리 (`unread.Place.minor` - 1GB 미만 폴더 안이거나 . 으로 시작하는 숨김)는 수에 넣지 않고
+        툴팁에 따로 - 그것뿐이면 흐린 '참고 · 못 연 곳 N' (2026-12-21 사용자 "1GB 미만이면 그냥 참고
+        차원으로 띄워 주고 상세 보기 하면 이런 게 있었다 정도면"). 창에는 다 있다 (맨 아래 흐리게)."""
 
         from .. import unread
 
@@ -887,12 +891,22 @@ class SummaryPage(QWidget):
         self.unread_button.setVisible(bool(self._unread))
         if not self._unread:
             return
-        counts = unread.stage_counts(self._unread)
-        self.unread_button.setText(i18n.t("unread.button", count=len(self._unread)))
-        self.unread_button.setToolTip("\n".join(
-            [i18n.t("unread.button_tip")]
-            + [i18n.t("unread.stage_count", stage=i18n.t(f"unread.stage.{stage}"), count=counts[stage])
-               for stage in unread.STAGES if counts.get(stage)]))
+        major = [place for place in self._unread if not place.minor]
+        minor = len(self._unread) - len(major)
+        counts = unread.stage_counts(major)
+        lines = [i18n.t("unread.button_tip")]
+        lines += [i18n.t("unread.stage_count", stage=i18n.t(f"unread.stage.{stage}"), count=counts[stage])
+                  for stage in unread.STAGES if counts.get(stage)]
+        if minor:
+            lines.append(i18n.t("unread.minor_count", count=minor))
+        if major:
+            self.unread_button.setText(i18n.t("unread.button", count=len(major)))
+        else:
+            self.unread_button.setText(i18n.t("unread.button_minor", count=minor))
+        self.unread_button.setProperty("tone", "warn" if major else "quiet")
+        self.unread_button.style().unpolish(self.unread_button)
+        self.unread_button.style().polish(self.unread_button)
+        self.unread_button.setToolTip("\n".join(lines))
 
     def open_unread(self):
         from .unread_dialog import UnreadDialog
@@ -1064,7 +1078,11 @@ class SummaryPage(QWidget):
 
         key, chip_kind = FINDING_CHIPS.get(finding.kind, ("digest.chip.growth", "soft"))
         metric, metric_tier, metric_change = "", None, False
-        if finding.kind in (scan_digest.FINDING_FAILED, scan_digest.FINDING_PARTIAL):
+        if finding.kind == scan_digest.FINDING_PARTIAL and getattr(finding, "minor", False):
+            # 작은 자리뿐 - 참고로만 (흐린 알약, 노랑 수 없이)
+            key, chip_kind = "digest.chip.partial_minor", "soft"
+            metric = i18n.t("digest.metric.places", count=finding.count)
+        elif finding.kind in (scan_digest.FINDING_FAILED, scan_digest.FINDING_PARTIAL):
             metric = i18n.t("digest.metric.places", count=finding.count)
             metric_tier = tiers.EMERGENCY if finding.kind == scan_digest.FINDING_FAILED else tiers.WARN
         elif finding.kind == scan_digest.FINDING_GROWTH:
@@ -1112,7 +1130,8 @@ class SummaryPage(QWidget):
             )
         if finding.kind == scan_digest.FINDING_PARTIAL:
             return i18n.t(
-                "digest.item.partial", account=finding.account, count=finding.count
+                "digest.item.partial_minor" if getattr(finding, "minor", False) else "digest.item.partial",
+                account=finding.account, count=finding.count
             )
         if finding.kind == scan_digest.FINDING_LARGE_FILE:
             if finding.delta_kb is not None:
@@ -1369,27 +1388,29 @@ class AccountsPage(QWidget):
         self.band.setVisible(bool(seen))
         if not seen:
             return {}
-        total = sum(entry.measured_kb or 0 for _account, entry in seen)
+        # 이번 바퀴가 어디까지 왔나 (디렉터리) - 우리 일의 진행이다. 계정들의 크기를 더하거나 서로의
+        # 몫(%)으로 견주지 않는다 (2026-12-21 사용자 "등록한 계정이 여러 파트 것일 수 있어 이들을
+        # 통계 내는 과정이 필요 없다" - 예전에는 '찾은 용량' 합과 계정마다 그 합의 몇 % 였다).
         done = sum(entry.baseline_done or 0 for _account, entry in seen)
         planned = sum(entry.baseline_total or 0 for _account, entry in seen)
         self.band.caption.setText(i18n.t("scan.acct.band.caption"))
-        self.band.set_value(formatting.format_kb(total) if total else i18n.t("common.none"))
         if planned:
+            self.band.set_value(f"{int(done * 100 / planned)}%")
             self.band.sub.setText(i18n.t(
-                "scan.acct.band.sub", done=f"{done:,}", total=f"{planned:,}",
-                pct=int(done * 100 / planned), count=len(seen)))
+                "scan.acct.band.sub", done=f"{done:,}", total=f"{planned:,}", count=len(seen)))
         else:
+            self.band.set_value(i18n.t("common.none"))
             self.band.sub.setText(i18n.t("scan.acct.band.sub_accounts", count=len(seen)))
-        # 큰 계정부터 - 색은 표 순서(계정 순서)로 정해 화면을 다시 그려도 같은 계정은 같은 색.
+        # 색은 표 순서(계정 순서)로 정해 화면을 다시 그려도 같은 계정은 같은 색. 막대 조각은 계정마다
+        # 끝낸 디렉터리 (전체는 이번 바퀴의 디렉터리) - 크기가 아니다.
         hues = {account.account_id: ACCOUNT_HUES[index % len(ACCOUNT_HUES)]
                 for index, (account, _entry) in enumerate(seen)}
         parts = []
-        for account, entry in sorted(seen, key=lambda pair: -(pair[1].measured_kb or 0)):
-            size = entry.measured_kb or 0
-            parts.append((size, hues[account.account_id], i18n.t(
-                "scan.acct.band.share_tip", name=account.name, size=formatting.format_kb(size),
-                pct=f"{size * 100 / total:.0f}" if total else "0")))
-        self.share.set_parts(parts, total)
+        for account, entry in seen:
+            parts.append((entry.baseline_done or 0, hues[account.account_id], i18n.t(
+                "scan.acct.band.share_tip", name=account.name, done=f"{entry.baseline_done or 0:,}",
+                total=f"{entry.baseline_total or 0:,}")))
+        self.share.set_parts(parts, planned or None)
         chips = []
         failed = sum(entry.failed_count or 0 for _account, entry in seen)
         partial = sum(len(entry.partial_paths or []) for _account, entry in seen)

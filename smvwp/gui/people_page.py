@@ -201,9 +201,13 @@ class PeoplePage(QWidget):
         total = sum(who.total_kb for who in sized)
         top = sized[0] if sized else everyone[0]
         band.set_value(top.name)
-        band.sub.setText(i18n.t(
-            "people.band.sub", size=formatting.format_kb(top.total_kb),
-            pct=f"{(top.total_kb or 0) / total * 100:.0f}" if total else "-"))
+        # 몫은 고른 계정 안에서만 - 계정을 가로지르는 % 는 내지 않는다 (2026-12-21 사용자 "등록한 계정이
+        # 여러 파트 것일 수 있어 이들을 통계 내는 과정이 필요 없다").
+        if self.scope and total:
+            band.sub.setText(i18n.t("people.band.sub", size=formatting.format_kb(top.total_kb),
+                                    pct=f"{(top.total_kb or 0) / total * 100:.0f}"))
+        else:
+            band.sub.setText(i18n.t("people.band.sub_plain", size=formatting.format_kb(top.total_kb)))
         self.stack.set_parts(stack_parts([
             (who.total_kb, "accent" if index == 0 else "neutral",
              f"{who.name} · {formatting.format_kb(who.total_kb)}")

@@ -1172,6 +1172,9 @@ QPushButton#chipButton {{
 QPushButton#chipButton[tone="project"] {{ background: {OPEN_BG}; color: {OPEN_TEXT}; border: 1px solid {OPEN_BORDER}; }}
 QPushButton#chipButton[tone="backup"] {{ background: {RUN_BG}; color: {RUN_TEXT}; border: 1px solid {RUN_BORDER}; }}
 QPushButton#chipButton[tone="plain"] {{ background: {SURFACE_SUNKEN}; color: {TEXT}; border: 1px solid {BORDER_STRONG}; }}
+/* 요약의 '못 읽은 곳' - 알릴 것은 노랑, 작은 자리뿐이면 흐린 '참고' (2026-12-21). */
+QPushButton#chipButton[tone="warn"] {{ background: {CHIPS["tier_warn"][0]}; color: {CHIPS["tier_warn"][1]}; border: 1px solid {BORDER_STRONG}; }}
+QPushButton#chipButton[tone="quiet"] {{ background: transparent; color: {TEXT_FAINT}; border: 1px dashed {BORDER}; }}
 QPushButton#chipButton:hover {{ border-color: {ACCENT}; }}
 QPushButton#chipButton:disabled {{
     background: transparent; color: {TEXT_FAINT}; border: 1px solid transparent; padding-right: 10px;

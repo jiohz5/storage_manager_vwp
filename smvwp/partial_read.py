@@ -193,7 +193,8 @@ def describe(path: str, message: Optional[str]) -> Partial:
 
 
 def describe_all(details: Iterable[Tuple[str, Optional[str]]]) -> List[Partial]:
-    return [describe(path, message) for path, message in details]
+    # `(경로, 글[, 읽은 KB])` - 세 칸이어도 앞의 둘만 본다.
+    return [describe(item[0], item[1]) for item in details]
 
 
 def reason_name(key: str) -> str:

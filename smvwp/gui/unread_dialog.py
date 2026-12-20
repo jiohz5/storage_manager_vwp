@@ -306,7 +306,8 @@ class UnreadDialog(QDialog):
         """`inspect` 를 주면 (시험) 그 자리에서 바로 권한을 읽는다 - 없으면 작업 스레드에서."""
 
         super().__init__(parent)
-        self.places: List[unread.Place] = list(places)
+        # 알릴 것 먼저, 참고(작은 · 숨김 자리)는 맨 아래 - 순서는 그대로 두고 (안정 정렬)
+        self.places: List[unread.Place] = sorted(places, key=lambda place: bool(place.minor))
         self._inspect = inspect
         self._access: Dict[str, object] = {}
         self._lookup: Optional[AccessLookup] = None
@@ -317,7 +318,8 @@ class UnreadDialog(QDialog):
 
         chips = QHBoxLayout()
         chips.setSpacing(6)
-        counts = unread.stage_counts(self.places)
+        # 단계 알약은 알릴 것만 센다 - 참고(작은 · 숨김)는 따로 '참고 N'
+        counts = unread.stage_counts(place for place in self.places if not place.minor)
         self.stage_chips = {}
         for stage in unread.STAGES:
             if not counts.get(stage):
@@ -327,6 +329,12 @@ class UnreadDialog(QDialog):
             chip.setToolTip(i18n.t(f"unread.stage.{stage}_tip"))
             chips.addWidget(chip)
             self.stage_chips[stage] = chip
+        minor = sum(1 for place in self.places if place.minor)
+        if minor:
+            chip = Chip(i18n.t("unread.minor_stage", count=minor), "soft")
+            chip.setToolTip(i18n.t("unread.minor_tip"))
+            chips.addWidget(chip)
+            self.stage_chips["minor"] = chip
         more = unread.total_more(self.places)
         if more:
             extra = Chip(i18n.t("unread.more", count=f"{more:,}"), "soft")
@@ -342,11 +350,20 @@ class UnreadDialog(QDialog):
             values = (place.account, stage_name(place.stage),
                       place.path + (f"  (+{place.more:,})" if place.more else ""),
                       reason_name(place.reason), entered_text(place.entered), lost_text(place))
+            if place.minor:
+                tip = i18n.t("unread.minor_tip") + "\n\n" + tip
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(tip)
                 if column == COL_PATH:
                     item.setData(widgets.CellDelegate.PATH_ROLE, True)   # 폴더 조각 단위로 줄임
+                if place.minor:
+                    # 참고 - 이런 게 있었다 정도로 흐리게, 경로 앞에 '참고' 알약
+                    item.setForeground(QColor(theme.TEXT_FAINT))
+                    if column == COL_PATH:
+                        item.setData(widgets.CellDelegate.CHIP_ROLE, (i18n.t("unread.minor_chip"), "soft"))
+                    self.table.setItem(row, column, item)
+                    continue
                 if column == COL_STAGE:
                     background, foreground = theme.CHIPS.get(STAGE_CHIPS.get(place.stage, "soft"), theme.CHIPS["soft"])
                     item.setBackground(QColor(background))

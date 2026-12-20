@@ -160,8 +160,9 @@ class StoreTests(unittest.TestCase):
             finally:
                 conn.close()
         self.assertEqual(len(details), 1)
-        path, message = details[0]
+        path, message, size_kb = details[0]   # 읽은 양도 (2026-12-21 - 작은 자리는 참고로)
         self.assertEqual(path, "/acct/a")
+        self.assertEqual(size_kb, 1234)
         part = partial_read.describe(path, message)
         self.assertEqual(part.samples, [("/acct/a/private", partial_read.DENIED)])
 

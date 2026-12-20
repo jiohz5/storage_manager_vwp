@@ -101,6 +101,34 @@ class OwnerChipTests(_TableCase):
             terminal.assert_called_once()
 
 
+    def test_the_table_does_not_keep_whoever_listens_for_owners_alive(self):
+        """상세 스캔 탭의 메서드를 강하게 쥐면 탭을 놓아도 풀리지 않는다 (PySide6 - Qt 가 쥔 연결 ·
+        줄 끝 단추가 표를 붙들고, 표가 탭을 붙든다)."""
+
+        import gc
+        import weakref
+
+        class Listener:
+            def __init__(self):
+                self.got = []
+
+            def chosen(self, name):
+                self.got.append(name)
+
+        listener = Listener()
+        self.paths.on_owner = listener.chosen
+        self.fill_owners(["kim", "lee"])
+        self.paths._on_double_click(0, 1)
+        self.assertEqual(listener.got, ["kim"])
+        alive = weakref.ref(listener)
+        del listener
+        gc.collect()
+        self.assertIsNone(alive())
+        self.assertIsNone(self.paths.on_owner)
+        with patch.object(self.path_actions, "open_terminal"):
+            self.paths._on_double_click(0, 1)   # 받던 쪽이 없으면 조용히 터미널
+
+
 class RowActionTests(_TableCase):
     def test_the_hovered_row_shows_buttons_at_its_end(self):
         self.fill_owners(["kim", "lee"])
