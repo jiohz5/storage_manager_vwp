@@ -284,6 +284,7 @@ class LoadGuard:
     (`nightly_scan._Throttle.set_level`)."""
 
     def __init__(self, lanes: int, threads: int, settings, mode: str = "night", daytime: bool = False,
+                 day_hours: Optional[Callable[[], bool]] = None,
                  on_level: Optional[Callable[[int, int], None]] = None,
                  journal: Optional["Journal"] = None, clock: Callable[[], float] = time.monotonic):
         self.steps = ladder(lanes, threads)
@@ -292,6 +293,7 @@ class LoadGuard:
         self.ref = Reference()
         self.mode = mode
         self.daytime = bool(daytime)
+        self._day_hours = day_hours
         self._settings = settings
         self._on_level = on_level
         self._journal = journal
@@ -369,6 +371,20 @@ class LoadGuard:
                 self.held_seconds += self._clock() - self._held_at
                 self._held_at = None
 
+    def _day_now(self) -> bool:
+        """낮 기준(남 CPU 문턱까지)으로 보나 - 낮 실행이거나, 밤 · 주말 실행이 사람이 일하는 시각에 있을 때
+        (`day_hours`, `nightly_scan.working_hours`). 2026-12-20 사용자 "주말 출근한 인원들의 실제 작업 부하가
+        느껴지면 다시 세기를 낮추는 (주말 낮) 보험". NFS 왕복 · 남 D 대기 · 메모리는 늘 본다."""
+
+        if self.daytime:
+            return True
+        if self._day_hours is None:
+            return False
+        try:
+            return bool(self._day_hours())
+        except Exception:  # pragma: no cover - 시계를 못 읽으면 밤 기준
+            return False
+
     # -- 벌마다 --
     def observe(self, sample: Optional[dict]) -> None:
         if not sample:
@@ -383,7 +399,7 @@ class LoadGuard:
             self._tell(kind, fields)
 
     def _while_running(self, sample: dict) -> List[Tuple[str, dict]]:
-        letters, reasons = check(sample, self.ref, self._settings, self.daytime)
+        letters, reasons = check(sample, self.ref, self._settings, self._day_now())
         if not letters:
             self._flagged = []
             self._flag_letters = ""
@@ -414,7 +430,7 @@ class LoadGuard:
                              "values": _values(brake, self.ref)})]
 
     def _while_held(self, sample: dict) -> List[Tuple[str, dict]]:
-        if self.state == STATE_WAIT and heavy_without_us(summarize([sample]), self._settings, self.daytime):
+        if self.state == STATE_WAIT and heavy_without_us(summarize([sample]), self._settings, self._day_now()):
             # 남의 부하가 아직 - 우리 없는 1분을 처음부터 다시 센다 (반쯤 잦아든 1분과 견주면 우리 탓을 놓친다)
             del self._quiet[SETTLE_SAMPLES:]
             return []
@@ -427,7 +443,7 @@ class LoadGuard:
             return []
         window = usable[-MONITOR_SAMPLES:]
         quiet = summarize(window)
-        heavy = heavy_without_us(quiet, self._settings, self.daytime)
+        heavy = heavy_without_us(quiet, self._settings, self._day_now())
         if heavy:
             if self.state != STATE_WAIT:
                 self.state = STATE_WAIT

@@ -116,11 +116,11 @@ class _Night(unittest.TestCase):
         config_module.save_config(self.data_dir, self.config)
         self.lister = lambda path: [f"{path}/d1", f"{path}/d2"]
 
-    def run_night(self, **patches):
-        tuesday_night = datetime(2026, 12, 15, 23, 0)
+    def run_night(self, at=None, **patches):
+        when = at or datetime(2026, 12, 15, 23, 0)   # 화요일 밤
         with patch("smvwp.detail_scan.subprocess.run", side_effect=FakeCommandRunner()):
             return nightly_scan.run_nightly_scan(
-                self.data_dir, self.config, triggered_by="cron", clock=lambda: tuesday_night,
+                self.data_dir, self.config, triggered_by="cron", clock=lambda: when,
                 top_level_lister=self.lister)
 
     def rows(self):
@@ -190,7 +190,7 @@ class NightErrorTests(_Night):
         self.assertEqual(backup.why, (night_story.WHY_BACKUP_DAY, {}))
 
     def test_when_the_projects_are_already_done_tonight_the_backup_still_waits(self):
-        """같은 밤 두 번째 실행 (주말 토요일 22시 cron · setup_cron 이 다시 띄운 것) 은 이 밤에 끝낸 프로젝트를
+        """평일 밤 두 번째 실행 (setup_cron 이 다시 띄운 것 · 창의 자동 스캔) 은 이 밤에 끝낸 프로젝트를
         건너뛰어 백업만 남는다. 판 .18.3 은 문을 '둘째 몫 앞' 에만 두어 백업이 첫 몫이 되면 밤에 돌았다
         (2026-12-19 사용자 "왜 아직 백업 계정을 밤에 돌고 있었지")."""
 
@@ -207,6 +207,52 @@ class NightErrorTests(_Night):
         with scan_store.session(self.data_dir) as conn:
             state = scan_store.get_account_state(conn, self.accounts["pd_backup"].account_id)
         self.assertIsNone(state.last_completed_generation, "백업은 재지 않았다")
+
+    # 주말 · 공휴일 한 구간 (금 22시 ~ 월 아침) - 토요일 밤에 돈다.
+    SATURDAY_NIGHT = datetime(2026, 12, 19, 23, 0)
+
+    def weekend(self):
+        self.config.settings.detail_scan_weekend_through = True
+        self.give_backup_a_location()
+
+    def test_on_a_weekend_the_backup_runs_once_every_project_finished(self):
+        """2026-12-20 사용자 "금 22시부터 월 06시를 한 구간으로 잡고 프로젝트 계정이 스캐닝이 끝나면 백업 계정을
+        확인". 판 .18.3 ~ .19.1 은 주말에도 백업을 열지 않았다."""
+
+        self.weekend()
+        self.run_night(at=self.SATURDAY_NIGHT)
+        rows = self.rows()
+        self.assertEqual({name: row["status"] for name, row in rows.items()},
+                         {name: journal.DONE for name in self.names})
+        self.assertEqual(rows["pd_backup"]["phase"], 1, "프로젝트 뒤에")
+
+    def test_on_a_weekend_a_project_left_unfinished_holds_the_backup(self):
+        """오류로 끝난 프로젝트는 '끝났다' 가 아니다 - 백업을 열지 않고 못 끝낸 프로젝트를 남긴다."""
+
+        self.weekend()
+        with self.failing("project_a"):
+            self.run_night(at=self.SATURDAY_NIGHT)
+        rows = self.rows()
+        self.assertEqual(rows["project_b"]["status"], journal.DONE)
+        self.assertEqual(rows["pd_backup"]["status"], journal.PLANNED)
+        code, detail = journal.split_note(rows["pd_backup"]["note"])
+        self.assertEqual((code, detail), (journal.NOTE_PROJECTS_FIRST, "project_a"))
+        story = night_story.load(self.data_dir, guard_events=[])
+        backup = {block.name: block for block in story.blocks}["pd_backup"]
+        self.assertEqual(backup.why, (night_story.WHY_PROJECTS_FIRST, {"names": "project_a"}))
+
+    def test_on_a_weekend_a_later_run_opens_the_backup_once_the_projects_are_done(self):
+        """같은 구간 뒤 실행 (토요일 22시 cron · setup_cron 이 다시 띄움) - 프로젝트는 이 구간에 이미 끝냈다."""
+
+        self.weekend()
+        friday = datetime(2026, 12, 18, 23, 30).astimezone(timezone.utc).isoformat()
+        with scan_store.session(self.data_dir) as conn:
+            for name in ("project_a", "project_b"):
+                scan_store.mark_generation_completed(conn, self.accounts[name].account_id, 1, completed_at=friday)
+        self.run_night(at=self.SATURDAY_NIGHT)
+        rows = self.rows()
+        self.assertEqual(rows["project_a"]["status"], journal.SKIPPED)
+        self.assertEqual(rows["pd_backup"]["status"], journal.DONE)
 
     def test_without_the_gate_the_backup_would_have_run(self):
         """막는 것은 문 (`night_projects_only`) 이다 - 갈래가 오류 뒤에도 이어 도니 문이 없으면 백업이 돈다."""

@@ -497,15 +497,37 @@ def off_shift(daytime: bool) -> Callable[[config_module.Account], bool]:
     return health.looks_like_backup
 
 
-def night_projects_only(daytime: bool, settings) -> bool:
-    """밤(주말 포함)은 프로젝트만 - 뒤 몫(백업)을 아예 열지 않나 (`strict_shift` 일 때).
+def night_projects_only(daytime: bool, settings, holiday: bool = False) -> bool:
+    """평일 밤은 프로젝트만 - 뒤 몫(백업)을 아예 열지 않나 (`strict_shift` 이고 주말 · 공휴일 구간이 아닐 때).
 
     2026-12-18 사용자 "백업 계정 스캐닝은 평일 주간에 새로 생긴 dir 기준으로만" · "평일 밤이건 주말이건
-    프로젝트 계정들 위주로". 판 .18.1 은 프로젝트가 모두 바퀴를 끝내면 남은 밤에 백업을 열었고, 그 전에는
-    프로젝트가 오류로 끝나도 몫이 '끝났다' 로 보여 밤에 백업이 돌았다. 낮 스캔이 꺼져 있으면 백업이 돌 때가
-    밤뿐이라 예전처럼 프로젝트 뒤에 연다."""
+    프로젝트 계정들 위주로", 2026-12-20 "금 22시부터 월 06시를 한 구간으로 잡고 프로젝트 계정이 스캐닝이
+    끝나면 백업 계정을 확인". 주말 · 공휴일 구간(`holiday`)은 프로젝트가 모두 바퀴를 끝낸 뒤에 백업을 연다
+    (`projects_unfinished`). 낮 스캔이 꺼져 있으면 백업이 돌 때가 밤뿐이라 평일 밤에도 프로젝트 뒤에 연다."""
 
-    return strict_shift(daytime, settings)
+    return strict_shift(daytime, settings) and not holiday
+
+
+def projects_unfinished(outcomes) -> List[str]:
+    """앞 몫에서 바퀴를 못 끝낸 계정 이름 - 경로를 못 본 계정 · 이 구간에 이미 끝낸 계정은 빼고.
+
+    오류로 끝난 프로젝트는 '끝났다' 가 아니다 (판 .18.1 - 예전에는 오류로 끝나도 몫이 끝난 것으로 보여 백업이
+    돌았다). 경로를 못 본 계정은 돌아도 끝낼 수 없으니 백업을 막지 않는다."""
+
+    return [outcome.account_name for outcome in outcomes
+            if outcome.baseline_status not in (DRAIN_DONE, BASELINE_UNAVAILABLE, BASELINE_SKIPPED)]
+
+
+def working_hours(settings, clock: Callable[[], datetime]) -> Callable[[], bool]:
+    """밤 · 주말 실행이 지금 사람이 일하는 시각(평소 시간창 밖 - 주말 낮)에 있나 - 부하 안전장치가 낮 기준
+    (남 CPU 문턱)도 보게 (`loadguard.LoadGuard(day_hours=)`).
+
+    2026-12-20 사용자 "금 22시 ~ 월 06시는 평일 밤처럼 걸되, 주말 출근한 인원들의 실제 작업 부하가 느껴지면
+    다시 세기를 낮추는 (주말 낮) 보험"."""
+
+    start = int(settings.detail_scan_window_start_hour)
+    end = int(settings.detail_scan_window_end_hour)
+    return lambda: not scan_window.is_within_window(clock(), start, end)
 
 
 def scan_roots(account) -> Optional[List[str]]:
@@ -2141,6 +2163,10 @@ def _scan_under_lock(
         logger.info("담기는 위치가 없는 백업 계정 %d개는 재지 않습니다 (계정 설정에서 적으세요): %s",
                     len(rootless), ", ".join(account.name for account in rootless[:5]))
     phases = shift_phases(accounts, deferred_ids)
+    # 주말 · 공휴일 한 구간 (금 22시 ~ 월 아침, `scan_window.weekend_block`) - 백업은 프로젝트가 모두 끝난 뒤에.
+    holiday = bool(weekend_night) or scan_window.weekend_block(
+        local_now, settings.detail_scan_window_start_hour, settings.detail_scan_window_end_hour,
+        scan_window.weekend_through(settings)) is not None
     per_volume = night_per_volume(settings, bool(daytime), bool(weekend_night))
     plans = [_plan_groups(phase, parallel_accounts, per_volume) for phase in phases]
     # 기록 · 세기는 두 몫 가운데 많이 동시에 도는 쪽으로 (몫마다 갈래 수가 다를 수 있다).
@@ -2166,7 +2192,8 @@ def _scan_under_lock(
 
         guard = loadguard.LoadGuard(
             effective_parallel, walk_threads, settings, mode=mode_of(bool(daytime), bool(weekend_night)),
-            daytime=bool(daytime), on_level=on_level, journal=loadguard.Journal(data_dir, run_id))
+            daytime=bool(daytime), day_hours=None if daytime else working_hours(settings, clock),
+            on_level=on_level, journal=loadguard.Journal(data_dir, run_id))
         guard_loop = loadguard.GuardLoop(
             guard, _new_guard_meter([account.path for account in config_module.enabled_accounts(config)]),
             on_sample=lambda current: scan_now.BOARD.update(guard=current.board()))
@@ -2242,14 +2269,26 @@ def _scan_under_lock(
                     if deadline_reached():
                         status = STATUS_PAUSED
                         break
-                # 평일 밤 · 주말은 프로젝트만 - 백업은 평일 낮에만 (2026-12-18). 뒤 몫이 첫 몫일 때도 - 같은 밤
-                # 두 번째 실행 (주말 토요일 22시 · setup_cron 이 다시 띄움) 은 이 밤에 끝낸 프로젝트를 건너뛰어
-                # 백업만 남는다. 판 .18.3 은 이 문을 둘째 몫 앞에만 두어 그때 백업이 밤에 돌았다 (2026-12-19).
-                if phase[0].account_id in deferred_ids and night_projects_only(daytime, settings):
-                    logger.info("밤 · 주말은 프로젝트만 - 백업 %d개는 평일 낮에 잽니다", len(phase))
-                    _journal_note(conn, run_id, [account.account_id for account in phase],
-                                  scan_store.run_accounts.note_text(scan_store.run_accounts.NOTE_BACKUP_DAY))
-                    break
+                # 평일 밤은 프로젝트만 - 백업은 평일 낮에 (2026-12-18). 뒤 몫이 첫 몫일 때도 - 같은 밤 두 번째
+                # 실행 (setup_cron 이 다시 띄움 등) 은 이 밤에 끝낸 프로젝트를 건너뛰어 백업만 남는다. 판 .18.3 은
+                # 이 문을 둘째 몫 앞에만 두어 그때 백업이 밤에 돌았다 (2026-12-19).
+                if phase[0].account_id in deferred_ids:
+                    held = [account.account_id for account in phase]
+                    if night_projects_only(daytime, settings, holiday):
+                        logger.info("평일 밤은 프로젝트만 - 백업 %d개는 평일 낮에 잽니다", len(phase))
+                        _journal_note(conn, run_id, held,
+                                      scan_store.run_accounts.note_text(scan_store.run_accounts.NOTE_BACKUP_DAY))
+                        break
+                    # 주말 · 공휴일 구간은 프로젝트가 모두 바퀴를 끝낸 뒤에 (2026-12-20). 이 구간에 이미 끝낸
+                    # 프로젝트는 건너뛴 것 (`parts[0]`) 이라 막지 않는다.
+                    unfinished = (projects_unfinished(parts[-1])
+                                  if holiday and strict_shift(daytime, settings) else [])
+                    if unfinished:
+                        logger.info("주말 · 공휴일 - 프로젝트 %d개가 바퀴를 못 끝내(%s) 백업 %d개는 열지 않습니다",
+                                    len(unfinished), ", ".join(unfinished[:5]), len(phase))
+                        _journal_note(conn, run_id, held, scan_store.run_accounts.note_text(
+                            scan_store.run_accounts.NOTE_PROJECTS_FIRST, ", ".join(unfinished)))
+                        break
                 outcomes: List[AccountOutcome] = []
                 parts.append(outcomes)
                 if run_parallel and in_processes:

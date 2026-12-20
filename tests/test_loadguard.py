@@ -30,6 +30,34 @@ def heavy(rtt=3.0, **kwargs):
     return quiet(rtt=rtt, ours=600.0, **kwargs)
 
 
+class WorkingHoursTests(unittest.TestCase):
+    def test_working_hours_are_the_hours_outside_the_usual_window(self):
+        settings = config_module.Settings()
+        settings.detail_scan_window_start_hour, settings.detail_scan_window_end_hour = 22, 6
+        settings.detail_scan_weekend_through = True
+        for when, working in ((datetime(2026, 12, 19, 10, 0), True),     # 토요일 낮
+                              (datetime(2026, 12, 19, 23, 0), False),    # 토요일 밤
+                              (datetime(2026, 12, 21, 3, 0), False),     # 월요일 새벽 (같은 구간)
+                              (datetime(2026, 12, 21, 6, 30), True)):    # 월요일 아침
+            self.assertEqual(nightly_scan.working_hours(settings, lambda when=when: when)(), working, when)
+
+
+class NightGuardHoursTests(_ScanHarness, unittest.TestCase):
+    def test_a_night_run_hands_the_guard_its_working_hours(self):
+        seen = []
+        real = loadguard.LoadGuard
+
+        def spy(*args, **kwargs):
+            seen.append(kwargs.get("day_hours"))
+            return real(*args, **kwargs)
+
+        with patch.object(nightly_scan.loadguard, "LoadGuard", side_effect=spy):
+            self._run(now=datetime(2026, 12, 15, 23, 0))
+        self.assertEqual(len(seen), 1)
+        self.assertIsNotNone(seen[0], "밤 실행도 일하는 시각을 안다")
+        self.assertFalse(seen[0](), "화요일 23시는 일하는 시각이 아니다")
+
+
 class LadderTests(unittest.TestCase):
     def test_lanes_halve_first_then_threads(self):
         self.assertEqual([loadguard.label(step) for step in loadguard.ladder(7, 8)],
@@ -106,6 +134,20 @@ class GuardTests(unittest.TestCase):
         self.assertIn("NFS 왕복 3.0ms (쉴 때 0.5ms)", logs.output[0])
         self.assertIn("멈춤", guard.note())
         self.assertEqual(guard.board()["state"], "hold")
+
+    def test_a_night_run_in_working_hours_also_watches_others_cpu(self):
+        """2026-12-20 사용자 "금 22시 ~ 월 06시는 평일 밤처럼 걸되, 주말 출근한 인원들의 실제 작업 부하가 느껴지면
+        다시 세기를 낮추는 (주말 낮) 보험". 남 CPU 문턱은 낮 기준에만 있었다 - 밤 · 주말 실행도 사람이 일하는
+        시각(평소 시간창 밖)엔 본다."""
+
+        busy = quiet(others=75.0)    # 우리는 조용하고 남이 바쁨
+        for working, held in ((False, False), (True, True)):
+            guard = loadguard.LoadGuard(7, 16, SETTINGS, mode="weekend", daytime=False,
+                                        day_hours=lambda working=working: working, clock=_Clock())
+            guard.set_reference([quiet()], "start")
+            for _ in range(loadguard.BRAKE_SAMPLES):
+                guard.observe(busy)
+            self.assertEqual(guard.state == loadguard.STATE_HOLD, held, f"일하는 시각 {working}")
 
     def test_a_calm_sample_starts_the_count_over(self):
         guard = self.guard()
