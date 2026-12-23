@@ -59,6 +59,7 @@ from . import (
     loadtest,
     loadtest_mark,
     loadwatch,
+    lock_log,
     notable,
     notifications,
     paths,
@@ -120,6 +121,7 @@ class AccountOutcome:
     # (`search_index.merge` - 이름은 크기 순회가 체크포인트마다 이미 남겼다).
     search_status: str = "skipped"
     search_entries: int = 0
+    busy: bool = False   # 스캔 DB 가 잠겨 못 끝냄 - 이 실행에서 다시 (`_again_after_lock`)
 
 
 @dataclass
@@ -346,6 +348,7 @@ def _drain_checkpoints(
                         # '오류' 로 그 밤을 잃음).
                         logger.warning("스캔 DB 가 잠겨 넣지 못했습니다 - 대기로 두고 맨 뒤에 다시: %s",
                                        checkpoint["path"])
+                        lock_log.write(data_dir, lock_log.LATER, account=account.name, path=checkpoint["path"])
                         continue
                     # 예상 못한 오류(예: NFS 위의 "database is locked"). 예전에는
                     # 작업자가 여럿이면 이 예외가 스레드만 조용히 끝냈고, 다 죽으면
@@ -359,6 +362,7 @@ def _drain_checkpoints(
                     if sqlite_db.is_busy(exc):
                         # 다시 해도 잠겼던 것은 이 실행에서 놓는다 (대기로 남아 다음 실행이 잇는다) -
                         # 다른 작업자는 남은 것을 계속 한다.
+                        lock_log.write(data_dir, lock_log.SKIP, account=account.name, path=checkpoint["path"])
                         continue
                     return
                 finally:
@@ -1023,12 +1027,13 @@ def _process_account(
                 wait = waits.pop(0)
                 logger.warning("%s: 스캔 DB 가 잠겨 %.0f초 뒤 이어서 잽니다 (%s)", account.name, wait,
                                feedback.exception_code(exc))
+                lock_log.write(data_dir, lock_log.AGAIN, account=account.name, seconds=wait, round=0)
                 _sleep(wait)
     except BaseException as exc:
         _journal_end(conn, run_id, account, scan_store.run_accounts.FAILED, None, since,
                      note=_note(scan_store.run_accounts.NOTE_ERROR, exc))
         raise
-    _journal_end(conn, run_id, account, baseline_status, generation, since)
+    note = _journal_end(conn, run_id, account, baseline_status, generation, since)
     logger.info("계정 끝 %s: %s, 세대 %s, %.1f분", account.name, baseline_status, generation,
                 (time.monotonic() - started) / 60)
     # 이름 목록은 바퀴를 끝낸 계정만 잇는다. 경로를 못 보는 밤에 이으면 '아무것도 없다' 로
@@ -1039,6 +1044,7 @@ def _process_account(
             account_name=account.name,
             baseline_status=baseline_status,
             baseline_generation=generation,
+            busy=baseline_status == DRAIN_FAILED and "database is locked" in (note or ""),
         )
 
     index_started = time.monotonic()
@@ -1105,13 +1111,16 @@ def _journal_start(conn, run_id: Optional[str], account) -> Optional[str]:
 
 
 def _journal_end(conn, run_id: Optional[str], account, status: str, generation, since: Optional[str],
-                 note: Optional[str] = None) -> None:
+                 note: Optional[str] = None) -> Optional[str]:
+    """끝난 까닭을 돌려준다 (없으면 None)."""
+
     clock = detail_scan.take_clock(account.account_id)
-    if not run_id:
-        return
     note = note or (clock.note if clock is not None and clock.note else None)
+    if not run_id:
+        return note
     _journal_write(account, "끝", lambda: scan_store.run_accounts.ended(
         conn, run_id, account.account_id, status, generation, since, note=note, clock=clock))
+    return note
 
 
 def _journal_index(conn, run_id: Optional[str], account, seconds: float) -> None:
@@ -1129,10 +1138,51 @@ def _process_account_safely(conn, data_dir, account, *args) -> "AccountOutcome":
 
     try:
         return _process_account(conn, data_dir, account, *args)
-    except Exception:
+    except Exception as exc:
         logger.exception("계정 %s 를 재다 오류 - 같은 갈래의 다음 계정으로 갑니다", account.name)
+        if conn.in_transaction:
+            conn.rollback()      # 다음 계정이 같은 연결을 쓴다
         return AccountOutcome(account_id=account.account_id, account_name=account.name,
-                              baseline_status=DRAIN_FAILED, baseline_generation=None)
+                              baseline_status=DRAIN_FAILED, baseline_generation=None,
+                              busy=sqlite_db.is_busy(exc))
+
+
+# 잠겨서 못 끝낸 계정을, 같은 갈래의 다른 계정을 다 돈 뒤 다시 하기 전에 쉬는 초들 (한 번에 한 바퀴).
+LOCK_ROUND_WAITS = (60.0, 300.0)
+
+
+def _again_after_lock(data_dir: Path, accounts, outcomes: List["AccountOutcome"], run_one, stopped) -> None:
+    """스캔 DB 가 잠겨 못 끝낸 계정을 **이 실행 안에서** 다시 잰다 - `outcomes` 를 새 결과로 바꾼다.
+
+    예전에는 다음 계정으로 넘어가기만 해서 그 계정은 다음 밤까지 빠졌다 (2026-12-23 사용자 "멈추고 냅두면
+    그대로 전체 누락"). 끝낸 폴더는 남아 있어 그 자리부터 잇는다. 끝내 안 되면 `left` 로 남긴다."""
+
+    by_id = {account.account_id: account for account in accounts}
+
+    def failed() -> List[int]:
+        return [index for index, outcome in enumerate(outcomes)
+                if outcome.busy and outcome.account_id in by_id]
+
+    for number, wait in enumerate(LOCK_ROUND_WAITS, 1):
+        if not failed() or stopped():
+            break
+        logger.warning("스캔 DB 가 잠겨 못 끝낸 %d계정을 %.0f초 뒤 다시 잽니다 (%d/%d): %s", len(failed()), wait,
+                       number, len(LOCK_ROUND_WAITS),
+                       ", ".join(outcomes[index].account_name for index in failed()))
+        until = time.monotonic() + wait
+        while time.monotonic() < until and not stopped():
+            _sleep(min(5.0, max(0.0, until - time.monotonic())))
+        for index in failed():
+            if stopped():
+                break
+            account = by_id[outcomes[index].account_id]
+            lock_log.write(data_dir, lock_log.AGAIN, account=account.name, seconds=wait, round=number)
+            outcomes[index] = run_one(account)
+            if outcomes[index].baseline_status == DRAIN_DONE:
+                lock_log.write(data_dir, lock_log.RECOVERED, account=account.name, account_id=account.account_id)
+    for index in failed():
+        lock_log.write(data_dir, lock_log.LEFT, account=outcomes[index].account_name,
+                       account_id=outcomes[index].account_id)
 
 
 def _plan_rows(ranked, phases, plans, skipped) -> list:
@@ -1217,30 +1267,27 @@ def _run_accounts_serial(
 ) -> str:
     """지금까지의 동작 그대로 - 계정을 하나씩 순서대로."""
 
+    def run_one(account):
+        active.enter()
+        try:
+            return _process_account_safely(
+                conn, data_dir, account, settings, clock, should_stop, deadline_reached,
+                top_level_lister, load, run_id)
+        finally:
+            active.leave()
+
     for account in accounts:
         if should_stop():
             return STATUS_STOPPED
         if deadline_reached():
             return STATUS_PAUSED
-        active.enter()
-        try:
-            outcome = _process_account_safely(
-                conn,
-                data_dir,
-                account,
-                settings,
-                clock,
-                should_stop,
-                deadline_reached,
-                top_level_lister,
-                load,
-                run_id,
-            )
-        finally:
-            active.leave()
+        outcome = run_one(account)
         outcomes.append(outcome)
         if _outcome_interrupted(outcome):
             return STATUS_STOPPED if should_stop() else STATUS_PAUSED
+    _again_after_lock(data_dir, accounts, outcomes, run_one, lambda: should_stop() or deadline_reached())
+    if any(_outcome_interrupted(outcome) for outcome in outcomes):
+        return STATUS_STOPPED if should_stop() else STATUS_PAUSED
     return STATUS_COMPLETED
 
 
@@ -1335,24 +1382,19 @@ def _run_accounts_parallel(
         gate = throttle.gate(_group_name(group), should_stop, deadline_reached) if throttle else None
         ask = _gated(gate, should_stop)
         with scan_store.patient_session(data_dir) as worker_conn:
+            def run_one(account):
+                return _process_account_safely(
+                    worker_conn, data_dir, account, settings, clock, ask, deadline_reached,
+                    top_level_lister, load, run_id)
+
             active.enter()
             try:
                 for account in group:
                     # 순서를 기다리는 동안 시간창이 끝났을 수 있다.
                     if ask() or deadline_reached():
                         break
-                    produced.append(_process_account_safely(
-                        worker_conn,
-                        data_dir,
-                        account,
-                        settings,
-                        clock,
-                        ask,
-                        deadline_reached,
-                        top_level_lister,
-                        load,
-                        run_id,
-                    ))
+                    produced.append(run_one(account))
+                _again_after_lock(data_dir, group, produced, run_one, lambda: ask() or deadline_reached())
                 return produced
             finally:
                 active.leave()
@@ -1571,13 +1613,16 @@ def _run_group_job(job: _GroupJob) -> List[AccountOutcome]:
                              group=_group_name(job.accounts))
     try:
         with scan_store.patient_session(data_dir) as conn:
+            def run_one(account):
+                return _process_account_safely(
+                    conn, data_dir, account, job.settings, datetime.now, ask,
+                    deadline_reached, _default_top_level_lister, load, job.run_id)
+
             for account in job.accounts:
                 if ask() or deadline_reached():
                     break
-                produced.append(_process_account_safely(
-                    conn, data_dir, account, job.settings, datetime.now, ask,
-                    deadline_reached, _default_top_level_lister, load, job.run_id,
-                ))
+                produced.append(run_one(account))
+            _again_after_lock(data_dir, job.accounts, produced, run_one, lambda: ask() or deadline_reached())
     finally:
         if gate is not None:
             gate.release()

@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from . import __version__, feedback, i18n, scan_store, sqlite_db, store
+from . import __version__, feedback, i18n, lock_log, scan_store, sqlite_db, store
 
 SCAN_DAYS = 7
 SCAN_ROWS = 300
@@ -32,8 +32,9 @@ CHECK_TIMEOUT_SECONDS = 5.0
 BUSY, LONG_LOCK, SLOW, PERMISSION, DISK_FULL = "busy", "long_lock", "slow", "permission", "disk_full"
 DISK_IO, CORRUPT, MISSING, TIMEOUT, MEMORY = "disk_io", "corrupt", "missing", "timeout", "memory"
 LANE_DIED, WARNING, UNKNOWN = "lane_died", "warning", "unknown"
+LOCK_STORY = "lock_story"      # 잠김의 까닭과 한 일 (`lock_item`)
 KINDS = (BUSY, LONG_LOCK, SLOW, PERMISSION, DISK_FULL, DISK_IO, CORRUPT, MISSING, TIMEOUT, MEMORY,
-         LANE_DIED, WARNING, UNKNOWN)
+         LANE_DIED, WARNING, UNKNOWN, LOCK_STORY)
 
 _WORDS = (
     (BUSY, ("database is locked", "database table is locked", "is busy")),
@@ -63,6 +64,7 @@ class Item:
     first: Optional[datetime] = None
     last: Optional[datetime] = None
     accounts: List[str] = field(default_factory=list)
+    story: List[str] = field(default_factory=list)   # 설명을 통째로 (`lock_item`)
 
     def title(self) -> str:
         return i18n.t(f"report_issue.why.{self.kind}.title")
@@ -215,8 +217,116 @@ def _local(text) -> Optional[datetime]:
 def ordered(items: Sequence[Item]) -> List[Item]:
     """오류 먼저, 그 안에서는 마지막에 난 것부터."""
 
-    return sorted(items, key=lambda item: (item.level != "E", -(item.last or datetime.min).timestamp()
+    return sorted(items, key=lambda item: (item.kind != LOCK_STORY, item.level != "E", -(item.last or datetime.min).timestamp()
                                            if item.last else 0.0))
+
+
+# -- 잠김의 까닭과 한 일 ---------------------------------------------------------
+
+# 붙잡은 코드 자리(`모듈.함수`)의 앞머리 -> 무슨 일이었나 (`report_issue.lock.job.*`). 앞의 것이 이긴다.
+_JOBS = (("scan_store.results._delete_in_pieces", "prune"), ("scan_store.results.prune", "prune"),
+         ("scan_store.checkpoints.reset", "prune"), ("scan_store.snapshot_rows", "prune"),
+         ("scan_store.results", "save"), ("scan_store.checkpoints", "save"), ("detail_scan", "save"),
+         ("scan_store.changes", "finish"), ("scan_store.server", "load"), ("scan_store.runs", "journal"),
+         ("scan_store.run_accounts", "journal"), ("health", "health"), ("scan_status", "screen"),
+         ("dashboard", "screen"), ("store", "samples"), ("usage_log", "journal"))
+
+
+def _job(where: str) -> str:
+    name = next((job for head, job in _JOBS if where.startswith(head)), "other")
+    return i18n.t(f"report_issue.lock.job.{name}")
+
+
+def lock_item(data_dir: Path, days: int = SCAN_DAYS) -> Optional[Item]:
+    """이레 동안의 DB 잠김을 한 건으로 - 누가 붙잡았나 · 그래서 무엇을 했나 · 아직 못 끝낸 계정.
+
+    기다린 일이 없으면 None (오래 쥐었어도 아무도 안 막혔으면 말할 것이 없다)."""
+
+    t = i18n.t
+    events = lock_log.read(Path(data_dir), days)
+    by: Dict[str, List[dict]] = {}
+    for event in events:
+        by.setdefault(event["kind"], []).append(event)
+    acted = [event for event in events if event["kind"] != lock_log.HOLD]
+    if not acted:
+        return None
+    holds, waits = by.get(lock_log.HOLD, []), by.get(lock_log.WAIT, [])
+    guilty: Dict[tuple, dict] = {}
+    unknown = 0
+    # 쓰기를 시작조차 못 하면 기다림 없이 바로 미루거나 이어 재기로 간다 - 그것들도 '막힌 때' 다.
+    blocked = [event for event in acted if event["kind"] in (lock_log.WAIT, lock_log.LATER, lock_log.SKIP)
+               or event["kind"] == lock_log.AGAIN and not event.get("round")]
+    for wait in blocked:
+        found = lock_log.holders_of(wait, holds, sqlite_db.CONNECT_TIMEOUT_SECONDS)
+        if not found:
+            unknown += 1
+            continue
+        for hold in found:
+            entry = guilty.setdefault((hold.get("role", "?"), hold.get("where", "?")),
+                                      {"waits": 0, "longest": 0.0, "hosts": set()})
+            entry["waits"] += 1
+            entry["longest"] = max(entry["longest"], float(hold.get("seconds") or 0))
+            entry["hosts"].add(str(hold.get("host")))
+    lines = [t("report_issue.lock.basics"), "", f"[{t('report_issue.lock.why')}]"]
+    for (role, where), entry in sorted(guilty.items(), key=lambda pair: -pair[1]["waits"]):
+        lines.append("- " + t("report_issue.lock.holder", job=_job(where), role=role, where=where,
+                              host=", ".join(sorted(entry["hosts"])), waits=entry["waits"],
+                              longest=f"{entry['longest']:.0f}"))
+    if unknown or not guilty:
+        lines.append("- " + t("report_issue.lock.unknown", count=max(unknown, 1)))
+    lines += ["", f"[{t('report_issue.lock.did')}]"]
+    if waits:
+        lines.append("- " + t("report_issue.lock.did_wait", count=len(waits),
+                              minutes=f"{sum(float(w.get('seconds') or 0) for w in waits) / 60:.0f}"))
+    if by.get(lock_log.LATER):
+        lines.append("- " + t("report_issue.lock.did_later", count=len(by[lock_log.LATER])))
+    skipped = by.get(lock_log.SKIP, [])
+    if skipped:
+        lines.append("- " + t("report_issue.lock.did_skip", count=len(skipped)))
+        lines += [f"    {event.get('account')}: {event.get('path')}" for event in skipped[-MAX_SKIPPED:]]
+    if by.get(lock_log.AGAIN):
+        lines.append("- " + t("report_issue.lock.did_again", count=len(by[lock_log.AGAIN]),
+                              names=_names(by[lock_log.AGAIN])))
+    if by.get(lock_log.RECOVERED):
+        lines.append("- " + t("report_issue.lock.recovered", names=_names(by[lock_log.RECOVERED])))
+    left = _still_left(Path(data_dir), by.get(lock_log.LEFT, []))
+    lines += ["", f"[{t('report_issue.lock.now')}]",
+              t("report_issue.lock.left", names=", ".join(left)) if left else t("report_issue.lock.none_left")]
+    last = acted[-1]["_at"].astimezone().replace(tzinfo=None)
+    first = acted[0]["_at"].astimezone().replace(tzinfo=None)
+    return Item(code="-", level="E" if left else "W", kind=LOCK_STORY, scan=True, count=len(waits) or len(acted),
+                first=first, last=last, accounts=left, story=lines)
+
+
+MAX_SKIPPED = 10
+
+
+def _names(events: Sequence[dict]) -> str:
+    return ", ".join(dict.fromkeys(str(event.get("account")) for event in events))
+
+
+def _still_left(data_dir: Path, events: Sequence[dict]) -> List[str]:
+    """못 끝냈다고 적힌 뒤로 아직 바퀴를 끝내지 못한 계정 이름."""
+
+    latest = {str(event.get("account_id")): event for event in events}
+    if not latest or not scan_store.db_path(data_dir).exists():
+        return [str(event.get("account")) for event in latest.values()]
+    with scan_store.session(data_dir) as conn:
+        states = scan_store.account_states(conn)
+    out = []
+    for account_id, event in latest.items():
+        done = _aware(getattr(states.get(account_id), "last_completed_at", None))
+        if done is None or done < event["_at"]:
+            out.append(str(event.get("account")))
+    return out
+
+
+def _aware(text) -> Optional[datetime]:
+    try:
+        moment = datetime.fromisoformat(str(text))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.astimezone()
 
 
 # -- 점검 ---------------------------------------------------------------------
@@ -292,6 +402,8 @@ def item_lines(item: Item) -> List[str]:
     """한 건의 설명 - 창의 설명 칸과 리포트가 같은 글."""
 
     t = i18n.t
+    if item.story:
+        return list(item.story)
     out = [f"{t('report_issue.field.what')}: {item.what()}", f"{t('report_issue.field.todo')}: {item.todo()}"]
     if item.places:
         label = t("report_issue.field.place" if item.exact else "report_issue.field.place_guess")

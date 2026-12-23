@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, Iterator, Optional, Sequence
 
-from . import paths
+from . import lock_log, paths
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +106,11 @@ def _caller_at():
 _WRITE_WORDS = ("INSERT", "UPDATE", "DELETE", "REPLACE")
 
 
+def _note_hold(conn, mode: str, where: str, held: float) -> None:
+    lock_log.write(conn.data_dir, lock_log.HOLD, db=conn.db_label, mode=mode, where=where,
+                   seconds=round(held, 1), thread=threading.current_thread().name)
+
+
 class TimedConnection(sqlite3.Connection):
     """쓰기 트랜잭션이 잠금을 쥔 시간을 재는 연결 (`LONG_WRITE_SECONDS` 를 넘으면 로그).
 
@@ -119,6 +124,7 @@ class TimedConnection(sqlite3.Connection):
     _write_where = ""
     _write_site = None
     db_label = ""
+    data_dir: Optional[Path] = None   # 잠김 기록을 둘 곳 (`lock_log`)
     # 묶은 읽기 안인가 (`read_snapshot`) - 그 BEGIN 은 쓰기가 아니다. 쥔 시간은 따로 잰다.
     _snapshot = False
     _read_started = None
@@ -135,6 +141,8 @@ class TimedConnection(sqlite3.Connection):
         if started is None:
             return
         held = time.monotonic() - started
+        if held >= lock_log.HOLD_SECONDS:
+            _note_hold(self, "write", self._write_where, held)
         if held >= LONG_WRITE_SECONDS:
             logger.warning("%s%.1f초 - %s - %s (%s)", LONG_WRITE_PREFIX, held, self.db_label or "?",
                            self._write_where, threading.current_thread().name,
@@ -166,7 +174,7 @@ class TimedConnection(sqlite3.Connection):
             except sqlite3.OperationalError as exc:
                 if not waits or self.in_transaction or not is_busy(exc):
                     raise
-                _wait_out(waits, "읽으려는데", self.db_label)
+                _wait_out(waits, "읽으려는데", self.db_label, self.data_dir, "read")
         self._write_begun()
         return cursor
 
@@ -236,6 +244,7 @@ def connect(
     existed = path.exists()
     conn = sqlite3.connect(str(path), timeout=CONNECT_TIMEOUT_SECONDS, factory=TimedConnection)
     conn.db_label = path.name
+    conn.data_dir = data_dir
     conn.row_factory = sqlite3.Row
     key = str(path)
     try:
@@ -264,8 +273,10 @@ PATIENT_WAITS = (5.0, 15.0, 30.0, 60.0)
 _sleep = time.sleep
 
 
-def _wait_out(waits: list, what: str, label: str) -> None:
+def _wait_out(waits: list, what: str, label: str, data_dir: Optional[Path] = None, op: str = "") -> None:
     wait = waits.pop(0)
+    lock_log.write(data_dir, lock_log.WAIT, db=label, op=op, where=_caller(), seconds=wait,
+                   thread=threading.current_thread().name)
     logger.info("%s DB 가 잠겨 있습니다 (%s) - %.0f초 뒤 다시", what, label or "?", wait)
     _sleep(wait)
 
@@ -281,7 +292,7 @@ def retry_busy(conn: sqlite3.Connection, write, waits: Optional[Sequence[float]]
             conn.rollback()
             if not left or not is_busy(exc):
                 raise
-            _wait_out(left, "쓰려는데", getattr(conn, "db_label", ""))
+            _wait_out(left, "쓰려는데", getattr(conn, "db_label", ""), getattr(conn, "data_dir", None), "write")
 
 
 @contextmanager
@@ -300,7 +311,7 @@ def patient(connect_fn: Callable[[Path], sqlite3.Connection], data_dir: Path) ->
         except sqlite3.OperationalError as exc:
             if not waits or not is_busy(exc):
                 raise
-            _wait_out(waits, "열려는데", "scan")
+            _wait_out(waits, "열려는데", "scan", data_dir, "open")
     if isinstance(conn, TimedConnection):
         conn.patience = PATIENT_WAITS
     try:
@@ -388,6 +399,8 @@ def _snapshot_end(conn: sqlite3.Connection) -> None:
             started, conn._read_started = conn._read_started, None
             conn._snapshot = False
             held = time.monotonic() - started if started is not None else 0.0
+            if held >= lock_log.HOLD_SECONDS:
+                _note_hold(conn, "read", conn._read_where, held)
             if held >= LONG_WRITE_SECONDS:
                 logger.warning("%s%.1f초 - %s - %s (%s)", LONG_READ_PREFIX, held,
                                conn.db_label or "?", conn._read_where,

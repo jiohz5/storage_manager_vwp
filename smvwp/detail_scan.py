@@ -35,7 +35,7 @@ import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
-from . import procio, scan_store, snapshots, sqlite_db, walker
+from . import lock_log, procio, scan_store, snapshots, sqlite_db, walker
 
 logger = logging.getLogger(__name__)
 
@@ -606,6 +606,8 @@ def _write_retrying(conn, path: str, write, account_id: Optional[str] = None):
             wait = waits.pop(0)
             logger.warning("잰 것을 넣으려는데 스캔 DB 가 잠겨 있습니다 - %.0f초 뒤 다시 (%d/%d): %s",
                            wait, attempt, len(SAVE_RETRY_WAITS), path)
+            lock_log.write(getattr(conn, "data_dir", None), lock_log.WAIT, db=getattr(conn, "db_label", ""),
+                           op="save", path=path, seconds=wait, thread=threading.current_thread().name)
             _sleep(wait)
             clock_add(account_id, wait=wait)
 
