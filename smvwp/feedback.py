@@ -188,6 +188,28 @@ def exception_code(exc: BaseException) -> str:
     return "-".join(parts)
 
 
+def exception_places(exc: BaseException) -> List[Tuple[str, int, str]]:
+    """예외가 난 우리 코드 자리 `[(파일, 줄, 함수), ...]` - 난 자리부터, 부른 자리 둘까지."""
+
+    frames = []
+    tb = exc.__traceback__
+    while tb is not None:
+        code = tb.tb_frame.f_code
+        if _ours(code.co_filename):
+            frames.append((rel_path(code.co_filename), tb.tb_lineno, code.co_name))
+        tb = tb.tb_next
+    return list(reversed(frames[-3:]))
+
+
+def exception_place(exc: BaseException) -> str:
+    """`[V1223.2 smvwp/a.py:91 함수 < smvwp/b.py:12 함수]` - 밤 기록에 (둘까지)."""
+
+    places = exception_places(exc)[:2]
+    if not places:
+        return ""
+    return f"[V{version_code()} " + " < ".join(f"{rel}:{line} {name}" for rel, line, name in places) + "]"
+
+
 def _long_message(record: logging.LogRecord) -> str:
     try:
         text = record.getMessage()
@@ -379,6 +401,21 @@ def log_path(data_dir: Path) -> Path:
     return Path(data_dir) / "logs" / f"feedback-{host}.log"
 
 
+def _detail_of(record: logging.LogRecord, letter: str) -> dict:
+    """기록 하나를 사람이 읽을 조각으로 - 다섯 글자 코드로 줄이기 전에 (`error_report.window_items`)."""
+
+    exc = record.exc_info[1] if record.exc_info else None
+    places = exception_places(exc) if exc is not None else []
+    own = (rel_path(record.pathname), record.lineno, record.funcName or "")
+    for path, line in getattr(record, SITES_KEY, None) or ():
+        places.append((rel_path(path), line, ""))
+    if own not in places:
+        places.append(own)
+    return {"level": letter, "message": _long_message(record), "places": places,
+            "kind": type(exc).__name__ if exc is not None else "",
+            "text": str(exc) if exc is not None else "", "slow": bool(getattr(record, SLOW_KEY, False))}
+
+
 class FeedbackLog(logging.Handler):
     """창에서 난 경고·오류를 세고 `[SM 코드]` 줄로 파일에 쌓는다.
 
@@ -399,6 +436,8 @@ class FeedbackLog(logging.Handler):
         self.entries: List[Tuple[float, str, str]] = []
         # 코드(숫자 뺀 것)마다 [몇 번 - 되풀이까지, 처음 시각, 마지막 시각]
         self.tally: Dict[str, list] = {}
+        # 코드마다 마지막 것의 자리 · 종류 · 글 - 오류 보고 창의 설명 (`error_report`)
+        self.details: Dict[str, dict] = {}
         self._seen: Dict[str, None] = {}
         self._last: Dict[str, float] = {}
         self._held: Dict[str, int] = {}
@@ -433,6 +472,7 @@ class FeedbackLog(logging.Handler):
                 tally = self.tally.setdefault(key, [0, record.created, record.created])
                 tally[0] += 1
                 tally[2] = record.created
+                self.details[key] = _detail_of(record, letter)
                 last = self._last.get(key)
                 if last is not None and now - last < REPEAT_SECONDS:
                     self._held[key] = self._held.get(key, 0) + 1

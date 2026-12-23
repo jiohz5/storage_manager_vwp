@@ -27,7 +27,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Dict, Iterator, Optional
+from typing import Callable, Dict, Iterator, Optional, Sequence
 
 from . import paths
 
@@ -152,9 +152,21 @@ class TimedConnection(sqlite3.Connection):
             super().execute("BEGIN IMMEDIATE")
             self._write_begun()
 
+    # 읽기가 잠겨 있을 때 쉬었다 다시 하는 초들 (`patient`) - 비면 예전처럼 바로 오류.
+    patience: Sequence[float] = ()
+
     def execute(self, *args, **kwargs):
         self._take_write_lock(args)
-        cursor = super().execute(*args, **kwargs)
+        # 쓰기는 부르는 쪽이 되돌리고 다시 한다 (`detail_scan._write_retrying`). 묶은 읽기 안도 아니다.
+        waits = [] if self.in_transaction else list(self.patience)
+        while True:
+            try:
+                cursor = super().execute(*args, **kwargs)
+                break
+            except sqlite3.OperationalError as exc:
+                if not waits or self.in_transaction or not is_busy(exc):
+                    raise
+                _wait_out(waits, "읽으려는데", self.db_label)
         self._write_begun()
         return cursor
 
@@ -245,6 +257,56 @@ def connect(
         conn.close()
         raise
     return conn
+
+
+# 스캔 프로세스가 잠긴 DB 를 기다리는 초들 - 한 번마다 `CONNECT_TIMEOUT_SECONDS` 는 따로 기다린다.
+PATIENT_WAITS = (5.0, 15.0, 30.0, 60.0)
+_sleep = time.sleep
+
+
+def _wait_out(waits: list, what: str, label: str) -> None:
+    wait = waits.pop(0)
+    logger.info("%s DB 가 잠겨 있습니다 (%s) - %.0f초 뒤 다시", what, label or "?", wait)
+    _sleep(wait)
+
+
+def retry_busy(conn: sqlite3.Connection, write, waits: Optional[Sequence[float]] = None):
+    """`write()` 한 트랜잭션을 - 잠기면 되돌리고 쉬었다 다시. 다 써도 잠겼으면 그 오류."""
+
+    left = list(PATIENT_WAITS if waits is None else waits)
+    while True:
+        try:
+            return write()
+        except sqlite3.OperationalError as exc:
+            conn.rollback()
+            if not left or not is_busy(exc):
+                raise
+            _wait_out(left, "쓰려는데", getattr(conn, "db_label", ""))
+
+
+@contextmanager
+def patient(connect_fn: Callable[[Path], sqlite3.Connection], data_dir: Path) -> Iterator[sqlite3.Connection]:
+    """`session` 과 같되 여는 것도 읽는 것도 잠겨 있으면 기다렸다 다시 - **스캔 프로세스용.**
+
+    2026-12-23 실기 `E-8M06C-TD5V3-OE` (계정 상태 읽기) · `E-8M06C-9WJDM-OE` (연결의 첫 PRAGMA):
+    DELETE 저널에서는 남이 크게 쓰는 동안 읽기도 막히는데, 다시 하는 것은 '잰 것 넣기' 뿐이라 읽기
+    하나가 계정의 밤을 끝냈다. 창은 쓰지 않는다 - 다음 차례에 다시 읽으면 된다."""
+
+    waits = list(PATIENT_WAITS)
+    while True:
+        try:
+            conn = connect_fn(data_dir)
+            break
+        except sqlite3.OperationalError as exc:
+            if not waits or not is_busy(exc):
+                raise
+            _wait_out(waits, "열려는데", "scan")
+    if isinstance(conn, TimedConnection):
+        conn.patience = PATIENT_WAITS
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 
 @contextmanager

@@ -43,6 +43,7 @@ from .db import (
     connect,
     db_path,
     journal_mode,
+    patient_session,
     session,
     utc_now_iso,
 )
@@ -177,6 +178,7 @@ __all__ = [
     "connect",
     "db_path",
     "journal_mode",
+    "patient_session",
     "session",
     "utc_now_iso",
     "finish_run",

@@ -592,5 +592,11 @@ def session(data_dir: Path):
     return sqlite_db.session(connect, data_dir)
 
 
+def patient_session(data_dir: Path):
+    """`session` 과 같되 잠겨 있으면 기다렸다 다시 (`sqlite_db.patient`) - 스캔 프로세스가 쓴다."""
+
+    return sqlite_db.patient(connect, data_dir)
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()

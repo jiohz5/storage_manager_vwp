@@ -10,6 +10,7 @@
 ## 순서
 
 1. **하다 만 계정** - 그 세대부터 끝낸다 (안 그러면 반쯤 잰 세대가 오래 남는다).
+   여럿이면 오래 못 끝낸 것부터.
 2. **한 번도 못 끝낸 계정.**
 3. **너무 오래 못 본 계정** - 마지막으로 끝낸 지 `detail_scan_max_age_days` 가
    넘었다. 오래된 것부터. 아래 4번이 밤을 다 쓰더라도 굶는 계정이 없게 하는 줄이다.
@@ -139,7 +140,9 @@ def order(candidates: Sequence[Candidate], now: datetime,
         later = 1 if deferred(candidate, reason, strict) else 0
         group = _GROUP[reason]
         if reason in (REASON_RESUME, REASON_NEVER):
-            return (later, group, 0, 0, datetime.min, candidate.index)
+            # 하다 만 것끼리는 오래 못 끝낸 것부터 (한 번도 못 끝낸 것이 맨 앞). 예전에는 설정에 적힌
+            # 순서라, 오류로 하다 만 계정이 여럿인 밤에는 뒤에 적힌 계정이 며칠씩 밀렸다 (2026-12-23).
+            return (later, group, 0, 0, candidate.last_completed_at or datetime.min, candidate.index)
         if reason == REASON_CHANGED:
             return (later, group, -tiers.severity(candidate.tier), -candidate.drift_kb,
                     candidate.last_completed_at, candidate.index)

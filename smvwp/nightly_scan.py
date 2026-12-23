@@ -53,6 +53,7 @@ from . import (
     config as config_module,
     detail_scan,
     dir_memo,
+    feedback,
     health,
     loadguard,
     loadtest,
@@ -302,7 +303,7 @@ def _drain_checkpoints(
     failed = threading.Event()
 
     def worker():
-        with scan_store.session(data_dir) as conn:
+        with scan_store.patient_session(data_dir) as conn:
             while True:
                 if should_stop() or deadline_reached():
                     interrupted.set()
@@ -907,10 +908,16 @@ def finish_generation(conn, data_dir: Path, account, generation: int, settings,
     `now` 는 스캔의 시계(현지 또는 시간대 있는 시각)."""
 
     finished = _utc_iso(now)
-    scan_store.mark_generation_completed(conn, account.account_id, generation, completed_at=finished)
+    sqlite_db.retry_busy(conn, lambda: scan_store.mark_generation_completed(
+        conn, account.account_id, generation, completed_at=finished))
     # 이때의 사용량을 남긴다 - 다음 밤들이 "그 뒤로 얼마나 변했나" 를 보고 많이 변한
     # 계정을 먼저 돈다 (`scan_order`).
-    record_scan_usage(data_dir, account.account_id, conn=conn)
+    # 완료를 적은 뒤로는 무엇이 실패해도 오류로 올리지 않는다 - 다 잰 계정이 '오류' 가 된다.
+    try:
+        record_scan_usage(data_dir, account.account_id, conn=conn)
+    except Exception:
+        conn.rollback()
+        logger.warning("끝낸 때의 사용량을 남기지 못했습니다: %s", account.name, exc_info=True)
     # 잰 범위 - 계정 전체면 빈 글, 백업 계정은 담기는 위치 (`scan_roots`). 앞 바퀴와 범위가 다르면 견주지
     # 않는다 - 계정 전체로 잰 앞 바퀴와 위치만 잰 이 바퀴를 견주면 위치 밖이 모두 '줄었다' 가 된다.
     roots = scan_roots(account)
@@ -999,11 +1006,24 @@ def _process_account(
     started = time.monotonic()
     logger.info("계정 시작 %s (%s)", account.name, account.path)
     since = _journal_start(conn, run_id, account)
+    waits = list(ACCOUNT_RETRY_WAITS)
     try:
-        baseline_status, generation = _process_baseline(
-            conn, data_dir, account, settings, clock, should_stop, deadline_reached,
-            top_level_lister, load, run_id
-        )
+        while True:
+            try:
+                baseline_status, generation = _process_baseline(
+                    conn, data_dir, account, settings, clock, should_stop, deadline_reached,
+                    top_level_lister, load, run_id
+                )
+                break
+            except Exception as exc:
+                # 스캔 DB 잠김은 지나간다 - 끝낸 폴더는 남아 있으니 쉬었다 그 자리부터 잇는다.
+                if not waits or not sqlite_db.is_busy(exc) or deadline_reached():
+                    raise
+                conn.rollback()
+                wait = waits.pop(0)
+                logger.warning("%s: 스캔 DB 가 잠겨 %.0f초 뒤 이어서 잽니다 (%s)", account.name, wait,
+                               feedback.exception_code(exc))
+                _sleep(wait)
     except BaseException as exc:
         _journal_end(conn, run_id, account, scan_store.run_accounts.FAILED, None, since,
                      note=_note(scan_store.run_accounts.NOTE_ERROR, exc))
@@ -1036,14 +1056,20 @@ def _process_account(
     )
 
 
-def _note(code: str, exc: BaseException, where: str = "") -> str:
-    """밤 기록의 까닭 - `코드|E-…-OE 자리 · 종류: 글` (`feedback.exception_code`)."""
+# 계정을 재다 스캔 DB 가 잠겨 멈췄을 때 쉬었다 이어 재는 초들 (`_process_account`).
+ACCOUNT_RETRY_WAITS = (30.0, 120.0)
+_sleep = time.sleep
 
-    from . import feedback
+
+def _note(code: str, exc: BaseException, where: str = "") -> str:
+    """밤 기록의 까닭 - `코드|E-…-OE [판 파일:줄 함수 < 부른 자리] 경로 종류: 글`.
+
+    파일 · 줄을 글로도 남긴다 - 코드는 그 판의 소스로만 풀려, 판을 올린 뒤에는 엉뚱한 줄이 된다
+    (`error_report` 가 읽는다)."""
 
     text = f"{type(exc).__name__}: {exc}"
     return scan_store.run_accounts.note_text(
-        code, " ".join(part for part in (feedback.exception_code(exc), where, text) if part))
+        code, " ".join(part for part in (feedback.exception_code(exc), feedback.exception_place(exc), where, text) if part))
 
 
 # 밤 기록(끝)을 쓰다 스캔 DB 가 잠겼으면 이만큼 쉬고 다시 - 못 쓰면 화면에 '끝 기록 없음' 으로 남는다.
@@ -1308,7 +1334,7 @@ def _run_accounts_parallel(
         # 부하 안전장치 - 허용 수가 줄면 기다린다 (폴더 사이 · 걷던 자리, `loadwatch.VolumeGate`).
         gate = throttle.gate(_group_name(group), should_stop, deadline_reached) if throttle else None
         ask = _gated(gate, should_stop)
-        with scan_store.session(data_dir) as worker_conn:
+        with scan_store.patient_session(data_dir) as worker_conn:
             active.enter()
             try:
                 for account in group:
@@ -1544,7 +1570,7 @@ def _run_group_job(job: _GroupJob) -> List[AccountOutcome]:
         scan_now.BOARD.begin(data_dir, job.run_id, role=scan_now.ROLE_GROUP,
                              group=_group_name(job.accounts))
     try:
-        with scan_store.session(data_dir) as conn:
+        with scan_store.patient_session(data_dir) as conn:
             for account in job.accounts:
                 if ask() or deadline_reached():
                     break
@@ -2276,7 +2302,7 @@ def _scan_under_lock(
     recorder = _new_recorder(settings, load, active, on_server_sample,
                              account_paths=[account.path for account in config_module.enabled_accounts(config)])
     saver.recorder = recorder
-    with scan_store.session(data_dir) as conn:
+    with scan_store.patient_session(data_dir) as conn:
         try:
             scan_store.start_run(conn, run_id, triggered_by)
             scan_store.record_parallelism(conn, run_id, effective_parallel, weekend_night,

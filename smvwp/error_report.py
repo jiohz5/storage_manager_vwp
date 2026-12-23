@@ -1,0 +1,327 @@
+"""오류 리포트 - 코드 뒤에 있는 것을 사람 말로 (Qt 없음).
+
+2026-12-23 사용자 "지금은 코드만 나오니까 무슨 내용을 내가 붙여 주는지도 몰라 · 오류 난 파일 위치를 리포트해
+줘야 다음 버전에서 고치지 · 설명란도 별도로". 오류 보고 창(`gui.report_issue`)이 쓴다.
+
+- 모으는 곳 둘: 이 창에서 난 것(`feedback.FeedbackLog.details`)과 **스캔에서 난 것**(밤 기록
+  `scan_run_accounts.note`, 이레 치) - 스캔은 cron 프로세스라 창의 기록에는 없었다.
+- 설명은 예외 종류와 글로 고른다 (`kind_of`) - 무슨 일 · 할 일 (`report_issue.why.<종류>.*`).
+- 자리는 난 때 글로 남긴 것(`feedback.exception_place`)을 쓴다. 그것이 없는 옛 기록은 지금 소스로 코드를
+  풀고 '어림' 이라 말한다 - 판이 다르면 줄이 다르다.
+- `run_checks` 는 지금도 나는지 보는 점검 - 사용자 데이터는 건드리지 않는다.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from . import __version__, feedback, i18n, scan_store, sqlite_db, store
+
+SCAN_DAYS = 7
+SCAN_ROWS = 300
+CHECK_TIMEOUT_SECONDS = 5.0
+
+# 설명이 있는 종류 - `report_issue.why.<종류>.title|what|todo`.
+BUSY, LONG_LOCK, SLOW, PERMISSION, DISK_FULL = "busy", "long_lock", "slow", "permission", "disk_full"
+DISK_IO, CORRUPT, MISSING, TIMEOUT, MEMORY = "disk_io", "corrupt", "missing", "timeout", "memory"
+LANE_DIED, WARNING, UNKNOWN = "lane_died", "warning", "unknown"
+KINDS = (BUSY, LONG_LOCK, SLOW, PERMISSION, DISK_FULL, DISK_IO, CORRUPT, MISSING, TIMEOUT, MEMORY,
+         LANE_DIED, WARNING, UNKNOWN)
+
+_WORDS = (
+    (BUSY, ("database is locked", "database table is locked", "is busy")),
+    (DISK_FULL, ("disk is full", "no space left", "disk quota exceeded")),
+    (CORRUPT, ("malformed", "not a database", "disk image")),
+    (PERMISSION, ("permission denied", "readonly database", "read-only", "operation not permitted")),
+    (DISK_IO, ("disk i/o error", "input/output error", "stale file handle", "unable to open database")),
+    (MISSING, ("no such file", "not a directory")),
+    (TIMEOUT, ("timed out",)),
+)
+_TYPES = {"PermissionError": PERMISSION, "FileNotFoundError": MISSING, "NotADirectoryError": MISSING,
+          "MemoryError": MEMORY, "TimeoutExpired": TIMEOUT, "TimeoutError": TIMEOUT}
+
+
+@dataclass
+class Item:
+    code: str                                   # 숫자 없는 코드 `E-…-OE`
+    level: str = "E"
+    kind: str = UNKNOWN
+    error: str = ""                             # `OperationalError: database is locked`
+    message: str = ""                           # 그때 남긴 말
+    places: List[Tuple[str, int, str]] = field(default_factory=list)   # 난 자리부터 (파일, 줄, 함수)
+    exact: bool = True                          # 자리를 난 때 남겼나 (아니면 지금 소스로 푼 어림)
+    version: str = ""                           # 난 판 (모르면 빈 글)
+    scan: bool = False                          # 스캔(cron)에서 났나
+    count: int = 1
+    first: Optional[datetime] = None
+    last: Optional[datetime] = None
+    accounts: List[str] = field(default_factory=list)
+
+    def title(self) -> str:
+        return i18n.t(f"report_issue.why.{self.kind}.title")
+
+    def what(self) -> str:
+        return i18n.t(f"report_issue.why.{self.kind}.what")
+
+    def todo(self) -> str:
+        return i18n.t(f"report_issue.why.{self.kind}.todo")
+
+    def place_text(self) -> str:
+        if not self.places:
+            return "-"
+        # DB 공통 통로(`sqlite_db`)는 어느 일이었는지 말하지 않는다 - 그것을 부른 자리를
+        rel, line, _name = next((place for place in self.places if place[0] != "smvwp/sqlite_db.py"),
+                                self.places[0])
+        return f"{rel}:{line}"
+
+
+def kind_of(error_type: str, text: str, level: str = "E", slow: bool = False) -> str:
+    low = f"{text}".lower()
+    if sqlite_db.LONG_WRITE_PREFIX in text or sqlite_db.LONG_READ_PREFIX in text:
+        return LONG_LOCK
+    for kind, words in _WORDS:
+        if any(word in low for word in words):
+            return kind
+    if error_type in _TYPES:
+        return _TYPES[error_type]
+    if slow:
+        return SLOW
+    if "잠겨" in text or "잠김" in text:
+        return BUSY
+    return UNKNOWN if level == "E" else WARNING
+
+
+def window_items(log: Optional[feedback.FeedbackLog]) -> List[Item]:
+    """이 창에서 난 것 - 코드마다 하나."""
+
+    if log is None:
+        return []
+    with log._mutex:
+        details = {key: dict(value) for key, value in log.details.items()}
+        tally = {key: list(value) for key, value in log.tally.items()}
+    out = []
+    for key, detail in details.items():
+        count, first, last = tally.get(key, [1, time.time(), time.time()])
+        error = ": ".join(part for part in (detail["kind"], detail["text"]) if part)
+        # 예외 글이 먼저 - 남긴 말의 낱말이 까닭을 가리지 않게
+        kind = kind_of(detail["kind"], detail["text"] or detail["message"], detail["level"], detail["slow"])
+        out.append(Item(
+            code=key, level=detail["level"], error=error, message=detail["message"], kind=kind,
+            places=list(detail["places"]), version=__version__, count=count,
+            first=datetime.fromtimestamp(first), last=datetime.fromtimestamp(last)))
+    return out
+
+
+_CODE = re.compile(r"^E(-[0-9A-Z]{5}){1,2}-[A-Z]{1,6}$")
+_PLACE = re.compile(r"^\[V(\S+) ([^\]]+)\]\s*")
+_ERROR = re.compile(r"(?:^|\s)([A-Za-z_.]*(?:Error|Exception|Expired|Interrupt|Exit)): ?(.*)$")
+
+
+def parse_note(detail: str) -> dict:
+    """밤 기록의 세부 (`nightly_scan._note`)를 조각으로 - 옛 형식(자리 없음)도."""
+
+    code, _sep, rest = detail.partition(" ")
+    if not _CODE.match(code):
+        code, rest = "", detail
+    version, places = "", []
+    found = _PLACE.match(rest)
+    if found:
+        version, rest = found.group(1), rest[found.end():]
+        for part in found.group(2).split(" < "):
+            spot, _sep, name = part.partition(" ")
+            rel, _sep, line = spot.rpartition(":")
+            if line.isdigit():
+                places.append((rel, int(line), name))
+    error = _ERROR.search(rest)
+    return {
+        "code": code, "version": version, "places": places,
+        "error_type": error.group(1) if error else "", "text": error.group(2) if error else rest,
+        "where": rest[:error.start()].strip() if error else "",
+    }
+
+
+def scan_items(data_dir: Path, days: int = SCAN_DAYS, now: Optional[datetime] = None) -> List[Item]:
+    """스캔에서 난 것 - 코드마다 하나로 묶어, 어느 계정들인지와 함께 (읽기만)."""
+
+    journal = scan_store.run_accounts
+    if not scan_store.db_path(Path(data_dir)).exists():
+        return []
+    since = ((now or datetime.now(timezone.utc)) - timedelta(days=days)).isoformat()
+    with scan_store.session(Path(data_dir)) as conn:
+        rows = conn.execute(
+            "SELECT a.account_name, a.note, COALESCE(a.ended_at, a.started_at, r.started_at) AS at "
+            "FROM scan_run_accounts a JOIN scan_runs r ON r.run_id = a.run_id "
+            "WHERE r.started_at >= ? AND a.note IS NOT NULL ORDER BY at DESC LIMIT ?",
+            (since, SCAN_ROWS)).fetchall()
+    found: Dict[tuple, Item] = {}
+    sources = None
+    for row in rows:
+        note, detail = journal.split_note(row["note"])
+        if note not in (journal.NOTE_ERROR, journal.NOTE_CHECKPOINT, journal.NOTE_LANE_DIED):
+            continue
+        parts = parse_note(detail)
+        at = _local(row["at"])
+        key = (parts["code"] or note, parts["version"], parts["error_type"])
+        item = found.get(key)
+        if item is None:
+            places, exact = parts["places"], bool(parts["places"])
+            if not places and parts["code"]:
+                if sources is None:
+                    sources = _site_index()
+                places = _guess(parts["code"], sources)
+            error = ": ".join(part for part in (parts["error_type"], parts["text"]) if part)
+            item = found[key] = Item(
+                code=parts["code"] or "-", error=error, message=parts["where"], places=places, exact=exact,
+                version=parts["version"], scan=True, count=0, first=at, last=at,
+                kind=LANE_DIED if note == journal.NOTE_LANE_DIED
+                else kind_of(parts["error_type"], parts["text"]))
+        item.count += 1
+        item.first = min((t for t in (item.first, at) if t is not None), default=None)
+        if row["account_name"] not in item.accounts:
+            item.accounts.append(row["account_name"])
+    return list(found.values())
+
+
+def _site_index() -> dict:
+    try:
+        return feedback._site_index(feedback.working_tree_sources())
+    except OSError:
+        return {}
+
+
+def _guess(code: str, index) -> List[Tuple[str, int, str]]:
+    out = []
+    for token in code.split("-")[1:-1]:
+        for rel, line, _source in index.get(feedback.normalize(token), [])[:1]:
+            out.append((rel, line, ""))
+    return out
+
+
+def _local(text) -> Optional[datetime]:
+    try:
+        moment = datetime.fromisoformat(str(text))
+    except ValueError:
+        return None
+    return moment.astimezone().replace(tzinfo=None) if moment.tzinfo else moment
+
+
+def ordered(items: Sequence[Item]) -> List[Item]:
+    """오류 먼저, 그 안에서는 마지막에 난 것부터."""
+
+    return sorted(items, key=lambda item: (item.level != "E", -(item.last or datetime.min).timestamp()
+                                           if item.last else 0.0))
+
+
+# -- 점검 ---------------------------------------------------------------------
+
+@dataclass
+class Check:
+    name: str
+    ok: bool
+    text: str
+    kind: str = ""
+
+
+def run_checks(data_dir: Path, timeout: float = CHECK_TIMEOUT_SECONDS) -> List[Check]:
+    """지금도 나나 - DB 읽기 · 쓰기 잠금, 데이터 폴더 쓰기 · 여유. 잠금은 잡자마자 놓고 아무 줄도 안 바꾼다."""
+
+    data_dir = Path(data_dir)
+    out = []
+    for key, path in (("scan", scan_store.db_path(data_dir)), ("samples", store.db_path(data_dir))):
+        if not path.exists():
+            out.append(Check(i18n.t(f"report_issue.check.{key}_read"), True, i18n.t("report_issue.check.no_db")))
+            continue
+        out.append(_check(f"{key}_read", lambda path=path: _read_db(path, timeout)))
+        out.append(_check(f"{key}_write", lambda path=path: _lock_db(path, timeout)))
+    out.append(_check("folder", lambda: _write_file(data_dir)))
+    return out
+
+
+def _check(key: str, work) -> Check:
+    name = i18n.t(f"report_issue.check.{key}")
+    started = time.monotonic()
+    try:
+        extra = work()
+    except Exception as exc:
+        kind = kind_of(type(exc).__name__, str(exc))
+        return Check(name, False, i18n.t("report_issue.check.bad", title=i18n.t(f"report_issue.why.{kind}.title"),
+                                         error=f"{type(exc).__name__}: {exc}"), kind)
+    text = i18n.t("report_issue.check.ok", seconds=f"{time.monotonic() - started:.1f}")
+    return Check(name, True, f"{text} · {extra}" if extra else text)
+
+
+def _read_db(path: Path, timeout: float) -> str:
+    conn = sqlite3.connect(str(path), timeout=timeout)
+    try:
+        conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        return f"{path.stat().st_size / 1024 / 1024:.0f}MB · {conn.execute('PRAGMA journal_mode').fetchone()[0]}"
+    finally:
+        conn.close()
+
+
+def _lock_db(path: Path, timeout: float) -> str:
+    conn = sqlite3.connect(str(path), timeout=timeout, isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("ROLLBACK")
+        return ""
+    finally:
+        conn.close()
+
+
+def _write_file(data_dir: Path) -> str:
+    path = data_dir / f".error-check-{os.getpid()}"
+    try:
+        path.write_text("ok", encoding="utf-8")
+    finally:
+        if path.exists():
+            path.unlink()
+    return ""
+
+
+# -- 글로 ---------------------------------------------------------------------
+
+def item_lines(item: Item) -> List[str]:
+    """한 건의 설명 - 창의 설명 칸과 리포트가 같은 글."""
+
+    t = i18n.t
+    out = [f"{t('report_issue.field.what')}: {item.what()}", f"{t('report_issue.field.todo')}: {item.todo()}"]
+    if item.places:
+        label = t("report_issue.field.place" if item.exact else "report_issue.field.place_guess")
+        out.append(f"{label}:")
+        out += [f"  {rel}:{line}" + (f"  {name}()" if name else "") for rel, line, name in item.places]
+    if item.error:
+        out.append(f"{t('report_issue.field.error')}: {item.error}")
+    if item.message:
+        out.append(f"{t('report_issue.field.message')}: {item.message}")
+    if item.accounts:
+        out.append(f"{t('report_issue.field.accounts')}: {', '.join(item.accounts)}")
+    stamp = " ~ ".join(dict.fromkeys(moment.strftime("%m-%d %H:%M") for moment in (item.first, item.last)
+                                     if moment is not None))
+    out.append(f"{t('report_issue.field.when')}: {stamp or '-'} · {t('report_issue.times', count=item.count)}")
+    out.append(f"{t('report_issue.field.code')}: {item.code}" + (f" (V{item.version})" if item.version else ""))
+    return out
+
+
+def report_text(items: Sequence[Item], checks: Sequence[Check] = (), line: str = "") -> str:
+    """넘길 리포트 전체 - 코드를 풀지 않아도 읽힌다."""
+
+    t = i18n.t
+    out = [t("report_issue.report_head", version=__version__,
+             at=datetime.now().strftime("%Y-%m-%d %H:%M"), count=len(items))]
+    if line:
+        out.append(line)
+    for number, item in enumerate(items, 1):
+        source = t("report_issue.from_scan" if item.scan else "report_issue.from_window")
+        out += ["", f"[{number}] {item.title()} · {source}"] + item_lines(item)
+    if checks:
+        out += ["", f"== {t('report_issue.check.title')}"]
+        out += [f"{'OK ' if check.ok else 'NG '} {check.name}: {check.text}" for check in checks]
+    return "\n".join(out)
