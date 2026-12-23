@@ -96,7 +96,8 @@ def strength_chips(now: "scan_now.Now") -> List[ChipSpec]:
 
 
 def guard_chips(guard: dict) -> List[ChipSpec]:
-    """부하 안전장치 (`loadguard`) - 멈춰 지켜보는 중 · 남의 부하로 쉬는 중 · 낮춘 세기. 처음 세기로 걷는 동안은 없다."""
+    """부하 안전장치 (`loadguard`) - 멈춰 지켜보는 중 · 남의 부하로 쉬는 중 · 약하게 이어 가는 중 · 낮춘 세기. 처음
+    세기로 걷는 동안은 없다."""
 
     if not guard:
         return []
@@ -109,6 +110,9 @@ def guard_chips(guard: dict) -> List[ChipSpec]:
         return [(i18n.t("now.chip.guard_hold", level=guard.get("level") or "?"), "tier_alert", tip)]
     if state == "wait":
         return [(i18n.t("now.chip.guard_wait"), "tier_alert", tip)]
+    if guard.get("aside"):      # 남이 바쁜 동안만 약하게 (2026-12-24) - 우리 탓으로 낮춘 것과 가른다
+        return [(i18n.t("now.chip.guard_aside", level=guard.get("level") or "?", top=guard.get("top") or "?"),
+                 "tier_warn", tip)]
     if guard.get("level") and guard.get("level") != guard.get("top"):
         return [(i18n.t("now.chip.guard_lowered", level=guard.get("level"), top=guard.get("top")),
                  "tier_warn", tip)]

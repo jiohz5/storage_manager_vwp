@@ -16,7 +16,15 @@
 화면에 회색 줄로 두지 않고 제목 옆 ⓘ(`shell.InfoTip`)에 - 점검 3 "설명 문장이 회색 한 줄로
 길게 3곳". 범례는 상태마다 수를 단 알약이다.
 
-숫자는 `smvwp.scan_overview` 가 내고 여기는 그리기만 한다.
+2026-12-24 사용자 "완료 일정에도 색상 구분" · "마지막 완료일이 전부 다 오래되었음" · "하루 한 바퀴 되나 부분은 지금 밤
+휴일에 걸어 놓은 프로젝트 계정 전부가 어떻게 도느냐가 보여 줘야 함". 그래서
+- 계정 색은 쪽 전체에서 하나 (`_colors` - 설정에 적힌 차례, 밤마다 바뀌지 않는다). 완료 일정도 그 색으로.
+- 완료 일정의 밤마다 갈래 그림 (`LaneChart`) 과 계정마다 끝나나 알약.
+- 하루 한 바퀴 카드에 다음 밤 · 평일 밤 · 휴일 구간의 결과, 갈래 그림, 프로젝트 계정마다 한 줄 (`daily_pass.Row`),
+  그리고 지난 이레에 건 세기 그대로 돈 시간 (`night_story.Story.week`).
+- '마지막 완료' 는 하루 · 사흘 · 엿새 · 이레로 색이 갈린다 (`scan_overview.age_level`).
+
+숫자는 `smvwp.scan_overview` · `daily_pass` 가 내고 여기는 그리기만 한다.
 """
 
 from __future__ import annotations
@@ -25,7 +33,6 @@ from datetime import datetime, timedelta
 from typing import List, Optional
 
 from ..qt.QtCore import Qt, pyqtSignal
-from ..qt.QtGui import QColor
 from ..qt.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -38,10 +45,13 @@ from ..qt.QtWidgets import (
     QWidget,
 )
 
-from .. import daily_pass, formatting, i18n, night_story, scan_overview, scan_plan, scan_window, tiers
+from .. import (
+    daily_pass, formatting, i18n, night_story, scan_overview, scan_plan, scan_window, tiers,
+)
 from . import theme, widgets
 from .overview_widgets import (
-    Chip, FitBar, HourGrid, HourRow, MiniBar, PassBar, SegmentBar, Swatch, TimelineBar, WeekPlan,
+    Chip, FitBar, HourGrid, HourRow, LaneChart, LaneSpan, MiniBar, PassBar, SegmentBar, Swatch, TimelineBar,
+    WeekPlan, swatch_mark,
 )
 from .shell import IconTile, InfoTip
 
@@ -92,6 +102,13 @@ def _walk_kind(share: float) -> str:
 
 
 NIGHT_ROW = 36
+
+# '하루 한 바퀴 되나' 의 프로젝트 계정 표
+DAILY_COLUMN_KEYS = ("daily.col.account", "daily.col.last", "daily.col.need", "daily.col.when", "daily.col.result",
+                     "daily.col.weeknight", "daily.col.volume")
+(D_ACCOUNT, D_LAST, D_NEED, D_WHEN, D_RESULT, D_WEEKNIGHT, D_VOLUME) = range(7)
+DAILY_ROW = 34
+
 # 결과 -> 알약 종류 (요약의 `SummaryPage.NIGHT_OUTCOME_CHIPS` 와 같은 색)
 NIGHT_RESULT_CHIPS = {
     night_story.OUT_DONE: "tier_normal", night_story.OUT_CARRY: "doing", night_story.OUT_RUNNING: "doing",
@@ -221,9 +238,13 @@ class PlanChip(QFrame):
 
 
 class _NightBox(QFrame):
-    """한 밤의 칸 - 제목, 시간 막대, 계정마다 언제."""
+    """한 밤의 칸 - 제목, 갈래 그림, 계정마다 언제 · 끝나나.
 
-    def __init__(self, night, now, start_hour: int, end_hour: int, parent=None, weekend: bool = False):
+    색은 그 계정의 색 (`colors`) - 예전에는 밤마다 파랑 넷을 처음부터 돌려 써, 같은 색이 밤마다 다른 계정이었고
+    함께 도는 갈래는 막대 하나에 겹쳐 칠해졌다 (2026-12-24 사용자 "완료 일정에도 색상 구분")."""
+
+    def __init__(self, night, now, start_hour: int, end_hour: int, parent=None, weekend: bool = False,
+                 colors=None):
         super().__init__(parent)
         self.setObjectName("sunken")
         self.setStyleSheet(
@@ -234,43 +255,54 @@ class _NightBox(QFrame):
         box.setContentsMargins(14, 12, 14, 12)
         box.setSpacing(8)
 
-        head = QHBoxLayout()
         self.title = _label("sectionTitle", scan_overview.night_label(night, now))
-        head.addWidget(self.title)
-        head.addStretch(1)
-        self.summary = _label("caption", scan_overview.night_summary(night))
-        head.addWidget(self.summary)
-        box.addLayout(head)
+        box.addWidget(self.title)
+        summary = QHBoxLayout()
+        self.summary: List[Chip] = []
+        chips = [(text, tip, kind) for text, kind, tip in scan_overview.night_chips(night)]
+        _fill_chips(summary, chips)
+        self.summary = [summary.itemAt(index).widget() for index in range(len(chips))]
+        box.addLayout(summary)
 
-        axis_start, axis_end = _night_axis(night, start_hour, end_hour, weekend)
-        self.bar = TimelineBar()
-        colors = {}
-        spans = []
-        for slot in night.slots:
-            color = colors.setdefault(slot.account_id, theme.NIGHT_SLOTS[len(colors) % len(theme.NIGHT_SLOTS)])
-            spans.append((slot.start, slot.end, color))
-        self.bar.set_timeline(axis_start, axis_end, spans)
+        colors = colors or {}
+        axis_start, axis_end = scan_overview.night_axis(night, start_hour, end_hour, weekend)
+        if night.holiday and night.slots:
+            # 사나흘짜리 구간은 일이 있는 데까지만 - 첫날 밤에 다 끝나는 그림이 왼쪽 끝에 눌리지 않게
+            axis_end = _axis_end(axis_start, max(slot.end for slot in night.slots), axis_end)
+        self.bar = LaneChart(compact=True)
+        spans = [LaneSpan(slot.lane, slot.start, slot.end, colors.get(slot.account_id, theme.ACCOUNT_OTHER),
+                          slot.name, slot.account_id, f"{scan_overview.slot_name(slot)}\n{scan_overview.slot_text(slot)}",
+                          carries=slot.carries_over, resumes=slot.resumes) for slot in night.slots]
+        self.bar.set_plan(axis_start, axis_end, max((slot.lane for slot in night.slots), default=0) + 1, spans,
+                          now=now if night.opens <= now else None)
         box.addWidget(self.bar)
 
         self.rows: List[QLabel] = []
+        self.results: List[Chip] = []
         for slot in night.slots:
             row = QHBoxLayout()
             row.setSpacing(8)
-            row.addWidget(Swatch(colors[slot.account_id]))
-            name = _label("", scan_overview.slot_name(slot))
+            row.addWidget(Swatch(colors.get(slot.account_id, theme.ACCOUNT_OTHER)))
+            name = widgets.ElidedLabel(scan_overview.slot_name(slot))
             name.setStyleSheet(f"font-weight: {theme.WEIGHT_BOLD};")
             row.addWidget(name, 1)
-            when = _label("muted", scan_overview.slot_text(slot))
-            row.addWidget(when)
+            row.addWidget(_label("muted", scan_overview.slot_text(slot)))
+            text, kind = scan_overview.slot_chip(slot)
+            chip = Chip(text, kind)
+            row.addWidget(chip)
             box.addLayout(row)
             self.rows.append(name)
+            self.results.append(chip)
         box.addStretch(1)
 
 
-def _night_axis(night, start_hour: int, end_hour: int, weekend: bool = False):
-    """그 밤의 시간창 전체 - 막대의 축 (`scan_overview.night_axis`)."""
+def _axis_end(start: datetime, last: datetime, closes: datetime) -> datetime:
+    """연휴 구간의 갈래 그림이 끝날 때 - 마지막 일이 끝나고 정시까지 조금 더, 짧아도 하룻밤, 닫히는 때까지."""
 
-    return scan_overview.night_axis(night, start_hour, end_hour, weekend)
+    end = max(last + timedelta(minutes=30), start + timedelta(hours=8))
+    if end.minute or end.second or end.microsecond:
+        end = end.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    return min(end, closes)
 
 
 class OverviewPage(QWidget):
@@ -408,11 +440,12 @@ class OverviewPage(QWidget):
         return card
 
     def _build_daily(self):
-        """하루 한 바퀴 되나 - 판정 알약, 몫마다 막대 둘(100% 금), 근거 알약, 모자란 몫에 올릴 것.
+        """하루 한 바퀴 되나 - 판정 알약, 밤 · 휴일마다 몇 개가 끝나나, 다음 밤의 갈래 그림과 프로젝트 계정마다 한 줄,
+        실제로 돈 세기, 몫마다 막대 둘(100% 금), 근거 알약, 모자란 몫에 올릴 것.
 
         2026-12-17 사용자 "백업 계정은 낮 동안 천천히, 밤엔 프로젝트가 한 바퀴 다 나오면 그때 백업".
         막대 하나(밤 + 낮)로는 프로젝트가 모자란지 백업이 모자란지 안 보였다 - 프로젝트 · 밤 한 줄,
-        백업 · 남은 밤 + 낮 한 줄."""
+        백업 · 남은 밤 + 낮 한 줄. 2026-12-24 "프로젝트 계정 전부가 어떻게 도느냐" - 막대 위에 계정마다."""
 
         card, section = _card()
         self.daily_title = _label("sectionTitle")
@@ -421,6 +454,38 @@ class OverviewPage(QWidget):
         self.daily_verdict = Chip("", "soft")
         head.insertWidget(head.count() - 1, self.daily_verdict, 0, Qt.AlignVCenter)
         section.addLayout(head)
+
+        # 다음 밤 / 평일 밤이면 / 휴일 구간이면 - 몇 개가 끝나나
+        windows = QGridLayout()
+        windows.setHorizontalSpacing(12)
+        windows.setVerticalSpacing(6)
+        windows.setColumnStretch(2, 1)
+        self.daily_windows = []
+        for row in range(2):
+            name, when, chips = _label("statLabel"), _label("muted"), QHBoxLayout()
+            chips.setSpacing(6)
+            windows.addWidget(name, row, 0, Qt.AlignVCenter)
+            windows.addWidget(when, row, 1, Qt.AlignVCenter)
+            windows.addLayout(chips, row, 2)
+            self.daily_windows.append((name, when, chips))
+        section.addLayout(windows)
+        # 위 어림은 건 세기 그대로일 때다 - 실제로 그 세기로 돌았나가 바로 아래에
+        self.daily_strength = QHBoxLayout()
+        self.daily_strength.setSpacing(6)
+        section.addLayout(self.daily_strength)
+        self.daily_chart = LaneChart()
+        self.daily_chart.chosen.connect(self.account_selected.emit)
+        section.addWidget(self.daily_chart)
+        table = widgets.read_only_table(len(DAILY_COLUMN_KEYS), row_height=DAILY_ROW, stretch_column=None)
+        table.setObjectName(theme.TABLE_WITH_WIDGETS)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(D_VOLUME, QHeaderView.Stretch)
+        table.itemSelectionChanged.connect(self._on_daily_selection)
+        table.cellDoubleClicked.connect(
+            lambda row, _column: self.account_opened.emit(self._daily_account_at(row)))
+        self.daily_table = table
+        section.addWidget(table)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
@@ -489,6 +554,8 @@ class OverviewPage(QWidget):
         self.schedule_title = _label("sectionTitle")
         self.schedule_tip = InfoTip()
         section.addLayout(_head("clock", self.schedule_title, self.schedule_tip))
+        self.schedule_scope = _label("caption", wrap=True)
+        section.addWidget(self.schedule_scope)
         self.nights_row = QHBoxLayout()
         self.nights_row.setSpacing(14)
         section.addLayout(self.nights_row)
@@ -557,6 +624,13 @@ class OverviewPage(QWidget):
         self.hours_title.setText(i18n.t("overview.hours.title"))
         self.hours_tip.set_text(i18n.t("overview.hours.tip"))
         self.night_table.setHorizontalHeaderLabels([i18n.t(key) for key in NIGHT_COLUMN_KEYS])
+        self.daily_table.setHorizontalHeaderLabels([i18n.t(key) for key in DAILY_COLUMN_KEYS])
+        self.daily_table.horizontalHeaderItem(D_WEEKNIGHT).setToolTip(i18n.t("daily.col.weeknight_tip"))
+        volume = self.daily_table.horizontalHeaderItem(D_VOLUME)
+        volume.setToolTip(i18n.t("daily.col.volume_tip"))
+        volume.setTextAlignment(int(Qt.AlignLeft | Qt.AlignVCenter))
+        for table, column in ((self.daily_table, D_LAST), (self.table, COL_LAST)):
+            table.horizontalHeaderItem(column).setToolTip(i18n.t("overview.age.tip"))
         self._show_night()
         if self._overview is not None:
             self.show_overview(self._overview, self._settings)
@@ -580,12 +654,14 @@ class OverviewPage(QWidget):
         self._story = story
         self._marked = account_id or ""
         self._show_night()
+        self._show_strength()
 
     def mark_account(self, account_id: str) -> None:
-        """화면 머리에서 고른 계정의 줄을 두 표(이 밤 계정마다 · 계정별)에서 짚는다 - 신호 없이."""
+        """화면 머리에서 고른 계정의 줄을 세 표(이 밤 계정마다 · 하루 한 바퀴 · 계정별)에서 짚는다 - 신호 없이."""
 
         self._marked = account_id or ""
         for table, column, role in ((self.night_table, N_ACCOUNT, ACCOUNT_ROLE),
+                                    (self.daily_table, D_ACCOUNT, ACCOUNT_ROLE),
                                     (self.table, COL_ACCOUNT, ACCOUNT_ROLE)):
             table.blockSignals(True)
             table.clearSelection()
@@ -654,7 +730,7 @@ class OverviewPage(QWidget):
         for row, block in enumerate(blocks):
             name = QTableWidgetItem(block.name)
             name.setData(ACCOUNT_ROLE, block.account_id)
-            name.setData(Qt.DecorationRole, QColor(palette[block.account_id]))
+            name.setData(Qt.DecorationRole, swatch_mark(palette[block.account_id]))
             name.setToolTip(i18n.t("night.tip.why", reason=i18n.t(f"night.reason.{block.reason}")))
             table.setItem(row, N_ACCOUNT, name)
             table.setCellWidget(row, N_SHARE, _chip_cell(i18n.t(f"night.share.{block.share}"), block.share))
@@ -720,8 +796,18 @@ class OverviewPage(QWidget):
             header.setSectionResizeMode(column, QHeaderView.Fixed)
             table.setColumnWidth(column, width)
 
+    def _colors(self) -> dict:
+        """계정 -> 색. 쪽의 모든 카드가 이것을 쓴다 - 설정에 적힌 차례, 프로젝트부터 (`theme.account_colors`)."""
+
+        return theme.account_colors(scan_overview.color_order(self._config) if self._config is not None else ())
+
     def _palette(self, story) -> dict:
-        return night_story.colors(story, theme.ACCOUNT_COLORS, theme.ACCOUNT_OTHER)
+        """이 밤 계정들의 색 - 설정을 모르면 (시험) 시작한 차례대로."""
+
+        colors = self._colors()
+        if not colors:
+            return night_story.colors(story, theme.ACCOUNT_COLORS, theme.ACCOUNT_OTHER)
+        return {block.account_id: colors.get(block.account_id, theme.ACCOUNT_OTHER) for block in story.blocks}
 
     def _night_hours(self) -> float:
         start, end = scan_plan.window_hours(self._settings)
@@ -908,6 +994,9 @@ class OverviewPage(QWidget):
             return
         self.daily_verdict.setText(daily_pass.verdict_text(daily))
         self.daily_verdict.set_kind(DAILY_KINDS[daily.verdict])
+        self._show_daily_windows(daily)
+        self._show_daily_rows(daily)
+        self._show_strength()
         hours = f"{daily.night_hours:g}"
         self.project_label.setText(i18n.t("daily.project.label"))
         if daily.projects:
@@ -972,6 +1061,89 @@ class OverviewPage(QWidget):
         lead = i18n.t(f"daily.levers.{daily.short_of}") if levers and daily.short_of else ""
         _fill_chips(self.daily_levers, levers, lead)
 
+    def _show_daily_windows(self, daily) -> None:
+        """다음 밤과, 다른 쪽(다음이 휴일이면 평일 밤, 평일이면 휴일 구간)에서 프로젝트 몇 개가 끝나나."""
+
+        now = self._overview.now
+        other = daily.weeknight if daily.next is not None and daily.next.holiday else daily.holiday
+        threads = max(1, int(getattr(self._settings, "checkpoint_workers", 1)))
+        for (name, when, chips), window in zip(self.daily_windows, (daily.next, other)):
+            shown = window is not None and bool(daily.rows)
+            for widget in (name, when):
+                widget.setVisible(shown)
+            if not shown:
+                _clear(chips)
+                continue
+            name.setText(daily_pass.window_name(window, now, first=window is daily.next))
+            when.setText(daily_pass.window_when(window, first=window is daily.next))
+            strength = (i18n.t("daily.window.lanes", lanes=window.lanes, threads=threads),
+                        i18n.t("daily.window.lanes_tip", lanes=window.lanes, threads=threads,
+                               per_volume=window.per_volume), "done")
+            _fill_chips(chips, [strength] + daily_pass.window_chips(daily, window, now))
+
+    def _show_daily_rows(self, daily) -> None:
+        """다음 밤의 갈래 그림과, 프로젝트 계정마다 한 줄."""
+
+        window, colors, now = daily.next, self._colors(), self._overview.now
+        plan = window.plan if window is not None else None
+        self.daily_chart.setVisible(plan is not None and bool(plan.turns))
+        if plan is not None and plan.turns:
+            tips = {row.account_id: daily_pass.row_tip(row, daily) for row in daily.rows}
+            spans = [LaneSpan(turn.lane, turn.start, turn.end,
+                              theme.ACCOUNT_OTHER if turn.backup else colors.get(turn.account_id, theme.ACCOUNT_OTHER),
+                              turn.name, turn.account_id,
+                              tips.get(turn.account_id) or daily_pass.turn_tip(turn, window),
+                              carries=not turn.finished, resumes=turn.resumes) for turn in plan.turns]
+            self.daily_chart.set_plan(
+                window.opens, _axis_end(window.opens, plan.ends_at, window.closes),
+                max(turn.lane for turn in plan.turns) + 1, spans,
+                lane_name=lambda lane: i18n.t("daily.lane", number=lane + 1),
+                now=now if window.running else None)
+
+        table = self.daily_table
+        table.blockSignals(True)
+        table.setRowCount(0)
+        table.setVisible(bool(daily.rows))
+        table.setRowCount(len(daily.rows))
+        for index, row in enumerate(daily.rows):
+            tip = daily_pass.row_tip(row, daily)
+            name = QTableWidgetItem(row.name)
+            name.setData(ACCOUNT_ROLE, row.account_id)
+            name.setData(Qt.DecorationRole, swatch_mark(colors.get(row.account_id, theme.ACCOUNT_OTHER)))
+            name.setToolTip(tip)
+            table.setItem(index, D_ACCOUNT, name)
+            table.setItem(index, D_NEED, QTableWidgetItem(daily_pass.need_text(row)))
+            table.setItem(index, D_WHEN, QTableWidgetItem(daily_pass.when_text(row, window)))
+            text, kind = daily_pass.result_chip(row, window)
+            table.setCellWidget(index, D_RESULT, _chip_cell(text, kind, tip=tip))
+            text, kind = daily_pass.weeknight_chip(row)
+            if row.unseen:
+                table.setItem(index, D_WEEKNIGHT, QTableWidgetItem(text))
+            else:
+                table.setCellWidget(index, D_WEEKNIGHT, _chip_cell(text, kind))
+            age, kind = scan_overview.age_level(row.last_completed_at, now)
+            table.setCellWidget(index, D_LAST, _chip_cell(age, kind))
+            table.setItem(index, D_VOLUME, QTableWidgetItem(row.volume or "-"))
+        self._fit_widget_columns(table, (D_LAST, D_RESULT, D_WEEKNIGHT))
+        table.setFixedHeight(table.horizontalHeader().height() + DAILY_ROW * len(daily.rows) + 6)
+        table.blockSignals(False)
+
+    def _show_strength(self) -> None:
+        """지난 이레의 밤 · 주말 - 건 세기 그대로 돈 시간 · 낮춘 세기로 돈 시간 · 멈춘 시간 (`loadguard.usage`)."""
+
+        week = getattr(self._story, "week", None) if self._story is not None else None
+        chips, lead = daily_pass.strength_chips(week)
+        _fill_chips(self.daily_strength, chips, lead)
+
+    def _daily_account_at(self, row: int) -> str:
+        item = self.daily_table.item(row, D_ACCOUNT)
+        return item.data(ACCOUNT_ROLE) if item is not None else ""
+
+    def _on_daily_selection(self) -> None:
+        row = self.daily_table.currentRow()
+        if row >= 0:
+            self.account_selected.emit(self._daily_account_at(row))
+
     def _show_plan(self, now, settings) -> None:
         plan = scan_plan.plan_week(now, settings, self._cron)
         rows = []
@@ -1028,11 +1200,17 @@ class OverviewPage(QWidget):
         if not overview.nights:
             empty = _label("muted", i18n.t("overview.schedule.empty"))
             self.nights_row.addWidget(empty)
+        colors = self._colors() or theme.account_colors(
+            slot.account_id for night in overview.nights for slot in night.slots)
         for night in overview.nights[:NIGHTS_SHOWN]:
             box = _NightBox(night, overview.now, start_hour, end_hour,
-                            weekend=scan_window.weekend_through(settings))
+                            weekend=scan_window.weekend_through(settings), colors=colors)
+            box.bar.chosen.connect(self.account_selected.emit)
             self.nights_row.addWidget(box, 1)
             self.night_boxes.append(box)
+        done = overview.count(scan_overview.DONE)
+        self.schedule_scope.setText(i18n.t("overview.schedule.scope", left=len(overview.remaining), done=done))
+        self.schedule_scope.setVisible(bool(overview.nights) and done > 0)
         extra = len(overview.nights) - NIGHTS_SHOWN
         if overview.beyond:
             self.schedule_more.setText(scan_overview.finish_text(overview))
@@ -1045,10 +1223,13 @@ class OverviewPage(QWidget):
     def _show_accounts(self, overview) -> None:
         rank = {scan_overview.DOING: 0, scan_overview.WAITING: 1, scan_overview.UNSEEN: 2, scan_overview.DONE: 3}
         items = sorted(overview.accounts, key=lambda item: (rank[item.state], item.order or 0))
+        colors = self._colors()
         self.table.setRowCount(len(items))
         for row, item in enumerate(items):
             name = QTableWidgetItem(item.name)
             name.setData(ACCOUNT_ROLE, item.account_id)
+            if item.account_id in colors:
+                name.setData(Qt.DecorationRole, swatch_mark(colors[item.account_id]))
             self.table.setItem(row, COL_ACCOUNT, name)
             color, _track = state_colors(item.state)
             self.table.setCellWidget(row, COL_PROGRESS, MiniBar(
@@ -1056,7 +1237,7 @@ class OverviewPage(QWidget):
                 scan_overview.progress_text(item),
             ))
             self.table.setItem(row, COL_PERIOD, QTableWidgetItem(scan_overview.period_text(item)))
-            age, kind = scan_overview.age_text(item, overview.now)
+            age, kind = scan_overview.age_level(item.last_completed_at, overview.now)
             self.table.setCellWidget(row, COL_LAST, _chip_cell(age, kind))
             size = QTableWidgetItem(scan_overview.size_text(item))
             size.setToolTip(i18n.t("overview.size.tip"))

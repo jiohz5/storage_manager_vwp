@@ -189,49 +189,54 @@ ALL_THREADS = 1 << 16
 
 
 class VolumeGate:
-    """볼륨 묶음 하나가 일해도 되나 - 부하 안전장치(`loadguard`)가 정한 허용 수를 듣는다.
+    """계정 하나를 맡은 갈래가 지금 일해도 되나 - 부하 안전장치(`loadguard`)가 정한 허용 수를 듣는다.
 
-    동시에 일하는 묶음 수(`working`)가 허용 수(`allowed`)를 넘지 않게 차례를 잡는다. 허용 수가
-    줄면 넘치는 묶음이 차례를 내놓고 기다리고, 늘면 기다리던 묶음이 잡는다. 먼저 끝난 묶음이
-    내놓은 차례는 기다리던 묶음이 이어 쓴다 - 몇째 묶음인지로 정하지 않는다. 묶음 안의 순회
-    스레드들은 차례 하나를 함께 쓰고, 그 가운데 몇이 일할지는 `threads` 다.
+    갈래마다 자리(`turns[lane]`)에 **지금 맡은 계정의 차례**를 적어 둔다 (1부터, 0 은 빈 갈래). 허용 수
+    (`allowed`)보다 갈래가 많으면 차례가 앞선 계정의 갈래부터 일하고 나머지는 그 자리에 선다. 앞선 계정이
+    끝나 자리를 비우면 다음 차례가 이어 받는다. 갈래 안의 순회 스레드들은 자리 하나를 함께 쓰고, 그 가운데
+    몇이 일할지는 `threads` 다.
+
+    예전(판 .16.1 ~ .23.3)에는 '일하는 수' 하나를 잠금으로 지키며 먼저 잡는 쪽이 임자였다. 갈래가 줄면 어느
+    계정이 이어 도는지는 우연이었고, 차례를 쥔 자식 프로세스가 죽으면 그 수가 줄지 않아 - 새로 띄운 갈래가
+    아침까지 차례를 못 받았다 (2026-12-24). 이제 자리는 갈래마다 하나라 죽은 갈래의 것은 부모가 비운다
+    (`nightly_scan._Throttle.clear`), 저마다 제 자리만 써서 잠금도 없다.
 
     두 곳에서 묻는다 - 폴더로 가기 전 (`wait`, 차례가 올 때까지 잔다) 과 걷는 중 (`permit`, 순회가
     1초마다 - 차례를 잃었으면 읽던 자리에서 선다). 예전에는 앞의 것뿐이라 폴더 하나(최대 15분)를 다
     걷고서야 들었다.
 
-    `allowed` · `working` · `threads` 는 `.value` 가 있는 것 (프로세스끼리는 `multiprocessing.Value`),
-    `lock` 은 그것들을 함께 지키는 잠금. 쉬는 동안 멈춤 요청 · 시간창이 오면 바로 돌아온다."""
+    `allowed` · `threads` 는 `.value` 가 있는 것 (프로세스끼리는 `multiprocessing.Value`), `turns` 는 갈래마다
+    한 칸인 목록 (프로세스끼리는 `multiprocessing.Array`). 쉬는 동안 멈춤 요청 · 시간창이 오면 바로 돌아온다."""
 
-    POLL_SECONDS = 15.0
+    POLL_SECONDS = 5.0
 
-    def __init__(self, name: str, allowed, working, lock, should_stop: Callable[[], bool],
+    def __init__(self, name: str, allowed, turns, lane: int, turn: int, should_stop: Callable[[], bool],
                  deadline_reached: Callable[[], bool], sleep=time.sleep, threads=None):
         self._name = name
         self._allowed = allowed
-        self._working = working
-        self._lock = lock
+        self._turns = turns
+        self._lane = int(lane)
+        self._turn = max(1, int(turn))
         self._threads = threads
         self._should_stop = should_stop
         self._deadline = deadline_reached
         self._sleep = sleep
         self._local = threading.Lock()
-        self._holding = False
         self._since: Optional[float] = None
         self.pauses = 0
         self.paused_seconds = 0.0
+        turns[self._lane] = self._turn
 
-    def _settle(self) -> bool:
-        """차례를 잡거나 내놓는다 - 지금 일해도 되면 True. `_local` 을 쥔 채 부른다."""
+    def _may_work(self) -> bool:
+        """이 갈래보다 차례가 앞선 갈래가 허용 수보다 적은가."""
 
-        with self._lock:
-            if self._holding and self._working.value > self._allowed.value:
-                self._working.value -= 1
-                self._holding = False
-            elif not self._holding and self._working.value < self._allowed.value:
-                self._working.value += 1
-                self._holding = True
-        return self._holding
+        allowed = int(self._allowed.value)
+        if allowed <= 0:
+            return False
+        mine = (self._turn, self._lane)
+        ahead = sum(1 for lane, turn in enumerate(self._turns)
+                    if turn > 0 and lane != self._lane and (turn, lane) < mine)
+        return ahead < allowed
 
     def _resumed(self) -> None:
         if self._since is not None:
@@ -240,48 +245,44 @@ class VolumeGate:
             self._since = None
             logger.info("%s 다시 - %.0f초 쉬었습니다", self._name, waited)
 
+    def _paused(self, where: str = "") -> None:
+        if self._since is None:
+            self._since = time.monotonic()
+            self.pauses += 1
+            logger.info("%s 쉼 - 부하 안전장치로 동시 %d갈래만%s", self._name, self._allowed.value, where)
+
     def wait(self) -> None:
         with self._local:
-            if self._settle():
+            if self._may_work():
                 self._resumed()
                 return
-            if self._since is None:
-                self._since = time.monotonic()
-                self.pauses += 1
-                logger.info("%s 쉼 - 부하 안전장치로 동시 %d 묶음만", self._name, self._allowed.value)
+            self._paused()
         while not (self._should_stop() or self._deadline()):
             self._sleep(self.POLL_SECONDS)
             with self._local:
-                if self._settle():
+                if self._may_work():
                     self._resumed()
                     return
 
     def permit(self) -> int:
-        """걷는 중에 (`walker` 의 `hold`, 1초마다) - 이 묶음의 순회 스레드 몇이 일해도 되나.
+        """걷는 중에 (`walker` 의 `hold`, 1초마다) - 이 갈래의 순회 스레드 몇이 일해도 되나.
 
         차례를 잃었으면 0 (모두 그 자리에 선다). 선 채로 시간창이 끝났으면 `GIVE_UP` - 일하던
-        묶음은 예전처럼 읽던 폴더를 마저 걷는다 (시간창 끝은 폴더 사이에서 듣는다). 공유 값만 본다."""
+        갈래는 예전처럼 읽던 폴더를 마저 걷는다 (시간창 끝은 폴더 사이에서 듣는다). 공유 값만 본다."""
 
         with self._local:
-            holding = self._settle()
-            if holding:
+            working = self._may_work()
+            if working:
                 self._resumed()
-            elif self._since is None:
-                self._since = time.monotonic()
-                self.pauses += 1
-                logger.info("%s 쉼 - 부하 안전장치로 동시 %d 묶음만 (걷던 자리에서)",
-                            self._name, self._allowed.value)
-        if not holding:
+            else:
+                self._paused(" (걷던 자리에서)")
+        if not working:
             return GIVE_UP if self._deadline() else 0
         if self._threads is None:
             return ALL_THREADS
         return max(1, int(self._threads.value))
 
     def release(self) -> None:
-        """묶음이 끝났다 - 쥔 차례를 내놓는다 (기다리던 묶음이 잡는다)."""
+        """계정이 끝났다 - 자리를 비운다 (기다리던 갈래가 잇는다)."""
 
-        with self._local:
-            with self._lock:
-                if self._holding:
-                    self._working.value -= 1
-                    self._holding = False
+        self._turns[self._lane] = 0

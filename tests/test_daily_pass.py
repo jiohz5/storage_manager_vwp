@@ -132,7 +132,6 @@ class VerdictTests(unittest.TestCase):
         self.assertAlmostEqual(result.night_seconds, 10 * HOUR)
         self.assertEqual(result.night_lanes, 2)
         self.assertEqual(result.longest.names, ["a", "c"])
-        self.assertTrue(result.longest.shared_volume)
         self.assertIn("same_volume", keys(result))
         three = build([("a", "v1", 5), ("b", "v1", 5), ("c", "v1", 5)], night_volume_accounts=3)
         self.assertAlmostEqual(three.night_seconds, 5 * HOUR)
@@ -141,7 +140,6 @@ class VerdictTests(unittest.TestCase):
     def test_the_cap_on_parallel_volumes_queues_other_volumes_into_one_lane(self):
         result = build([("a", "v1", 5), ("b", "v2", 5), ("c", "v3", 5)], nightly_parallel_accounts=2)
         self.assertAlmostEqual(result.night_seconds, 10 * HOUR)
-        self.assertTrue(result.longest.many_volumes)
         self.assertEqual(keys(result)[0], "parallel")
         self.assertIn("동시 볼륨 2 → 3", result.levers[0][1])
 

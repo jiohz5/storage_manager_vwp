@@ -46,7 +46,7 @@ def role() -> str:
     """이 프로세스가 무엇인가 - `scan` · `collect` · `gui` … (CLI 의 명령 이름)."""
 
     if multiprocessing.parent_process() is not None:
-        return "scan"      # 볼륨마다 띄운 스캔 자식 (`nightly_scan._run_group_job`)
+        return "scan"      # 갈래마다 띄운 스캔 자식 (`nightly_scan._run_lane_job`)
     if Path(sys.argv[0] or "").name == "smvwp_cli.py":
         return next((arg for arg in sys.argv[1:] if not arg.startswith("-")), "gui")
     return "?"

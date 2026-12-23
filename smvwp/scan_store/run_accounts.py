@@ -42,6 +42,9 @@ NOTE_BACKUP_DAY = "backup_day"        # 평일 밤 · 주말 - 백업 계정은 
 NOTE_NO_ROOTS = "no_roots"            # 백업 계정인데 계정 설정에 담기는 위치가 없어 재지 않음
 NOTE_CHARS = 300
 
+# 아직 어느 갈래도 집지 않은 계정의 갈래 번호 (판 .24.1 부터 - 그 앞 판은 실행을 시작할 때 갈래를 정했다).
+LANE_OPEN = -1
+
 
 def note_text(code: str, detail: str = "") -> str:
     """`note` 열에 넣을 글 - `코드|세부` (세부는 한 줄, 길이 제한)."""
@@ -75,7 +78,7 @@ class PlanRow:
     account_name: str
     position: int
     phase: int            # 0 = 이 시간대의 몫, 1 = 뒤 몫 (몫이 다 끝나고 시간이 남으면)
-    lane: int             # 갈래 (볼륨 묶음) 번호 - 같은 갈래는 하나씩
+    lane: int             # 갈래 번호 - 빈 갈래가 집어 가므로 깔 때는 `LANE_OPEN` (시작할 때 적는다)
     volume: str           # 그 계정이 올라탄 볼륨 (`paths.volume_key`)
     share: str            # SHARE_PROJECT | SHARE_BACKUP
     reason: str           # `scan_order.REASON_*`
@@ -99,13 +102,18 @@ def plan(conn: sqlite3.Connection, run_id: str, rows: Iterable[PlanRow]) -> int:
     return count
 
 
-def started(conn: sqlite3.Connection, run_id: str, account_id: str, at: Optional[str] = None) -> str:
-    """계정을 시작했다 - 시작 시각 (UTC ISO) 을 돌려준다 (끝낼 때 '그사이' 를 셀 기준)."""
+def started(conn: sqlite3.Connection, run_id: str, account_id: str, at: Optional[str] = None,
+            lane: Optional[int] = None) -> str:
+    """계정을 시작했다 - 시작 시각 (UTC ISO) 을 돌려준다 (끝낼 때 '그사이' 를 셀 기준).
+
+    `lane` 은 그 계정을 집은 갈래 - 차례를 깔 때는 모른다 (`LANE_OPEN`). 이 실행에서 한 번 못 끝내 다시
+    재는 것이면 앞서 적은 끝 시각과 까닭은 지운다."""
 
     at = at or utc_now_iso()
     conn.execute(
-        "UPDATE scan_run_accounts SET status = ?, started_at = ? WHERE run_id = ? AND account_id = ?",
-        (RUNNING, at, run_id, account_id),
+        "UPDATE scan_run_accounts SET status = ?, started_at = ?, ended_at = NULL, note = NULL, "
+        "lane = COALESCE(?, lane) WHERE run_id = ? AND account_id = ?",
+        (RUNNING, at, lane, run_id, account_id),
     )
     conn.commit()
     return at

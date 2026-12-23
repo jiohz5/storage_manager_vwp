@@ -128,6 +128,17 @@ def deferred(candidate: Candidate, reason: str, strict: bool = False) -> bool:
     return bool(candidate.later) and (strict or reason != REASON_OVERDUE)
 
 
+# 마지막으로 끝낸 지 이만큼이 넘으면 급하다 - 하루 한 바퀴를 놓친 계정.
+URGENT_AFTER = timedelta(hours=36)
+
+
+def urgent(reason: str, last_completed_at: Optional[datetime], now: datetime) -> bool:
+    """빈 갈래가 먼저 집을 계정인가 (`lane_queue`) - 하다 만 것 · 못 끝낸 것 · 많이 변한 것, 그리고 하루 한 바퀴를
+    놓친 것. 나머지(어제 끝낸 것)끼리는 어느 볼륨이 비었나로 고른다 - 줄의 차례보다 처리량이 낫다."""
+
+    return reason != REASON_AGE or last_completed_at is None or now - last_completed_at >= URGENT_AFTER
+
+
 _GROUP = {REASON_RESUME: 0, REASON_NEVER: 1, REASON_OVERDUE: 2, REASON_CHANGED: 3, REASON_AGE: 4}
 
 

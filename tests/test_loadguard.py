@@ -26,7 +26,9 @@ def quiet(rtt=0.5, ops=500, queue=0.05, blocked=0, memory=40.0, others=5.0, ours
             "memory": memory, "others": others, "ours": ours, "cpu_count": 32}
 
 
-def heavy(rtt=3.0, **kwargs):
+def heavy(rtt=30.0, **kwargs):
+    """밤 · 주말에도 걸리는 부하 (문턱 20ms 를 넘김). 낮 기준만 걸리는 것은 `rtt=3.0` 처럼 준다."""
+
     return quiet(rtt=rtt, ours=600.0, **kwargs)
 
 
@@ -69,30 +71,62 @@ class LadderTests(unittest.TestCase):
 
 
 class CheckTests(unittest.TestCase):
-    """한 벌을 쉴 때와 - 부하 시험(`loadtest`)과 같은 기준."""
+    """한 벌을 쉴 때와 - 평일 낮은 부하 시험(`loadtest`)과 같은 기준, 밤 · 주말은 문턱을 넘길 때만 (2026-12-24)."""
 
     ref = loadguard.Reference(rtt=0.5, queue=0.05, blocked=0.0)
 
-    def letters(self, sample, daytime=False, ref=None):
-        return loadguard.check(sample, ref or self.ref, SETTINGS, daytime)[0]
+    def letters(self, sample, daytime=False, ref=None, **kwargs):
+        return loadguard.check(sample, ref or self.ref, SETTINGS, daytime, **kwargs)[0]
 
     def test_a_quiet_sample_is_fine(self):
-        self.assertEqual(self.letters(quiet()), "")
+        for daytime in (False, True):
+            self.assertEqual(self.letters(quiet(), daytime), "")
 
-    def test_each_rise_has_its_letter(self):
-        self.assertEqual(self.letters(heavy(rtt=1.6)), "r", "쉴 때의 두 배 + 1ms")
-        self.assertEqual(self.letters(heavy(rtt=1.4)), "", "1ms 는 안 올랐다")
-        self.assertEqual(self.letters(quiet(queue=1.2)), "q")
-        self.assertEqual(self.letters(quiet(blocked=1)), "d")
+    def test_by_day_each_rise_has_its_letter(self):
+        self.assertEqual(self.letters(heavy(rtt=1.6), True), "r", "쉴 때의 두 배 + 1ms")
+        self.assertEqual(self.letters(heavy(rtt=1.4), True), "", "1ms 는 안 올랐다")
+        self.assertEqual(self.letters(quiet(queue=1.2), True), "q")
+        self.assertEqual(self.letters(quiet(blocked=1), True), "d")
+        self.assertEqual(self.letters(quiet(memory=92.0), True), "m")
+        self.assertEqual(self.letters(quiet(others=70.0), True), "o")
+
+    def test_at_night_the_rise_the_scan_itself_makes_is_fine_until_the_limit(self):
+        """7x16 은 걸기만 해도 왕복이 5 ~ 10ms 다 (부하 시험 T1210.5 · T1211.2 · T1213.8) - 낮 기준으로는 밤마다
+        몇 분 만에 1x8 까지 내려갔다."""
+
+        self.assertEqual(self.letters(heavy(rtt=10.0, queue=6.0, blocked=3)), "")
+        self.assertEqual(self.letters(heavy(rtt=20.0)), "r")
+        self.assertEqual(self.letters(quiet(queue=21.0)), "q")
+        self.assertEqual(self.letters(quiet(blocked=4)), "d")
         self.assertEqual(self.letters(quiet(memory=92.0)), "m")
         self.assertEqual(self.letters(quiet(others=70.0)), "", "밤의 남 CPU 는 남의 배치")
-        self.assertEqual(self.letters(quiet(others=70.0), daytime=True), "o")
 
-    def test_a_few_ops_do_not_count_and_an_unknown_quiet_uses_half_the_limit(self):
+    def test_at_night_what_was_already_slow_without_us_is_not_ours(self):
+        busy = loadguard.Reference(rtt=25.0, queue=0.05, blocked=6.0, memory=93.0)
+        self.assertEqual(self.letters(heavy(rtt=30.0, blocked=8, memory=94.0), ref=busy), "")
+        self.assertEqual(self.letters(heavy(rtt=40.0, blocked=10, memory=95.0), ref=busy), "rdm")
+
+    def test_a_stricter_daytime_limit_does_not_slow_the_night_but_a_looser_one_counts(self):
+        strict, loose = config_module.Settings(), config_module.Settings()
+        strict.daytime_max_nfs_rtt_ms, loose.daytime_max_nfs_rtt_ms = 5, 40
+        self.assertEqual(loadguard.check(heavy(rtt=12.0), self.ref, strict, False)[0], "")
+        self.assertEqual(loadguard.check(heavy(rtt=30.0), self.ref, loose, False)[0], "")
+        self.assertEqual(loadguard.check(heavy(rtt=30.0), self.ref, strict, False)[0], "r")
+
+    def test_a_few_ops_do_not_count_and_an_unknown_quiet_uses_the_limit(self):
         self.assertEqual(self.letters(heavy(rtt=30.0, ops=10)), "")
         unknown = loadguard.Reference()
-        self.assertEqual(self.letters(heavy(rtt=5.0), ref=unknown), "")
-        self.assertEqual(self.letters(heavy(rtt=11.0), ref=unknown), "r", "문턱 20ms 의 절반")
+        self.assertEqual(self.letters(heavy(rtt=5.0), True, unknown), "")
+        self.assertEqual(self.letters(heavy(rtt=11.0), True, unknown), "r", "낮은 문턱 20ms 의 절반")
+        self.assertEqual(self.letters(heavy(rtt=11.0), False, unknown), "")
+        self.assertEqual(self.letters(heavy(rtt=21.0), False, unknown), "r")
+
+    def test_by_day_a_server_that_is_always_a_bit_slow_is_not_blamed_on_us(self):
+        """쉴 때도 11ms 인 서버 - 예전에는 문턱의 절반(10ms)만 보고 늘 걸려, 낮추고 낮춰도 끝이 없었다."""
+
+        slow = loadguard.Reference(rtt=11.0, queue=0.05, blocked=5.0)
+        self.assertEqual(self.letters(heavy(rtt=12.0, blocked=5), True, slow), "")
+        self.assertEqual(self.letters(heavy(rtt=17.0), True, slow), "r")
 
 
 class _Clock:
@@ -104,12 +138,12 @@ class _Clock:
 
 
 class GuardTests(unittest.TestCase):
-    def guard(self, lanes=7, threads=8, daytime=False, journal=None):
+    def guard(self, lanes=7, threads=8, daytime=False, journal=None, day_hours=None):
         self.levels = []
         self.clock = _Clock()
         guard = loadguard.LoadGuard(lanes, threads, SETTINGS, mode="day" if daytime else "night",
                                     daytime=daytime, on_level=lambda *level: self.levels.append(level),
-                                    journal=journal, clock=self.clock)
+                                    journal=journal, clock=self.clock, day_hours=day_hours)
         guard.set_reference([quiet()], "start")
         return guard
 
@@ -122,6 +156,9 @@ class GuardTests(unittest.TestCase):
         self.feed(guard, brake, loadguard.BRAKE_SAMPLES)
         self.feed(guard, after, loadguard.SETTLE_SAMPLES + loadguard.MONITOR_SAMPLES)
 
+    def kinds(self, guard):
+        return [event["kind"] for event in guard.events]
+
     def test_thirty_seconds_over_stop_every_lane_at_once(self):
         guard = self.guard()
         self.feed(guard, heavy(), loadguard.BRAKE_SAMPLES - 1)
@@ -131,7 +168,7 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(guard.state, loadguard.STATE_HOLD)
         self.assertEqual(self.levels, [(0, 8)], "갈래 0 - 모두 선다")
         self.assertIn(loadguard.HOLD_PREFIX, logs.output[0])
-        self.assertIn("NFS 왕복 3.0ms (쉴 때 0.5ms)", logs.output[0])
+        self.assertIn("NFS 왕복 30.0ms (쉴 때 0.5ms)", logs.output[0])
         self.assertIn("멈춤", guard.note())
         self.assertEqual(guard.board()["state"], "hold")
 
@@ -156,6 +193,31 @@ class GuardTests(unittest.TestCase):
             self.feed(guard, quiet(), 1)
         self.assertEqual(guard.holds, 0)
 
+    def test_the_daytime_run_still_stops_at_what_others_would_feel(self):
+        """밤 기준을 고친 것이 낮을 풀어 주지 않는다 (2026-12-13 결정 - 낮은 남이 느끼는 것이 안 오르는 만큼)."""
+
+        for daytime, held in ((True, 1), (False, 0)):
+            guard = self.guard(daytime=daytime)
+            self.feed(guard, heavy(rtt=3.0), loadguard.BRAKE_SAMPLES * 4)
+            self.assertGreaterEqual(guard.holds, held)
+            self.assertEqual(guard.holds == 0, not daytime)
+
+    def test_others_waiting_alone_needs_three_minutes_at_night(self):
+        """남의 배치가 제 디스크를 기다리는 것은 흔하고 금방 지나간다."""
+
+        guard = self.guard()
+        for _ in range(5):
+            self.feed(guard, quiet(blocked=9), loadguard.NIGHT_BLOCKED_SAMPLES - 1)
+            self.feed(guard, quiet(), 1)
+        self.assertEqual(guard.holds, 0)
+        self.feed(guard, quiet(blocked=9), loadguard.NIGHT_BLOCKED_SAMPLES)
+        self.assertEqual(guard.state, loadguard.STATE_HOLD)
+        # 우리가 서도 그대로면 남의 것 - 같은 세기로, 그리고 그것이 새 바탕
+        self.feed(guard, quiet(blocked=9), loadguard.SETTLE_SAMPLES + loadguard.MONITOR_SAMPLES)
+        self.assertEqual(self.levels[-1], (7, 8))
+        self.feed(guard, quiet(blocked=9), loadguard.NIGHT_BLOCKED_SAMPLES * 4)
+        self.assertEqual(guard.holds, 1, "같은 것으로 다시 서지 않는다")
+
     def test_after_a_quiet_minute_without_us_it_runs_one_step_lower(self):
         guard = self.guard()
         with self.assertLogs("smvwp.loadguard", "WARNING") as logs:
@@ -173,25 +235,67 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(guard.lowest_label(), "2x8")
 
     def test_when_the_quiet_minute_is_as_slow_it_was_not_us_and_the_level_stays(self):
-        guard = self.guard()
-        self.hold_and_watch(guard, heavy(rtt=3.0), quiet(rtt=2.8))
-        self.assertEqual(self.levels, [(0, 8), (7, 8)], "남의 부하가 잠깐 오른 것 - 같은 세기로 다시")
-        self.assertEqual(guard.steps_down, 0)
-        self.assertEqual(guard.events[-1]["kind"], loadguard.KIND_SAME)
-        self.assertEqual(guard.ref.rtt, 2.8, "쉴 때를 새로 잰 1분으로")
+        for daytime, brake, after in ((True, 3.0, 2.8), (False, 30.0, 28.0)):
+            with self.subTest(daytime=daytime):
+                guard = self.guard(daytime=daytime)
+                self.hold_and_watch(guard, heavy(rtt=brake), quiet(rtt=after))
+                self.assertEqual(self.levels, [(0, 8), (7, 8)], "남의 부하 - 같은 세기로 다시")
+                self.assertEqual(guard.steps_down, 0)
+                self.assertEqual(guard.events[-1]["kind"], loadguard.KIND_SAME)
+                self.assertEqual(guard.ref.rtt, after, "쉴 때를 새로 잰 1분으로")
 
-    def test_heavy_even_without_us_waits_until_it_eases(self):
-        guard = self.guard()
+    def test_by_day_heavy_even_without_us_waits_until_it_eases(self):
+        guard = self.guard(daytime=True)
         self.feed(guard, heavy(rtt=30.0), loadguard.BRAKE_SAMPLES)
         self.feed(guard, quiet(rtt=25.0), loadguard.SETTLE_SAMPLES + loadguard.MONITOR_SAMPLES)
         self.assertEqual(guard.state, loadguard.STATE_WAIT)
         self.assertEqual(self.levels, [(0, 8)], "선 채로")
         self.assertIn("남의 부하", guard.note())
         self.feed(guard, quiet(rtt=25.0), 30)
-        self.assertEqual([event["kind"] for event in guard.events], ["hold", "wait"], "기다림은 한 번만 알린다")
+        self.assertEqual(self.kinds(guard), ["hold", "wait"], "기다림은 한 번만 알린다")
         self.feed(guard, quiet(rtt=0.6), loadguard.MONITOR_SAMPLES)
         self.assertEqual(guard.state, loadguard.STATE_RUN)
-        self.assertEqual(self.levels[-1], (4, 8), "잦아든 1분과 견주면 걸 때가 우리 탓")
+        self.assertEqual(self.levels[-1], (7, 8), "걸 때(30)가 우리 없던 때(25)와 비슷했다 - 우리 탓이 아니다")
+
+    def test_by_day_it_does_not_stand_all_day_behind_others(self):
+        """남이 온종일 바쁜 날 - 예전에는 잦아들 때까지 선 채로 하루가 갔다 (2026-12-23 사용자 "멈추고 냅두면 그대로
+        전체 누락"). 10분 기다린 뒤 1x2 로 이어 가고, 잦아들면 멈추기 전 세기로 바로."""
+
+        guard = self.guard(daytime=True)
+        self.feed(guard, heavy(rtt=30.0), loadguard.BRAKE_SAMPLES)
+        minutes = int(loadguard.WAIT_SECONDS / loadguard.GUARD_SECONDS)
+        self.feed(guard, quiet(rtt=25.0), minutes - 1)
+        self.assertEqual(guard.state, loadguard.STATE_WAIT)
+        self.feed(guard, quiet(rtt=25.0), 1)
+        self.assertEqual((guard.state, self.levels[-1]), (loadguard.STATE_RUN, (1, loadguard.ASIDE_THREADS_DAY)))
+        self.assertTrue(guard.board()["aside"])
+        self.assertIn("약하게", guard.note())
+        self.feed(guard, quiet(rtt=25.5), 360)
+        self.assertEqual(self.levels[-1], (1, 2), "남이 바쁜 한 시간 - 서지도 세지도 않게")
+        self.assertEqual(guard.holds, 1)
+        self.feed(guard, quiet(rtt=0.6), loadguard.EASE_SAMPLES)
+        self.assertEqual(self.levels[-1], (7, 8))
+        self.assertEqual(self.kinds(guard), ["hold", "wait", "aside", "up"])
+
+    def test_people_at_work_on_a_weekend_slow_it_down_and_do_not_stop_it(self):
+        """2026-12-20 사용자 "주말 출근한 인원들의 실제 작업 부하가 느껴지면 다시 세기를 **낮추는** 보험" - 판 .23.3 까지는
+        낮추는 대신 남 CPU 가 떨어질 때까지 섰다."""
+
+        guard = self.guard(threads=16, day_hours=lambda: True)
+        self.hold_and_watch(guard, quiet(others=75.0), quiet(others=75.0))
+        self.assertEqual((guard.state, self.levels[-1]), (loadguard.STATE_RUN, (1, loadguard.ASIDE_THREADS)))
+        self.feed(guard, quiet(others=75.0), 720)
+        self.assertEqual(guard.holds, 1, "두 시간 내내 약하게 이어 간다")
+        self.feed(guard, quiet(others=20.0), loadguard.EASE_SAMPLES)
+        self.assertEqual(self.levels[-1], (7, 16), "잦아들면 멈추기 전 세기로 바로")
+        self.assertEqual(self.kinds(guard), ["hold", "aside", "up"])
+
+    def test_our_own_load_while_others_are_busy_still_lowers_it(self):
+        guard = self.guard(threads=16, day_hours=lambda: True)
+        self.hold_and_watch(guard, quiet(others=75.0), quiet(others=75.0))
+        self.hold_and_watch(guard, heavy(rtt=40.0, others=75.0), quiet(others=75.0))
+        self.assertEqual(self.levels[-1], (1, 4))
+        self.assertEqual(guard.lowest_label(), "1x4")
 
     def test_memory_stops_at_the_first_sample_and_comes_back_with_one_lane(self):
         guard = self.guard()
@@ -199,10 +303,48 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(guard.state, loadguard.STATE_HOLD)
         self.feed(guard, quiet(memory=95.0), loadguard.SETTLE_SAMPLES + loadguard.MONITOR_SAMPLES)
         self.assertEqual(self.levels[-1], (1, 8), "메모리는 쉴 때로 가를 수 없다 - 한 갈래까지 바로")
-        self.feed(guard, quiet(memory=95.0), 1 + loadguard.SETTLE_SAMPLES + loadguard.MONITOR_SAMPLES)
-        self.assertEqual(self.levels[-2:], [(0, 8), (1, 4)], "한 갈래에서도 넘치면 한 단계 더")
+        self.feed(guard, quiet(memory=95.5), 60)
+        self.assertEqual(guard.holds, 1, "우리가 서도 그대로인 메모리로 밤새 서고 걷기를 되풀이하지 않는다")
+        self.feed(guard, quiet(memory=97.5), 1 + loadguard.SETTLE_SAMPLES + loadguard.MONITOR_SAMPLES)
+        self.assertEqual(self.levels[-2:], [(0, 8), (1, 4)], "한 갈래에서도 더 오르면 한 단계 더")
 
-    def test_fifteen_calm_minutes_step_back_up_but_not_to_a_level_that_failed_twice(self):
+    def test_memory_that_fell_below_and_rose_again_counts_anew(self):
+        guard = self.guard()
+        guard.set_reference([quiet(memory=95.0)], "start")
+        self.feed(guard, quiet(memory=96.0), 5)
+        self.assertEqual(guard.holds, 0, "걸기 전부터 차 있던 메모리")
+        self.feed(guard, quiet(memory=50.0), 1)
+        self.feed(guard, quiet(memory=91.0), 1)
+        self.assertEqual(guard.state, loadguard.STATE_HOLD)
+
+    def test_at_the_lowest_level_it_does_not_stop_and_go_all_night(self):
+        """가장 낮은 1x1 에서도 걸리면 그것을 바탕으로 삼는다 - 예전에는 30초 걷고 70초 서기를 되풀이했다."""
+
+        guard = self.guard(lanes=1, threads=1)
+        self.hold_and_watch(guard, heavy(rtt=30.0), quiet(rtt=1.0))
+        self.assertTrue(guard.events[-1]["bottom"])
+        self.feed(guard, heavy(rtt=31.0), 90)
+        self.assertEqual(guard.holds, 1)
+
+    def test_a_slow_start_does_not_blind_the_night(self):
+        """걸기 전 10초에 남의 느린 op 가 끼어 100ms 로 재졌다 - 문턱까지만 믿고, 1분을 재면 그것을 믿는다."""
+
+        guard = self.guard()
+        guard.set_reference([quiet(rtt=100.0)], "start")
+        self.assertEqual(guard.ref.rtt, loadguard.NIGHT_RTT_MS)
+        self.hold_and_watch(guard, heavy(rtt=90.0), quiet(rtt=80.0))
+        self.assertEqual((guard.ref.rtt, self.levels[-1]), (80.0, (7, 8)))
+
+    def test_one_spike_does_not_throw_away_the_calm_so_far(self):
+        guard = self.guard()
+        self.hold_and_watch(guard, heavy(), quiet())
+        for _ in range(3):
+            self.feed(guard, quiet(), 29)
+            self.feed(guard, heavy(), 1)
+        self.feed(guard, quiet(), 3 + 3 * loadguard.CALM_COST)
+        self.assertEqual(guard.level, (7, 8), "튄 벌 셋은 3분을 늦출 뿐이다")
+
+    def test_fifteen_calm_minutes_step_back_up_but_a_level_that_failed_twice_waits_an_hour(self):
         guard = self.guard()
         self.hold_and_watch(guard, heavy(), quiet())
         self.feed(guard, quiet(), loadguard.UP_SAMPLES - 1)
@@ -211,11 +353,14 @@ class GuardTests(unittest.TestCase):
             self.feed(guard, quiet(), 1)
         self.assertEqual(guard.level, (7, 8))
         self.assertIn(loadguard.UP_PREFIX, logs.output[-1])
-        # 7x8 에서 또 걸려 낮춘다 - 두 번 낮춘 세기로는 이 실행에서 되돌리지 않는다
+        # 7x8 에서 또 걸려 낮춘다 - 한 시간에 두 번 낮춘 세기로는 그 한 시간 되돌리지 않는다
         self.hold_and_watch(guard, heavy(), quiet())
-        self.feed(guard, quiet(), loadguard.UP_SAMPLES * 3)
+        self.feed(guard, quiet(), loadguard.UP_SAMPLES * 2)
         self.assertEqual(guard.level, (4, 8))
-        self.assertEqual([event["kind"] for event in guard.events].count(loadguard.KIND_CAP), 1)
+        self.assertEqual(self.kinds(guard).count(loadguard.KIND_CAP), 1)
+        # 예전에는 실행이 끝날 때까지였다 - 80시간짜리 연휴 실행이 첫날 밤의 두 번으로 끝까지 묶였다
+        self.feed(guard, quiet(), loadguard.UP_SAMPLES * 2)
+        self.assertEqual(guard.level, (7, 8))
 
     def test_the_last_load_test_stands_in_when_the_quiet_rtt_was_not_measured(self):
         guard = loadguard.LoadGuard(7, 8, SETTINGS)
@@ -230,7 +375,7 @@ class GuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             journal = loadguard.Journal(Path(tmp), "r1", host="m1")
             guard = self.guard(daytime=True, journal=journal)
-            self.hold_and_watch(guard, heavy(), quiet())
+            self.hold_and_watch(guard, heavy(rtt=3.0), quiet())
             events = loadguard.read_events(Path(tmp))
         self.assertEqual([event["kind"] for event in events], ["hold", "down"])
         self.assertEqual({event["mode"] for event in events}, {"day"})
@@ -423,6 +568,39 @@ class WalkerHoldTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5.0)
 
 
+class UsageTests(unittest.TestCase):
+    """세기마다 돈 시간 (`usage`) - "평일 밤 7x16 인데 너무 안 돌아" 에 기록으로 답한다."""
+
+    start = datetime(2026, 12, 22, 13, 0, tzinfo=timezone.utc)
+
+    def events(self, *steps, run_id="r1"):
+        return [{"_at": self.start + timedelta(minutes=minute), "run_id": run_id, "top": "7x16", "kind": kind, **fields}
+                for minute, kind, fields in steps]
+
+    def test_time_at_each_level_from_the_records(self):
+        events = self.events(
+            (10, "hold", {"level": "7x16"}), (12, "down", {"from": "7x16", "to": "4x16"}),
+            (20, "hold", {"level": "4x16"}), (22, "down", {"from": "4x16", "to": "2x16"}),
+            (60, "cap", {"to": "4x16", "level": "2x16"}), (82, "up", {"from": "2x16", "to": "4x16"}))
+        usage = loadguard.usage(events + self.events((5, "hold", {}), run_id="다른 실행"), "r1", self.start,
+                                self.start + timedelta(minutes=100))
+        minutes = {name: round(spent / 60) for name, spent in usage.seconds.items()}
+        self.assertEqual(minutes, {"7x16": 10, "held": 4, "4x16": 8 + 18, "2x16": 60})
+        self.assertEqual((usage.top, round(usage.full_share, 2)), ("7x16", 0.10))
+        self.assertEqual((round(usage.held / 60), round(usage.lowered / 60)), (4, 86))
+        self.assertEqual(usage.longest_lowered(), "2x16")
+
+    def test_no_record_means_it_ran_as_set_all_the_way(self):
+        usage = loadguard.usage([], "r1", self.start, self.start + timedelta(hours=8), top="7x16")
+        self.assertEqual((usage.full_share, usage.held, usage.longest_lowered()), (1.0, 0.0, ""))
+
+    def test_runs_add_up(self):
+        total = loadguard.Usage()
+        total.add(loadguard.usage([], "r1", self.start, self.start + timedelta(hours=6), top="7x16"))
+        total.add(loadguard.usage(self.events((0, "hold", {})), "r1", self.start, self.start + timedelta(hours=2)))
+        self.assertEqual((total.runs, total.total / 3600, total.full_share), (2, 8.0, 0.75))
+
+
 class PermitTests(unittest.TestCase):
     def test_permit_says_how_many_threads_or_zero_or_give_up(self):
         throttle = nightly_scan._Throttle(1, threads=8)
@@ -433,7 +611,6 @@ class PermitTests(unittest.TestCase):
         self.assertEqual(gate.permit(), 4)
         throttle.set_level(0, 4)
         self.assertEqual(gate.permit(), 0, "차례를 잃었다 - 그 자리에 선다")
-        self.assertEqual(throttle.working.value, 0, "내놓았다")
         late["now"] = True
         self.assertEqual(gate.permit(), loadwatch.GIVE_UP)
         late["now"] = False
@@ -441,11 +618,11 @@ class PermitTests(unittest.TestCase):
         self.assertEqual(gate.permit(), 2)
         self.assertEqual(gate.pauses, 1)
 
-    def test_processes_share_four_numbers(self):
+    def test_processes_share_the_numbers(self):
         shared = nightly_scan._Throttle(4, processes=True, threads=8)
         shared.set_level(2, 4)
-        allowed, working, _lock, threads = shared.shared()
-        self.assertEqual((allowed.value, working.value, threads.value), (2, 0, 4))
+        allowed, turns, threads = shared.shared()
+        self.assertEqual((allowed.value, list(turns), threads.value), (2, [0, 0, 0, 0], 4))
 
 
 class GuardedRunTests(_ScanHarness, unittest.TestCase):

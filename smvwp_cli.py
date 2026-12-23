@@ -1071,7 +1071,7 @@ def command_loadtest(args) -> int:
         elif kind == "added":
             step = payload.get("step")
             if step is not None and step.limit:
-                print(f"한계 찾기 - {step.label} (볼륨보다 많은 갈래 - 설정으로는 못 쓰는 세기, 여유만 봄)",
+                print(f"한계 찾기 - {step.label} (볼륨보다 많은 갈래 - 여유만 보고 추천에는 안 넣음)",
                       flush=True)
 
     test = loadtest.LoadTest(data_dir, config, step_seconds=seconds, on_event=say, deep=deep, make_way=True)
@@ -1635,10 +1635,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="N",
         help=(
-            "서로 다른 볼륨 N개를 동시에 스캔한다 (기본: 설정값, 보통 1=직렬). "
-            "같은 볼륨의 계정은 이 값과 무관하게 하나씩 돈다 - 같은 볼륨을 "
-            "여럿이 두들겨 봐야 빨라지지 않는다. 결과는 보고서의 "
-            "'스캔 중 리소스 변화'에서 확인한다."
+            "계정 N개를 동시에 스캔한다 (기본: 설정값). 한 볼륨에서는 밤 · 휴일에 "
+            "설정(night_volume_accounts, 기본 3)까지, 평일 낮에는 하나씩 돈다. 결과는 "
+            "보고서의 '스캔 중 리소스 변화'에서 확인한다."
         ),
     )
     scan.add_argument(

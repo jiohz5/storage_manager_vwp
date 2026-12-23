@@ -75,7 +75,7 @@ from .. import (
 from ..scheduler import CollectorScheduler, DashboardWorker, ThreadWorker
 from . import stall_watch
 from . import icons, shell, theme, widgets
-from .overview_widgets import Chip, MiniBar, ProgressLine, SegmentBar, TimelineBar
+from .overview_widgets import Chip, LaneChart, LaneSpan, MiniBar, ProgressLine, SegmentBar
 from .visuals import ActionDelegate, ChangeList, CollectStrip
 from .scan_tab import ScanTab
 from .scan_pages import TAB_KEYS as SCAN_PAGE_KEYS
@@ -1105,7 +1105,8 @@ class MainWindow(QMainWindow):
         self.tonight_window.setObjectName("caption")
         head.addWidget(self.tonight_window)
         box.addLayout(head)
-        self.tonight_bar = TimelineBar()
+        # 갈래마다 한 줄 - 예전 막대 하나는 함께 도는 갈래를 겹쳐 칠해 맨 위의 것만 보였다 (2026-12-24)
+        self.tonight_bar = LaneChart(compact=True)
         box.addWidget(self.tonight_bar)
         # 계정 줄은 카드 안의 스크롤 칸에 - 밤에 도는 계정이 스물이 넘으면 줄들이 오른쪽 칸
         # 세로에 눌려 서로 겹쳐 잘렸다 (2026-12-15 실기). 칸 높이는 `_fit_right_column` 이 정한다.
@@ -2250,7 +2251,7 @@ class MainWindow(QMainWindow):
                 i18n.t("home.tonight.title", night=i18n.t("overview.night.tonight"))
             )
             self.tonight_window.setText("")
-            self.tonight_bar.set_timeline(overview.now, overview.now, [])
+            self.tonight_bar.setVisible(False)
             empty = QLabel(i18n.t("home.tonight.empty"))
             empty.setObjectName("muted")
             empty.setWordWrap(True)
@@ -2270,15 +2271,16 @@ class MainWindow(QMainWindow):
             end=scan_overview.clock(night.closes),
         ))
         coverage = {item.account_id: item for item in overview.accounts}
-        colors: Dict[str, str] = {}
-        spans = []
-        for slot in night.slots:
-            color = colors.setdefault(slot.account_id, theme.NIGHT_SLOTS[len(colors) % len(theme.NIGHT_SLOTS)])
-            spans.append((slot.start, slot.end, color))
-        self.tonight_bar.set_timeline(axis_start, night.closes, spans)
+        colors = theme.account_colors(scan_overview.color_order(self._config))   # 현황의 카드들과 같은 색
+        self.tonight_bar.setVisible(True)
+        self.tonight_bar.set_plan(axis_start, night.closes, max((slot.lane for slot in night.slots), default=0) + 1, [
+            LaneSpan(slot.lane, slot.start, slot.end, colors.get(slot.account_id, theme.ACCOUNT_OTHER), slot.name,
+                     slot.account_id, f"{scan_overview.slot_name(slot)}\n{scan_overview.slot_text(slot)}",
+                     carries=slot.carries_over, resumes=slot.resumes) for slot in night.slots],
+            now=overview.now if night.opens <= overview.now else None)
         for slot in night.slots:
             self.tonight_rows.addWidget(self._tonight_row(
-                slot, coverage.get(slot.account_id), colors[slot.account_id], overview.now,
+                slot, coverage.get(slot.account_id), colors.get(slot.account_id, theme.ACCOUNT_OTHER), overview.now,
             ))
         self._fit_right_column()
 

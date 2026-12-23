@@ -45,8 +45,8 @@ class _ScanErrors(ThreadWorker):
     THREAD_NAME = "smvwp-error-items"
 
     def _work(self, data_dir):
-        story = error_report.lock_item(data_dir)
-        return ([story] if story is not None else []) + error_report.scan_items(data_dir)
+        stories = [error_report.lock_item(data_dir), error_report.strength_item(data_dir)]
+        return [story for story in stories if story is not None] + error_report.scan_items(data_dir)
 
 
 class _Checks(ThreadWorker):

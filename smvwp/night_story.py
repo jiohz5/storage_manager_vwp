@@ -18,6 +18,10 @@
 - 계정마다 그 실행의 시간대별 양 (`Block.hours` - 체크포인트의 `scanned_at` 으로, 끝 기록이 없어도 보인다),
 - 결과의 까닭 (`Block.why` - 밤 기록의 `note` 와 실행의 끝, 같은 갈래 앞 계정으로 푼다),
 - 시간을 어디에 썼나 (걷기 · DB 넣기 · 잠김 쉼 · 이름 목록 - `run_accounts.Clock`).
+
+2026-12-24 사용자 "마지막 완료일이 전부 다 오래되었음 · 평일 밤 7x16 인데 너무 안 돌아". 그래서 건 세기 그대로 돈
+시간이 얼마인지를 안전장치 기록에서 센다 (`loadguard.usage`) - 그 실행 하나(`Story.usage`)와 지난 이레의 밤 · 주말
+합(`Story.week`). 예전 판의 밤들도 그 기록에 있어, 판을 올린 바로 그날 까닭이 보인다.
 """
 
 from __future__ import annotations
@@ -153,6 +157,14 @@ class Story:
     lowest: str = ""
     top: str = ""
     now: Optional[datetime] = None       # 읽은 때 (현지) - 도는 중인 칸의 끝
+    usage: Optional[object] = None       # 이 실행이 세기마다 돈 시간 (`loadguard.Usage`)
+    week: Optional[object] = None        # 지난 이레의 밤 · 주말 실행 합 (없으면 None)
+
+    @property
+    def slowed(self) -> bool:
+        """안전장치 때문에 건 세기로 돈 시간이 절반에 못 미쳤나."""
+
+        return self.usage is not None and self.usage.total > 0 and self.usage.full_share < 0.5
 
     @property
     def journaled(self) -> bool:
@@ -308,6 +320,7 @@ def load(data_dir: Path, guard_events: Optional[list] = None) -> Optional[Story]
         if run is None:
             return None
         rows = journal.rows(conn, run["run_id"])
+        nights = [row for row in scan_store.recent_runs(conn, WEEK_DAYS) if _mode_of(row) in NIGHT_MODES]
     running = not run["ended_at"]
     story = Story(now=datetime.now(),
         run_id=str(run["run_id"]), mode=_mode_of(run), status=str(run["status"] or ""),
@@ -330,16 +343,68 @@ def load(data_dir: Path, guard_events: Optional[list] = None) -> Optional[Story]
             index_seconds=_column(row, "index_seconds"),
         ))
     _add_hours(data_dir, story, rows)
-    explain(story)
     if guard_events is None:
         from . import loadguard
 
         try:
-            guard_events = loadguard.read_events(Path(data_dir), days=4.0)
+            guard_events = loadguard.read_events(Path(data_dir), days=WEEK_DAYS + 1.0)
         except Exception:  # 안전장치 기록을 못 읽어도 이야기는 선다
             guard_events = []
     _add_guard(story, guard_events)
+    _add_usage(story, nights, guard_events)
+    explain(story)
     return story
+
+
+# '세기마다 돈 시간' 을 며칠 치 더하나.
+WEEK_DAYS = 7
+
+
+def _add_usage(story: Story, nights, events) -> None:
+    """건 세기로 얼마나 돌았나 - 이 실행과, 지난 이레의 밤 · 주말 실행 합 (`loadguard.usage`)."""
+
+    from . import loadguard
+
+    week = loadguard.Usage()
+    for run in reversed(nights):      # 오래된 것부터 - 합의 '건 세기' 는 마지막 밤의 것
+        used = _run_usage(run, events, running=str(run["run_id"]) == story.run_id)
+        if used is None:
+            continue
+        week.add(used)
+        if str(run["run_id"]) == story.run_id:
+            story.usage = used
+    story.week = week if week.total > 0 else None
+
+
+def _run_usage(run, events, running: bool):
+    """실행 하나가 세기마다 돈 시간. 끝을 못 남긴 옛 실행이면 None (언제까지 돌았는지 모른다)."""
+
+    from . import loadguard
+
+    started, ended = _local(run["started_at"]), _local(run["ended_at"])
+    if started is None or (ended is None and not running):
+        return None
+    threads = _column(run, "walk_threads")
+    top = loadguard.label((int(run["parallel_accounts"] or 1), int(threads))) if threads else ""
+    return loadguard.usage(events or (), str(run["run_id"]), started.astimezone(),
+                           (ended or datetime.now()).astimezone(), top=top)
+
+
+def week_usage(data_dir: Path, events) -> Optional[object]:
+    """지난 이레의 밤 · 주말 실행이 세기마다 돈 시간의 합 (`loadguard.Usage`, 없으면 None) - 오류 보고가 쓴다."""
+
+    from . import loadguard
+
+    if not scan_store.db_path(Path(data_dir)).exists():
+        return None
+    with scan_store.session(Path(data_dir)) as conn:
+        nights = [row for row in scan_store.recent_runs(conn, WEEK_DAYS) if _mode_of(row) in NIGHT_MODES]
+    week = loadguard.Usage()
+    for index, run in enumerate(reversed(nights), 1):
+        used = _run_usage(run, events, running=index == len(nights))
+        if used is not None:
+            week.add(used)
+    return week if week.total > 0 else None
 
 
 @dataclass
@@ -478,6 +543,7 @@ WHY_ERROR_UNKNOWN = "error_unknown"
 WHY_CARRY = "carry"                # 시간창 끝 · 멈춤으로 멈춤 - 다음 실행이 잇는다
 WHY_BACKUP_DAY = "backup_day"      # 평일 밤 · 주말 - 백업 계정은 평일 낮에만 (2026-12-18)
 WHY_NO_ROOTS = "no_roots"          # 백업 계정인데 담기는 위치가 없어 재지 않음
+WHY_GUARD = "guard"                # 시간창 끝 - 안전장치가 세기를 낮춰 갈래가 거기까지 못 옴 (2026-12-24)
 
 
 def explain(story: Story) -> None:
@@ -521,6 +587,8 @@ def _why_not_reached(story: Story, block: Block, lane: List[Block], died: Option
         return WHY_BACKUP_DAY, {}
     if block.note == journal.NOTE_PROJECTS_FIRST:
         return WHY_PROJECTS_FIRST, {"names": block.note_detail or "-"}
+    if block.note == journal.NOTE_LANE_DIED:      # 시작하기도 전에 갈래가 죽었다
+        return WHY_DIED_HERE, {"detail": block.note_detail or "-"}
     if story.running:
         return WHY_WAITING, {}
     if died is not None and died.position < block.position:
@@ -531,9 +599,19 @@ def _why_not_reached(story: Story, block: Block, lane: List[Block], died: Option
         return WHY_RUN_ERROR, {"end": end}
     if block.phase > 0 and story.mode in NIGHT_MODES:
         return WHY_AFTER_PROJECTS, {"end": end}
-    ahead = [other for other in lane if other.position < block.position and other.started is not None]
-    text = " · ".join(f"{other.name} {_took(other.seconds if other.ended else None)}" for other in ahead)
-    return WHY_WINDOW, {"end": end, "ahead": text or "-"}
+    if block.lane == journal.LANE_OPEN:
+        # 판 .24.1 부터 - 빈 갈래가 집어 가니, 끝날 때까지 갈래를 쥐고 있던 계정들이 까닭이다
+        ahead = [other for other in story.blocks if other.started is not None and other.phase == block.phase
+                 and other.outcome in (OUT_CARRY, OUT_CUT)]
+    else:
+        ahead = [other for other in lane if other.position < block.position and other.started is not None]
+    text = " · ".join(f"{other.name} {_took(other.seconds if other.ended else None)}" for other in ahead) or "-"
+    if story.slowed:
+        usage = story.usage
+        return WHY_GUARD, {"end": end, "ahead": text, "top": usage.top or "?",
+                           "share": str(int(round(100 * usage.full_share))),
+                           "level": usage.longest_lowered() or "-"}
+    return WHY_WINDOW, {"end": end, "ahead": text}
 
 
 def _add_guard(story: Story, events) -> None:
@@ -547,7 +625,7 @@ def _add_guard(story: Story, events) -> None:
             when = event.get("_at")
             if isinstance(when, datetime):
                 story.holds.append(when.astimezone().replace(tzinfo=None) if when.tzinfo else when)
-        elif kind == loadguard.KIND_DOWN:
+        elif kind in (loadguard.KIND_DOWN, loadguard.KIND_ASIDE):
             story.downs += 1
             to = str(event.get("to") or "")
             if to and (not story.lowest or loadguard.weight(to) < loadguard.weight(story.lowest)):

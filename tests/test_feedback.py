@@ -345,13 +345,13 @@ class InstallTests(unittest.TestCase):
         self.addCleanup(lambda: [self.root.addHandler(h) for h in saved])
         err = io.StringIO()
         with patch.object(sys, "stderr", err):
-            job = nightly_scan._GroupJob(data_dir="x", accounts=[], settings=None, run_id="r",
-                                         deadline_at=None, parent_pid=1)
+            job = nightly_scan._LaneJob(data_dir="x", account=None, settings=None, run_id="r",
+                                        deadline_at=None, parent_pid=1, lane=2)
             nightly_scan._child_logging(job)
             logging.getLogger("smvwp.nightly_scan").info("계정 d 시작")
             logging.getLogger("smvwp.nightly_scan").warning("계정 c 를 열 수 없음")
         text = err.getvalue()
-        self.assertIn("계정 d 시작", text)
+        self.assertIn("[갈래 3] 계정 d 시작", text)
         self.assertIn("[SM W-", text)
         self.assertEqual(text.count("계정 c 를 열 수 없음"), 1)
 

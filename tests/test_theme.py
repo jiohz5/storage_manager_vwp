@@ -156,8 +156,8 @@ class ReadabilityTests(_BothModes):
 
     def test_ink_on_colored_squares(self):
         for _ in self.modes():
-            for color in theme.NIGHT_SLOTS:
-                self.check(theme.ink_on(color), color, 4.5, "night slot number")
+            for color in theme.ACCOUNT_COLORS + (theme.ACCOUNT_OTHER,):
+                self.check(theme.ink_on(color), color, 4.5, "account number")
 
 
 class ColorRolesTests(ReadabilityTests):

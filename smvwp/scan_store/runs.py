@@ -100,15 +100,17 @@ def record_parallelism(
     parallel_accounts: int,
     weekend_night: bool = False,
     mode: Optional[str] = None,
+    threads: Optional[int] = None,
 ) -> None:
-    """이 실행의 병렬도와 밤 성격을 남긴다.
+    """이 실행의 병렬도(갈래 · 갈래마다 스레드)와 밤 성격을 남긴다.
 
     시계열을 나중에 해석하려면 둘 다 필요하다. 숫자만 있으면 "동시 3개"가
     주말이라 그런 것인지 사람이 실험하려고 지정한 것인지 구분되지 않는다."""
 
     conn.execute(
-        "UPDATE scan_runs SET parallel_accounts = ?, weekend_night = ?, mode = ? WHERE run_id = ?",
-        (int(parallel_accounts), 1 if weekend_night else 0, mode, run_id),
+        "UPDATE scan_runs SET parallel_accounts = ?, weekend_night = ?, mode = ?, walk_threads = ? "
+        "WHERE run_id = ?",
+        (int(parallel_accounts), 1 if weekend_night else 0, mode, threads, run_id),
     )
     conn.commit()
 

@@ -387,7 +387,7 @@ class LoadTestDialogTests(unittest.TestCase):
         self.assertEqual(dialog.live.count_chip.text(), f"단계 {total + 1}/{total + 2}")
         dialog._on_event("added", {"index": total + 3, "step": loadtest.Step("4x16", 4, 16, ("limit",))})
         self.assertIn("한계 찾기", dialog.rows["4x16"].label_chip.text())
-        self.assertIn("설정으로는 못 쓰는", dialog.rows["4x16"].label_chip.toolTip())
+        self.assertIn("추천에는 넣지 않고", dialog.rows["4x16"].label_chip.toolTip())
         dialog._runner.finished.emit(None)
         dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("quick"))
         self.assertEqual(list(dialog.rows), quick)

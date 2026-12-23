@@ -1,4 +1,4 @@
-"""밤 판정과 볼륨 차례 - 동시 볼륨 수를 묶음들이 지킨다 (`loadwatch.VolumeGate`).
+"""밤 판정과 갈래 차례 - 동시에 도는 수를 갈래들이 지킨다 (`loadwatch.VolumeGate`).
 
 사용자 결정 (2026-12-07): 밤 판정은 '우리가 남에게 주는 영향만' (NFS 왕복 · 남 대기 · 메모리 - 밤의
 남 CPU 는 남의 배치라 빼고). 허용 수를 정하는 쪽은 2026-12-16 부터 부하 안전장치 (`loadguard` -
@@ -47,64 +47,79 @@ class NightJudgeTests(unittest.TestCase):
 
 class VolumeGateTests(unittest.TestCase):
     def setUp(self):
-        self.throttle = nightly_scan._Throttle(2)
+        self.throttle = nightly_scan._Throttle(4)
+        self.throttle.set_allowed(2)
 
-    def gate(self, name, sleep=None, stop=lambda: False, deadline=lambda: False):
-        return loadwatch.VolumeGate(name, self.throttle.allowed, self.throttle.working,
-                                    self.throttle.lock, stop, deadline,
-                                    sleep=sleep or (lambda s: self.fail("기다리면 안 된다")))
+    def gate(self, lane, turn, sleep=None, stop=lambda: False, deadline=lambda: False):
+        gate = self.throttle.gate(f"계정 {turn}", stop, deadline, lane, turn)
+        gate._sleep = sleep or (lambda s: self.fail("기다리면 안 된다"))
+        return gate
 
-    def test_turns_up_to_the_allowed_number(self):
-        first, second = self.gate("a"), self.gate("b")
-        first.wait()
-        second.wait()
-        self.assertEqual(self.throttle.working.value, 2)
-        third = self.gate("c", sleep=lambda s: self.throttle.set_allowed(4))
-        third.wait()
-        self.assertEqual(self.throttle.working.value, 3)
-        self.assertEqual(third.pauses, 1)
+    def working(self, *gates):
+        return [gate.permit() > 0 for gate in gates]
 
-    def test_a_lowered_number_takes_the_turn_back_at_the_next_folder(self):
-        first, second = self.gate("a"), self.gate("b")
-        first.wait()
-        second.wait()
+    def test_the_most_urgent_accounts_keep_working_when_lanes_are_cut(self):
+        """예전에는 먼저 잡는 갈래가 임자라, 1갈래로 낮추면 어느 계정이 이어 도는지가 우연이었다."""
+
+        third, first, second = self.gate(0, 3), self.gate(1, 1), self.gate(2, 2)
+        self.assertEqual(self.working(third, first, second), [False, True, True])
         self.throttle.set_allowed(1)
+        self.assertEqual(self.working(third, first, second), [False, True, False])
+        self.throttle.set_allowed(3)
+        self.assertEqual(self.working(third, first, second), [True, True, True])
+        self.assertEqual((first.pauses, second.pauses, third.pauses), (0, 1, 1))
+
+    def test_a_finished_lane_hands_its_turn_to_the_next(self):
+        first, second, third = self.gate(0, 1), self.gate(1, 2), self.gate(2, 3)
         naps = []
-        second._sleep = lambda s: (naps.append(s), first.release())
-        second.wait()
-        self.assertEqual(len(naps), 1, "먼저 끝난 묶음이 내놓은 차례를 이어 쓴다")
-        self.assertEqual(self.throttle.working.value, 1)
+        third._sleep = lambda s: (naps.append(s), first.release())
+        third.wait()
+        self.assertEqual(len(naps), 1, "먼저 끝난 갈래가 내놓은 차례를 이어 쓴다")
+        self.assertEqual(self.working(second, third), [True, True])
+        self.assertEqual(self.throttle.busy(), 2)
+
+    def test_a_dead_lane_does_not_keep_its_turn(self):
+        """차례를 쥔 갈래의 프로세스가 죽으면 내놓지 못한다 - 부모가 비운다. 예전에는 '일하는 수' 가 줄지 않아 새로
+        띄운 갈래가 아침까지 차례를 못 받았다."""
+
+        self.throttle.set_allowed(1)
+        self.gate(0, 1)
+        waiting = self.gate(1, 2)
+        self.assertEqual(waiting.permit(), 0)
+        self.throttle.clear(0)
+        self.assertGreater(waiting.permit(), 0)
 
     def test_a_stop_or_the_deadline_ends_the_wait(self):
         self.throttle.set_allowed(0)
-        self.gate("a", stop=lambda: True).wait()
-        self.gate("b", deadline=lambda: True).wait()
-        self.assertEqual(self.throttle.working.value, 0)
+        self.gate(0, 1, stop=lambda: True).wait()
+        self.gate(1, 2, deadline=lambda: True).wait()
 
-    def test_the_walker_threads_of_one_volume_share_one_turn(self):
+    def test_the_walker_threads_of_one_lane_share_one_turn(self):
         self.throttle.set_allowed(1)
-        gate = self.gate("a")
+        gate = self.gate(0, 1)
         threads = [threading.Thread(target=gate.wait) for _ in range(8)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join(5)
-        self.assertEqual(self.throttle.working.value, 1)
+        self.assertEqual(self.throttle.busy(), 1)
         gate.release()
         gate.release()
-        self.assertEqual(self.throttle.working.value, 0, "두 번 내놓아도 하나만")
+        self.assertEqual(self.throttle.busy(), 0)
 
     def test_processes_share_the_same_numbers(self):
         shared = nightly_scan._Throttle(4, processes=True)
         shared.set_allowed(2)
-        allowed, working, _lock, _threads = shared.shared()
-        self.assertEqual((allowed.value, working.value), (2, 0))
+        allowed, turns, _threads = shared.shared()
+        turns[1] = 7
+        self.assertEqual((allowed.value, list(turns), shared.busy()), (2, [0, 7, 0, 0], 1))
 
 
 def _patch_poll(case):
-    patcher = patch.object(loadwatch.VolumeGate, "POLL_SECONDS", 0.01)
-    patcher.start()
-    case.addCleanup(patcher.stop)
+    for target, name in ((loadwatch.VolumeGate, "POLL_SECONDS"), (nightly_scan, "LANE_POLL_SECONDS")):
+        patcher = patch.object(target, name, 0.01)
+        patcher.start()
+        case.addCleanup(patcher.stop)
 
 
 class NightRunTests(_ScanHarness, unittest.TestCase):
@@ -173,7 +188,7 @@ class _FakePool:
 
 
 class ChildProcessTests(unittest.TestCase):
-    """볼륨 묶음이 자식 프로세스로 돌 때 - 허용 수는 풀을 만들 때 넘긴 공유 값으로 본다."""
+    """갈래가 자식 프로세스로 돌 때 - 허용 수는 풀을 만들 때 넘긴 공유 값으로 본다."""
 
     # 계정 둘 (볼륨 따로), 파이썬 엔진. 이름으로 들여오면 pytest 가 그 시험들을 여기서 또 돈다.
     setUp = test_scan_load.ProcessScanTests.setUp
@@ -184,7 +199,6 @@ class ChildProcessTests(unittest.TestCase):
     def run_children(self, allowed, deadline_at=None):
         throttle = nightly_scan._Throttle(2)
         throttle.set_allowed(allowed)
-        groups = [[account] for account in self.config.accounts]
         outcomes = []
         _patch_poll(self)
         # 같은 프로세스에서 돌리니 '부모가 살아 있나' 는 늘 그렇다고, 잠금은 이 실행 것이라고.
@@ -193,23 +207,23 @@ class ChildProcessTests(unittest.TestCase):
                 patch.object(nightly_scan.os, "getppid", side_effect=nightly_scan.os.getpid), \
                 patch.object(nightly_scan.scan_lock, "read_lock",
                              return_value=type("L", (), {"run_id": "r1"})()):
-            status = nightly_scan._run_groups_in_processes(
+            status = nightly_scan._run_accounts_in_processes(
                 self.data_dir, list(self.config.accounts), self.config.settings, "r1",
                 deadline_at, lambda: False, outcomes,
-                nightly_scan._ActiveCounter(), groups, throttle=throttle)
+                nightly_scan._ActiveCounter(), 2, throttle=throttle)
         return status, outcomes, throttle
 
     def test_the_children_get_the_shared_numbers(self):
         _status, outcomes, throttle = self.run_children(allowed=2)
         self.assertIs(_FakePool.seen["initializer"], nightly_scan._child_init)
         self.assertEqual(len(outcomes), 2)
-        self.assertEqual(throttle.working.value, 0, "끝난 묶음은 차례를 내놓는다")
+        self.assertEqual(throttle.busy(), 0, "끝난 갈래는 차례를 내놓는다")
 
     def test_a_full_rest_holds_the_children_until_the_deadline(self):
         _status, outcomes, throttle = self.run_children(
             allowed=0, deadline_at=datetime.now() + timedelta(seconds=0.3))
         self.assertEqual(outcomes, [], "모두 쉼 - 아무 계정도 시작하지 않는다")
-        self.assertEqual(throttle.working.value, 0)
+        self.assertEqual(throttle.busy(), 0)
 
 
 if __name__ == "__main__":

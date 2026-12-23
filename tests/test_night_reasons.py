@@ -316,10 +316,11 @@ class NightErrorTests(_Night):
 
 
 class _Pool:
-    """프로세스 풀 흉내 - 묶음마다 따로 만들어지는지 세고, 처음 받은 `bad` 묶음은 죽인다."""
+    """프로세스 풀 흉내 - 계정마다 따로 만들어지는지 세고, `bad` 계정은 `deaths` 번 죽인다."""
 
     made = []
     bad = ""
+    deaths = 1
     data_dir = None
 
     def __init__(self, max_workers=None, mp_context=None, initializer=None, initargs=()):
@@ -328,12 +329,11 @@ class _Pool:
 
     def submit(self, fn, job):
         future = concurrent.futures.Future()
-        names = [account.name for account in job.accounts]
-        if _Pool.bad and _Pool.bad in names:
-            _Pool.bad = ""
+        if _Pool.bad == job.account.name and _Pool.deaths > 0:
+            _Pool.deaths -= 1
             # 자식이 그 계정을 시작하고 죽었다
             with scan_store.session(_Pool.data_dir) as conn:
-                journal.started(conn, job.run_id, job.accounts[0].account_id)
+                journal.started(conn, job.run_id, job.account.account_id, lane=job.lane)
             future.set_exception(concurrent.futures.process.BrokenProcessPool("자식이 갑자기 끝남"))
             return future
         future.set_result(fn(job))
@@ -344,7 +344,7 @@ class _Pool:
 
 
 class LaneDiedTests(unittest.TestCase):
-    """묶음 하나의 프로세스가 죽어도 - 다른 묶음은 그대로, 그 묶음의 남은 계정은 새 프로세스로."""
+    """갈래 하나의 프로세스가 죽어도 - 다른 갈래는 그대로, 죽은 계정은 새 프로세스로 한 번 더."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -363,41 +363,46 @@ class LaneDiedTests(unittest.TestCase):
         with scan_store.session(self.data_dir) as conn:
             scan_store.start_run(conn, "r1", "cron")
             journal.plan(conn, "r1", [
-                journal.PlanRow(account.account_id, account.name, position, 0, lane, "v", journal.SHARE_PROJECT,
-                                scan_order.REASON_AGE, False)
-                for position, (account, lane) in enumerate(
-                    ((self.by_name["a1"], 0), (self.by_name["a2"], 0), (self.by_name["b1"], 1)))])
+                journal.PlanRow(account.account_id, account.name, position, 0, journal.LANE_OPEN, "v",
+                                journal.SHARE_PROJECT, scan_order.REASON_AGE, False)
+                for position, account in enumerate(self.by_name[name] for name in ("a1", "a2", "b1"))])
         _Pool.made, _Pool.data_dir = [], self.data_dir
 
-    def run_lanes(self, bad: str):
-        _Pool.bad = bad
-        groups = [[self.by_name["a1"], self.by_name["a2"]], [self.by_name["b1"]]]
+    def run_lanes(self, bad: str, deaths: int = 1):
+        _Pool.bad, _Pool.deaths = bad, deaths
         outcomes = []
         with patch.object(concurrent.futures, "ProcessPoolExecutor", _Pool), \
                 patch.object(nightly_scan, "_child_logging"), \
                 patch.object(nightly_scan.os, "getppid", side_effect=nightly_scan.os.getpid), \
                 patch.object(nightly_scan.scan_lock, "read_lock",
                              return_value=type("L", (), {"run_id": "r1"})()):
-            status = nightly_scan._run_groups_in_processes(
+            status = nightly_scan._run_accounts_in_processes(
                 self.data_dir, list(self.config.accounts), self.config.settings, "r1", None, lambda: False,
-                outcomes, nightly_scan._ActiveCounter(), groups)
+                outcomes, nightly_scan._ActiveCounter(), 2, 3)
         with scan_store.session(self.data_dir) as conn:
             rows = {row["account_name"]: row for row in journal.rows(conn, "r1")}
         return status, outcomes, rows
 
-    def test_each_volume_lane_has_its_own_pool(self):
-        """예전에는 풀 하나 - 자식 하나가 죽으면 풀이 깨져 다른 묶음의 자식까지 거뒀다."""
+    def test_each_account_has_its_own_pool_and_says_which_lane_took_it(self):
+        """예전에는 풀 하나 - 자식 하나가 죽으면 풀이 깨져 다른 갈래의 자식까지 거뒀다."""
 
-        status, outcomes, _rows = self.run_lanes(bad="")
+        status, outcomes, rows = self.run_lanes(bad="")
         self.assertEqual(status, nightly_scan.STATUS_COMPLETED)
-        self.assertEqual(len(_Pool.made), 2)
-        self.assertEqual([pool.max_workers for pool in _Pool.made], [1, 1])
+        self.assertEqual([pool.max_workers for pool in _Pool.made], [1, 1, 1])
         self.assertEqual(sorted(outcome.account_name for outcome in outcomes), ["a1", "a2", "b1"])
+        self.assertLessEqual({row["lane"] for row in rows.values()}, {0, 1}, "집어 간 갈래를 적는다")
 
-    def test_a_dead_lane_notes_why_and_carries_on_with_the_rest(self):
+    def test_an_account_whose_lane_died_is_measured_once_more_at_the_end(self):
+        """2026-12-23 사용자 "멈추고 냅두면 그대로 전체 누락이잖아" - 한 번 죽은 것으로 그 밤을 버리지 않는다."""
+
         status, outcomes, rows = self.run_lanes(bad="a1")
-        self.assertEqual(sorted(outcome.account_name for outcome in outcomes), ["a2", "b1"],
-                         "죽은 묶음의 남은 계정 a2 는 새 프로세스로, 다른 묶음 b1 은 그대로")
+        self.assertEqual(status, nightly_scan.STATUS_COMPLETED)
+        self.assertEqual([outcome.account_name for outcome in outcomes], ["a2", "b1", "a1"])
+        self.assertEqual((rows["a1"]["status"], rows["a1"]["note"]), (journal.DONE, None))
+
+    def test_a_lane_that_dies_twice_notes_why_and_the_others_carry_on(self):
+        status, outcomes, rows = self.run_lanes(bad="a1", deaths=2)
+        self.assertEqual(sorted(outcome.account_name for outcome in outcomes), ["a2", "b1"])
         self.assertEqual(status, nightly_scan.STATUS_PAUSED, "a1 은 끝을 못 냈다")
         code, detail = journal.split_note(rows["a1"]["note"])
         self.assertEqual(code, journal.NOTE_LANE_DIED)

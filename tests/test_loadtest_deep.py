@@ -256,7 +256,7 @@ class DeepRunTests(unittest.TestCase):
         self.assertRegex(first, r" A\d+-3-20-p1-g2-t[1-7]\d\d ")
         said = "\n".join(loadtest.decode_code(" ".join(result.code_lines(version_code="1213.4"))))
         self.assertIn("깊은 시험 (2번씩 재서 합침, 한계 찾기)", said)
-        self.assertIn("설정으로는 못 쓰는 세기", said)
+        self.assertIn("추천에는 안 넣음", said)
         self.assertNotIn(": ?", said)
         saved = loadtest.load_last(self.data_dir)
         self.assertEqual(len(saved.raw), len(result.raw))

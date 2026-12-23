@@ -15,8 +15,8 @@
   `scan_overview.AccountCoverage.full_seconds`. 근거가 없으면 다른 계정의 중앙값을 빌린다
   (`guessed`). 빠르기는 실제로 돈 밤의 것이라, 한 볼륨에서 둘이 같이 돌아 서로 느려졌으면
   다음 날 어림이 그만큼 늘어난다 - 저절로 맞아진다.
-- 밤은 야간 스캔과 **같은 짜임**으로 센다 (`nightly_scan.shift_phases` · `_plan_groups`): 프로젝트 몫
-  다음에 백업 몫, 몫마다 갈래(볼륨 묶음)가 함께 돌고 갈래 안 계정은 하나씩. 몫 시간 = 가장 긴 갈래.
+- 밤은 야간 스캔과 **같은 줄**로 돌려 본다 (`night_plan` - `lane_queue.LaneQueue`): 프로젝트 몫 다음에 백업 몫,
+  갈래마다 계정 하나, 빈 갈래가 다음 계정을 집는다. 몫 시간 = 마지막 계정이 끝날 때까지.
 - **프로젝트**: 밤 시간 / 프로젝트 몫 - 1 이 넘으면 밤마다 프로젝트 한 바퀴.
 - **백업**: 프로젝트가 끝나고 남은 밤 / 밤의 백업 몫 + 낮 시간 / 낮의 백업 몫. 낮은 백업만 센다
   (낮 스캔은 백업 몫이 먼저 - `nightly_scan.off_shift`), 볼륨마다 하나, `daytime_parallel_volumes`
@@ -29,15 +29,22 @@
 (`nightly_scan.night_projects_only`). 백업 계정은 계정 설정의 담기는 위치 아래만 재므로
 (`nightly_scan.scan_roots`), 위치가 없어 재지 않는 백업 계정은 세지 않는다. 낮 스캔이 꺼져 있으면 예전처럼
 프로젝트 뒤 남은 밤에.
+
+2026-12-24 사용자 "하루 한 바퀴 되나 부분은 지금 밤 휴일에 걸어 놓은 프로젝트 계정 전부가 어떻게 도느냐가 보여 줘야 함".
+판정만으로는 어느 계정이 언제 어느 갈래에서 도는지 몰랐다. 그래서 프로젝트 계정마다 한 줄 (`Row`):
+- 다음 창 (도는 중이면 지금 창) - 하다 만 계정은 남은 만큼, 이 창에서 이미 끝낸 계정은 다시 재지 않는다.
+- 평일 밤만 이어 돌면 몇 밤째에 끝나나, 그리고 주말 · 공휴일 구간에 끝나나 - 모두 처음부터 잰다고 보고.
 """
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
 from . import config as config_module
-from . import health, i18n, nightly_scan, scan_overview, scan_plan
+from . import health, i18n, night_plan, nightly_scan, scan_overview, scan_plan, scan_window
 
 VERDICT_NONE = "none"     # 잴 계정이 없다
 VERDICT_NIGHT = "night"   # 밤만으로 된다
@@ -54,17 +61,56 @@ USEFUL_THREADS = 16
 SHARE_PROJECT = "project"
 SHARE_BACKUP = "backup"
 
+# 평일 밤만 이어 돌 때를 이만큼까지 따라간다 - 넘으면 '그 넘게' 로만.
+NIGHTS_AHEAD = 14
+# 올릴 것을 권하려면 한 바퀴가 이만큼은 짧아져야 한다 (5%).
+WORTH = 0.95
+
 
 @dataclass
 class Lane:
-    """몫에서 가장 긴 갈래 - 그 안 계정은 하나씩 돈다."""
+    """몫에서 가장 늦게 끝나는 갈래 - 그 안 계정은 하나씩 돈다."""
 
     seconds: float
     names: List[str]
     biggest: str               # 그 갈래에서 가장 오래 걸리는 계정
     biggest_seconds: float
-    shared_volume: bool        # 한 볼륨의 계정 둘 이상이 이 갈래에서 줄 서 있다
-    many_volumes: bool         # 다른 볼륨들이 상한에 막혀 이 갈래에 이어 붙었다
+
+
+@dataclass
+class WindowPlan:
+    """시간창 하나와, 거기서 프로젝트 계정들이 도는 자리."""
+
+    opens: datetime
+    closes: datetime
+    holiday: bool              # 주말 · 공휴일 한 구간 (밤낮 이어 돈다)
+    lanes: int                 # 설정한 갈래 수
+    per_volume: int
+    plan: night_plan.Plan
+    running: bool = False      # 지금 열려 도는 창
+
+    @property
+    def hours(self) -> float:
+        return (self.closes - self.opens).total_seconds() / 3600
+
+
+@dataclass
+class Row:
+    """밤 · 휴일에 걸리는 프로젝트 계정 하나 - 어느 갈래에서 언제 돌아 끝나나."""
+
+    account_id: str
+    name: str
+    volume: str
+    full_seconds: float                          # 한 바퀴 (처음부터)
+    guessed: bool = False
+    fraction: float = 0.0                        # 이번 바퀴에 잰 몫
+    state: str = scan_overview.WAITING
+    last_completed_at: Optional[datetime] = None
+    unseen: bool = False                         # 지난번에 경로를 못 봤다 - 돌아도 잴 수 없다
+    done_at: Optional[datetime] = None           # 이 창에서 이미 끝냈다 (한 창에 두 번 재지 않는다)
+    turn: Optional[night_plan.Turn] = None       # 다음 창의 자리 - None 이면 갈래를 못 받는다
+    night_number: Optional[int] = None           # 평일 밤만 이어 돌면 몇 밤째에 끝나나 (`NIGHTS_AHEAD` 를 넘으면 None)
+    holiday: Optional[night_plan.Turn] = None    # 주말 · 공휴일 구간의 자리 (처음부터 잴 때)
 
 
 @dataclass
@@ -85,9 +131,13 @@ class DailyPass:
     day_seconds: float = 0.0       # 낮 짜임으로 백업 몫 (낮은 백업을 맡는다)
     day_slower: float = 1.0        # 낮이 밤보다 몇 배 느린가 (스레드 비)
     backup_at_night: bool = True   # 밤에 백업도 도나 - 낮 스캔이 꺼져 있을 때만 (켜 두면 백업은 평일 낮만)
-    longest: Optional[Lane] = None         # 프로젝트 몫에서 가장 긴 갈래 (프로젝트가 없으면 None)
-    backup_longest: Optional[Lane] = None  # 밤 백업 몫에서 가장 긴 갈래
+    longest: Optional[Lane] = None         # 프로젝트 몫에서 가장 늦게 끝나는 갈래 (프로젝트가 없으면 None)
     levers: List[Tuple[str, str, str]] = field(default_factory=list)   # (열쇠, 글, 툴팁)
+    # 프로젝트 계정마다 한 줄 - 다음 창에서 도는 차례대로, 못 도는 것은 아래 (2026-12-24)
+    rows: List[Row] = field(default_factory=list)
+    next: Optional[WindowPlan] = None      # 다음 창 (도는 중이면 지금 창)
+    weeknight: Optional[WindowPlan] = None # 보통 평일 밤 - 모두 처음부터
+    holiday: Optional[WindowPlan] = None   # 다음 주말 · 공휴일 구간 - 모두 처음부터 (이어 돌지 않는 설정이면 None)
 
     @property
     def night_window(self) -> float:
@@ -190,123 +240,200 @@ def _day_hours(settings, cron) -> float:
     return max(0.0, (start_hour - opens) % 24)
 
 
-def _phases(accounts, seconds: Dict[str, float], later, parallel: int, per_volume: int,
-            slower: float = 1.0):
-    """`[(몫, 초, 가장 긴 갈래 (초, 계정들))]` 과 함께 도는 갈래 수 - 야간 스캔과 같은 짜임."""
-
-    later_ids = {account.account_id for account in accounts if later(account)}
-    phases, lanes = [], 1
-    for phase in nightly_scan.shift_phases(accounts, later_ids):
-        groups, together, count = nightly_scan._plan_groups(phase, parallel, per_volume)
-        spans = [(sum(seconds[account.account_id] for account in group) * slower, group)
-                 for group in groups]
-        lanes = max(lanes, count)
-        if together:
-            longest = max(spans, key=lambda span: span[0])
-            phase_seconds = longest[0]
-        else:
-            # 함께 돌지 않으면 갈래들이 하나씩 - 다 더한다.
-            phase_seconds = sum(span[0] for span in spans)
-            longest = (phase_seconds, [account for _seconds, members in spans for account in members])
-        # 몫은 백업이냐 아니냐로 갈렸다 (`nightly_scan.off_shift`).
-        share = SHARE_BACKUP if health.looks_like_backup(phase[0]) else SHARE_PROJECT
-        phases.append((share, phase_seconds, longest))
-    return phases, lanes
+def _works(accounts, seconds: Dict[str, float], slower: float = 1.0) -> List[night_plan.Work]:
+    return [night_plan.Work(account.account_id, account.name, seconds[account.account_id] * slower,
+                            backup=health.looks_like_backup(account)) for account in accounts]
 
 
-def _lane(span, seconds: Dict[str, float]) -> Lane:
-    lane_seconds, group = span
-    biggest = max(group, key=lambda account: seconds[account.account_id])
-    volumes = nightly_scan.group_accounts_by_volume(list(group))
-    return Lane(
-        seconds=lane_seconds,
-        names=[account.name for account in group],
-        biggest=biggest.name,
-        biggest_seconds=seconds[biggest.account_id],
-        shared_volume=any(len(volume) > 1 for volume in volumes),
-        many_volumes=len(volumes) > 1,
-    )
+def _longest(plan: night_plan.Plan) -> Optional[Lane]:
+    turns = plan.last_lane()
+    if not turns:
+        return None
+    biggest = max(turns, key=lambda turn: turn.seconds)
+    return Lane(seconds=plan.span, names=[turn.name for turn in turns], biggest=biggest.name,
+                biggest_seconds=biggest.seconds)
 
 
 def build(overview: scan_overview.Overview, config, cron=None) -> DailyPass:
     settings = config.settings
-    items = {item.account_id: item for item in overview.accounts
-             if item.state != scan_overview.UNSEEN}
-    # 담기는 위치가 없는 백업 계정은 재지 않는다 (`nightly_scan.scan_roots`) - 셀 것도 없다.
-    accounts = [account for account in config_module.enabled_accounts(config)
-                if account.account_id in items and nightly_scan.scan_roots(account) != []]
+    items = {item.account_id: item for item in overview.accounts}
+    seen = {account_id for account_id, item in items.items() if item.state != scan_overview.UNSEEN}
+    # 야간 스캔이 부르는 차례대로. 담기는 위치가 없는 백업 계정은 재지 않는다 (`nightly_scan.scan_roots`) -
+    # 셀 것도 없다.
+    ordered = sorted((account for account in config_module.enabled_accounts(config) if account.account_id in items),
+                     key=lambda account: items[account.account_id].place or len(items) + 1)
+    accounts = [account for account in ordered
+                if account.account_id in seen and nightly_scan.scan_roots(account) != []]
     result = DailyPass()
     if not accounts:
         return result
     seconds = {account.account_id: max(60.0, items[account.account_id].full_seconds)
                for account in accounts}
+    volumes = nightly_scan.volumes_of(ordered)
     start_hour, end_hour = scan_plan.window_hours(settings)
-    parallel = max(1, int(getattr(settings, "nightly_parallel_accounts", 1)))
-    per_volume = nightly_scan.night_per_volume(settings, False, False)
+    parallel, per_volume = scan_overview.window_lanes(settings, False)
     threads = max(1, int(getattr(settings, "checkpoint_workers", 1)))
     day_threads = max(1, int(getattr(settings, "daytime_walk_workers", 1)))
     backups = [account for account in accounts if health.looks_like_backup(account)]
+    projects = [account for account in accounts if not health.looks_like_backup(account)]
 
     result.accounts = len(accounts)
     result.backups = len(backups)
-    result.projects = len(accounts) - len(backups)
+    result.projects = len(projects)
     result.guessed = sum(1 for account in accounts if items[account.account_id].guessed)
     result.work_seconds = sum(seconds.values())
     result.night_hours = float((end_hour - start_hour) % 24 or 24)
     result.per_volume = per_volume
     result.volumes = len(nightly_scan.group_accounts_by_volume(accounts))
-
     result.backup_at_night = not nightly_scan.night_projects_only(False, settings)
-    phases, lanes = _phases(accounts, seconds, nightly_scan.off_shift(False), parallel, per_volume)
-    result.phase_seconds = [(share, phase_seconds) for share, phase_seconds, _longest in phases]
-    # 밤이 맡는 몫만 - 낮 스캔을 켜 두면 백업은 밤에 돌지 않는다.
-    result.night_seconds = sum(phase_seconds for share, phase_seconds, _longest in phases
-                               if share == SHARE_PROJECT or result.backup_at_night)
-    result.night_lanes = lanes
-    for share, _phase_seconds, longest in phases:
+
+    for share, members in ((SHARE_PROJECT, projects), (SHARE_BACKUP, backups)):
+        if not members:
+            continue
+        plan = night_plan.fill(_EPOCH, None, _works(members, seconds), volumes, parallel, per_volume)
+        result.phase_seconds.append((share, plan.span))
+        result.night_lanes = max(result.night_lanes, plan.lanes_used)
         if share == SHARE_PROJECT:
-            result.longest = _lane(longest, seconds)
-        else:
-            result.backup_longest = _lane(longest, seconds)
+            result.longest = _longest(plan)
+        # 밤이 맡는 몫만 - 낮 스캔을 켜 두면 백업은 밤에 돌지 않는다.
+        if share == SHARE_PROJECT or result.backup_at_night:
+            result.night_seconds += plan.span
 
     result.day_hours = _day_hours(settings, cron)
     if result.day_hours and backups:
         # 낮은 백업을 맡는다 - 볼륨마다 하나, 스레드가 적은 만큼 느리게.
         result.day_slower = max(1.0, threads / day_threads)
-        day, day_lanes = _phases(backups, seconds, lambda _account: False,
-                                 max(1, int(getattr(settings, "daytime_parallel_volumes", 1))), 1,
-                                 result.day_slower)
-        result.day_seconds = sum(phase_seconds for _share, phase_seconds, _longest in day)
-        result.day_lanes = day_lanes
-    result.levers = _levers(result, accounts, backups, settings, parallel, threads, day_threads)
+        day = night_plan.fill(_EPOCH, None, _works(backups, seconds, result.day_slower), volumes,
+                              max(1, int(getattr(settings, "daytime_parallel_volumes", 1))), 1)
+        result.day_seconds = day.span
+        result.day_lanes = day.lanes_used
+    result.levers = _levers(result, projects, backups, seconds, volumes, settings, parallel, threads, day_threads)
+    _follow_projects(result, overview, items, ordered, seconds, volumes, settings)
     return result
 
 
-def _levers(result: DailyPass, accounts, backups, settings, parallel: int, threads: int,
+# 창이 닫히지 않는다고 보고 한 바퀴의 길이만 낼 때의 시작.
+_EPOCH = datetime(2000, 1, 1)
+
+
+def _follow_projects(result: DailyPass, overview: scan_overview.Overview, items, ordered,
+                     seconds: Dict[str, float], volumes: Dict[str, str], settings) -> None:
+    """프로젝트 계정 전부를 다음 창 · 평일 밤들 · 주말 구간에 돌려 본다 (`Row`)."""
+
+    projects = [account for account in ordered if not health.looks_like_backup(account)]
+    backups = [account for account in ordered
+               if health.looks_like_backup(account) and account.account_id in seconds]
+    if not projects:
+        return
+    rows = {}
+    for account in projects:
+        item = items[account.account_id]
+        rows[account.account_id] = Row(
+            account_id=account.account_id, name=account.name, volume=volumes.get(account.account_id, ""),
+            full_seconds=seconds.get(account.account_id, 0.0), guessed=item.guessed, fraction=item.fraction,
+            state=item.state, last_completed_at=item.last_completed_at, unseen=item.state == scan_overview.UNSEEN)
+    runnable = [account for account in projects if not rows[account.account_id].unseen]
+
+    ahead = list(itertools.islice(
+        scan_overview.next_windows(overview.now, settings, skip_current=not overview.running), 2 * NIGHTS_AHEAD))
+    if not ahead:  # pragma: no cover - 시간창은 끝없이 온다
+        return
+    opens, closes, holiday = ahead[0]
+    lanes, per_volume = scan_overview.window_lanes(settings, holiday)
+    cycle = _cycle(opens, settings)
+    works = []
+    for account in runnable:
+        item, row = items[account.account_id], rows[account.account_id]
+        if item.last_completed_at is not None and _cycle(item.last_completed_at, settings) == cycle:
+            row.done_at = item.last_completed_at     # 한 창에 두 번 재지 않는다 (`_skip_done_tonight`)
+            continue
+        works.append(night_plan.Work(account.account_id, account.name, max(60.0, item.work_seconds),
+                                     resumes=item.state == scan_overview.DOING))
+    # 주말 · 공휴일이면 프로젝트가 모두 끝난 뒤 백업이 이어 돈다 - 그 자리도 갈래 그림에 놓는다.
+    then = [] if nightly_scan.night_projects_only(False, settings, holiday) else [
+        work for work in _works(backups, seconds)
+        if items[work.account_id].last_completed_at is None
+        or _cycle(items[work.account_id].last_completed_at, settings) != cycle]
+    urgent = {account.account_id for account in runnable if items[account.account_id].urgent}
+    result.next = WindowPlan(opens, closes, holiday, lanes, per_volume,
+                             night_plan.fill(opens, closes, works, volumes, lanes, per_volume, then, urgent),
+                             running=opens <= overview.now)
+    for row in rows.values():
+        row.turn = result.next.plan.turn_of(row.account_id)
+
+    fresh = _works(runnable, seconds)
+    night_lanes, night_per_volume = scan_overview.window_lanes(settings, False)
+    night_opens = next((window[0] for window in ahead if not window[2] and window[0] > overview.now), opens)
+    night_opens = night_opens.replace(hour=scan_plan.window_hours(settings)[0], minute=0, second=0, microsecond=0)
+    left, behind = fresh, set()
+    for number in range(1, NIGHTS_AHEAD + 1):
+        night_closes = night_opens + timedelta(hours=result.night_hours)
+        plan = night_plan.fill(night_opens, night_closes, left, volumes, night_lanes, night_per_volume, urgent=behind)
+        if number == 1:
+            result.weeknight = WindowPlan(night_opens, night_closes, False, night_lanes, night_per_volume, plan)
+        for turn in plan.finished:
+            rows[turn.account_id].night_number = number
+        left = plan.left_works()
+        behind = {work.account_id for work in left}
+        if not left:
+            break
+        night_opens += timedelta(days=1)
+
+    block = next((window for window in ahead if window[2] and window[0] > overview.now), None)
+    if block is not None:
+        block_lanes, block_per_volume = scan_overview.window_lanes(settings, True)
+        result.holiday = WindowPlan(block[0], block[1], True, block_lanes, block_per_volume, night_plan.fill(
+            block[0], block[1], fresh, volumes, block_lanes, block_per_volume))
+        for row in rows.values():
+            row.holiday = result.holiday.plan.turn_of(row.account_id)
+
+    last = datetime.max
+    result.rows = sorted(rows.values(), key=lambda row: (
+        row.unseen, row.done_at is not None, row.turn is None, row.turn.start if row.turn else last,
+        row.turn.lane if row.turn else 0, items[row.account_id].place or 0))
+
+
+def _cycle(moment: datetime, settings) -> str:
+    """그 시각이 속한 하루 (주말 · 공휴일이면 한 구간) 의 이름 - `scan_window.cycle_key`."""
+
+    start_hour, end_hour = scan_plan.window_hours(settings)
+    return scan_window.cycle_key(moment, start_hour, end_hour, scan_window.weekend_through(settings))
+
+
+def _levers(result: DailyPass, projects, backups, seconds, volumes, settings, parallel: int, threads: int,
             day_threads: int):
-    """모자란 몫에 무엇을 올리나 - 그 몫의 가장 긴 갈래를 줄이는 것만, 효과 큰 차례로."""
+    """모자란 몫에 무엇을 올리나 - 올려 본 한 바퀴가 실제로 짧아지는 것만 (`night_plan` 으로 돌려 본다)."""
 
     if result.short_of == SHARE_PROJECT:
-        return _project_levers(result, accounts, parallel, threads)
+        return _project_levers(result, projects, seconds, volumes, parallel, threads)
     if result.short_of == SHARE_BACKUP:
         return _backup_levers(result, backups, settings, day_threads)
     return []
 
 
-def _project_levers(result: DailyPass, accounts, parallel: int, threads: int):
+def _project_levers(result: DailyPass, projects, seconds, volumes, parallel: int, threads: int):
     lane = result.longest
     if lane is None:
         return []
+    works, base = _works(projects, seconds), result.project_seconds
     levers = []
-    room = nightly_scan.lane_room(accounts, result.per_volume)
-    if lane.many_volumes and parallel < min(room, MAX_PARALLEL):
-        wanted = min(room, MAX_PARALLEL)
-        levers.append(("parallel", i18n.t("daily.lever.parallel", old=parallel, new=wanted),
-                       i18n.t("daily.lever.parallel_tip", lanes=wanted)))
-    if lane.shared_volume and result.per_volume < MAX_SAME_VOLUME:
-        levers.append(("same_volume",
-                       i18n.t("daily.lever.same_volume", old=result.per_volume, new=result.per_volume + 1),
-                       i18n.t("daily.lever.same_volume_tip")))
+    room = min(nightly_scan.lane_room(projects, result.per_volume), MAX_PARALLEL)
+    tries = [(night_plan.pass_seconds(works, volumes, lanes, result.per_volume), lanes)
+             for lanes in range(parallel + 1, room + 1)]
+    if tries:
+        best = min(span for span, _lanes in tries)
+        span, wanted = next(pair for pair in tries if pair[0] <= best * 1.01)   # 같은 효과면 덜 올리는 쪽
+        if span < base * WORTH:
+            levers.append(("parallel", i18n.t("daily.lever.parallel", old=parallel, new=wanted),
+                           i18n.t("daily.lever.parallel_tip", lanes=wanted, old=scan_plan.left_text(base),
+                                  need=scan_plan.left_text(span))))
+    if result.per_volume < MAX_SAME_VOLUME:
+        span = night_plan.pass_seconds(works, volumes, parallel, result.per_volume + 1)
+        if span < base * WORTH:
+            levers.append(("same_volume",
+                           i18n.t("daily.lever.same_volume", old=result.per_volume, new=result.per_volume + 1),
+                           i18n.t("daily.lever.same_volume_tip", old=scan_plan.left_text(base),
+                                  need=scan_plan.left_text(span))))
     if threads < USEFUL_THREADS:
         levers.append(("threads", i18n.t("daily.lever.threads", old=threads,
                                          new=min(USEFUL_THREADS, threads * 2)),
@@ -345,6 +472,162 @@ def _backup_levers(result: DailyPass, backups, settings, day_threads: int):
 
 
 # -- 글 ----------------------------------------------------------------------
+
+def _moment(at: datetime, near: datetime) -> str:
+    """`03:10`, 하루 넘게 떨어졌으면 `12/25(금) 03:10` - 밤 하나 안의 시각에는 날짜가 군더더기다."""
+
+    clock = at.strftime("%H:%M")
+    if timedelta(0) <= at - near < timedelta(hours=16):
+        return clock
+    return f"{scan_overview.day_text(at)} {clock}"
+
+
+def window_name(window: WindowPlan, now: datetime, first: bool) -> str:
+    """`오늘 밤 · 휴일 구간` / `지금 도는 밤` / `평일 밤이면` / `휴일 구간이면`."""
+
+    if not first:
+        return i18n.t("daily.window.if_holiday" if window.holiday else "daily.window.if_weeknight")
+    name = (i18n.t("daily.window.running") if window.running
+            else scan_overview.night_name(scan_overview.Night(window.opens, window.closes), now))
+    return i18n.t("daily.window.holiday", name=name) if window.holiday else name
+
+
+def window_when(window: WindowPlan, first: bool) -> str:
+    hours = f"{window.hours:.0f}"
+    if first or window.holiday:
+        return i18n.t("daily.window.span", opens=f"{scan_overview.day_text(window.opens)} {window.opens:%H:%M}",
+                      closes=f"{scan_overview.day_text(window.closes)} {window.closes:%H:%M}", hours=hours)
+    return i18n.t("daily.window.span", opens=f"{window.opens:%H:%M}", closes=f"{window.closes:%H:%M}", hours=hours)
+
+
+def window_chips(daily: DailyPass, window: WindowPlan, now: datetime) -> List[Tuple[str, str, str]]:
+    """그 창에서 프로젝트 계정이 몇 개 끝나고, 몇 개가 다음 밤으로 넘어가고, 몇 개가 갈래를 못 받나 `(글, 툴팁, 종류)`."""
+
+    names = {row.account_id: row.name for row in daily.rows}
+    turns = [turn for turn in window.plan.turns if turn.account_id in names]
+    already = [row.name for row in daily.rows if row.done_at is not None] if window is daily.next else []
+    done = [turn for turn in turns if turn.finished]
+    carried = [turn.name for turn in turns if not turn.finished]
+    waiting = [work.name for work in window.plan.waiting if work.account_id in names]
+    count = len(turns) + len(waiting) + len(already)
+    chips = []
+    if not carried and not waiting:
+        last = max((turn.end for turn in turns), default=None)
+        when = _moment(last, window.opens) if last is not None else "-"
+        chips.append((i18n.t("daily.window.all", count=count, when=when),
+                      i18n.t("daily.window.all_tip", count=count), "tier_normal"))
+    else:
+        chips.append((i18n.t("daily.window.some", count=count, done=len(done) + len(already)),
+                      ", ".join(already + [turn.name for turn in done]) or "-", "tier_normal" if done else "soft"))
+    if carried:
+        chips.append((i18n.t("daily.window.carry", count=len(carried)),
+                      i18n.t("daily.window.carry_tip", names=", ".join(carried)), "tier_warn"))
+    if waiting:
+        chips.append((i18n.t("daily.window.waiting", count=len(waiting)),
+                      i18n.t("daily.window.waiting_tip", names=", ".join(waiting)), "tier_alert"))
+    unseen = [row.name for row in daily.rows if row.unseen]
+    if unseen and window is daily.next:
+        chips.append((i18n.t("daily.window.unseen", count=len(unseen)), ", ".join(unseen), "unseen"))
+    return chips
+
+
+def need_text(row: Row) -> str:
+    """한 바퀴에 걸릴 시간 - 근거를 다른 계정에서 빌렸으면 `어림`."""
+
+    if row.unseen or row.full_seconds <= 0:
+        return "-"
+    text = scan_plan.left_text(row.full_seconds)
+    return i18n.t("daily.need.guessed", need=text) if row.guessed else text
+
+
+def when_text(row: Row, window: Optional[WindowPlan]) -> str:
+    """다음 밤의 자리 - `갈래 3 · 22:00 → 01:10`. 이미 끝냈거나 못 돌면 `-`."""
+
+    if row.turn is None or window is None:
+        return "-"
+    return i18n.t("daily.when", lane=row.turn.lane + 1, start=_moment(row.turn.start, window.opens),
+                  end=_moment(row.turn.end, window.opens))
+
+
+def result_chip(row: Row, window: Optional[WindowPlan]) -> Tuple[str, str]:
+    """다음 밤에 끝나나 `(글, 알약 종류)`."""
+
+    if row.unseen:
+        return i18n.t("daily.result.unseen"), "unseen"
+    if row.done_at is not None:
+        near = window.opens if window is not None else row.done_at
+        return i18n.t("daily.result.already", when=_moment(row.done_at, min(near, row.done_at))), "tier_normal"
+    if row.turn is None:
+        return i18n.t("daily.result.waiting"), "tier_alert"
+    if row.turn.finished:
+        return i18n.t("daily.result.done"), "tier_normal"
+    after = 1.0 - row.turn.left / row.full_seconds if row.full_seconds > 0 else 0.0
+    return i18n.t("daily.result.carry", percent=percent(max(0.0, min(0.99, after)))), "tier_warn"
+
+
+def weeknight_chip(row: Row) -> Tuple[str, str]:
+    """평일 밤만 이어 돌면 몇 밤째에 끝나나 (모두 처음부터)."""
+
+    if row.unseen:
+        return "-", "soft"
+    number = row.night_number
+    if number is None:
+        return i18n.t("daily.weeknight.beyond", nights=NIGHTS_AHEAD), "tier_emergency"
+    if number == 1:
+        return i18n.t("daily.weeknight.one"), "tier_normal"
+    return i18n.t("daily.weeknight.many", number=number), "tier_warn" if number <= 3 else "tier_alert"
+
+
+def turn_tip(turn: night_plan.Turn, window: WindowPlan) -> str:
+    end = (i18n.t("daily.tip.ends", when=_moment(turn.end, window.opens)) if turn.finished
+           else i18n.t("daily.tip.carries", left=scan_plan.left_text(turn.left)))
+    head = i18n.t("daily.tip.backup", name=turn.name) if turn.backup else turn.name
+    return "\n".join([head, i18n.t("daily.when", lane=turn.lane + 1, start=_moment(turn.start, window.opens),
+                                   end=_moment(turn.end, window.opens)), end])
+
+
+def row_tip(row: Row, daily: DailyPass) -> str:
+    """계정 하나의 툴팁 - 볼륨 · 한 바퀴 · 이번 바퀴에 잰 몫 · 다음 밤 · 휴일 구간."""
+
+    lines = [row.name, i18n.t("daily.tip.volume", volume=row.volume or "?"),
+             i18n.t("daily.tip.need", need=need_text(row), percent=percent(row.fraction))]
+    if row.turn is not None and daily.next is not None:
+        lines += turn_tip(row.turn, daily.next).split("\n")[1:]
+    if daily.holiday is not None and row.holiday is not None:
+        lines.append(i18n.t("daily.tip.holiday_done", when=_moment(row.holiday.end, daily.holiday.opens))
+                     if row.holiday.finished else i18n.t("daily.tip.holiday_carry"))
+    return "\n".join(lines)
+
+
+def strength_chips(week) -> Tuple[List[Tuple[str, str, str]], str]:
+    """지난 이레의 밤 · 주말이 실제로 돈 세기 - `(알약들, 앞 글)`. 기록이 없으면 `([], "")`.
+
+    위의 어림은 건 세기 그대로 돈다고 본 것이다 - 이 비율이 낮으면 그만큼 밀린다 (2026-12-24 "평일 밤 7x16
+    인데 너무 안 돌아")."""
+
+    if week is None or week.total <= 0:
+        return [], ""
+    share = week.full_share
+    tip = i18n.t("daily.strength.tip", runs=week.runs, total=_hours(week.total), full=_hours(week.full),
+                 lowered=_hours(week.lowered), held=_hours(week.held))
+    kind = "tier_normal" if share >= 0.8 else ("tier_warn" if share >= 0.5 else "tier_alert")
+    top = f" {week.top}" if week.top else ""
+    chips = [(i18n.t("daily.strength.full", top=top, percent=percent(share)), tip, kind)]
+    if week.lowered >= 60:
+        chips.append((i18n.t("daily.strength.lowered", took=_hours(week.lowered), level=week.longest_lowered()),
+                      tip, "tier_normal" if share >= 0.8 else "tier_warn"))
+    if week.held >= 60:
+        chips.append((i18n.t("daily.strength.held", took=_hours(week.held)), tip, "soft"))
+    return chips, i18n.t("daily.strength.lead", total=_hours(week.total))
+
+
+def _hours(seconds: float) -> str:
+    """`45분` / `3시간 20분` / `52시간` - 이틀이 넘어도 시간으로 (`scan_plan.left_text` 는 날로 바꾼다)."""
+
+    if seconds >= 48 * 3600:
+        return i18n.t("plan.hours", hours=int(round(seconds / 3600)))
+    return scan_plan.left_text(seconds)
+
 
 def verdict_text(daily: DailyPass) -> str:
     if daily.verdict == VERDICT_SHORT:

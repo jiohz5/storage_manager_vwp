@@ -149,12 +149,16 @@ DEFAULT_NIGHTLY_PARALLEL_ACCOUNTS = 8
 #
 # 판은 설정이 아니라 파일의 표식이다 - config.json 의 `settings` 안에 `settings_revision`
 # 으로 적고(`save_config`), 설정 값(`Settings`)에는 들지 않는다.
-SETTINGS_REVISION = 1
+SETTINGS_REVISION = 2
 DEFAULT_UPGRADES = {
     1: (
         ("checkpoint_workers", 4, 8),
         ("nightly_parallel_accounts", 1, 8),
         ("weekend_parallel_accounts", 1, 8),
+    ),
+    # 2026-12-24 - 빈 갈래가 놀지 않게 (2026-12-16 사용자 "같은 볼륨 계정 2~3개씩 함께 돌려도 좋음")
+    2: (
+        ("night_volume_accounts", 2, 3),
     ),
 }
 
@@ -303,13 +307,14 @@ class Settings:
     # 자식이 같은 목록에 뜨면 "무엇이 큰가"를 읽을 수 없다. 파고드는 것은
     # 평평한 목록이 아니라 트리 화면이 할 일이다.
     growth_list_max_depth: int = 0
-    # 야간 스캔에서 동시에 도는 **볼륨** 수의 상한 (1 = 직렬). 같은 볼륨의
-    # 계정은 이 값과 무관하게 하나씩 돈다. 위 상수의 주석 참고.
+    # 야간 스캔에서 동시에 도는 **갈래** 수의 상한 (1 = 직렬) - 갈래마다 계정 하나. 빈 갈래는 도는 계정이
+    # 가장 적은 볼륨의 계정부터 집는다 (`lane_queue`). 위 상수의 주석 참고.
     nightly_parallel_accounts: int = DEFAULT_NIGHTLY_PARALLEL_ACCOUNTS
-    # 평일 밤에 한 볼륨에서 함께 도는 계정 수 (1 = 예전처럼 하나씩). 2026-12-16 사용자 "같은 볼륨에 있는
-    # 계정 2~3개씩 함께 돌려도 좋음 - 밤은 명백히 사람이 없을 것, 주말 주간엔 출근해도". 주말(낮이 이어지는
-    # 한 실행) · 낮은 하나씩. 모든 갈래의 상한은 그대로 동시 볼륨 (`nightly_scan._plan_groups`).
-    night_volume_accounts: int = 2
+    # 밤 · 주말 · 공휴일에 한 볼륨에서 함께 도는 계정 수 (1 = 예전처럼 하나씩). 2026-12-16 사용자 "같은 볼륨에
+    # 있는 계정 2~3개씩 함께 돌려도 좋음 - 밤은 명백히 사람이 없을 것, 주말 주간엔 출근해도". 판 .23.3 까지는
+    # 주말 · 공휴일이 이 값과 무관하게 하나씩이라 볼륨 수보다 갈래가 많으면 놀았다 - 2026-12-20 결정 "금 22시 ~
+    # 월 06시는 평일 밤처럼" 대로 같이 쓴다 (2026-12-24). 평일 낮은 하나씩 (`nightly_scan.night_per_volume`).
+    night_volume_accounts: int = 3
     # 계정 하나 안에서 동시에 띄울 요청 수. `du` 엔진에서는 동시 `du` 프로세스
     # 수이고, 파이썬 순회에서는 순회 스레드 수다 - 어느 쪽이든 "이 계정에서
     # 파일서버에 동시에 몇 개를 물어보는가"라는 뜻은 같다.

@@ -33,8 +33,10 @@ BUSY, LONG_LOCK, SLOW, PERMISSION, DISK_FULL = "busy", "long_lock", "slow", "per
 DISK_IO, CORRUPT, MISSING, TIMEOUT, MEMORY = "disk_io", "corrupt", "missing", "timeout", "memory"
 LANE_DIED, WARNING, UNKNOWN = "lane_died", "warning", "unknown"
 LOCK_STORY = "lock_story"      # 잠김의 까닭과 한 일 (`lock_item`)
+GUARD_STORY = "guard_story"    # 밤 스캔이 건 세기로 돌지 못한 까닭 (`strength_item`)
+STORIES = (LOCK_STORY, GUARD_STORY)
 KINDS = (BUSY, LONG_LOCK, SLOW, PERMISSION, DISK_FULL, DISK_IO, CORRUPT, MISSING, TIMEOUT, MEMORY,
-         LANE_DIED, WARNING, UNKNOWN, LOCK_STORY)
+         LANE_DIED, WARNING, UNKNOWN) + STORIES
 
 _WORDS = (
     (BUSY, ("database is locked", "database table is locked", "is busy")),
@@ -215,10 +217,10 @@ def _local(text) -> Optional[datetime]:
 
 
 def ordered(items: Sequence[Item]) -> List[Item]:
-    """오류 먼저, 그 안에서는 마지막에 난 것부터."""
+    """이야기(잠김 · 밤 세기)가 맨 앞, 그다음 오류 먼저, 그 안에서는 마지막에 난 것부터."""
 
-    return sorted(items, key=lambda item: (item.kind != LOCK_STORY, item.level != "E", -(item.last or datetime.min).timestamp()
-                                           if item.last else 0.0))
+    return sorted(items, key=lambda item: (STORIES.index(item.kind) if item.kind in STORIES else len(STORIES),
+                                           item.level != "E", -item.last.timestamp() if item.last else 0.0))
 
 
 # -- 잠김의 까닭과 한 일 ---------------------------------------------------------
@@ -298,6 +300,49 @@ def lock_item(data_dir: Path, days: int = SCAN_DAYS) -> Optional[Item]:
                 first=first, last=last, accounts=left, story=lines)
 
 
+# 건 세기 그대로 돈 시간이 이만큼이면 말하지 않는다.
+STRENGTH_FINE = 0.8
+
+
+def strength_item(data_dir: Path, days: int = SCAN_DAYS) -> Optional[Item]:
+    """지난 이레의 밤 · 주말이 건 세기로 돌지 못했으면 한 건으로 - 얼마나 · 어느 세기로 · 왜 낮췄나.
+
+    2026-12-24 사용자 "마지막 완료일이 전부 다 오래되었음 · 평일 밤 7x16 인데 너무 안 돌아" - 오류가 아니라서 어디에도
+    안 남던 것이다. 안전장치 기록(`loadguard`)에서 센다."""
+
+    from . import loadguard, night_story
+
+    t = i18n.t
+    events = loadguard.read_events(Path(data_dir), days=days + 1.0)
+    week = night_story.week_usage(Path(data_dir), events)
+    if week is None or week.full_share >= STRENGTH_FINE:
+        return None
+    nights = [event for event in events if event.get("mode") in night_story.NIGHT_MODES]
+    holds = [event for event in nights if event.get("kind") == loadguard.KIND_HOLD]
+
+    def hours(seconds: float) -> str:
+        return f"{seconds / 3600:.1f}"
+
+    lines = [t("report_issue.guard.basics"), "", f"[{t('report_issue.guard.how_much', total=hours(week.total))}]",
+             "- " + t("report_issue.guard.full", top=week.top or "?", hours=hours(week.full),
+                      percent=int(round(100 * week.full_share)))]
+    for name, spent in sorted(week.seconds.items(), key=lambda pair: -pair[1]):
+        if name != week.top and spent >= 60:
+            lines.append("- " + (t("report_issue.guard.held", hours=hours(spent)) if name == loadguard.HELD
+                                 else t("report_issue.guard.level", level=name, hours=hours(spent))))
+    lines += ["", f"[{t('report_issue.guard.why')}]"]
+    for letter, meaning in loadguard.LETTERS:
+        count = sum(1 for event in holds if letter in str(event.get("letters") or ""))
+        if count:
+            lines.append("- " + t("report_issue.guard.reason", count=count, reason=meaning))
+    lines += ["  " + loadguard.event_text(event) for event in nights[-MAX_EVENTS:]]
+    lines += ["", t("report_issue.guard.changed")]
+    at = [event["_at"].astimezone().replace(tzinfo=None) for event in holds]
+    return Item(code="-", level="W", kind=GUARD_STORY, scan=True, count=len(holds),
+                first=min(at, default=None), last=max(at, default=None), story=lines)
+
+
+MAX_EVENTS = 12
 MAX_SKIPPED = 10
 
 

@@ -62,7 +62,7 @@
   합친 줄(`merge_rounds`)은 빠르기는 평균, 남에게 주는 것(왕복 · 줄 · 대기 · CPU)과 판정은 나쁜 쪽,
   문제 글자는 둘을 합친다 - 낮 추천은 두 번 다 괜찮아야 한다. 두 번이 크게 다르면 'v'.
 - **한계 찾기** (`limit_counts`): 끝에 볼륨 수의 2 · 3 · 4 배 갈래(프로세스 32 까지)를 한 갈래에서
-  알맞은 스레드로. 지금 스캔은 볼륨마다 프로세스 하나라 **설정으로는 못 쓰는 세기**다 ('z', 추천에
+  알맞은 스레드로. 볼륨보다 많은 갈래라 **여유만 보는 세기**다 (밤 · 주말은 한 볼륨에 셋까지 - 'z', 추천에
   넣지 않음) - 파일러 · 이 장비에 여유가 얼마나 남았는지, 볼륨 하나를 여러 프로세스로 나눌 값어치가
   있는지만 본다. 과부하 · 비상 멈춤이거나 15% 안 빨라지면 거기서 멈춘다.
 """
@@ -159,7 +159,7 @@ PROBLEMS = (
     ("x", "중간에 끊김 (멈춤 · 스캔 · 멈춘 뒤 30초 안에 안 돌아온 갈래) - 12.14.2 전 코드는 큰 폴더 하나를 읽느라 늦게 돌아온 것도"),
     ("h", "비상 멈춤 - 잇달아 과부하라 단계 끝을 기다리지 않고 멈춤"),
     ("v", "두 번 잰 값이 크게 다름 (빠르기 25% 넘게 또는 낮 판정이 갈림) - 남의 일이 오르내린 때"),
-    ("z", "한계 찾기 - 볼륨보다 많은 갈래라 설정으로는 못 쓰는 세기 (여유만 봄)"),
+    ("z", "한계 찾기 - 볼륨보다 많은 갈래 (여유만 보고 추천에는 안 넣음)"),
 )
 PROBLEM_NAMES = dict(PROBLEMS)
 
@@ -1077,7 +1077,7 @@ def recommend(steps: Sequence[StepResult], baseline: Optional[StepResult]
 
     order = {level: index for index, level in enumerate(LEVELS)}
     base_level = order.get(baseline.night, 0) if baseline is not None else 0
-    # 한계 찾기(볼륨보다 많은 갈래)는 설정으로 못 쓴다 - 여유만 보고 추천에는 넣지 않는다
+    # 한계 찾기(볼륨보다 많은 갈래)는 여유만 보고 추천에는 넣지 않는다 (밤 · 주말은 한 볼륨에 셋까지 함께 돈다)
     measured = [step for step in steps if step.lanes and step.rate and not step.cut and not step.limit]
     night = [step for step in measured if step.night != "busy"]
     day = [step for step in night if order.get(step.night, 0) <= base_level and day_fits(step)]

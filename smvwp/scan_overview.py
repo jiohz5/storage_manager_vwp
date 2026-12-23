@@ -20,10 +20,14 @@
 ## 완료 예상
 
 남은 계정을 야간 스캔이 도는 순서(`nightly_scan._fair_order` 와 같은 규칙: 하다 만
-것, 한 번도 못 끝낸 것, 오래전에 끝낸 것)대로 밤 시간창에 채운다. 계정 하나의 남은
-일은 남은 디렉터리 x 디렉터리 하나에 걸린 시간이다 - 그 계정이 지난번에 낸
-중앙값, 없으면 다른 계정들의 중앙값. 지난 밤들의 관측으로 낸 어림이라 디렉터리
-크기가 고르지 않으면 어긋난다. 화면도 그렇게 말한다.
+것, 한 번도 못 끝낸 것, 오래전에 끝낸 것)대로 밤 시간창에 채운다 - 빈 갈래가 다음 계정을
+집는 것까지 실제 스캔과 같은 줄로 (`night_plan`). 계정 하나의 남은 일은 남은 디렉터리 x
+디렉터리 하나에 걸린 시간이다 - 그 계정이 지난번에 낸 중앙값, 없으면 다른 계정들의
+중앙값. 지난 밤들의 관측으로 낸 어림이라 디렉터리 크기가 고르지 않으면 어긋난다.
+화면도 그렇게 말한다.
+
+백업 계정은 평일 밤에 돌지 않는다 (`nightly_scan.night_projects_only`) - 주말 · 공휴일 구간에
+프로젝트가 모두 끝난 뒤, 아니면 평일 낮. 그래서 끝 예상은 밤에 도는 계정까지다.
 """
 
 from __future__ import annotations
@@ -32,9 +36,9 @@ import itertools
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from statistics import median
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Dict, List, Optional
 
-from . import formatting, i18n, notable, scan_digest, scan_order, scan_window, tiers
+from . import formatting, i18n, night_plan, notable, scan_digest, scan_order, scan_window, tiers
 
 DONE = "done"          # 이번 바퀴에 끝냈다
 DOING = "doing"        # 재다 말았다 (다음 밤에 이어서)
@@ -74,6 +78,10 @@ class AccountCoverage:
     full_seconds: float = 0.0
     guessed: bool = False
     order: Optional[int] = None        # 야간 스캔이 몇 번째로 도나 (1부터). 안 돌면 None
+    # 이번 바퀴에 끝낸 계정까지 다 세운 차례 (1부터, 경로를 못 본 계정은 None) - 바퀴를 끝낸 계정도 시간이
+    # 남으면 다시 돈다 (`daily_pass` 가 이 차례로 모든 계정을 돌려 본다). `urgent` 면 빈 갈래가 먼저 집는다.
+    place: Optional[int] = None
+    urgent: bool = False
     # 그 순서인 까닭 (`scan_order.REASON_*`) 과, 마지막 스캔 뒤로 사용량이 변한 양.
     reason: Optional[str] = None
     drift_kb: Optional[int] = None
@@ -109,6 +117,8 @@ class Slot:
     end: datetime
     resumes: bool = False         # 앞 밤에서 이어 온 것
     carries_over: bool = False    # 다음 밤으로 넘어가는 것
+    lane: int = 0                 # 몇째 갈래에서 (0부터)
+    backup: bool = False          # 백업 계정 (주말 · 공휴일에 프로젝트가 다 끝난 뒤)
 
 
 @dataclass
@@ -116,6 +126,8 @@ class Night:
     opens: datetime
     closes: datetime
     slots: List[Slot] = field(default_factory=list)
+    waiting: List[str] = field(default_factory=list)   # 이 밤에 갈래를 못 받는 계정 이름 (다음 밤에)
+    holiday: bool = False         # 주말 · 공휴일 한 구간 (밤낮 이어 돈다)
 
     @property
     def finished(self) -> int:
@@ -197,13 +209,10 @@ def build(
     config,
     latest_samples: Optional[Dict[str, object]] = None,
     now: Optional[datetime] = None,
-    lanes_for: Optional[Callable[[Sequence[object]], int]] = None,
 ) -> Overview:
     """스캔 상태(`nightly_scan.get_status_snapshot`)와 최신 표본으로 현황을 낸다.
 
-    `now` 는 현지 시각(naive) - 시간창이 현지 시각으로 돈다. `lanes_for(남은 계정들)`
-    은 한 밤에 동시에 도는 갈래 수 (기본: 설정의 동시 볼륨 상한과 실제 볼륨 수 중
-    작은 것, `nightly_scan.group_accounts_by_volume`)."""
+    `now` 는 현지 시각(naive) - 시간창이 현지 시각으로 돈다."""
 
     now = now or datetime.now()
     latest_samples = latest_samples or {}
@@ -236,16 +245,11 @@ def build(
         item.order = position
     remaining_ids = {item.account_id for item in queue if item.state in (DOING, WAITING)}
 
-    if lanes_for is None:
-        lanes_for = lambda items: _default_lanes(items, by_id, settings)   # noqa: E731
-    lanes = max(1, int(lanes_for([by_id[item.account_id] for item in queue]) or 1))
     # 시간창 안인데 스캔이 돌고 있지 않으면 이 밤의 실행은 이미 끝났다(다 돌았거나
     # 누가 멈췄다) - 남은 일은 다음 밤부터다.
-    nights, _all_done_at, beyond = _schedule(
-        queue, now, settings.detail_scan_window_start_hour,
-        settings.detail_scan_window_end_hour, lanes, skip_current=not snapshot.is_running,
-        weekend=scan_window.weekend_through(settings),
-    )
+    nights, beyond = _schedule(
+        queue, [by_id[item.account_id] for item in queue], later_ids, now, settings,
+        skip_current=not snapshot.is_running)
     # 한 바퀴가 끝나는 때는 **이번 바퀴에 남은 계정**이 끝나는 때다. 다시 재는 계정은
     # 그 앞에서 밤 시간을 쓸 뿐 바퀴의 끝을 정하지 않는다.
     ends = [
@@ -382,26 +386,16 @@ def _queue(accounts: List[AccountCoverage], entries, latest_samples, settings,
     from . import nightly_scan
 
     strict = nightly_scan.strict_shift(False, settings)
-    for candidate, reason in scan_order.order(candidates, now, settings.detail_scan_max_age_days, strict):
+    ranked = scan_order.order(candidates, now, settings.detail_scan_max_age_days, strict)
+    for place, (candidate, reason) in enumerate(ranked, 1):
         item = accounts[candidate.index]
+        item.place = place
+        item.urgent = scan_order.urgent(reason, candidate.last_completed_at, now)
         again = reason in (scan_order.REASON_CHANGED, scan_order.REASON_OVERDUE)
         if item.state in (DOING, WAITING) or again:
             item.reason = reason
             queue.append(item)
     return queue
-
-
-def _default_lanes(items, by_id, settings) -> int:
-    from . import nightly_scan
-
-    if not items:
-        return 1
-    limit = max(1, settings.nightly_parallel_accounts)
-    if limit == 1:
-        return 1
-    # 평일 밤 - 한 볼륨에서도 `night_volume_accounts` 갈래까지 (`nightly_scan.volume_lanes`)
-    per_volume = nightly_scan.night_per_volume(settings, False, False)
-    return min(limit, nightly_scan.lane_room(list(items), per_volume))
 
 
 # -- 밤 일정 ----------------------------------------------------------------
@@ -431,13 +425,13 @@ def windows(now: datetime, start_hour: int, end_hour: int, weekend: bool = False
         yield max(opens, now), closes
 
 
-def _schedule(remaining, now, start_hour, end_hour, lanes, skip_current=False, weekend=False):
-    """남은 계정을 순서대로 밤 시간창에 채운다. `(밤들, 다 끝나는 때, 넘쳤나)`.
+def next_windows(now: datetime, settings, skip_current: bool = False):
+    """앞으로 스캔이 돌 시간창 `(열림, 닫힘, 주말 · 공휴일인가)` 을 차례로.
 
     `skip_current` 면 지금 열려 있는 시간창은 건너뛴다 (그 밤의 실행이 이미 끝났다)."""
 
-    if not remaining:
-        return [], None, False
+    start_hour, end_hour = settings.detail_scan_window_start_hour, settings.detail_scan_window_end_hour
+    weekend = scan_window.weekend_through(settings)
     upcoming = windows(now, start_hour, end_hour, weekend)
     if skip_current:
         later = (window for window in upcoming if window[0] > now)
@@ -451,49 +445,59 @@ def _schedule(remaining, now, start_hour, end_hour, lanes, skip_current=False, w
             if restart < block[1]:
                 later = itertools.chain([(restart, block[1])], later)
         upcoming = later
+    for opens, closes in upcoming:
+        holiday = scan_window.weekend_block(opens, start_hour, end_hour, weekend) is not None
+        yield opens, closes, holiday
+
+
+def window_lanes(settings, holiday: bool) -> "tuple[int, int]":
+    """그 창의 `(갈래 수, 한 볼륨에 몇 개까지)` - 설정 그대로 (`nightly_scan` 과 같은 규칙)."""
+
+    from . import nightly_scan
+
+    nightly = max(1, int(getattr(settings, "nightly_parallel_accounts", 1) or 1))
+    lanes = int(getattr(settings, "weekend_parallel_accounts", nightly) or nightly) if holiday else nightly
+    return max(1, lanes), nightly_scan.night_per_volume(settings, False, holiday)
+
+
+def _schedule(queue, accounts, later_ids, now, settings, skip_current=False):
+    """남은 계정을 밤 시간창에 채운다 (`night_plan` - 실제 스캔과 같은 줄). `(밤들, 넘쳤나)`.
+
+    백업은 평일 밤에 돌지 않는다 - 주말 · 공휴일 구간에 프로젝트가 모두 끝난 뒤에만. 평일 낮에 도는 백업이
+    남았다고 해서 밤을 더 채우지는 않는다."""
+
+    from . import nightly_scan
+
+    works = [night_plan.Work(item.account_id, item.name, item.work_seconds, backup=item.account_id in later_ids)
+             for item in queue]
+    projects = [work for work in works if not work.backup]
+    backups = [work for work in works if work.backup]
+    urgent = {item.account_id for item in queue if item.urgent}
+    volumes = nightly_scan.volumes_of(accounts) if accounts else {}
     nights: List[Night] = []
-
-    def next_night() -> bool:
+    if not works:
+        return nights, False
+    for opens, closes, holiday in next_windows(now, settings, skip_current):
+        by_day = nightly_scan.night_projects_only(False, settings, holiday)
+        tonight = [] if by_day else backups
+        if not projects and not tonight:
+            return nights, False       # 평일 낮에 도는 백업만 남았다
         if len(nights) >= MAX_NIGHTS:
-            return False
-        opens, closes = next(upcoming)
-        nights.append(Night(opens, closes))
-        free[:] = [opens] * lanes
-        return True
-
-    free: List[datetime] = []   # 갈래마다 이 밤 안에서 다음에 비는 때
-    next_night()
-    finish = None
-    for item in remaining:
-        work = timedelta(seconds=max(item.work_seconds, 60.0))
-        resumed = False
-        while True:
-            lane = min(range(lanes), key=lambda index: free[index])
-            night = nights[-1]
-            if free[lane] >= night.closes:
-                if not next_night():
-                    return nights, None, True
-                continue
-            start = free[lane]
-            room = night.closes - start
-            if work <= room:
-                end = start + work
-                night.slots.append(Slot(item.account_id, item.name, start, end, resumes=resumed))
-                free[lane] = end
-                finish = end if finish is None or end > finish else finish
-                break
-            night.slots.append(Slot(
-                item.account_id, item.name, start, night.closes,
-                resumes=resumed, carries_over=True,
-            ))
-            work -= room
-            resumed = True
-            # 나머지는 다음 밤에 잇는다 - 같은 계정을 같은 밤의 다른 갈래로 옮기지
-            # 않는다 (야간 스캔도 다음 밤에 하다 만 계정부터 잇는다). 그래서 다른
-            # 갈래에 남은 이 밤의 틈은 뒤 계정이 쓰지 못하는 것으로 어림한다.
-            if not next_night():
-                return nights, None, True
-    return nights, finish, False
+            return nights, True
+        lanes, per_volume = window_lanes(settings, holiday)
+        plan = night_plan.fill(opens, closes, projects, volumes, lanes, per_volume, tonight, urgent)
+        nights.append(Night(
+            opens, closes, holiday=holiday, waiting=[work.name for work in plan.waiting],
+            slots=[Slot(turn.account_id, turn.name, turn.start, turn.end, resumes=turn.resumes,
+                        carries_over=not turn.finished, lane=turn.lane, backup=turn.backup)
+                   for turn in plan.turns]))
+        left = plan.left_works()
+        urgent.update(work.account_id for work in left if work.resumes)
+        projects = [work for work in left if not work.backup]
+        backups = [work for work in left if work.backup] + ([] if tonight is backups else backups)
+        if not projects and not backups:
+            return nights, False
+    return nights, False  # pragma: no cover - 시간창은 끝없이 온다
 
 
 # -- 지난 밤들 ---------------------------------------------------------------
@@ -574,11 +578,37 @@ def night_label(night: Night, now: datetime) -> str:
     return f"{night_name(night, now)} · {day_text(night.opens)}"
 
 
-def night_summary(night: Night) -> str:
-    carry = sum(1 for slot in night.slots if slot.carries_over)
-    if carry:
-        return i18n.t("overview.night.summary_carry", finished=night.finished, carry=carry)
-    return i18n.t("overview.night.summary", finished=night.finished)
+def color_order(config) -> List[str]:
+    """계정 색을 나눠 줄 차례 - 설정에 적힌 차례, 프로젝트부터 (`theme.account_colors`). 홈과 현황이 같이 써서
+    같은 계정은 어디서나, 어느 밤에나 같은 색이다."""
+
+    from . import config as config_module, health
+
+    accounts = config_module.enabled_accounts(config)
+    return [account.account_id for account in sorted(accounts, key=lambda account: health.looks_like_backup(account))]
+
+
+def night_chips(night: Night) -> "List[tuple]":
+    """그 밤의 요약 알약 `(글, 종류, 툴팁)` - 끝나는 것 · 다음 밤으로 넘어가는 것 · 갈래를 못 받는 것."""
+
+    done = [slot.name for slot in night.slots if not slot.carries_over]
+    carried = [slot.name for slot in night.slots if slot.carries_over]
+    chips = [(i18n.t("overview.night.chip.done", count=len(done)), "tier_normal" if done else "soft",
+              ", ".join(done))]
+    if carried:
+        chips.append((i18n.t("overview.night.chip.carry", count=len(carried)), "tier_warn", ", ".join(carried)))
+    if night.waiting:
+        chips.append((i18n.t("overview.night.chip.waiting", count=len(night.waiting)), "tier_alert",
+                      i18n.t("overview.night.chip.waiting_tip", names=", ".join(night.waiting))))
+    return chips
+
+
+def slot_chip(slot: Slot) -> "tuple[str, str]":
+    """그 밤에 끝나나 `(글, 알약 종류)`."""
+
+    if slot.carries_over:
+        return i18n.t("overview.slot.chip_carry"), "tier_warn"
+    return i18n.t("overview.slot.chip_done"), "tier_normal"
 
 
 def slot_text(slot: Slot) -> str:
@@ -604,6 +634,22 @@ def age_text(item: AccountCoverage, now: datetime) -> "tuple[str, str]":
     if days == 2:
         return i18n.t("overview.age.two_days"), "soft"
     return i18n.t("overview.age.days", days=days), ("stale" if days >= STALE_DAYS else "soft")
+
+
+# 마지막 완료가 며칠 됐나 -> 알약 색 (현황 쪽의 '마지막 완료' 칸). 하루 한 바퀴가 바람이라 하루까지 초록이다.
+AGE_LEVELS = ((1, "tier_normal"), (3, "tier_warn"), (STALE_DAYS - 1, "tier_alert"))
+
+
+def age_level(last_completed_at: Optional[datetime], now: datetime) -> "tuple[str, str]":
+    """마지막 완료 `(글, 알약 종류)` - 오래될수록 초록 · 노랑 · 주황 · 빨강 (2026-12-24 사용자 "완료 일정에도 색상
+    구분 · 마지막 완료일이 전부 다 오래되었음"). 홈의 알약(`age_text`)은 예전 그대로 - 거기는 자료를 얼마나 믿나다."""
+
+    if last_completed_at is None:
+        return i18n.t("overview.age.never"), "tier_emergency"
+    days = max(0, (now.date() - last_completed_at.date()).days)
+    text = {0: "overview.age.today", 1: "overview.age.yesterday", 2: "overview.age.two_days"}.get(days)
+    kind = next((kind for limit, kind in AGE_LEVELS if days <= limit), "tier_emergency")
+    return i18n.t(text) if text else i18n.t("overview.age.days", days=days), kind
 
 
 def _span_text(start: Optional[datetime], end: Optional[datetime]) -> str:
@@ -674,6 +720,8 @@ def started_text(overview: "Overview") -> str:
 def finish_text(overview: "Overview") -> str:
     if not overview.remaining:
         return i18n.t("overview.finish.done")
+    if overview.finish_at is None and not overview.beyond:
+        return i18n.t("overview.finish.by_day")      # 밤에 돌 것은 없다 - 평일 낮의 백업만 남았다
     if overview.beyond or overview.finish_at is None:
         return i18n.t("overview.finish.beyond", nights=MAX_NIGHTS)
     return i18n.t("overview.finish.value", when=when_text(overview.finish_at), nights=len(overview.nights))

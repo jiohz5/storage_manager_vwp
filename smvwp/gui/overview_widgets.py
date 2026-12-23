@@ -1,7 +1,7 @@
 """상세 스캔 현황을 그리는 작은 위젯들 - 알약, 칸 막대, 밤 시간 막대, 이레 일정.
 
 숫자는 `smvwp.scan_overview` 가 내고, 여기는 그리기만 한다. 색은 `theme` 의
-SCAN_* / NIGHT_SLOTS / CHIPS 를 쓴다 - 등급 색과 섞이지 않는 파랑·회색 계열이다.
+SCAN_* / ACCOUNT_COLORS / CHIPS 를 쓴다 - 등급 색과 섞이지 않는 파랑·회색 계열이다.
 """
 
 from __future__ import annotations
@@ -10,12 +10,44 @@ from datetime import datetime, timedelta
 from typing import List, Optional, Sequence, Tuple
 
 from ..qt.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
-from ..qt.QtGui import QColor, QPainter, QPen
+from ..qt.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPixmap
 from ..qt.QtWidgets import QLabel, QSizePolicy, QToolTip, QWidget
 
 from .. import formatting, tiers
 from . import theme
 from .paint_guard import safe_paint
+
+
+def paint_fill(painter: QPainter, rect: QRectF, color: str, radius: float = 4.0,
+               hatch: Optional[QRectF] = None) -> None:
+    """계정 색으로 둥근 네모를 칠한다 - 빗금 계정(`theme.AccountColor.hatched`)이면 흰 빗금을 얹는다.
+    `hatch` 를 주면 그 자리에만 (글자가 놓이는 곳은 비워 두게)."""
+
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor(color))
+    painter.drawRoundedRect(rect, radius, radius)
+    if not getattr(color, "hatched", False):
+        return
+    clip = QPainterPath()
+    clip.addRoundedRect(rect, radius, radius)
+    painter.save()
+    painter.setClipPath(clip)
+    painter.fillRect(rect if hatch is None else hatch, QBrush(QColor(255, 255, 255, 200), Qt.BDiagPattern))
+    painter.restore()
+
+
+def swatch_mark(color: str, size: int = 16):
+    """표의 이름 칸 앞에 놓을 색 네모 (`Qt.DecorationRole`) - 빗금 계정이면 빗금을 그린 그림, 아니면 색 그대로."""
+
+    if not getattr(color, "hatched", False):
+        return QColor(color)
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    paint_fill(painter, QRectF(0, 0, size, size), color, 2)
+    painter.end()
+    return pixmap
 
 
 class Chip(QLabel):
@@ -352,6 +384,222 @@ class RunTimeline(QWidget):
         super().mouseReleaseEvent(event)
 
 
+class LaneSpan:
+    """갈래 그림의 칸 하나 - 어느 갈래에서 언제부터 언제까지 어느 계정."""
+
+    __slots__ = ("lane", "start", "end", "color", "name", "account_id", "tip", "carries", "resumes")
+
+    def __init__(self, lane: int, start: datetime, end: datetime, color: str, name: str, account_id: str = "",
+                 tip: str = "", carries: bool = False, resumes: bool = False):
+        self.lane = lane
+        self.start = start
+        self.end = end
+        self.color = color
+        self.name = name
+        self.account_id = account_id
+        self.tip = tip
+        self.carries = carries      # 창이 닫힐 때까지 못 끝나 다음 밤으로 (오른쪽 끝이 화살촉)
+        self.resumes = resumes      # 앞 밤에서 이어 온 것 (왼쪽 끝이 파임)
+
+
+class LaneChart(QWidget):
+    """갈래마다 한 줄, 시간은 가로 - 칸 하나가 계정 하나, 색은 그 계정의 색 (`theme.account_colors`).
+
+    2026-12-24 사용자 "지금 밤 휴일에 걸어 놓은 프로젝트 계정 전부가 어떻게 도느냐가 보여 줘야 함" · "완료 일정에도 색상
+    구분". 예전 완료 일정은 막대 하나에 갈래들을 겹쳐 칠해, 함께 도는 계정은 맨 위의 것만 보였다.
+
+    다음 밤으로 넘어가는 칸은 오른쪽 끝이 화살촉. 칸에 이름이 들어가면 적고, 모자라면 툴팁이 말한다. 축은 정시마다,
+    자정에는 날짜. `compact` 는 낮은 줄 · 이름 없이 (완료 일정의 밤 칸)."""
+
+    chosen = pyqtSignal(str)
+    AXIS = 18
+    TIP = 7        # 화살촉의 길이
+
+    def __init__(self, compact: bool = False, parent=None):
+        super().__init__(parent)
+        self.compact = compact
+        self.row_height = 11 if compact else 26
+        self.label_width = 0 if compact else 62
+        self._axis: Optional[Tuple[datetime, datetime]] = None
+        self._lanes = 1
+        self._lane_name = lambda lane: str(lane + 1)
+        self._spans: List[LaneSpan] = []
+        self._now: Optional[datetime] = None
+        self._hover = -1
+        self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setStyleSheet("background: transparent;")
+        self.setFixedHeight(self._height())
+
+    def _height(self) -> int:
+        return self._lanes * self.row_height + self.AXIS + 2
+
+    def sizeHint(self) -> QSize:
+        return QSize(260 if self.compact else 640, self._height())
+
+    def set_plan(self, axis_start: datetime, axis_end: datetime, lanes: int, spans: Sequence[LaneSpan],
+                 lane_name=None, now: Optional[datetime] = None) -> None:
+        """`lane_name(갈래) -> 글` 은 왼쪽 이름, `now` 는 세로 선 (도는 중인 밤)."""
+
+        self._axis = (axis_start, axis_end if axis_end > axis_start else axis_start + timedelta(hours=1))
+        self._lanes = max(1, int(lanes))
+        self._spans = list(spans)
+        if lane_name is not None:
+            self._lane_name = lane_name
+        self._now = now
+        self._hover = -1
+        self.setFixedHeight(self._height())
+        self.update()
+
+    def spans(self) -> List[LaneSpan]:
+        return list(self._spans)
+
+    @property
+    def lanes(self) -> int:
+        return self._lanes
+
+    def _x(self, moment: datetime) -> float:
+        start, end = self._axis
+        ratio = (moment - start).total_seconds() / ((end - start).total_seconds() or 1.0)
+        return self.label_width + max(0.0, min(1.0, ratio)) * max(1.0, self.width() - self.label_width)
+
+    def rect_of(self, span: LaneSpan) -> QRectF:
+        left, right = self._x(span.start), self._x(span.end)
+        pad = 1.5 if self.compact else 3.0
+        # 옆 칸과 2px 틈 - 테두리로 가르지 않는다
+        return QRectF(left, span.lane * self.row_height + pad, max(3.0, right - left - 2.0),
+                      self.row_height - 2 * pad)
+
+    def _shape(self, rect: QRectF, carries: bool) -> QPainterPath:
+        path = QPainterPath()
+        radius = min(4.0, rect.height() / 2, rect.width() / 2)
+        if not carries or rect.width() <= self.TIP + 3:
+            path.addRoundedRect(rect, radius, radius)
+            return path
+        body = rect.right() - self.TIP
+        path.moveTo(rect.left() + radius, rect.top())
+        path.lineTo(body, rect.top())
+        path.lineTo(rect.right(), rect.center().y())
+        path.lineTo(body, rect.bottom())
+        path.lineTo(rect.left() + radius, rect.bottom())
+        path.quadTo(rect.left(), rect.bottom(), rect.left(), rect.bottom() - radius)
+        path.lineTo(rect.left(), rect.top() + radius)
+        path.quadTo(rect.left(), rect.top(), rect.left() + radius, rect.top())
+        return path
+
+    @safe_paint
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        bottom = self._lanes * self.row_height
+        font = painter.font()
+        font.setPixelSize(11)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        for lane in range(self._lanes):
+            top = lane * self.row_height
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(theme.SURFACE_SUNKEN if not self.compact else theme.BORDER))
+            pad = 1.5 if self.compact else 3.0
+            painter.drawRoundedRect(QRectF(self.label_width, top + pad, self.width() - self.label_width,
+                                           self.row_height - 2 * pad), 3, 3)
+            if self.label_width:
+                painter.setPen(QColor(theme.TEXT_MUTED))
+                painter.drawText(QRectF(0, top, self.label_width - 8, self.row_height),
+                                 Qt.AlignLeft | Qt.AlignVCenter, self._lane_name(lane))
+        if self._axis is not None:
+            self._paint_ticks(painter, bottom)
+            for index, span in enumerate(self._spans):
+                rect = self.rect_of(span)
+                shape = self._shape(rect, span.carries)
+                painter.fillPath(shape, QColor(span.color))
+                hatched = getattr(span.color, "hatched", False)
+                if hatched:
+                    # 이름이 놓일 자리는 비워 두고 앞머리에만 - 빗금 위의 글자는 안 읽힌다
+                    band = rect if self.compact else QRectF(rect.left(), rect.top(), 12, rect.height())
+                    painter.save()
+                    painter.setClipPath(shape)
+                    painter.fillRect(band, QBrush(QColor(255, 255, 255, 200), Qt.BDiagPattern))
+                    painter.restore()
+                if index == self._hover:
+                    painter.setPen(QPen(QColor(theme.TEXT), 1.5))
+                    painter.setBrush(Qt.NoBrush)
+                    painter.drawPath(shape)
+                if not self.compact:
+                    inset = 16.0 if hatched else 7.0
+                    room = rect.width() - inset - (self.TIP + 4 if span.carries else 6)
+                    if metrics.horizontalAdvance(span.name) <= room:
+                        painter.setPen(QColor(theme.ink_on(span.color)))
+                        painter.drawText(QRectF(rect.left() + inset, rect.top(), room + 2, rect.height()),
+                                         Qt.AlignLeft | Qt.AlignVCenter, span.name)
+            if self._now is not None and self._axis[0] <= self._now <= self._axis[1]:
+                x = self._x(self._now)
+                painter.setPen(QPen(QColor(theme.TEXT), 1.5))
+                painter.drawLine(QPointF(x, 0), QPointF(x, bottom))
+        painter.end()
+
+    def ticks(self) -> List[Tuple[float, str, bool]]:
+        """`(x, 글, 자정인가)` - 자정은 날짜로 (연휴 구간은 사나흘이다)."""
+
+        width = self.width() - self.label_width
+        out, last = [], None
+        for x, text in hour_ticks(self._axis, width, self._x):
+            midnight = text == "00"
+            if midnight:
+                start = self._axis[0]
+                hours = (x - self.label_width) / max(1.0, width) * (self._axis[1] - start).total_seconds() / 3600
+                text = (start + timedelta(hours=hours, minutes=30)).strftime("%m/%d")
+            need = 34 if midnight else 20
+            if last is not None and x - last < need:
+                if not midnight:
+                    continue
+                out.pop()
+            out.append((x, text, midnight))
+            last = x
+        return out
+
+    def _paint_ticks(self, painter: QPainter, bottom: float) -> None:
+        for x, label, midnight in self.ticks():
+            painter.setPen(QPen(QColor(theme.BORDER_STRONG if midnight else theme.BORDER), 1))
+            painter.drawLine(QPointF(x, 0), QPointF(x, bottom + 3))
+            painter.setPen(QColor(theme.TEXT if midnight else theme.TEXT_MUTED))
+            width = 38 if midnight else 22
+            left = min(max(float(self.label_width), x - width / 2), self.width() - width)
+            painter.drawText(QRectF(left, bottom + 3, width, 14), Qt.AlignCenter, label)
+
+    def _at(self, pos) -> int:
+        for index, span in enumerate(self._spans):
+            # 누를 자리는 줄 높이 전체 - 칸보다 넉넉하게
+            rect = self.rect_of(span)
+            if QRectF(rect.left(), span.lane * self.row_height, rect.width() + 2, self.row_height).contains(
+                    pos.x(), pos.y()):
+                return index
+        return -1
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt 규약
+        index = self._at(event.pos())
+        if index != self._hover:
+            self._hover = index
+            clickable = index >= 0 and bool(self._spans[index].account_id)
+            self.setCursor(Qt.PointingHandCursor if clickable else Qt.ArrowCursor)
+            self.update()
+        if index >= 0 and self._spans[index].tip:
+            QToolTip.showText(event.globalPos(), self._spans[index].tip, self)
+        else:
+            QToolTip.hideText()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 규약
+        self._hover = -1
+        self.update()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 규약
+        index = self._at(event.pos())
+        if event.button() == Qt.LeftButton and index >= 0 and self._spans[index].account_id:
+            self.chosen.emit(self._spans[index].account_id)
+        super().mouseReleaseEvent(event)
+
+
 class WeekPlan(QWidget):
     """이레의 스캔 일정 - 날마다 한 줄, 0~24시 막대 위에 구간 (`scan_plan.plan_week`).
 
@@ -548,9 +796,8 @@ class Swatch(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(self._color() if callable(self._color) else self._color))
-        painter.drawRoundedRect(QRectF(0, 0, self.width(), self.height()), 2, 2)
+        paint_fill(painter, QRectF(0, 0, self.width(), self.height()),
+                   self._color() if callable(self._color) else self._color, 2)
         painter.end()
 
 
@@ -785,9 +1032,7 @@ class HourGrid(QWidget):
         peak = max(1, self._peak())
         for r, row in enumerate(self.rows):
             y = self.HEAD_HEIGHT + r * self.ROW_HEIGHT
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(row.color))
-            painter.drawRoundedRect(QRectF(4, y + (self.ROW_HEIGHT - 12) / 2, 12, 12), 3, 3)
+            paint_fill(painter, QRectF(4, y + (self.ROW_HEIGHT - 12) / 2, 12, 12), row.color, 3)
             painter.setPen(QColor(theme.TEXT))
             font.setBold(True)
             font.setPixelSize(theme.FONT_CAPTION + 1)

@@ -516,6 +516,9 @@ _COLUMNS_ADDED = {
         # 낮 실행을 건너뛰고 밤 · 주말 실행을 고른다. 이 열 전의 실행은 비어 있다 (`weekend_night` ·
         # `triggered_by` 로 어림).
         "mode": "TEXT",
+        # 갈래마다 순회 스레드 몇으로 걸었나 (2026-12-24) - `parallel_accounts` 와 함께 '7x16' 이다. 안전장치는
+        # 바꾼 때만 적으므로, 아무 일 없이 돈 밤은 이 열이 있어야 무슨 세기였는지 말할 수 있다.
+        "walk_threads": "INTEGER",
     },
     "baseline_results": {
         # `du -k` 한 번이 서브트리 전체를 주므로 부모와 자식이 함께 들어온다.

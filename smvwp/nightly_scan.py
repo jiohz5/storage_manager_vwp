@@ -13,18 +13,19 @@ DESIGN.md 1부 7절이 요구하는 안전장치들을 한 곳에 모았다:
 - 06:00에는 "완료된 체크포인트를 남기고 paused로 종료" -> `status`가
   completed/paused/stopped/error로 구분되어 강제 종료와 다르다는 게 남는다.
 
-## 병렬 실행 - 단위는 계정이 아니라 **볼륨**이다
+## 병렬 실행 - 갈래마다 계정 하나, 빈 갈래가 다음 계정을 집는다
 
 `nightly_parallel_accounts` / `weekend_parallel_accounts`, 그리고 `--parallel N`
-은 **동시에 도는 볼륨 수의 상한**이다. 계정 수가 아니다 - 실측이 그렇게 정했다:
+은 **동시에 도는 갈래 수의 상한**이다. 계정은 차례대로 한 줄로 서고 (`scan_order`),
+빈 갈래가 도는 계정이 가장 적은 볼륨의 계정부터 집는다 (`lane_queue`). 다른 볼륨을
+먼저 함께 도는 까닭은 실측이다:
 
-    같은 볼륨: 동시 4 -> 36.0초 / 8 -> 35.7초 / 16 -> 37.1초 (안 줄어든다)
-    다른 볼륨: 각각 36초로 처리량이 배가 된다
+    같은 폴더를 쪼갬: 동시 4 -> 36.0초 / 8 -> 35.7초 / 16 -> 37.1초 (안 줄어든다)
+    다른 볼륨 둘: 각각 36초로 처리량이 배가 된다
 
-NetApp 은 볼륨 단위로 처리 능력이 갈리므로, 같은 볼륨을 여럿이 두들기면 서로를
-방해할 뿐이다. 그래서 `group_accounts_by_volume`이 계정을 볼륨별로 묶고
-**묶음끼리는 동시에, 묶음 안에서는 하나씩** 돈다. 계정이 전부 한 볼륨에 있으면
-상한을 아무리 올려도 직렬이다 (그게 가장 빠른 길이라서다).
+한 볼륨에는 밤 · 주말 · 공휴일이면 `night_volume_accounts` 개까지, 평일 낮은 하나씩이다
+(`night_per_volume`). 판 .23.3 까지는 계정을 갈래마다 미리 나눠 두어, 큰 계정 뒤에 선 계정은
+다른 갈래가 놀아도 '차례 전에 끝남' 이 됐다 (2026-12-24).
 
 평일 밤과 주말 밤은 지금 같은 값을 쓴다 - 야간 결재가 없는 한 어느 쪽이든
 사람이 없기 때문이다. 구분 자체는 남겨 두었다: "주말 밤"은 날짜가 아니라
@@ -33,7 +34,7 @@ NetApp 은 볼륨 단위로 처리 능력이 갈리므로, 같은 볼륨을 여�
 
 어느 경로로 돌았든 리소스 시계열(`scan_load_samples`)과 함께 **실제로** 동시에
 돈 갈래 수를 기록한다 - 설정한 상한이 아니라 실측치여야 나중에 "동시 N일 때
-부하가 이랬다"를 옳게 읽는다. 자세한 득실은 `_run_accounts_parallel` 참고.
+부하가 이랬다"를 옳게 읽는다.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Collection, Dict, List, Optional
 
 from . import (
     config as config_module,
@@ -59,6 +60,7 @@ from . import (
     loadtest,
     loadtest_mark,
     loadwatch,
+    lane_queue,
     lock_log,
     notable,
     notifications,
@@ -121,7 +123,7 @@ class AccountOutcome:
     # (`search_index.merge` - 이름은 크기 순회가 체크포인트마다 이미 남겼다).
     search_status: str = "skipped"
     search_entries: int = 0
-    busy: bool = False   # 스캔 DB 가 잠겨 못 끝냄 - 이 실행에서 다시 (`_again_after_lock`)
+    busy: bool = False   # 스캔 DB 가 잠겨 못 끝냄 - 이 실행에서 다시 (`_run_lanes` · `_again_after_lock`)
 
 
 @dataclass
@@ -493,9 +495,10 @@ def _fair_ranked(data_dir: Path, accounts, settings=None, now: Optional[datetime
 
 def _fair_plan(data_dir: Path, accounts, settings=None, now: Optional[datetime] = None,
                later: Optional[Callable[[config_module.Account], bool]] = None,
-               strict: bool = False) -> list:
+               strict: bool = False, urgent: Optional[set] = None) -> list:
     """`[(계정, 뒤 몫인가, 까닭), ...]` - 까닭은 `scan_order.REASON_*` (요약 '지난밤' 이 남긴다).
-    `strict` 는 `scan_order.deferred` 의 것 (`strict_shift`)."""
+    `strict` 는 `scan_order.deferred` 의 것 (`strict_shift`). `urgent` 를 주면 급한 계정을 담는다
+    (`scan_order.urgent` - 빈 갈래가 먼저 집는다)."""
 
     settings = settings if settings is not None else config_module.Settings()
     now = now or datetime.now()
@@ -532,6 +535,9 @@ def _fair_plan(data_dir: Path, accounts, settings=None, now: Optional[datetime] 
                 later=bool(later(account)) if later is not None else False,
             ))
     ranked = scan_order.order(candidates, now, settings.detail_scan_max_age_days, strict)
+    if urgent is not None:
+        urgent.update(candidate.account_id for candidate, reason in ranked
+                      if scan_order.urgent(reason, candidate.last_completed_at, now))
     return [(accounts[candidate.index], scan_order.deferred(candidate, reason, strict), reason)
             for candidate, reason in ranked]
 
@@ -1006,10 +1012,11 @@ def _process_account(
     top_level_lister: Callable[[str], List[str]],
     load=None,
     run_id: Optional[str] = None,
+    lane: Optional[int] = None,
 ) -> AccountOutcome:
     started = time.monotonic()
     logger.info("계정 시작 %s (%s)", account.name, account.path)
-    since = _journal_start(conn, run_id, account)
+    since = _journal_start(conn, run_id, account, lane)
     waits = list(ACCOUNT_RETRY_WAITS)
     try:
         while True:
@@ -1096,15 +1103,15 @@ def _journal_write(account, what: str, write) -> None:
             return
 
 
-def _journal_start(conn, run_id: Optional[str], account) -> Optional[str]:
-    """요약 '지난밤' 의 줄 - 계정을 시작했다 (`scan_store.run_accounts`). 못 써도 스캔은 돈다.
+def _journal_start(conn, run_id: Optional[str], account, lane: Optional[int] = None) -> Optional[str]:
+    """요약 '지난밤' 의 줄 - 계정을 시작했다, 어느 갈래에서 (`scan_store.run_accounts`). 못 써도 스캔은 돈다.
     시간을 어디에 쓰나도 여기서부터 잰다 (`detail_scan.begin_clock`)."""
 
     detail_scan.begin_clock(account.account_id)
     if not run_id:
         return None
     try:
-        return scan_store.run_accounts.started(conn, run_id, account.account_id)
+        return scan_store.run_accounts.started(conn, run_id, account.account_id, lane=lane)
     except Exception:  # 기록 실패가 스캔을 막지 않는다
         logger.warning("%s: 지난밤 기록(시작)을 남기지 못했습니다", account.name, exc_info=True)
         return None
@@ -1132,14 +1139,14 @@ def _journal_index(conn, run_id: Optional[str], account, seconds: float) -> None
 def _process_account_safely(conn, data_dir, account, *args) -> "AccountOutcome":
     """`_process_account` - 그 계정에서 예외가 나도 갈래의 다음 계정은 돈다.
 
-    예전에는 예외가 갈래(볼륨 묶음) 밖으로 나가 그 갈래에 줄 선 계정이 모두 그 밤 '차례 전에 끝남'
+    예전에는 예외가 갈래 밖으로 나가 그 갈래에 줄 선 계정이 모두 그 밤 '차례 전에 끝남'
     이 됐다 (2026-12-18 사용자 "상세 스캔 결과에 오류도 있었음 · 차례 전에 끝난 이유는"). 까닭은
     밤 기록에 이미 남았다 (`_process_account`)."""
 
     try:
         return _process_account(conn, data_dir, account, *args)
     except Exception as exc:
-        logger.exception("계정 %s 를 재다 오류 - 같은 갈래의 다음 계정으로 갑니다", account.name)
+        logger.exception("계정 %s 를 재다 오류 - 갈래는 다음 계정으로 갑니다", account.name)
         if conn.in_transaction:
             conn.rollback()      # 다음 계정이 같은 연결을 쓴다
         return AccountOutcome(account_id=account.account_id, account_name=account.name,
@@ -1147,12 +1154,13 @@ def _process_account_safely(conn, data_dir, account, *args) -> "AccountOutcome":
                               busy=sqlite_db.is_busy(exc))
 
 
-# 잠겨서 못 끝낸 계정을, 같은 갈래의 다른 계정을 다 돈 뒤 다시 하기 전에 쉬는 초들 (한 번에 한 바퀴).
+# 잠겨서 못 끝낸 계정을 이 실행 안에서 다시 하기 전에 쉬는 초들 (갈래가 여럿이면 그동안 다른 계정을 돈다).
 LOCK_ROUND_WAITS = (60.0, 300.0)
 
 
 def _again_after_lock(data_dir: Path, accounts, outcomes: List["AccountOutcome"], run_one, stopped) -> None:
-    """스캔 DB 가 잠겨 못 끝낸 계정을 **이 실행 안에서** 다시 잰다 - `outcomes` 를 새 결과로 바꾼다.
+    """하나씩 돌 때 - 스캔 DB 가 잠겨 못 끝낸 계정을 **이 실행 안에서** 다시 잰다 (`outcomes` 를 새 결과로
+    바꾼다). 갈래가 여럿이면 `_run_lanes` 가 같은 일을 한다.
 
     예전에는 다음 계정으로 넘어가기만 해서 그 계정은 다음 밤까지 빠졌다 (2026-12-23 사용자 "멈추고 냅두면
     그대로 전체 누락"). 끝낸 폴더는 남아 있어 그 자리부터 잇는다. 끝내 안 되면 `left` 로 남긴다."""
@@ -1185,8 +1193,8 @@ def _again_after_lock(data_dir: Path, accounts, outcomes: List["AccountOutcome"]
                        account_id=outcomes[index].account_id)
 
 
-def _plan_rows(ranked, phases, plans, skipped) -> list:
-    """이 실행이 돌 차례 - 몫 · 갈래(볼륨 묶음) · 까닭 (`scan_store.run_accounts.PlanRow`)."""
+def _plan_rows(ranked, phases, lane_counts, skipped) -> list:
+    """이 실행이 돌 차례 - 몫 · 까닭 (`scan_store.run_accounts.PlanRow`). 갈래는 빈 갈래가 집을 때 적는다."""
 
     run_accounts = scan_store.run_accounts
     reasons = {account.account_id: (deferred, reason) for account, deferred, reason in ranked}
@@ -1204,10 +1212,9 @@ def _plan_rows(ranked, phases, plans, skipped) -> list:
             share=run_accounts.SHARE_BACKUP if health.looks_like_backup(account) else run_accounts.SHARE_PROJECT,
             reason=reason, deferred=bool(deferred), status=status))
 
-    for phase, (_phase_accounts, (groups, run_parallel, _lanes)) in enumerate(zip(phases, plans)):
-        for lane, group in enumerate(groups):
-            for account in group:
-                row(account, phase, lane if run_parallel else 0, run_accounts.PLANNED)
+    for phase, (accounts, lanes) in enumerate(zip(phases, lane_counts)):
+        for account in accounts:
+            row(account, phase, run_accounts.LANE_OPEN if lanes > 1 else 0, run_accounts.PLANNED)
     by_id = {account.account_id: account for account, _deferred, _reason in ranked}
     for outcome in skipped:
         account = by_id.get(outcome.account_id)
@@ -1296,22 +1303,17 @@ def group_accounts_by_volume(
 ) -> List[List[config_module.Account]]:
     """같은 저장소(볼륨)에 있는 계정들을 한 묶음으로 만든다.
 
-    ## 왜 계정이 아니라 볼륨인가 - 실측이 정했다
+    ## 왜 볼륨을 보나 - 실측이 정했다
 
     같은 디렉터리를 여러 갈래로 쪼개도 빨라지지 않았다:
 
         동시 4 -> 36.0초 / 동시 8 -> 35.7초 / 동시 16 -> 37.1초
 
-    그런데 **서로 다른** 디렉터리 둘을 동시에 돌리면 각각 36초로 처리량이
-    배가 됐다. 차이는 볼륨이다 - NetApp 은 볼륨 단위로 처리 능력이 갈리므로,
-    한 볼륨 안에서는 아무리 나눠도 그 볼륨의 한계를 넘지 못한다.
+    그런데 **서로 다른** 디렉터리 둘을 동시에 돌리면 각각 36초로 처리량이 배가 됐다. NetApp 은
+    볼륨 단위로 처리 능력이 갈린다. 그래서 갈래는 다른 볼륨부터 찬다 (`lane_queue`). 한 볼륨에
+    갈래를 더 걸어도 조금은 빨라진다 (T1214.1, 볼륨 일곱: 14갈래 161 · 21갈래 187 · 28갈래 223천/초).
 
-    그래서 "계정 N개를 동시에"는 틀린 단위다. 같은 볼륨의 계정 둘을 동시에
-    돌리면 서로를 방해할 뿐이고, 다른 볼륨이면 그만큼 그대로 벌어진다.
-    **묶음끼리는 동시에, 묶음 안에서는 하나씩**이 맞다.
-
-    묶음 안의 순서는 유지한다 - 공정한 순서(`_fair_order`)를 여기서 뒤집으면
-    특정 계정이 계속 뒤로 밀린다.
+    묶음 안의 순서는 유지한다 (`_fair_order`).
     """
 
     grouped = paths.group_by_volume(
@@ -1325,131 +1327,30 @@ def group_accounts_by_volume(
     ]
 
 
-def _run_accounts_parallel(
-    data_dir: Path,
-    accounts: List[config_module.Account],
-    settings: config_module.Settings,
-    clock,
-    should_stop,
-    deadline_reached,
-    top_level_lister,
-    load,
-    run_id: str,
-    outcomes: List[AccountOutcome],
-    active: _ActiveCounter,
-    groups: List[List[config_module.Account]],
-    throttle: Optional["_Throttle"] = None,
-) -> str:
-    """**볼륨 묶음끼리** 동시에 돈다 (묶음 안에서는 하나씩).
+def volumes_of(accounts) -> Dict[str, str]:
+    """`{계정: 볼륨}` - 빈 갈래가 다음 계정을 집을 때 (`lane_queue.LaneQueue`)."""
 
-    ## 왜 연결을 스레드마다 새로 여는가
-
-    `sqlite3` 연결은 만든 스레드에서만 쓰는 것이 기본값이다
-    (`check_same_thread`). 하나를 공유하려면 그 검사를 끄고 모든 호출을 직접
-    직렬화해야 하는데, 그러면 병렬로 만든 의미가 절반 사라지고 잠금 버그의
-    여지만 생긴다. WAL에서는 연결이 여러 개여도 읽기는 서로 막지 않고 쓰기만
-    순서를 기다린다 (`connect`가 이미 `timeout=10`을 준다).
-
-    ## 얻는 것과 잃는 것 (쓰기 전에 알아야 할 것)
-
-    - 얻는 것: 계정들이 **서로 다른 볼륨**에 있으면 벽시계 시간이 준다.
-    - 잃는 것: `nice`/`ionice`로 한 번에 하나만 얌전히 돌던 전제가 깨진다.
-      같은 볼륨에 몰려 있으면 seek 경합으로 **오히려 느려질 수 있다.**
-
-    어느 쪽인지는 장비마다 다르고 미리 알 수 없다 - 그래서 이 경로는 기본이
-    아니라 `--parallel`로 의도를 밝혔을 때만 열리고, 같은 실행에서 리소스
-    시계열을 남겨 다음 판단의 근거가 되게 한다.
-
-    ## 진행 표시에 대한 주의
-
-    `set_current_target`은 "지금 이 경로"를 실행 행 하나에 적는다. 병렬에서는
-    마지막에 쓴 스레드의 경로만 남으므로, 진행 화면에 보이는 경로는 **여럿 중
-    하나**다. 표시용 정보라 틀려도 데이터에는 영향이 없지만, 그 화면을 보고
-    "하나씩 돌고 있구나"라고 오해하지 않도록 표본의 `active_accounts`를 함께
-    남긴다.
-    """
-
-    interrupted_status: List[Optional[str]] = [None]
-
-    def work(group: List[config_module.Account]) -> List[AccountOutcome]:
-        """한 볼륨의 계정들을 **하나씩** 처리한다.
-
-        같은 볼륨을 동시에 두들겨 봐야 서로를 방해할 뿐이라 순서대로 간다.
-        볼륨끼리의 동시성은 바깥 풀이 낸다."""
-
-        produced: List[AccountOutcome] = []
-        # 부하 안전장치 - 허용 수가 줄면 기다린다 (폴더 사이 · 걷던 자리, `loadwatch.VolumeGate`).
-        gate = throttle.gate(_group_name(group), should_stop, deadline_reached) if throttle else None
-        ask = _gated(gate, should_stop)
-        with scan_store.patient_session(data_dir) as worker_conn:
-            def run_one(account):
-                return _process_account_safely(
-                    worker_conn, data_dir, account, settings, clock, ask, deadline_reached,
-                    top_level_lister, load, run_id)
-
-            active.enter()
-            try:
-                for account in group:
-                    # 순서를 기다리는 동안 시간창이 끝났을 수 있다.
-                    if ask() or deadline_reached():
-                        break
-                    produced.append(run_one(account))
-                _again_after_lock(data_dir, group, produced, run_one, lambda: ask() or deadline_reached())
-                return produced
-            finally:
-                active.leave()
-                if gate is not None:
-                    gate.release()
-
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=len(groups), thread_name_prefix="smvwp-vol"
-    ) as pool:
-        futures = {pool.submit(work, group): group for group in groups}
-        for future in concurrent.futures.as_completed(futures):
-            group = futures[future]
-            try:
-                produced = future.result()
-            except Exception:  # pragma: no cover - 볼륨 하나의 실패가 전체를 죽이지 않는다
-                logger.exception(
-                    "볼륨 스캔 실패: %s", ", ".join(a.name for a in group)
-                )
-                continue
-            for outcome in produced:
-                outcomes.append(outcome)
-                if _outcome_interrupted(outcome):
-                    interrupted_status[0] = (
-                        STATUS_STOPPED if should_stop() else STATUS_PAUSED
-                    )
-
-    if interrupted_status[0]:
-        return interrupted_status[0]
-    if len(outcomes) < len(accounts):
-        # 시작도 못 한 계정이 남았다면 완주가 아니다. 다음 실행이 이어받는다.
-        return STATUS_STOPPED if should_stop() else STATUS_PAUSED
-    return STATUS_COMPLETED
+    grouped = paths.group_by_volume([(account.account_id, account.path) for account in accounts])
+    return {account_id: volume for volume, ids in grouped.items() for account_id in ids}
 
 
-# -- 볼륨 묶음을 프로세스로 ---------------------------------------------------
+# -- 갈래 ---------------------------------------------------------------------
 #
-# 스레드로 묶음을 돌리면 묶음이 몇 개든 **한 프로세스, 코어 하나**다. 파이썬 순회는
-# stat 을 기다리는 동안 GIL 을 놓지만 그 사이의 일(경로·합계·힙)은 GIL 을 쥔다. 실측:
-# 한 프로세스 8스레드는 4스레드와 같았고 두 프로세스로 4스레드씩이면 처리량이 2배였다
-# (`walker.ParallelWalker` 주석). 그래서 묶음마다 프로세스를 따로 띄운다.
+# 갈래 하나는 계정 하나를 돈다. 끝나면 줄(`lane_queue.LaneQueue`)에서 다음 계정을 집는다 - 미리 나눠 두지
+# 않으므로 큰 계정 하나가 뒤 계정들을 아침까지 막지 않는다 (2026-12-24 사용자 "차례 전에 끝났다고 하는데 ·
+# 평일 밤 7x16 인데 너무 안 돌아").
+#
+# 갈래는 보통 프로세스다 (`scan_in_processes`). 스레드로 돌리면 갈래가 몇이든 **한 프로세스, 코어 하나**다 -
+# 파이썬 순회는 stat 을 기다리는 동안 GIL 을 놓지만 그 사이의 일(경로·합계·힙)은 GIL 을 쥔다. 실측: 한
+# 프로세스 8스레드는 4스레드와 같았고 두 프로세스로 4스레드씩이면 처리량이 2배였다 (`walker.ParallelWalker`).
 #
 # `spawn` 으로 띄운다. `fork` 는 잠금 갱신·상태 파일·부하 기록 스레드가 도는 중에
 # 프로세스를 복사해, 그 스레드들이 쥔 잠금이 자식에서 영영 안 풀릴 수 있다.
 
 # 자식이 잠금 파일을 다시 보는 간격 - 잃었으면 (다른 장비가 가져갔으면) 멈춘다.
 CHILD_LOCK_CHECK_SECONDS = 60.0
-
-
-def _group_name(accounts) -> str:
-    """로그에 쓰는 묶음 이름 - 첫 계정 (+ 몇 개 더)."""
-
-    names = [getattr(account, "name", "?") for account in accounts]
-    if not names:
-        return "묶음"
-    return f"묶음 {names[0]}" + (f" 외 {len(names) - 1}" if len(names) > 1 else "")
+# 빈 갈래가 있는데 걸 계정이 없을 때 (안전장치가 갈래를 줄임 · 남은 계정의 볼륨이 참) 다시 보는 간격.
+LANE_POLL_SECONDS = 2.0
 
 
 def raw_stop(should_stop):
@@ -1485,75 +1386,269 @@ class _Count:
 
 
 class _Throttle:
-    """세기를 묶음들에게 - 허용 묶음 수 · 일하는 수 · 묶음마다 순회 스레드 수 · 잠금 (`loadwatch.VolumeGate`).
+    """세기를 갈래들에게 - 허용 갈래 수 · 갈래마다 순회 스레드 수 · 갈래마다 맡은 계정의 차례 (`loadwatch.VolumeGate`).
 
-    부하 안전장치(`loadguard`)가 고친다 (`set_level` - 묶음 0 이면 모두 선다). 묶음이 프로세스로 돌면
+    부하 안전장치(`loadguard`)가 고친다 (`set_level` - 갈래 0 이면 모두 선다). 갈래가 프로세스로 돌면
     `multiprocessing` 공유 값이고, 자식에게는 풀을 만들 때 (`initializer`) 넘긴다 - spawn 은 공유 값을 그때만
-    넘길 수 있다."""
+    넘길 수 있다. 수 하나씩만 쓰고 읽어 잠금이 없다."""
 
     def __init__(self, top: int, processes: bool = False, threads: int = loadwatch.ALL_THREADS):
+        top = max(1, int(top))
         if processes:
             import multiprocessing
 
             context = multiprocessing.get_context("spawn")
             self.allowed = context.Value("i", top, lock=False)
-            self.working = context.Value("i", 0, lock=False)
             self.threads = context.Value("i", int(threads), lock=False)
-            self.lock = context.Lock()
+            self.turns = context.Array("i", top, lock=False)
         else:
             self.allowed = _Count(top)
-            self.working = _Count(0)
             self.threads = _Count(int(threads))
-            self.lock = threading.Lock()
+            self.turns = [0] * top
 
     def set_allowed(self, level: int) -> None:
-        with self.lock:
-            self.allowed.value = int(level)
+        self.allowed.value = int(level)
 
     def set_level(self, lanes: int, threads: int) -> None:
-        with self.lock:
-            self.allowed.value = int(lanes)
-            self.threads.value = max(1, int(threads))
+        self.threads.value = max(1, int(threads))
+        self.allowed.value = int(lanes)
 
-    def gate(self, name: str, should_stop, deadline_reached) -> "loadwatch.VolumeGate":
-        return loadwatch.VolumeGate(name, self.allowed, self.working, self.lock,
+    def gate(self, name: str, should_stop, deadline_reached, lane: int = 0,
+             turn: int = 1) -> "loadwatch.VolumeGate":
+        return loadwatch.VolumeGate(name, self.allowed, self.turns, lane, turn,
                                     should_stop, deadline_reached, threads=self.threads)
 
+    def clear(self, lane: int) -> None:
+        """갈래가 죽었다 - 쥐고 있던 자리를 비운다 (안 비우면 뒤 갈래가 그 자리를 영영 기다린다)."""
+
+        self.turns[lane] = 0
+
+    def busy(self) -> int:
+        """지금 계정을 맡은 갈래 수."""
+
+        return sum(1 for turn in self.turns if turn > 0)
+
     def shared(self) -> tuple:
-        return (self.allowed, self.working, self.lock, self.threads)
+        return (self.allowed, self.turns, self.threads)
+
+
+def _run_lanes(
+    data_dir: Path,
+    accounts: List[config_module.Account],
+    lanes: int,
+    per_volume: int,
+    launch: Callable[[int, int, object], "concurrent.futures.Future"],
+    should_stop: Callable[[], bool],
+    past_deadline: Callable[[], bool],
+    outcomes: List[AccountOutcome],
+    throttle: Optional[_Throttle] = None,
+    settled: Optional[Callable[[int, object, Optional[BaseException]], None]] = None,
+    urgent: Collection[str] = (),
+) -> str:
+    """갈래들이 줄에서 계정을 집어 다 돌 때까지. 갈래를 띄우는 법(`launch(갈래, 차례, 계정)`)과 거두는 법
+    (`settled(갈래, 계정, 예외 또는 None)`)만 스레드와 프로세스가 다르다.
+
+    - 안전장치가 갈래를 줄여 놓은 동안에는 새 계정을 시작하지 않는다 - 시작만 하고 선 계정이 늘지 않게.
+    - 스캔 DB 가 잠겨 못 끝낸 계정은 `LOCK_ROUND_WAITS` 쉬고 이 실행 안에서 다시 (`_again_after_lock` 과 같은
+      약속). 그동안 갈래는 다른 계정을 돈다.
+    - 갈래가 죽으면(메모리 · 세그폴트 · kill) 그 계정을 맨 뒤에 한 번 더 세운다. 두 번 죽이면 놓는다.
+    - 멈춤 요청 · 시간창이 끝나면 새로 걸지 않고, 도는 갈래가 폴더 사이에서 스스로 물러나기를 기다린다."""
+
+    queue = lane_queue.LaneQueue(accounts, volumes_of(accounts), per_volume, urgent)
+    idle = list(range(max(1, int(lanes))))
+    pending: Dict[concurrent.futures.Future, tuple] = {}
+    later: List[tuple] = []                      # (다시 잴 때, 계정) - 스캔 DB 가 잠겨 못 끝냄
+    rounds: Dict[str, int] = {}                  # 잠겨 다시 재기로 한 수
+    locked: Dict[str, AccountOutcome] = {}       # 아직 다시 재지 못한 계정의 마지막 결과
+    died: set = set()
+    interrupted = False
+
+    def closing() -> bool:
+        return should_stop() or past_deadline()
+
+    def room() -> bool:
+        return throttle is None or len(pending) < int(throttle.allowed.value)
+
+    def start_ready() -> None:
+        now = time.monotonic()
+        for item in [item for item in later if item[0] <= now]:
+            later.remove(item)
+            account = item[1]
+            number = rounds[account.account_id]
+            lock_log.write(data_dir, lock_log.AGAIN, account=account.name,
+                           seconds=LOCK_ROUND_WAITS[number - 1], round=number)
+            queue.put_back(account)
+        while idle and room():
+            account = queue.take()
+            if account is None:
+                return
+            lane = idle.pop(0)
+            try:
+                future = launch(lane, queue.turn(account), account)
+            except Exception as exc:  # 프로세스를 못 띄웠다 (메모리 · 프로세스 수)
+                future = concurrent.futures.Future()
+                future.set_exception(exc)
+            pending[future] = (lane, account)
+
+    def finished(lane: int, account, future) -> None:
+        nonlocal interrupted
+        queue.done(account)
+        idle.append(lane)
+        idle.sort()
+        try:
+            outcome = future.result()
+        except Exception as exc:  # 갈래 하나의 실패가 다른 갈래를 멈추지 않는다
+            logger.exception("%s 를 재던 갈래가 멈췄습니다", account.name)
+            if throttle is not None:
+                throttle.clear(lane)
+            if settled is not None:
+                settled(lane, account, exc)
+            if account.account_id not in died and not closing():
+                died.add(account.account_id)
+                logger.warning("%s 는 다른 계정을 다 건 뒤 새 갈래로 한 번 더 잽니다", account.name)
+                queue.put_back(account, last=True)
+            return
+        if settled is not None:
+            settled(lane, account, None)
+        if outcome is None:       # 시작하기 전에 시간창이 끝났거나 멈춤 요청
+            return
+        number = rounds.get(account.account_id, 0)
+        if outcome.busy and number < len(LOCK_ROUND_WAITS):
+            wait = LOCK_ROUND_WAITS[number]
+            rounds[account.account_id] = number + 1
+            locked[account.account_id] = outcome
+            later.append((time.monotonic() + wait, account))
+            logger.warning("스캔 DB 가 잠겨 못 끝낸 %s 를 %.0f초 뒤 다시 잽니다 (%d/%d)", account.name, wait,
+                           number + 1, len(LOCK_ROUND_WAITS))
+            return
+        locked.pop(account.account_id, None)
+        outcomes.append(outcome)
+        interrupted = interrupted or _outcome_interrupted(outcome)
+        if outcome.busy:
+            lock_log.write(data_dir, lock_log.LEFT, account=account.name, account_id=account.account_id)
+        elif number and outcome.baseline_status == DRAIN_DONE:
+            lock_log.write(data_dir, lock_log.RECOVERED, account=account.name, account_id=account.account_id)
+
+    while True:
+        ending = closing()
+        if not ending:
+            start_ready()
+        more = not ending and (len(queue) or later)
+        if not pending:
+            if not more:
+                break
+            _sleep(LANE_POLL_SECONDS if len(queue) else min(
+                LANE_POLL_SECONDS, max(0.0, min(when for when, _account in later) - time.monotonic())))
+            continue
+        # 걸 것이 남았으면 자주 본다 - 안전장치가 갈래를 되돌렸거나 다시 잴 때가 됐거나
+        ready, _waiting = concurrent.futures.wait(
+            list(pending), timeout=LANE_POLL_SECONDS if more else None,
+            return_when=concurrent.futures.FIRST_COMPLETED)
+        for future in [future for future in pending if future in ready]:     # 건 차례대로
+            lane, account = pending.pop(future)
+            finished(lane, account, future)
+
+    for account_id, outcome in locked.items():   # 다시 잴 때가 오기 전에 시간창이 끝났다 - 다음 실행이 잇는다
+        outcomes.append(outcome)
+        lock_log.write(data_dir, lock_log.LEFT, account=outcome.account_name, account_id=account_id)
+    if interrupted or len(outcomes) < len(accounts):
+        # 시작도 못 한 계정이 남았다면 완주가 아니다. 다음 실행이 이어받는다.
+        return STATUS_STOPPED if should_stop() else STATUS_PAUSED
+    return STATUS_COMPLETED
+
+
+def _run_accounts_parallel(
+    data_dir: Path,
+    accounts: List[config_module.Account],
+    settings: config_module.Settings,
+    clock,
+    should_stop,
+    deadline_reached,
+    top_level_lister,
+    load,
+    run_id: str,
+    outcomes: List[AccountOutcome],
+    active: _ActiveCounter,
+    lanes: int,
+    per_volume: int = 1,
+    throttle: Optional["_Throttle"] = None,
+    urgent: Collection[str] = (),
+) -> str:
+    """갈래를 **스레드로** (`scan_in_processes` 를 끈 때 · 시험).
+
+    ## 왜 연결을 계정마다 새로 여는가
+
+    `sqlite3` 연결은 만든 스레드에서만 쓰는 것이 기본값이다
+    (`check_same_thread`). 하나를 공유하려면 그 검사를 끄고 모든 호출을 직접
+    직렬화해야 하는데, 그러면 병렬로 만든 의미가 절반 사라지고 잠금 버그의
+    여지만 생긴다.
+
+    ## 진행 표시에 대한 주의
+
+    `set_current_target`은 "지금 이 경로"를 실행 행 하나에 적는다. 병렬에서는
+    마지막에 쓴 스레드의 경로만 남으므로, 진행 화면에 보이는 경로는 **여럿 중
+    하나**다. 표시용 정보라 틀려도 데이터에는 영향이 없지만, 그 화면을 보고
+    "하나씩 돌고 있구나"라고 오해하지 않도록 표본의 `active_accounts`를 함께
+    남긴다.
+    """
+
+    def work(lane: int, turn: int, account) -> Optional[AccountOutcome]:
+        # 부하 안전장치 - 허용 수가 줄면 기다린다 (폴더 사이 · 걷던 자리, `loadwatch.VolumeGate`).
+        gate = throttle.gate(account.name, should_stop, deadline_reached, lane, turn) if throttle else None
+        ask = _gated(gate, should_stop)
+        active.enter()
+        try:
+            # 차례를 기다리는 동안 시간창이 끝났을 수 있다.
+            if ask() or deadline_reached():
+                return None
+            with scan_store.patient_session(data_dir) as worker_conn:
+                return _process_account_safely(
+                    worker_conn, data_dir, account, settings, clock, ask, deadline_reached,
+                    top_level_lister, load, run_id, lane)
+        finally:
+            active.leave()
+            if gate is not None:
+                gate.release()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=lanes, thread_name_prefix="smvwp-lane") as pool:
+        return _run_lanes(data_dir, accounts, lanes, per_volume,
+                          lambda lane, turn, account: pool.submit(work, lane, turn, account),
+                          should_stop, deadline_reached, outcomes, throttle, urgent=urgent)
 
 
 # 자식 프로세스가 받은 세기 (`_child_init`) - 없으면 차례 없이 돈다.
 _CHILD_THROTTLE: Optional[tuple] = None
 
 
-def _child_init(allowed, working, lock, threads=None) -> None:
+def _child_init(allowed, turns, threads=None) -> None:
     global _CHILD_THROTTLE
-    _CHILD_THROTTLE = (allowed, working, lock, threads)
+    _CHILD_THROTTLE = (allowed, turns, threads)
 
 
 @dataclass
-class _GroupJob:
-    """자식 프로세스 하나가 맡는 볼륨 묶음. 자식에게 넘기므로 모두 값이다."""
+class _LaneJob:
+    """자식 프로세스 하나가 맡는 계정. 자식에게 넘기므로 모두 값이다."""
 
     data_dir: str
-    accounts: list
+    account: object
     settings: object
     run_id: str
     # 이때가 되면 물러난다 (현지 시각, None 이면 끝까지).
     deadline_at: Optional[datetime]
     parent_pid: int
+    lane: int = 0
+    turn: int = 1
     log_level: int = logging.INFO
     log_files: tuple = ()
 
 
-def _child_logging(job: _GroupJob) -> None:
+def _child_logging(job: _LaneJob) -> None:
     root = logging.getLogger()
     if root.handlers:
         return
     root.setLevel(job.log_level)
-    # 부모(`smvwp_cli.scan_logging`)와 같은 꼴에 어느 묶음인지만 더한다.
-    form = logging.Formatter("%(asctime)s [%(processName)s] %(message)s", "%m-%d %H:%M:%S")
+    # 부모(`smvwp_cli.scan_logging`)와 같은 꼴에 어느 갈래인지만 더한다.
+    form = logging.Formatter("%(asctime)s [갈래 " + str(job.lane + 1) + "] %(message)s", "%m-%d %H:%M:%S")
     stream = logging.StreamHandler()
     stream.setFormatter(form)
     # 경고·오류는 부모처럼 `[SM W-…]` 한 줄로 (`feedback`) - spawn 이라 새로 붙인다.
@@ -1571,8 +1666,8 @@ def _child_logging(job: _GroupJob) -> None:
         root.addHandler(handler)
 
 
-def _run_group_job(job: _GroupJob) -> List[AccountOutcome]:
-    """자식 프로세스에서 - 한 볼륨의 계정들을 하나씩."""
+def _run_lane_job(job: _LaneJob) -> Optional[AccountOutcome]:
+    """자식 프로세스에서 - 계정 하나. 시작하기 전에 멈출 때가 됐으면 None."""
 
     _child_logging(job)
     data_dir = Path(job.data_dir)
@@ -1599,36 +1694,28 @@ def _run_group_job(job: _GroupJob) -> List[AccountOutcome]:
 
     gate = None
     if _CHILD_THROTTLE is not None:
-        allowed, working, lock, threads = _CHILD_THROTTLE
-        gate = loadwatch.VolumeGate(_group_name(job.accounts), allowed, working, lock,
+        allowed, turns, threads = _CHILD_THROTTLE
+        gate = loadwatch.VolumeGate(job.account.name, allowed, turns, job.lane, job.turn,
                                     should_stop, deadline_reached, threads=threads)
     ask = _gated(gate, should_stop)
-    produced: List[AccountOutcome] = []
     load = loadstat.Accumulator()
-    # 이 묶음이 지금 재는 곳 - 몇 초마다 `view/now/` 의 작은 파일로 (`scan_now`). 부모와 같은
+    # 이 갈래가 지금 재는 곳 - 몇 초마다 `view/now/` 의 작은 파일로 (`scan_now`). 부모와 같은
     # 프로세스에서 불렸으면(시험) 부모의 판에 그대로 적는다 - 열면 부모 판을 닫는다.
     own_board = not scan_now.BOARD.active
     if own_board:
-        scan_now.BOARD.begin(data_dir, job.run_id, role=scan_now.ROLE_GROUP,
-                             group=_group_name(job.accounts))
+        scan_now.BOARD.begin(data_dir, job.run_id, role=scan_now.ROLE_GROUP, group=job.account.name)
     try:
+        if ask() or deadline_reached():
+            return None
         with scan_store.patient_session(data_dir) as conn:
-            def run_one(account):
-                return _process_account_safely(
-                    conn, data_dir, account, job.settings, datetime.now, ask,
-                    deadline_reached, _default_top_level_lister, load, job.run_id)
-
-            for account in job.accounts:
-                if ask() or deadline_reached():
-                    break
-                produced.append(run_one(account))
-            _again_after_lock(data_dir, job.accounts, produced, run_one, lambda: ask() or deadline_reached())
+            return _process_account_safely(
+                conn, data_dir, job.account, job.settings, datetime.now, ask,
+                deadline_reached, _default_top_level_lister, load, job.run_id, job.lane)
     finally:
         if gate is not None:
             gate.release()
         if own_board:
             scan_now.BOARD.end()
-    return produced
 
 
 def _deadline_at(settings, local_now: datetime, bypass_window: bool) -> Optional[datetime]:
@@ -1654,7 +1741,7 @@ def _log_files() -> tuple:
     )
 
 
-def _run_groups_in_processes(
+def _run_accounts_in_processes(
     data_dir: Path,
     accounts: List[config_module.Account],
     settings: config_module.Settings,
@@ -1663,75 +1750,59 @@ def _run_groups_in_processes(
     should_stop,
     outcomes: List[AccountOutcome],
     active: _ActiveCounter,
-    groups: List[List[config_module.Account]],
+    lanes: int,
+    per_volume: int = 1,
     throttle: Optional[_Throttle] = None,
+    urgent: Collection[str] = (),
 ) -> str:
-    """볼륨 묶음마다 자식 프로세스 하나 (묶음 안에서는 하나씩) - 결과는 같은 DB 로.
+    """갈래를 **프로세스로** - 결과는 같은 DB 로.
 
-    묶음마다 **풀을 따로** 둔다. 예전에는 풀 하나에 묶음을 다 넣어, 자식 하나가 죽으면(메모리 · 세그폴트 ·
-    kill) 풀이 깨져 **다른 묶음의 자식까지 모두** 거뒀다 - 도는 계정은 모두 '끝 기록 없음', 줄 선 계정은
-    모두 '차례 전에 끝남' 이 되고 밤이 거기서 끝났다 (2026-12-18 사용자 "왜 끝 기록이 없는지 · 차례 전에
-    끝난 이유는"). 이제 죽은 묶음만 멈추고, 그 묶음에 줄 선 계정은 새 프로세스로 이어 돈다
-    (`LANE_RESTARTS` 번까지). 죽은 계정 줄에는 까닭과 끝 코드를 남긴다 (`run_accounts.NOTE_LANE_DIED`)."""
+    계정마다 **풀을 따로** 만들고 끝나면 거둔다. 예전에는 풀 하나에 다 넣어, 자식 하나가 죽으면(메모리 ·
+    세그폴트 · kill) 풀이 깨져 **다른 갈래의 자식까지 모두** 거뒀다 - 도는 계정은 모두 '끝 기록 없음', 줄 선
+    계정은 모두 '차례 전에 끝남' 이 되고 밤이 거기서 끝났다 (2026-12-18 사용자 "왜 끝 기록이 없는지 · 차례
+    전에 끝난 이유는"). 죽은 계정 줄에는 까닭과 끝 코드를 남긴다 (`run_accounts.NOTE_LANE_DIED`)."""
 
     import multiprocessing
 
     context = multiprocessing.get_context("spawn")
     level = logging.getLogger().getEffectiveLevel()
-    interrupted = False
     extra = {} if throttle is None else {"initializer": _child_init, "initargs": throttle.shared()}
-    pending: Dict[concurrent.futures.Future, tuple] = {}
+    running: Dict[int, tuple] = {}      # 갈래 -> (풀, 그 프로세스들)
 
-    def submit(group, restarts: int) -> None:
+    def retire(lane: int, wait: bool) -> list:
+        pool, processes = running.pop(lane, (None, []))
+        if pool is not None:
+            pool.shutdown(wait=wait, cancel_futures=not wait)
+        return processes
+
+    def launch(lane: int, turn: int, account) -> "concurrent.futures.Future":
         pool = concurrent.futures.ProcessPoolExecutor(max_workers=1, mp_context=context, **extra)
-        job = _GroupJob(
-            data_dir=str(data_dir), accounts=list(group), settings=settings, run_id=run_id,
-            deadline_at=deadline_at, parent_pid=os.getpid(), log_level=level,
+        job = _LaneJob(
+            data_dir=str(data_dir), account=account, settings=settings, run_id=run_id,
+            deadline_at=deadline_at, parent_pid=os.getpid(), lane=lane, turn=turn, log_level=level,
             log_files=_log_files(),
         )
+        running[lane] = (pool, [])
+        future = pool.submit(_run_lane_job, job)
         active.enter()
-        future = pool.submit(_run_group_job, job)
         future.add_done_callback(lambda _done: active.leave())
         # 죽었을 때 끝 코드를 보려고 - 풀이 띄운 프로세스 (CPython 의 속, 없으면 모른다)
-        processes = list((getattr(pool, "_processes", None) or {}).values())
-        pending[future] = (list(group), pool, restarts, processes)
+        running[lane] = (pool, list((getattr(pool, "_processes", None) or {}).values()))
+        return future
 
-    def past_deadline() -> bool:
-        return deadline_at is not None and datetime.now() >= deadline_at
+    def settled(lane: int, account, exc: Optional[BaseException]) -> None:
+        processes = retire(lane, wait=exc is None)
+        if exc is not None:
+            _lane_died(data_dir, run_id, account, exc, processes)
 
-    for group in groups:
-        submit(group, 0)
-    logger.info("볼륨 %d묶음을 프로세스 %d개로 돌립니다", len(groups), len(groups))
+    logger.info("계정 %d개를 %d갈래(프로세스)로 돌립니다 - 한 볼륨에 %d개까지", len(accounts), lanes, per_volume)
     try:
-        while pending:
-            done, _waiting = concurrent.futures.wait(list(pending), return_when=concurrent.futures.FIRST_COMPLETED)
-            for future in done:
-                group, pool, restarts, processes = pending.pop(future)
-                try:
-                    produced = future.result()
-                except Exception as exc:  # 묶음 하나의 실패가 다른 묶음을 멈추지 않는다
-                    logger.exception("볼륨 스캔 실패 (프로세스): %s", ", ".join(a.name for a in group))
-                    left = _lane_died(data_dir, run_id, group, exc, processes)
-                    pool.shutdown(wait=False)
-                    if left and restarts < LANE_RESTARTS and not should_stop() and not past_deadline():
-                        logger.warning("%s 의 남은 %d계정을 새 프로세스로 이어 돕니다 (%d/%d)",
-                                       _group_name(left), len(left), restarts + 1, LANE_RESTARTS)
-                        submit(left, restarts + 1)
-                    continue
-                pool.shutdown(wait=True)
-                for outcome in produced:
-                    outcomes.append(outcome)
-                    interrupted = interrupted or _outcome_interrupted(outcome)
+        return _run_lanes(data_dir, accounts, lanes, per_volume, launch, should_stop,
+                          lambda: deadline_at is not None and datetime.now() >= deadline_at,
+                          outcomes, throttle, settled, urgent)
     finally:
-        for _group, pool, _restarts, _processes in pending.values():
-            pool.shutdown(wait=False, cancel_futures=True)
-    if interrupted or len(outcomes) < len(accounts):
-        return STATUS_STOPPED if should_stop() else STATUS_PAUSED
-    return STATUS_COMPLETED
-
-
-# 묶음 프로세스가 죽은 뒤 남은 계정을 새 프로세스로 이어 도는 횟수 (묶음마다).
-LANE_RESTARTS = 2
+        for lane in list(running):
+            retire(lane, wait=False)
 
 
 def _exit_codes(processes) -> str:
@@ -1743,8 +1814,8 @@ def _exit_codes(processes) -> str:
     return ",".join(codes)
 
 
-def _lane_died(data_dir: Path, run_id: str, group, exc: BaseException, processes=()) -> list:
-    """묶음 프로세스가 죽었다 - 그때 돌던 계정 줄에 까닭과 끝 코드, 줄 선 채로 남은 계정을 돌려준다.
+def _lane_died(data_dir: Path, run_id: str, account, exc: BaseException, processes=()) -> None:
+    """갈래 프로세스가 죽었다 - 그때 돌던 계정 줄에 까닭과 끝 코드.
 
     끝 코드: -9 는 kill (메모리가 모자라 커널이 죽였을 때도), -11 은 세그폴트."""
 
@@ -1754,14 +1825,11 @@ def _lane_died(data_dir: Path, run_id: str, group, exc: BaseException, processes
     detail += f"{type(exc).__name__}: {exc}"
     try:
         with scan_store.session(data_dir) as conn:
-            statuses = run_accounts.statuses(conn, run_id)
-            run_accounts.set_note(conn, run_id, [account.account_id for account in group],
+            run_accounts.set_note(conn, run_id, [account.account_id],
                                   run_accounts.note_text(run_accounts.NOTE_LANE_DIED, detail),
                                   only_status=run_accounts.RUNNING, ended_at=scan_store.utc_now_iso())
-    except Exception:  # 기록을 못 해도 남은 계정은 이어 돈다 - 남은 것을 모르면 하나도 안 잇는다
-        logger.warning("묶음이 죽은 까닭을 밤 기록에 남기지 못했습니다", exc_info=True)
-        return []
-    return [account for account in group if statuses.get(account.account_id) == run_accounts.PLANNED]
+    except Exception:  # 기록을 못 해도 다른 갈래는 돈다
+        logger.warning("갈래가 죽은 까닭을 밤 기록에 남기지 못했습니다", exc_info=True)
 
 
 def _acquire_with_wait(
@@ -1820,7 +1888,7 @@ def run_nightly_scan(
     진단/복구 경로)에 해당 - 시간창 제한 없이 완료되거나 명시적 중지 요청이
     올 때까지 계속 처리한다.
 
-    시간창 밖(낮)에 도는 실행은 **낮 방식**이다 (`full_power` 가 아니면): 묶음
+    시간창 밖(낮)에 도는 실행은 **낮 방식**이다 (`full_power` 가 아니면): 갈래
     `daytime_parallel_volumes` 개, 순회 `daytime_walk_workers` 스레드, 폴더 예산 5분, 그리고 부하
     안전장치가 늘 선다 (`loadguard` - 걸리면 바로 멈추고 지켜본 뒤 낮춰 다시). 22시가 되면 밤
     실행에 넘긴다. 낮 cron 실행(`triggered_by="daytime"`)은 이번 하루에 이미 잰 계정을 건너뛴다.
@@ -1865,7 +1933,7 @@ def run_nightly_scan(
     if daytime:
         settings = day_settings(settings)
         config = config_module.AppConfig(settings=settings, accounts=config.accounts)
-        # 낮도 묶음마다 프로세스로 (`scan_in_processes`) - 부하 시험이 잰 세기(갈래 = 프로세스)와 같게.
+        # 낮도 갈래마다 프로세스로 (`scan_in_processes`) - 부하 시험이 잰 세기(갈래 = 프로세스)와 같게.
         # 예전에는 쉬기(`DayGate`)가 한 프로세스에서만 들어 낮은 늘 한 프로세스였다 - 낮 7x8 이 시험의
         # 7프로세스가 아니라 한 프로세스 56스레드(GIL - 1코어 남짓)로 돌았다. 이제 안전장치는 공유 값이라
         # 자식도 듣는다 (2026-12-16).
@@ -2061,60 +2129,32 @@ class _LockKeeper:
             return self._lost
 
 
-def volume_lanes(accounts, per_volume: int = 1) -> list:
-    """볼륨마다 `per_volume` 갈래까지 - 볼륨 안 계정은 순서대로 돌려 담는다 ([a, b, c] 를 둘이면 [a, c] · [b]).
-
-    갈래 순서는 볼륨마다 첫 갈래를 먼저, 그다음 둘째 갈래 - 동시 상한이 모자라면 다른 볼륨이 먼저
-    함께 돈다 (다른 볼륨 둘은 처리량이 배가 된다는 실측, 같은 볼륨 둘은 사람이 없는 밤의 덤)."""
-
-    per_volume = max(1, int(per_volume))
-    ranked: List[list] = [[] for _ in range(per_volume)]
-    for volume in group_accounts_by_volume(accounts):
-        lanes = min(per_volume, len(volume))
-        for index in range(lanes):
-            ranked[index].append(volume[index::lanes])
-    return [lane for rank in ranked for lane in rank]
-
-
 def lane_room(accounts, per_volume: int = 1) -> int:
     """함께 돌 수 있는 갈래 수 - 볼륨마다 `per_volume` 와 그 볼륨 계정 수 중 작은 것의 합."""
 
-    return len(volume_lanes(accounts, per_volume))
+    per_volume = max(1, int(per_volume))
+    return sum(min(per_volume, len(volume)) for volume in group_accounts_by_volume(accounts))
 
 
-def night_per_volume(settings, daytime: bool, weekend_night: bool) -> int:
-    """한 볼륨에서 함께 도는 계정 수 - 평일 밤만 설정(`night_volume_accounts`), 주말 · 낮은 하나."""
+def night_per_volume(settings, daytime: bool, weekend_night: bool = False) -> int:
+    """한 볼륨에서 함께 도는 계정 수 - 밤 · 주말 · 공휴일은 설정(`night_volume_accounts`), 평일 낮은 하나.
 
-    if daytime or weekend_night:
+    판 .23.3 까지는 주말 · 공휴일도 하나였다 - 볼륨이 셋이면 7갈래를 적어 두어도 셋만 돌았다 (2026-12-24
+    사용자 "동일 파일서버라고 동시에 안 돌린 건가"). 2026-12-20 결정이 "금 22시 ~ 월 06시는 평일 밤처럼" 이다.
+    주말에 출근한 사람의 부하는 안전장치가 본다 (`loadguard` - 사람이 일하는 시각의 남 CPU)."""
+
+    if daytime:
         return 1
     return max(1, int(getattr(settings, "night_volume_accounts", 1)))
 
 
-def _plan_groups(accounts, parallel_accounts: int, per_volume: int = 1) -> "tuple[list, bool, int]":
-    """`(볼륨 묶음들, 동시에 도나, 실제로 동시에 도는 수)`.
+def plan_lanes(accounts, parallel_accounts: int, per_volume: int = 1) -> int:
+    """이 계정들을 **실제로** 몇 갈래로 도나 (1 = 하나씩).
 
-    계정을 저장소(볼륨)별로 묶는다. 같은 볼륨을 동시에 두들겨 봐야 서로를
-    방해할 뿐이고, 다른 볼륨이면 그만큼 그대로 벌어진다
-    (`group_accounts_by_volume` 의 실측 근거 참고). 평일 밤은 한 볼륨에서도
-    `per_volume` 갈래까지 (`volume_lanes`, 2026-12-16 사용자 결정).
+    `parallel_accounts` 는 상한이다 - 계정이 전부 한 볼륨에 있으면 상한이 7이어도 `per_volume` 갈래다. 기록에
+    남기는 것도 이 값이다: 설정값을 남기면 "동시 7일 때 부하가 이랬다"고 잘못 읽는다."""
 
-    `parallel_accounts` 는 **동시에 도는 볼륨 수의 상한**이다. 볼륨이 그보다 많으면
-    앞에서부터 그만큼만 동시에 가고, 나머지는 그 묶음 안에서 순서를 기다린다.
-    """
-
-    groups = volume_lanes(accounts, per_volume)
-    run_parallel = parallel_accounts > 1 and len(groups) > 1
-    if run_parallel and parallel_accounts < len(groups):
-        # 상한을 넘는 묶음은 앞쪽 묶음에 이어 붙인다 - 버리지 않는다.
-        merged = groups[:parallel_accounts]
-        for index, extra in enumerate(groups[parallel_accounts:]):
-            merged[index % parallel_accounts].extend(extra)
-        groups = merged
-    # 기록에 남기는 것은 **설정값이 아니라 실제로 동시에 돈 수**다. 둘은
-    # 볼륨 묶음이 생기면서 갈라졌다 - `--parallel 4` 로 시작해도 계정이 전부
-    # 한 볼륨에 있으면 실제로는 하나씩 돈다. 이 값은 리소스 시계열을 읽는
-    # 기준이라, 설정값을 남기면 "동시 4일 때 부하가 이랬다"고 잘못 읽는다.
-    return groups, run_parallel, len(groups) if run_parallel else 1
+    return max(1, min(int(parallel_accounts), lane_room(accounts, per_volume)))
 
 
 # 스캔 중 서버 표본(부하 한 줄)의 간격. 프로세스 목록까지 뜨는 표본이라 30초 표본보다
@@ -2269,9 +2309,10 @@ def _scan_under_lock(
     _drop_snapshot_records(data_dir, config)
     # 낮은 백업 위주, 밤은 프로젝트 위주 (2026-12-13) - 몫이 아닌 계정은 몫이 다 끝난 뒤에
     # 따로 돈다 (`scan_order` 의 '낮은 백업 위주').
+    urgent: set = set()
     ranked = _fair_plan(
         data_dir, config_module.enabled_accounts(config), settings, local_now,
-        later=off_shift(daytime), strict=strict_shift(daytime, settings),
+        later=off_shift(daytime), strict=strict_shift(daytime, settings), urgent=urgent,
     )
     accounts = [account for account, _later, _reason in ranked]
     deferred_ids = {account.account_id for account, later, _reason in ranked if later}
@@ -2293,10 +2334,10 @@ def _scan_under_lock(
         local_now, settings.detail_scan_window_start_hour, settings.detail_scan_window_end_hour,
         scan_window.weekend_through(settings)) is not None
     per_volume = night_per_volume(settings, bool(daytime), bool(weekend_night))
-    plans = [_plan_groups(phase, parallel_accounts, per_volume) for phase in phases]
+    lane_counts = [plan_lanes(phase, parallel_accounts, per_volume) for phase in phases]
     # 기록 · 세기는 두 몫 가운데 많이 동시에 도는 쪽으로 (몫마다 갈래 수가 다를 수 있다).
-    effective_parallel = max([plan[2] for plan in plans] or [1])
-    any_parallel = any(plan[1] for plan in plans)
+    effective_parallel = max(lane_counts or [1])
+    any_parallel = effective_parallel > 1
     if len(phases) > 1:
         logger.info(SHIFT_LOG, "백업" if daytime else "프로젝트", len(phases[0]),
                     "프로젝트" if daytime else "백업", len(phases[1]))
@@ -2306,8 +2347,8 @@ def _scan_under_lock(
     throttle: Optional[_Throttle] = None
     guard: Optional[loadguard.LoadGuard] = None
     guard_loop: Optional[loadguard.GuardLoop] = None
+    _engine, _checkpoints, walk_threads = _engine_plan(settings)
     if daytime or getattr(settings, "night_load_guard", True):
-        _engine, _checkpoints, walk_threads = _engine_plan(settings)
         throttle = _Throttle(effective_parallel, processes=any_parallel and in_processes,
                              threads=walk_threads)
 
@@ -2351,10 +2392,10 @@ def _scan_under_lock(
         try:
             scan_store.start_run(conn, run_id, triggered_by)
             scan_store.record_parallelism(conn, run_id, effective_parallel, weekend_night,
-                                          mode=mode_of(bool(daytime), bool(weekend_night)))
+                                          mode=mode_of(bool(daytime), bool(weekend_night)), threads=walk_threads)
             # 요약 '지난밤' - 어느 계정을 어느 몫 · 갈래로 왜 그 차례에 (`scan_store.run_accounts`)
             try:
-                scan_store.run_accounts.plan(conn, run_id, _plan_rows(ranked, phases, plans, skipped))
+                scan_store.run_accounts.plan(conn, run_id, _plan_rows(ranked, phases, lane_counts, skipped))
             except Exception:  # 기록 실패가 스캔을 막지 않는다
                 logger.warning("지난밤 기록(차례)을 남기지 못했습니다", exc_info=True)
             if rootless:
@@ -2385,7 +2426,7 @@ def _scan_under_lock(
             stop_now = lambda: lock_lost() or scan_lock.is_stop_requested(data_dir, run_id)  # noqa: E731
             should_stop = stop_now
 
-            for index, (phase, (groups, run_parallel, _lanes)) in enumerate(zip(phases, plans)):
+            for index, (phase, lanes) in enumerate(zip(phases, lane_counts)):
                 if index:
                     # 앞 몫을 다 끝냈다 - 뒤 몫은 남은 시간에만.
                     if stop_now():
@@ -2416,13 +2457,13 @@ def _scan_under_lock(
                         break
                 outcomes: List[AccountOutcome] = []
                 parts.append(outcomes)
-                if run_parallel and in_processes:
-                    status = _run_groups_in_processes(
+                if lanes > 1 and in_processes:
+                    status = _run_accounts_in_processes(
                         data_dir, phase, settings, run_id,
                         _deadline_at(settings, local_now, bypass_window), should_stop,
-                        outcomes, active, groups, throttle=throttle,
+                        outcomes, active, lanes, per_volume, throttle=throttle, urgent=urgent,
                     )
-                elif run_parallel:
+                elif lanes > 1:
                     status = _run_accounts_parallel(
                         data_dir,
                         phase,
@@ -2435,12 +2476,14 @@ def _scan_under_lock(
                         run_id,
                         outcomes,
                         active,
-                        groups=groups,
+                        lanes,
+                        per_volume,
                         throttle=throttle,
+                        urgent=urgent,
                     )
                 else:
                     # 하나씩 돌 때도 안전장치는 듣는다 - 멈춤과 스레드 수 (1x8 -> 1x4 -> …).
-                    volume_gate = throttle.gate(_group_name(phase), should_stop, deadline_reached) \
+                    volume_gate = throttle.gate("상세 스캔", should_stop, deadline_reached) \
                         if throttle is not None else None
                     try:
                         status = _run_accounts_serial(

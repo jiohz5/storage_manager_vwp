@@ -345,7 +345,7 @@ class DailyCardTests(unittest.TestCase):
         self.assertEqual(levers, ["계정 안 스레드 8 → 16"])
         lead = self.page.daily_levers.itemAt(0).widget()
         self.assertEqual(lead.text(), "프로젝트가 밤에 끝나려면")
-        self.assertIn("가장 긴 갈래 20시간", self.chips(self.page.daily_facts))
+        self.assertIn("마지막 갈래 20시간", self.chips(self.page.daily_facts))
 
     def test_projects_at_night_and_backups_by_day_draw_two_bars(self):
         """2026-12-17 "백업은 낮 동안 천천히, 밤엔 프로젝트 한 바퀴 다 나오면 그때 백업" - 막대가 몫마다."""

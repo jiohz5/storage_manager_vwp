@@ -144,8 +144,6 @@ SCAN_DONE = ACCENT
 SCAN_DOING = "#7da2ff"
 SCAN_WAITING = "#d5dde6"
 SCAN_UNSEEN = "#ef6c00"
-# 한 밤에 차례로 도는 계정들 - 같은 파랑의 짙고 옅은 단계 (바탕 쪽으로 갈수록 뒤).
-NIGHT_SLOTS = ("#0145f2", "#3d6cf5", "#7da2ff", "#b7caff")
 # 계정마다 한 색 - 현황의 '이 밤 계정마다' 와 '시간대별' 이 같은 계정을 같은 색으로 (2026-12-18 사용자
 # "계정별로 색상 구분해서"). 색약에도 이웃끼리 갈리게 검증된 순서 그대로 (파랑 · 주황 · 청록 · 노랑 ·
 # 분홍 · 초록 · 보라 · 빨강) - 순서를 바꾸거나 색을 지어 늘리지 않는다. 아홉째부터는 `ACCOUNT_OTHER`
@@ -246,7 +244,7 @@ TOKEN_NAMES = (
     "DANGER", "DANGER_SOFT", "DANGER_BORDER", "TOOLTIP_BG", "TOOLTIP_TEXT",
     "GOOD_TEXT", "GOOD_SOFT", "WARN_SOFT",
     "CHANGE_UP", "CHANGE_UP_FILL", "CHANGE_DOWN", "CHANGE_DOWN_FILL",
-    "SCAN_DONE", "SCAN_DOING", "SCAN_WAITING", "SCAN_UNSEEN", "NIGHT_SLOTS", "ACCOUNT_COLORS", "ACCOUNT_OTHER",
+    "SCAN_DONE", "SCAN_DOING", "SCAN_WAITING", "SCAN_UNSEEN", "ACCOUNT_COLORS", "ACCOUNT_OTHER",
     "CHIPS", "TIER_FILL", "TIER_TEXT", "ROW_TINTS", "TREEMAP", "SHARE_HEAT",
     "SURFACE_RAISED", "EDGE_LIGHT", "EDGE_DARK", "RAISED_TOP", "RAISED_BOTTOM", "INPUT_BG",
     "ACCENT_FILL_TOP", "ACCENT_FILL_BOTTOM", "ACCENT_EDGE",
@@ -302,7 +300,6 @@ DARK_TOKENS = {
     "SCAN_DOING": "#c4b0ff",
     "SCAN_WAITING": "#1a2438",
     "SCAN_UNSEEN": "#fb923c",
-    "NIGHT_SLOTS": ("#a885ff", "#8b6cf0", "#6b58c9", "#4c3d99"),
     "ACCOUNT_COLORS": ("#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"),
     "ACCOUNT_OTHER": "#5b6b85",
     "CHIPS": {
@@ -418,6 +415,27 @@ def owner_color(name: str) -> str:
     return ACCOUNT_COLORS[zlib.crc32(name.encode("utf-8")) % len(ACCOUNT_COLORS)]
 
 
+class AccountColor(str):
+    """계정 색 - 글로는 `#rrggbb` 그대로라 색을 받는 곳에 다 쓰인다. `hatched` 면 빗금을 얹어 칠한다
+    (`overview_widgets.paint_fill`) - 색은 여덟뿐이라, 아홉째 계정부터는 같은 색에 빗금으로 가른다."""
+
+    hatched = False
+
+
+def account_colors(account_ids) -> Dict[str, str]:
+    """`{계정: 색}` - 받은 차례(설정에 적힌 차례)대로. 같은 계정은 현황의 어느 카드에서나, 어느 밤에나 같은 색이다.
+
+    여덟까지는 `ACCOUNT_COLORS`, 열여섯까지는 같은 여덟에 빗금, 그 뒤는 회색 (이름이 늘 옆에 있다)."""
+
+    out: Dict[str, str] = {}
+    size = len(ACCOUNT_COLORS)
+    for index, account_id in enumerate(dict.fromkeys(account_ids)):
+        color = AccountColor(ACCOUNT_COLORS[index % size] if index < 2 * size else ACCOUNT_OTHER)
+        color.hatched = size <= index < 2 * size
+        out[account_id] = color
+    return out
+
+
 def is_dark() -> bool:
     return _mode == DARK
 
@@ -485,7 +503,9 @@ def ink_on(color: str) -> str:
         high, low = sorted((ground, _luminance(ink)), reverse=True)
         return (high + 0.05) / (low + 0.05)
 
-    return max((ON_ACCENT, BG if is_dark() else TEXT), key=contrast)
+    best = max((ON_ACCENT, BG if is_dark() else TEXT), key=contrast)
+    # 중간 밝기의 계정 색(파랑)에서는 본문색도 모자라다 (4.3) - 그때만 검정 (갈래 그림의 이름은 11px 이다).
+    return best if contrast(best) >= 4.5 else max((best, "#000000"), key=contrast)
 
 
 def treemap_fill(hue: int, depth: int):

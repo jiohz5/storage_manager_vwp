@@ -406,7 +406,7 @@ class ParallelScanTests(_ScanHarness, unittest.TestCase):
         self.assertEqual(summary.parallel_accounts, 3)
 
     def test_more_volumes_than_the_limit_still_run_every_account(self):
-        """상한을 넘는 묶음은 버리지 않고 앞쪽 묶음에 이어 붙인다."""
+        """갈래보다 계정이 많으면 빈 갈래가 이어 집는다 - 버리지 않는다."""
 
         summary = self._run(parallel_accounts=2)
         self.assertEqual(summary.status, nightly_scan.STATUS_COMPLETED)
@@ -469,7 +469,7 @@ class ProcessScanTests(unittest.TestCase):
 
     def test_turning_it_off_keeps_the_threads(self):
         self.config.settings.scan_in_processes = False
-        with patch.object(nightly_scan, "_run_groups_in_processes",
+        with patch.object(nightly_scan, "_run_accounts_in_processes",
                           side_effect=AssertionError("프로세스로 돌았다")):
             summary = nightly_scan.run_nightly_scan(
                 self.data_dir, self.config, triggered_by="terminal", bypass_window=True,
@@ -480,23 +480,23 @@ class ProcessScanTests(unittest.TestCase):
     def job(self, **kwargs):
         import os
 
-        values = dict(data_dir=str(self.data_dir), accounts=list(self.config.accounts),
+        values = dict(data_dir=str(self.data_dir), account=self.config.accounts[0],
                       settings=self.config.settings, run_id="r1", deadline_at=None,
                       parent_pid=os.getppid())
         values.update(kwargs)
-        return nightly_scan._GroupJob(**values)
+        return nightly_scan._LaneJob(**values)
 
     def test_a_child_whose_parent_died_does_nothing(self):
-        self.assertEqual(nightly_scan._run_group_job(self.job(parent_pid=-12345)), [])
+        self.assertIsNone(nightly_scan._run_lane_job(self.job(parent_pid=-12345)))
 
     def test_a_child_past_its_deadline_does_nothing(self):
         from smvwp import scan_lock
 
         with patch.object(scan_lock, "read_lock",
                           return_value=type("L", (), {"run_id": "r1"})()):
-            done = nightly_scan._run_group_job(
+            done = nightly_scan._run_lane_job(
                 self.job(deadline_at=datetime.now() - timedelta(minutes=1)))
-        self.assertEqual(done, [])
+        self.assertIsNone(done)
 
     def test_the_child_deadline_matches_the_window(self):
         settings = self.config.settings
@@ -510,14 +510,12 @@ class ProcessScanTests(unittest.TestCase):
 
 
 class SameVolumeTests(_ScanHarness, unittest.TestCase):
-    """계정이 전부 **한 볼륨**에 있을 때. 실측이 이 경우를 갈라놓았다.
+    """계정이 전부 **한 볼륨**에 있을 때 - 밤 · 주말 · 공휴일은 `night_volume_accounts` 까지, 평일 낮은 하나씩.
 
-        같은 볼륨: 동시 4 -> 36.0s / 동시 8 -> 35.7s / 동시 16 -> 37.1s
+    판 .23.3 까지는 주말 · 공휴일도 하나씩이었다 (2026-12-24 사용자 "동일 파일서버라고 동시에 안 돌린 건가 ·
+    평일 밤 7x16 인데 너무 안 돌아", 2026-12-20 "금 22시 ~ 월 06시는 평일 밤처럼")."""
 
-    나눠도 빨라지지 않는다. NetApp 이 볼륨 단위로 처리 능력을 가르기 때문에,
-    같은 볼륨을 여럿이 두들기면 서로를 방해할 뿐이다. 그래서 상한이 아무리
-    커도 여기서는 하나씩 돈다.
-    """
+    MONDAY_NOON = datetime(2026, 8, 24, 12, 0)
 
     def _separate_volumes(self):
         patcher = patch.object(
@@ -528,22 +526,19 @@ class SameVolumeTests(_ScanHarness, unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_one_volume_runs_serially_however_high_the_limit(self):
-        """상한을 올려도 한 볼륨 안에서는 하나씩 돈다 - 주말 · 낮은 (평일 밤은 아래)."""
-
-        summary = self._run(now=self.FRIDAY_NIGHT, parallel_accounts=999)
+    def test_a_weekday_daytime_takes_one_volume_serially_however_high_the_limit(self):
+        summary = self._run(now=self.MONDAY_NOON, parallel_accounts=999)
         self.assertEqual(summary.status, nightly_scan.STATUS_COMPLETED)
         self.assertEqual(summary.parallel_accounts, 1)
 
-    def test_a_weeknight_runs_up_to_the_setting_on_one_volume(self):
-        """2026-12-16 사용자 "같은 볼륨 계정 2~3개씩 함께 돌려도 좋음, 밤은 명백히 사람이 없을 것" -
-        평일 밤만 `night_volume_accounts` (기본 2) 갈래까지."""
+    def test_nights_and_weekends_run_up_to_the_setting_on_one_volume(self):
+        """2026-12-16 사용자 "같은 볼륨 계정 2~3개씩 함께 돌려도 좋음, 밤은 명백히 사람이 없을 것"."""
 
-        self.assertEqual(self._run(parallel_accounts=999).parallel_accounts, 2)
-        self.config.settings.night_volume_accounts = 3
-        self.assertEqual(self._run(parallel_accounts=999).parallel_accounts, 3)
-        self.config.settings.night_volume_accounts = 1
-        self.assertEqual(self._run(parallel_accounts=999).parallel_accounts, 1)
+        for now in (self.WEEKDAY_NIGHT, self.FRIDAY_NIGHT):
+            for setting in (3, 2, 1):
+                self.config.settings.night_volume_accounts = setting
+                with self.subTest(now=now, setting=setting):
+                    self.assertEqual(self._run(now=now, parallel_accounts=999).parallel_accounts, setting)
 
     def test_every_account_still_runs(self):
         summary = self._run(parallel_accounts=3)
@@ -556,6 +551,7 @@ class SameVolumeTests(_ScanHarness, unittest.TestCase):
     def test_recorded_value_is_what_actually_ran(self):
         """설정값을 남기면 '동시 3일 때 부하가 이랬다'고 잘못 읽는다."""
 
+        self.config.settings.night_volume_accounts = 1
         summary = self._run(now=self.FRIDAY_NIGHT, parallel_accounts=3)
         conn = scan_store.connect(self.data_dir)
         try:

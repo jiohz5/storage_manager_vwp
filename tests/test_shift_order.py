@@ -183,20 +183,21 @@ class StrictRunTests(_KindHarness, unittest.TestCase):
 
 class SameVolumeRunTests(_KindHarness, unittest.TestCase):
     def per_volume(self, **kwargs) -> int:
-        real = nightly_scan._plan_groups
+        real = nightly_scan.plan_lanes
         seen = []
 
         def spy(accounts, parallel, per_volume=1):
             seen.append(per_volume)
             return real(accounts, parallel, per_volume)
 
-        with patch.object(nightly_scan, "_plan_groups", side_effect=spy):
+        with patch.object(nightly_scan, "plan_lanes", side_effect=spy):
             self._run(**kwargs)
         return max(seen)
 
-    def test_a_weeknight_run_shares_a_volume_and_the_day_does_not(self):
+    def test_nights_and_weekends_share_a_volume_and_the_weekday_daytime_does_not(self):
         self.config.settings.night_volume_accounts = 3
         self.assertEqual(self.per_volume(now=self.WEEKDAY_NIGHT, parallel_accounts=3), 3)
+        self.assertEqual(self.per_volume(now=self.FRIDAY_NIGHT, parallel_accounts=3), 3)
         self.assertEqual(self.per_volume(now=datetime(2026, 11, 30, 12, 0)), 1)
 
 

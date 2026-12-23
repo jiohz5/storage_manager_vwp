@@ -118,38 +118,43 @@ class GroupingTests(unittest.TestCase):
 
 
 class NightLaneTests(unittest.TestCase):
-    """평일 밤은 한 볼륨에서도 2~3 갈래 (2026-12-16 사용자 "같은 볼륨에 있는 계정 2~3개씩 함께 돌려도
+    """밤 · 주말은 한 볼륨에서도 2~3 갈래 (2026-12-16 사용자 "같은 볼륨에 있는 계정 2~3개씩 함께 돌려도
     좋음 - 밤은 명백히 사람이 없을 것, 주말 주간엔 출근해도")."""
 
-    def plan(self, groups, per_volume, parallel=8):
+    def lanes(self, volumes, per_volume, parallel=8):
         from unittest.mock import patch
 
         from smvwp import nightly_scan
 
-        with patch.object(nightly_scan, "group_accounts_by_volume", return_value=groups):
-            return nightly_scan._plan_groups([name for group in groups for name in group], parallel, per_volume)
+        with patch.object(nightly_scan, "group_accounts_by_volume", return_value=volumes):
+            return nightly_scan.plan_lanes([name for volume in volumes for name in volume], parallel, per_volume)
 
-    def test_a_volume_splits_into_lanes_taking_its_accounts_in_turn(self):
-        self.assertEqual(self.plan([["a", "b", "c"], ["x"]], 2), ([["a", "c"], ["x"], ["b"]], True, 3))
+    def test_lanes_are_what_can_really_run_together(self):
+        volumes = [["a", "b", "c"], ["x"]]
+        self.assertEqual([self.lanes(volumes, per_volume) for per_volume in (1, 2, 3)], [2, 3, 4])
+        self.assertEqual(self.lanes(volumes, 3, parallel=2), 2, "설정한 갈래가 상한")
+        self.assertEqual(self.lanes([["a", "b"]], 1), 1)
 
-    def test_with_too_few_lanes_other_volumes_go_together_first(self):
-        groups, _parallel, count = self.plan([["a", "b"], ["x", "y"]], 2, parallel=2)
-        self.assertEqual((groups, count), ([["a", "b"], ["x", "y"]], 2))
-
-    def test_one_per_volume_is_the_old_plan(self):
-        self.assertEqual(self.plan([["a", "b"]], 1), ([["a", "b"]], False, 1))
-        self.assertEqual(self.plan([["a", "b"]], 3), ([["a"], ["b"]], True, 2))
-
-    def test_only_weeknights_share_a_volume(self):
+    def test_only_the_weekday_daytime_takes_a_volume_one_by_one(self):
         from types import SimpleNamespace
 
         from smvwp import config as config_module, nightly_scan
 
         settings = SimpleNamespace(night_volume_accounts=3)
         self.assertEqual(nightly_scan.night_per_volume(settings, daytime=False, weekend_night=False), 3)
+        self.assertEqual(nightly_scan.night_per_volume(settings, daytime=False, weekend_night=True), 3)
         self.assertEqual(nightly_scan.night_per_volume(settings, daytime=True, weekend_night=False), 1)
-        self.assertEqual(nightly_scan.night_per_volume(settings, daytime=False, weekend_night=True), 1)
-        self.assertEqual(config_module.Settings().night_volume_accounts, 2)
+        self.assertEqual(config_module.Settings().night_volume_accounts, 3)
+
+    def test_the_old_default_in_a_saved_file_is_raised_once(self):
+        """설정 창에서 저장한 적이 있으면 2 가 파일에 적혀 있다 - 판 .24.1 이 3 으로 올린다. 1 은 고른 값."""
+
+        from smvwp import config as config_module
+
+        for saved, revision, expected in ((2, 1, 3), (1, 1, 1), (2, 2, 2)):
+            settings = config_module._settings_from_dict(
+                {"night_volume_accounts": saved, "settings_revision": revision})
+            self.assertEqual(settings.night_volume_accounts, expected, (saved, revision))
 
 
 class MountsReadOnceTests(unittest.TestCase):
