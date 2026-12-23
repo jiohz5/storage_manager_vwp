@@ -102,11 +102,18 @@ def _caller_at():
     return "?", None
 
 
+# sqlite3 가 앞에 BEGIN 을 넣는 문장들 (`TimedConnection._take_write_lock`).
+_WRITE_WORDS = ("INSERT", "UPDATE", "DELETE", "REPLACE")
+
+
 class TimedConnection(sqlite3.Connection):
     """쓰기 트랜잭션이 잠금을 쥔 시간을 재는 연결 (`LONG_WRITE_SECONDS` 를 넘으면 로그).
 
     sqlite3 는 첫 쓰기 문장 앞에 BEGIN 을 넣는다 - 문장 뒤 `in_transaction` 이 켜지면 시작,
-    commit · rollback · `with` 끝 · close 에서 끝."""
+    commit · rollback · `with` 끝 · close 에서 끝.
+
+    첫 쓰기 문장은 **시작할 때부터** 잰다 (`_take_write_lock`). 예전에는 그 문장이 끝난 뒤부터 재서,
+    수백만 줄을 지우는 DELETE 하나가 몇 분 쥐어도 0초로 적혔다 (2026-12-23)."""
 
     _write_started = None
     _write_where = ""
@@ -133,12 +140,26 @@ class TimedConnection(sqlite3.Connection):
                            self._write_where, threading.current_thread().name,
                            extra={SITES_KEY: [self._write_site] if self._write_site else []})
 
+    def _take_write_lock(self, args) -> None:
+        """쓰기 문장이 트랜잭션을 여는 참이면 잠금부터 잡고 그때부터 잰다.
+
+        sqlite3 가 넣는 BEGIN 은 잠금을 문장 안에서 잡아 기다린 시간과 쥔 시간을 가를 수 없다.
+        어차피 그 문장이 처음에 잡을 잠금이라 `BEGIN IMMEDIATE` 로 먼저 잡아도 더 오래 쥐지 않는다."""
+
+        if (args and isinstance(args[0], str) and not self.in_transaction
+                and self.isolation_level is not None
+                and args[0].lstrip()[:7].upper().startswith(_WRITE_WORDS)):
+            super().execute("BEGIN IMMEDIATE")
+            self._write_begun()
+
     def execute(self, *args, **kwargs):
+        self._take_write_lock(args)
         cursor = super().execute(*args, **kwargs)
         self._write_begun()
         return cursor
 
     def executemany(self, *args, **kwargs):
+        self._take_write_lock(args)
         cursor = super().executemany(*args, **kwargs)
         self._write_begun()
         return cursor

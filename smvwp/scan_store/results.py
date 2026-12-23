@@ -6,11 +6,16 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
+from .. import sqlite_db
 from .db import utc_now_iso
+
+logger = logging.getLogger(__name__)
 
 
 def _shallow(columns: str, max_depth: int, null_depth: int) -> str:
@@ -670,7 +675,7 @@ def prune_old_generations(conn: sqlite3.Connection, account_id: str, keep_last: 
 
     최근 `keep_last`개의 "완료된" 세대만 baseline_results에 남기고, 그보다
     오래된 세대의 체크포인트/기준선 행을 모두 지운다. 진행 중인(아직 완료
-    안 된) 세대는 절대 건드리지 않는다.
+    안 된) 세대는 절대 건드리지 않는다. 조각으로 나눠 지운다 (`_delete_in_pieces`).
     """
 
     # 예전 '활동 스캔'이 남긴 체크포인트를 치운다. 그 기능은 없앴는데(변경 파일
@@ -685,45 +690,79 @@ def prune_old_generations(conn: sqlite3.Connection, account_id: str, keep_last: 
     )
     conn.commit()
 
-    completed = [
-        row["generation"]
-        for row in conn.execute(
-            "SELECT DISTINCT generation FROM baseline_results WHERE account_id = ? ORDER BY generation DESC",
-            (account_id,),
-        ).fetchall()
-    ]
-    to_delete = completed[keep_last:]
-    if not to_delete:
-        return 0
-    placeholders = ",".join("?" for _ in to_delete)
-    cursor = conn.execute(
-        f"DELETE FROM baseline_results WHERE account_id = ? AND generation IN ({placeholders})",
-        (account_id, *to_delete),
-    )
-    conn.execute(
-        f"DELETE FROM scan_checkpoints WHERE account_id = ? AND kind = 'baseline' AND generation IN ({placeholders})",
-        (account_id, *to_delete),
-    )
-    # 큰 파일 목록도 같은 세대 기준으로 정리한다. 빠뜨리면 계정마다 세대마다
-    # 50행씩 영원히 쌓인다. 사람별 사용량도 같다.
-    conn.execute(
-        f"DELETE FROM baseline_large_files WHERE account_id = ? AND generation IN ({placeholders})",
-        (account_id, *to_delete),
-    )
-    conn.execute(
-        f"DELETE FROM baseline_owners WHERE account_id = ? AND generation IN ({placeholders})",
-        (account_id, *to_delete),
-    )
-    conn.execute(
-        f"DELETE FROM baseline_large_dirs WHERE account_id = ? AND generation IN ({placeholders})",
-        (account_id, *to_delete),
-    )
-    conn.execute(
-        f"DELETE FROM baseline_verify_files WHERE account_id = ? AND generation IN ({placeholders})",
-        (account_id, *to_delete),
-    )
-    conn.commit()
-    return cursor.rowcount
+    completed = _result_generations(conn, account_id)
+    removed = 0
+    try:
+        for generation in completed[keep_last:]:
+            for table in _PRUNED_TABLES:
+                count = _delete_in_pieces(conn, table, account_id, generation)
+                if table == "baseline_results":
+                    removed += count
+    except sqlite3.OperationalError as exc:
+        conn.rollback()
+        if not sqlite_db.is_busy(exc):
+            raise
+        # 정리는 급하지 않다 - 못 지운 세대는 다음 바퀴를 끝낼 때 다시 찾아 지운다.
+        logger.info("스캔 DB 가 잠겨 옛 세대 정리를 다음 바퀴로 미룹니다: %s", account_id)
+    return removed
+
+
+# 옛 세대를 지우는 표. **`baseline_results` 가 맨 뒤** - 지울 세대를 이 표에서 찾으므로, 도중에
+# 멈춰도(kill · 잠김) 다음 바퀴가 나머지를 마저 지운다. 큰 파일 · 사람별도 빠뜨리면 영원히 쌓인다.
+_PRUNED_TABLES = ("scan_checkpoints", "baseline_large_files", "baseline_owners", "baseline_large_dirs",
+                  "baseline_verify_files", "baseline_results")
+
+# 한 번에 지우는 줄 수 - 처음 값과 범위. 쥔 시간이 `PRUNE_HOLD_SECONDS` 에 가깝게 스스로 맞춘다
+# (NFS 와 로컬 디스크는 몇십 배 다르다).
+PRUNE_ROWS_FIRST = 1000
+PRUNE_ROWS_MIN = 200
+PRUNE_ROWS_MAX = 20000
+PRUNE_HOLD_SECONDS = 1.0
+# 조각 사이에 잠금을 놓고 쉬는 시간 - 기다리던 쓰기는 길어야 0.1초마다 다시 본다.
+PRUNE_REST_SECONDS = 0.2
+_sleep = time.sleep
+
+
+def _result_generations(conn: sqlite3.Connection, account_id: str) -> List[int]:
+    """결과가 남은 세대들, 새것부터. `DISTINCT` 는 계정의 줄을 다 훑어 그동안 읽기 잠금을 쥔다
+    (DELETE 저널이면 남의 commit 이 기다린다) - 기본 키로 세대 수만큼만 묻는다."""
+
+    found: List[int] = []
+    row = conn.execute("SELECT MAX(generation) FROM baseline_results WHERE account_id = ?",
+                       (account_id,)).fetchone()
+    while row[0] is not None:
+        found.append(int(row[0]))
+        row = conn.execute("SELECT MAX(generation) FROM baseline_results "
+                           "WHERE account_id = ? AND generation < ?", (account_id, found[-1])).fetchone()
+    return found
+
+
+def _delete_in_pieces(conn: sqlite3.Connection, table: str, account_id: str, generation: int) -> int:
+    """한 세대의 줄을 조각조각 지운다 - 조각마다 커밋하고 쉰다. 지운 줄 수.
+
+    예전에는 표 여섯을 한 커밋에 지워 수백만 줄이면 그동안 아무도 스캔 DB 에 못 썼다."""
+
+    kind = "AND kind = 'baseline' " if table == "scan_checkpoints" else ""
+    limit = PRUNE_ROWS_FIRST
+    removed = 0
+    while True:
+        # 지울 것이 없으면 쓰기 잠금도 잡지 않는다.
+        if conn.execute(f"SELECT 1 FROM {table} WHERE account_id = ? {kind}AND generation = ? LIMIT 1",
+                        (account_id, generation)).fetchone() is None:
+            return removed
+        started = time.monotonic()
+        count = conn.execute(
+            f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} "
+            f"WHERE account_id = ? {kind}AND generation = ? LIMIT ?)",
+            (account_id, generation, limit),
+        ).rowcount
+        conn.commit()
+        removed += count
+        if count < limit:
+            return removed
+        held = max(time.monotonic() - started, 0.001)
+        limit = int(min(max(limit * min(2.0, PRUNE_HOLD_SECONDS / held), PRUNE_ROWS_MIN), PRUNE_ROWS_MAX))
+        _sleep(PRUNE_REST_SECONDS)
 
 
 # -- 과제(run) 디렉터리 감지 ------------------------------------------------
