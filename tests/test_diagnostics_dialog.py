@@ -20,7 +20,8 @@ if HAVE_QT:
 
 def _wait(dialog, seconds: float = 10.0) -> None:
     deadline = time.monotonic() + seconds
-    while dialog.running() and time.monotonic() < deadline:
+    # 스레드가 끝난 것과 결과가 창에 닿은 것은 다르다 - 알약이 바뀔 때까지 (2026-12-23, 리눅스에서 반쯤 실패).
+    while (dialog.running() or dialog.state_chip.kind == "doing") and time.monotonic() < deadline:
         QApplication.processEvents()
         time.sleep(0.01)
     QApplication.processEvents()
