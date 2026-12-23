@@ -7,9 +7,17 @@
 """
 
 import gc
+import os
 import sys
 
 import pytest
+
+
+# PySide6 로 돌 때는 GC 를 시험 사이에만 (`_free_new_widgets_on_the_main_thread`). 6.9.3 은 창을 거둘 때
+# 레이아웃의 빈 간격(`QSpacerItem`)을 감싼 객체에서 세그폴트로 죽는데, 시험 **도중** 자동 GC 가 어디서
+# 도느냐에 달렸다 - 상관없는 코드가 늘기만 해도 CI 가 죽었다 살았다 했다 (2026-12-23, NEXT.md).
+if os.environ.get("STORAGE_MANAGER_QT", "").lower() == "pyside6":
+    gc.disable()
 
 
 @pytest.fixture(autouse=True)
