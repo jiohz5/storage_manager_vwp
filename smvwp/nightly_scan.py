@@ -1081,11 +1081,22 @@ def _note(code: str, exc: BaseException, where: str = "") -> str:
     """밤 기록의 까닭 - `코드|E-…-OE [판 파일:줄 함수 < 부른 자리] 경로 종류: 글`.
 
     파일 · 줄을 글로도 남긴다 - 코드는 그 판의 소스로만 풀려, 판을 올린 뒤에는 엉뚱한 줄이 된다
-    (`error_report` 가 읽는다)."""
+    (`error_report` 가 읽는다).
 
-    text = f"{type(exc).__name__}: {exc}"
-    return scan_store.run_accounts.note_text(
-        code, " ".join(part for part in (feedback.exception_code(exc), feedback.exception_place(exc), where, text) if part))
+    길이(`NOTE_CHARS`)를 넘으면 **경로의 앞**을 줄인다. 예전에는 끝의 오류 글이 잘려, 경로가 긴 계정은 스캔 DB 가
+    잠겨 못 끝낸 것인지 알 수 없었다 - 그 밤에 다시 재는 줄(`AccountOutcome.busy`)에서 빠지고 오류 보고는
+    '예상하지 못한 오류' 였다 (2026-12-25)."""
+
+    head = (feedback.exception_code(exc), feedback.exception_place(exc))
+    error = f"{type(exc).__name__}: {exc}"
+
+    def detail(path: str) -> str:
+        return " ".join(part for part in (*head, path, error) if part)
+
+    over = len(f"{code}|{detail(where)}") - scan_store.run_accounts.NOTE_CHARS
+    if where and over > 0:
+        where = "…" + where[over + 1:]
+    return scan_store.run_accounts.note_text(code, detail(where))
 
 
 # 밤 기록(끝)을 쓰다 스캔 DB 가 잠겼으면 이만큼 쉬고 다시 - 못 쓰면 화면에 '끝 기록 없음' 으로 남는다.

@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from smvwp import config as config_module
-from smvwp import error_report, lock_log, nightly_scan, scan_store, sqlite_db
+from smvwp import detail_scan, error_report, lock_log, nightly_scan, scan_store, sqlite_db
 
 
 class _Data(unittest.TestCase):
@@ -104,8 +104,6 @@ class SameNightAgainTests(_Data):
 
     def test_skipped_folders_mark_the_account_too(self):
         def baseline(*_args):
-            from smvwp import detail_scan
-
             detail_scan.clock_add("a", note="checkpoint|E-1 OperationalError: database is locked")
             return nightly_scan.DRAIN_FAILED, 1
 
@@ -114,6 +112,75 @@ class SameNightAgainTests(_Data):
                 conn, self.data_dir, self.accounts[0], config_module.Settings(), datetime.now,
                 lambda: False, lambda: False, lambda _p: [], None, None)
         self.assertTrue(outcome.busy)
+
+
+def _raised(message: str, kind=sqlite3.OperationalError) -> BaseException:
+    try:
+        raise kind(message)
+    except kind as exc:
+        return exc
+
+
+class LongPathTests(_Data):
+    """밤 기록의 까닭은 300자까지다. 경로가 길면 뒤의 오류 글이 잘려 나가, 잠겨서 못 끝낸 계정이 그 밤에 다시 재는
+    줄에서 빠지고 오류 보고도 '예상하지 못한 오류' 였다 (2026-12-25)."""
+
+    LONG = "/vol/cae/proj_a/" + "/".join(f"run_{number:02d}_front_bumper_doe" for number in range(16))
+
+    def test_the_path_gives_way_and_the_error_stays(self):
+        journal = scan_store.run_accounts
+        self.assertGreater(len(self.LONG), journal.NOTE_CHARS)
+        note = nightly_scan._note(journal.NOTE_CHECKPOINT, _raised("database is locked"), self.LONG)
+        code, detail = journal.split_note(note)
+        parts = error_report.parse_note(detail)
+        self.assertLessEqual(len(note), journal.NOTE_CHARS)
+        self.assertEqual((code, parts["error_type"], parts["text"]),
+                         (journal.NOTE_CHECKPOINT, "OperationalError", "database is locked"))
+        self.assertTrue(parts["where"].startswith("…"))
+        self.assertTrue(self.LONG.endswith(parts["where"][1:]), "남는 것은 끝쪽 - 어느 폴더인지가 거기 있다")
+        self.assertGreater(len(parts["where"]), 60)
+
+    def test_a_path_that_fits_is_left_alone(self):
+        note = nightly_scan._note("checkpoint", _raised("database is locked"), "/proj_a/run_01")
+        self.assertTrue(note.endswith(" /proj_a/run_01 OperationalError: database is locked"))
+        self.assertTrue(nightly_scan._note("error", _raised("database is locked")).endswith("database is locked"))
+
+    def test_an_error_text_longer_than_the_note_still_fits(self):
+        note = nightly_scan._note("checkpoint", _raised("x" * 900, OSError), self.LONG)
+        self.assertEqual(len(note), scan_store.run_accounts.NOTE_CHARS)
+        self.assertIn(" … OSError: xxx", note)
+
+    def test_a_locked_account_with_a_long_path_is_measured_again_the_same_night(self):
+        """진짜 스캔 하나 - 두 계정의 같은 폴더가 똑같이 잠긴다. 짧은 쪽만 그 밤에 다시 재지던 것."""
+
+        roots = {"short": self.data_dir / "s", "long": self.data_dir / ("run_" + "x" * 146)}
+        data = self.data_dir / "data"
+        data.mkdir()
+        config = config_module.load_config(data)
+        for name, root in roots.items():
+            for folder in ("one", "stuck"):
+                (root / folder).mkdir(parents=True)
+                (root / folder / "f.bin").write_bytes(b"x" * 1000)
+            config_module.add_account(config, name, str(root), data_dir=data)
+        config.settings.nightly_parallel_accounts = 1
+        write, tries = detail_scan._write_retrying, {}
+
+        def locked(conn, path, action, account_id=None):
+            if str(path).endswith("stuck"):
+                tries[account_id] = tries.get(account_id, 0) + 1
+                if tries[account_id] <= nightly_scan.BUSY_PUT_BACKS + 1:      # 미룸까지 다 쓰고 그 계정이 '오류' 로
+                    raise sqlite3.OperationalError("database is locked")
+            return write(conn, path, action, account_id)
+
+        with patch.object(detail_scan, "_write_retrying", locked), patch.object(nightly_scan, "_sleep"), \
+                patch.object(nightly_scan, "LOCK_ROUND_WAITS", (0.0, 0.0)), self.assertLogs("smvwp", "WARNING"):
+            summary = nightly_scan.run_nightly_scan(
+                data, config, triggered_by="manual", bypass_window=True,
+                clock=lambda: datetime(2026, 12, 23, 23, 0), baseline_warmup_seconds=0)
+        self.assertEqual({outcome.account_name: outcome.baseline_status for outcome in summary.accounts},
+                         {"short": "done", "long": "done"})
+        kinds = [event["kind"] for event in lock_log.read(data)]
+        self.assertEqual((kinds.count(lock_log.RECOVERED), kinds.count(lock_log.LEFT)), (2, 0))
 
 
 class StoryTests(_Data):
