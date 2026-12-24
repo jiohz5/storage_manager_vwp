@@ -44,16 +44,9 @@ def _overview(unseen: int = 1):
         accounts.append(item)
     night = scan_overview.Night(opens=now - timedelta(hours=3, minutes=12), closes=now + timedelta(hours=4, minutes=48))
     night.slots.append(scan_overview.Slot("a4", "acct4", now, now + timedelta(hours=2)))
-    runs = [
-        scan_overview.RunNight(now - timedelta(hours=3), None, "running", "cron", 300, 1),
-        scan_overview.RunNight(now - timedelta(days=1, hours=3), now - timedelta(days=1) + timedelta(hours=4),
-                               "completed", "cron", 1200, 3),
-        scan_overview.RunNight(now - timedelta(days=2, hours=3), now - timedelta(days=2, hours=1),
-                               "stopped", "cron", 400, 0),
-    ]
     return scan_overview.Overview(
         now=now, running=True, pass_started_at=now - timedelta(days=2), pass_estimated=False,
-        accounts=accounts, nights=[night], finish_at=now + timedelta(hours=2), beyond=False, runs=runs,
+        accounts=accounts, nights=[night], finish_at=now + timedelta(hours=2), beyond=False,
     )
 
 
@@ -101,7 +94,8 @@ class OverviewCardTests(unittest.TestCase):
 
     def test_each_part_is_a_card(self):
         cards = self.page.cards
-        self.assertEqual(list(cards), ["pass", "hours", "night", "daily", "plan", "schedule", "accounts", "runs"])
+        self.assertEqual(list(cards), ["live", "pass", "hours", "night", "daily", "plan", "schedule", "accounts",
+                                       "runs"])
         for name, card in cards.items():
             with self.subTest(card=name):
                 self.assertEqual(card.objectName(), "card")
@@ -129,15 +123,6 @@ class OverviewCardTests(unittest.TestCase):
         self.assertTrue(self.page.plan_legend["day"].isHidden())
         tip = self.page.week.tip_of(0, 23.0)
         self.assertIn("22:00~24:00", tip)
-
-    def test_each_night_says_how_it_ended_in_a_chip(self):
-        from smvwp.gui.overview_widgets import Chip
-
-        whys = [row[3] for row in self.page.run_rows]
-        self.assertEqual(len(whys), 3)
-        for chip in whys:
-            self.assertIsInstance(chip, Chip)
-        self.assertEqual([chip.kind for chip in whys], ["doing", "done", "stale"])
 
     def test_last_done_chips_fit_their_column(self):
         """'마지막 완료' 알약이 칸에 다 들어간다 - 칸 폭을 머리글로만 재 '아직 없음' 이

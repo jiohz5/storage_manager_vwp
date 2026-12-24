@@ -253,11 +253,11 @@ class StatusSnapshot:
     # '모든 계정 한 바퀴' 를 시작한 때 (UTC ISO). 야간 스캔이 남긴다 - 아직 없으면
     # None 이고 `scan_overview` 가 어림한다.
     pass_started_at: Optional[str] = None
-    # 최근 실행들 (최신순) - `{run_id, triggered_by, started_at, ended_at, status,
-    # dirs_done}`. 밤마다 한 일을 보여 준다.
-    recent_runs: List[dict] = field(default_factory=list)
     # 요약 '지난밤' (`night_story.Story`) - 창의 상태 작업자가 붙인다 (결과 파일에는 없다).
     night: Optional[object] = None
+    # 최근 이레의 실행들 (`night_story.history`) 과 지금 도는 낮 · 손으로 연 실행 (`night_story.live`) - 위와 같다.
+    history: Optional[list] = None
+    live: Optional[object] = None
     # '최근 늘어난 곳' 의 재료 (`recent_growth.History`) - 창의 상태 작업자가 붙인다.
     recent: Optional[object] = None
 
@@ -560,7 +560,6 @@ def get_status_snapshot(
                 )
             )
         pass_started_at = scan_store.get_meta(conn, PASS_STARTED_KEY)
-        recent_runs = _recent_runs(conn, cache)
 
     return StatusSnapshot(
         is_running=scan_lock.is_locked(data_dir),
@@ -571,33 +570,8 @@ def get_status_snapshot(
         latest_run=latest_run,
         accounts=accounts_snapshot,
         pass_started_at=pass_started_at,
-        recent_runs=recent_runs,
     )
 
 
 # 스캔 DB `scan_meta` 에서 '모든 계정 한 바퀴' 를 시작한 때를 담는 이름.
 PASS_STARTED_KEY = "pass_started_at"
-
-# 밤마다 한 일을 몇 밤치 보여 주나.
-RECENT_RUNS = 7
-
-
-def _recent_runs(conn, cache: Optional[dict]) -> List[dict]:
-    """최근 실행들과 그 실행이 재 낸 디렉터리 수.
-
-    끝난 실행의 수는 다시 바뀌지 않으므로 `cache` 에 기억한다 - 디렉터리 수는
-    체크포인트 표를 훑어야 해서, 창이 30초(스캔 중 5초)마다 일곱 번씩 하면 안 된다."""
-
-    runs = []
-    for row in scan_store.last_runs(conn, RECENT_RUNS):
-        run = {key: row[key] for key in ("run_id", "triggered_by", "started_at", "ended_at", "status")}
-        key = ("run", run["run_id"])
-        remembered = cache.get(key) if cache is not None and run["ended_at"] else None
-        if remembered is None:
-            until = run["ended_at"] or datetime.now(timezone.utc).isoformat()
-            remembered = scan_store.checkpoints_done_between(conn, run["started_at"], until)
-            if cache is not None and run["ended_at"]:
-                cache[key] = remembered
-        run["dirs_done"] = remembered
-        runs.append(run)
-    return runs

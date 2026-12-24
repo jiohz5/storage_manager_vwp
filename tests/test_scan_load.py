@@ -504,7 +504,8 @@ class ProcessScanTests(unittest.TestCase):
         monday_noon = datetime(2026, 11, 30, 12, 0)
         self.assertEqual(nightly_scan._deadline_at(settings, monday_noon, True),
                          datetime(2026, 11, 30, 22, 0), "낮에 손으로 연 실행은 22시에 물러난다")
-        self.assertIsNone(nightly_scan._deadline_at(settings, datetime(2026, 11, 30, 23, 0), True))
+        self.assertEqual(nightly_scan._deadline_at(settings, datetime(2026, 11, 30, 23, 0), True),
+                         datetime(2026, 12, 1, 6, 0), "밤에 손으로 연 실행도 아침에는 멈춘다 (2026-12-24)")
         self.assertEqual(nightly_scan._deadline_at(settings, datetime(2026, 11, 30, 23, 0), False),
                          datetime(2026, 12, 1, 6, 0))
 

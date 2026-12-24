@@ -254,13 +254,14 @@ def _write_home(data_dir: Path, config, home, watch: _Stopwatch) -> None:
 
 
 def _write_scan_view(data_dir: Path, config, watch: _Stopwatch) -> None:
-    from . import scan_lock, scan_view
+    from . import night_view, scan_lock, scan_view
 
     try:
         if scan_lock.is_locked(data_dir):
             return
         with watch.stage("scan_view"):
             scan_view.write(data_dir, config)
+            night_view.write_quietly(data_dir)
     except Exception:  # pragma: no cover - 방어적 처리
         logger.exception("상세 스캔 결과 파일을 쓰지 못했습니다 (창은 DB 에서 읽습니다)")
 

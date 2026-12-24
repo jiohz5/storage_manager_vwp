@@ -288,13 +288,23 @@ def release_lock(data_dir: Path, run_id: str) -> None:
 
 
 def request_stop(data_dir: Path, run_id: str, by: str = "") -> None:
-    """안전 중지 요청. `by` 는 누가 했나 (`setup_cron` 이 다음 번에 '내가 멈춘 것이 다시 안
-    떴다' 를 알아보게 - 파일은 다음 실행이 시작할 때 지운다)."""
+    """안전 중지 요청. `by` 는 어디서 했나 (`scan_store.runs.STOP_*` - `setup_cron` 이 다음 번에 '내가 멈춘 것이
+    다시 안 떴다' 를 알아보고, 멈춘 실행이 그 줄에 누가 멈췄는지 남긴다). 파일은 다음 실행이 시작할 때 지운다."""
 
-    body = {"run_id": run_id, "requested_at": datetime.now(timezone.utc).isoformat()}
+    body = {"run_id": run_id, "requested_at": datetime.now(timezone.utc).isoformat(),
+            "user": _user(), "host": this_host()}
     if by:
         body["by"] = by
     atomic.write_json(stop_request_file(data_dir), body)
+
+
+def _user() -> str:
+    import getpass
+
+    try:
+        return getpass.getuser()
+    except Exception:   # 계정 이름을 모르는 환경 (컨테이너 등)
+        return ""
 
 
 def read_stop_request(data_dir: Path) -> Optional[dict]:

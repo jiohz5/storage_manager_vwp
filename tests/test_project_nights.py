@@ -75,7 +75,7 @@ class _Volumes(unittest.TestCase):
             accounts.append(account(name, volume, backup))
             entries.append(entry(name, hours, last, done, unseen))
         config = config_module.AppConfig(settings(**extra), accounts)
-        snapshot = SimpleNamespace(accounts=entries, is_running=running, recent_runs=[],
+        snapshot = SimpleNamespace(accounts=entries, is_running=running,
                                    pass_started_at=(now - timedelta(days=9)).isoformat())
         return scan_overview.build(snapshot, config, now=now), config
 

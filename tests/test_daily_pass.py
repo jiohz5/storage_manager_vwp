@@ -51,7 +51,7 @@ def build(spec, cron=None, **extra):
                                               full_seconds=hours[item.name] * HOUR)
                 for item in accounts]
     overview = scan_overview.Overview(now=NOW, running=False, pass_started_at=None, pass_estimated=True,
-                                      accounts=coverage, nights=[], finish_at=None, beyond=False, runs=[])
+                                      accounts=coverage, nights=[], finish_at=None, beyond=False)
     config = SimpleNamespace(accounts=accounts, settings=settings(**extra))
     with patch.object(nightly_scan.paths, "volume_key",
                       side_effect=lambda path, source=None: Path(path).parts[1]):
@@ -203,7 +203,7 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(result.guessed, 0)
         self.assertEqual(daily_pass.build(
             scan_overview.Overview(now=NOW, running=False, pass_started_at=None, pass_estimated=True,
-                                   accounts=[], nights=[], finish_at=None, beyond=False, runs=[]),
+                                   accounts=[], nights=[], finish_at=None, beyond=False),
             SimpleNamespace(accounts=[], settings=settings())).verdict, daily_pass.VERDICT_NONE)
 
     def test_the_line_says_the_verdict_and_the_numbers(self):

@@ -642,8 +642,9 @@ def _cron_stop_prepare_restart(args, plan, lock, data_dir, desired, python_bin, 
 
 
 def _write_scan_view(data_dir, config) -> str:
-    from smvwp import scan_view
+    from smvwp import night_view, scan_view
 
+    night_view.write_quietly(data_dir)
     return str(scan_view.write(data_dir, config))
 
 
@@ -1201,12 +1202,12 @@ def scan_logging() -> None:
 
 
 def command_scan(args) -> int:
-    from smvwp import nightly_scan
+    from smvwp import nightly_scan, scan_store
 
     data_dir = _resolve_or_fail(args.data_dir)
 
     if args.stop:
-        if nightly_scan.request_stop(data_dir):
+        if nightly_scan.request_stop(data_dir, by=scan_store.runs.STOP_TERMINAL):
             print("중지를 요청했습니다. 실행 중인 스캔이 다음 체크포인트에서 안전하게 멈춥니다.")
             return 0
         print("현재 실행 중인 야간 스캔이 없습니다.")
@@ -1225,6 +1226,17 @@ def command_scan(args) -> int:
     # 밤에 번갈아 돌려 비교할 때 쓴다.
     if args.engine:
         config.settings.scan_engine = args.engine
+
+    only = []
+    for wanted in args.account:
+        found = [account for account in config_module.enabled_accounts(config) if wanted in (account.name, account.account_id)]
+        if not found:
+            print(f"ERROR: 스캔하는 계정에 '{wanted}' 이(가) 없습니다 - "
+                  + ", ".join(account.name for account in config_module.enabled_accounts(config)), file=sys.stderr)
+            return 1
+        only.append(found[0].account_id)
+    if only:
+        args.now = True      # 고른 계정은 지금 잰다
 
     scan_logging()
     if args.daytime:
@@ -1248,6 +1260,7 @@ def command_scan(args) -> int:
         full_power=args.full,
         parallel_accounts=args.parallel,
         lock_wait_seconds=lock_wait,
+        only=only,
     )
 
     if not summary.started:
@@ -1606,6 +1619,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--now",
         action="store_true",
         help="시간창(22:00~06:00)을 무시하고 지금 실행 - 터미널 직접 실행용 진단/복구 경로",
+    )
+    scan.add_argument(
+        "--account",
+        action="append",
+        default=[],
+        metavar="계정",
+        help=(
+            "이 계정만 지금 잰다 (여러 번 쓸 수 있고 쓴 차례로 - 백업 · 프로젝트를 가리지 않는다). 낮이면 낮 "
+            "방식으로 고른 것만, 밤 시간창 안이면 고른 것을 먼저 재고 나머지도 잇는다."
+        ),
     )
     scan.add_argument(
         "--daytime",

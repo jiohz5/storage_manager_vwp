@@ -86,6 +86,8 @@ class Block:
     hours: List[Tuple[datetime, int, int]] = field(default_factory=list)
     # 결과의 까닭 `(열쇠, 값)` - 화면 글 `night.why.<열쇠>` (`explain`)
     why: Tuple[str, Dict[str, str]] = ("", {})
+    # 지금 재는 계정이면 이번 바퀴의 `(잰 폴더, 잴 폴더)` (`live` 만 채운다)
+    pass_dirs: Optional[Tuple[int, int]] = None
 
     @property
     def tonight_dirs(self) -> int:
@@ -159,6 +161,11 @@ class Story:
     now: Optional[datetime] = None       # 읽은 때 (현지) - 도는 중인 칸의 끝
     usage: Optional[object] = None       # 이 실행이 세기마다 돈 시간 (`loadguard.Usage`)
     week: Optional[object] = None        # 지난 이레의 밤 · 주말 실행 합 (없으면 None)
+    triggered_by: str = ""               # cron · daytime · gui · terminal
+    end_code: str = ""                   # 왜 끝났나 (`scan_store.runs.END_*`, 판 .24.2 전의 실행은 빈 글)
+    end_detail: str = ""
+    picked: int = 0                      # 사람이 골라 돌린 실행이면 고른 계정 수
+    dead: bool = False                   # 끝을 적지 못하고 끊겼다 (`ended` 는 마지막 흔적)
 
     @property
     def slowed(self) -> bool:
@@ -302,6 +309,41 @@ def _outcome(status: str, run_running: bool, note: str = "") -> str:
     return OUT_NOT_REACHED
 
 
+def _tell(conn, run, live: bool) -> Story:
+    """실행 하나의 이야기 - 실행 줄과 계정 줄만 (시간대별 · 안전장치 · 까닭은 부르는 쪽이 붙인다).
+
+    `live` 가 아닌데 끝이 비었으면 끊긴 실행이다 - 끝 시각은 마지막 흔적으로 (`scan_store.last_sign`)."""
+
+    rows = journal.rows(conn, run["run_id"])
+    ended = run["ended_at"]
+    dead = not ended and not live
+    if dead:
+        ended = scan_store.last_sign(conn, run["run_id"]) or run["started_at"]
+    end_code, end_detail = journal.split_note(_column(run, "end_note"))
+    story = Story(
+        now=datetime.now(), run_id=str(run["run_id"]), mode=_mode_of(run), status=str(run["status"] or ""),
+        started=_local(run["started_at"]), ended=_local(ended),
+        parallel=int(_column(run, "parallel_accounts") or 1), triggered_by=str(run["triggered_by"] or ""),
+        end_code=end_code or (scan_store.runs.END_KILLED if dead else ""), end_detail=end_detail,
+        picked=int(_column(run, "picked") or 0), dead=dead or end_code == scan_store.runs.END_KILLED)
+    for position, row in enumerate(rows):
+        keys = row.keys()
+        code, detail = journal.split_note(row["note"] if "note" in keys else None)
+        story.blocks.append(Block(
+            account_id=row["account_id"], name=row["account_name"], share=row["share"],
+            reason=row["reason"], deferred=bool(row["deferred"]), phase=int(row["phase"] or 0),
+            lane=int(row["lane"] or 0), volume=row["volume"] or "", status=row["status"],
+            started=_local(row["started_at"]), ended=_local(row["ended_at"]),
+            done_dirs=row["done_dirs"], failed_dirs=row["failed_dirs"], partial_dirs=row["partial_dirs"],
+            left_dirs=row["left_dirs"], outcome=_outcome(row["status"], story.running, code),
+            position=position, note=code, note_detail=detail,
+            items=_column(row, "items"), walk_seconds=_column(row, "walk_seconds"),
+            save_seconds=_column(row, "save_seconds"), wait_seconds=_column(row, "wait_seconds"),
+            index_seconds=_column(row, "index_seconds"),
+        ))
+    return story
+
+
 def pick_run(conn, look_back: int = LOOK_BACK_RUNS):
     """'지난밤' 으로 보일 실행 - 가장 최근의 밤 · 주말 실행. 없으면 가장 최근 실행 (없으면 None)."""
 
@@ -312,36 +354,17 @@ def pick_run(conn, look_back: int = LOOK_BACK_RUNS):
     return runs[0] if runs else None
 
 
-def load(data_dir: Path, guard_events: Optional[list] = None) -> Optional[Story]:
-    """마지막 밤 실행의 이야기. 실행이 하나도 없으면 None. `guard_events` 를 안 주면 기록에서 읽는다."""
+def load(data_dir: Path, guard_events: Optional[list] = None, live_run_id: Optional[str] = None) -> Optional[Story]:
+    """마지막 밤 실행의 이야기. 실행이 하나도 없으면 None. `guard_events` 를 안 주면 기록에서 읽는다. `live_run_id` 는
+    지금 잠금을 쥔 실행 (없으면 빈 글) - 끝이 비었는데 그것이 아니면 끊긴 실행이다. None 이면 줄만 믿는다."""
 
     with scan_store.session(Path(data_dir)) as conn:
         run = pick_run(conn)
         if run is None:
             return None
+        story = _tell(conn, run, live_run_id is None or live_run_id == str(run["run_id"]))
         rows = journal.rows(conn, run["run_id"])
         nights = [row for row in scan_store.recent_runs(conn, WEEK_DAYS) if _mode_of(row) in NIGHT_MODES]
-    running = not run["ended_at"]
-    story = Story(now=datetime.now(),
-        run_id=str(run["run_id"]), mode=_mode_of(run), status=str(run["status"] or ""),
-        started=_local(run["started_at"]), ended=_local(run["ended_at"]),
-        parallel=int(run["parallel_accounts"] or 1) if "parallel_accounts" in run.keys() else 1,
-    )
-    for position, row in enumerate(rows):
-        keys = row.keys()
-        code, detail = journal.split_note(row["note"] if "note" in keys else None)
-        story.blocks.append(Block(
-            account_id=row["account_id"], name=row["account_name"], share=row["share"],
-            reason=row["reason"], deferred=bool(row["deferred"]), phase=int(row["phase"] or 0),
-            lane=int(row["lane"] or 0), volume=row["volume"] or "", status=row["status"],
-            started=_local(row["started_at"]), ended=_local(row["ended_at"]),
-            done_dirs=row["done_dirs"], failed_dirs=row["failed_dirs"], partial_dirs=row["partial_dirs"],
-            left_dirs=row["left_dirs"], outcome=_outcome(row["status"], running, code),
-            position=position, note=code, note_detail=detail,
-            items=_column(row, "items"), walk_seconds=_column(row, "walk_seconds"),
-            save_seconds=_column(row, "save_seconds"), wait_seconds=_column(row, "wait_seconds"),
-            index_seconds=_column(row, "index_seconds"),
-        ))
     _add_hours(data_dir, story, rows)
     if guard_events is None:
         from . import loadguard
@@ -352,6 +375,92 @@ def load(data_dir: Path, guard_events: Optional[list] = None) -> Optional[Story]
             guard_events = []
     _add_guard(story, guard_events)
     _add_usage(story, nights, guard_events)
+    explain(story)
+    return story
+
+
+# '최근 이레' 가 읽는 날 수 (이레 전의 밤이 온전히 들게 하루 더) 와 실행 수의 상한 - 낮 스캔은 멈췄다 다시 뜰 때마다
+# 한 줄이다.
+HISTORY_DAYS = 8.0
+HISTORY_RUNS = 60
+# 끝난 실행의 이야기는 다시 바뀌지 않는다 - `(자료 폴더, 실행) -> (끝난 줄, 이야기)`. 도는 동안 1분마다 다시 읽을 때 도는
+# 실행만 DB 에서 (스캔 DB 를 오래 붙잡지 않게).
+_TOLD: Dict = {}
+
+
+def history(data_dir: Path, days: float = HISTORY_DAYS, guard_events: Optional[list] = None,
+            live_run_id: str = "") -> List[Story]:
+    """최근 며칠의 실행 모두 (밤 · 낮 · 손으로 연 것), 새것부터 - 계정마다의 결과와 까닭까지 (`run_history` 가 쓴다).
+
+    시간대별 양은 읽지 않는다 (체크포인트 표를 훑는 것이라 실행 수만큼은 무겁다)."""
+
+    from . import loadguard
+
+    if not scan_store.db_path(Path(data_dir)).exists():
+        return []
+    if guard_events is None:
+        try:
+            guard_events = loadguard.read_events(Path(data_dir), days=days + 1.0)
+        except Exception:  # 안전장치 기록을 못 읽어도 이야기는 선다
+            guard_events = []
+    events: Dict[str, list] = {}
+    for event in guard_events:
+        events.setdefault(str(event.get("run_id") or ""), []).append(event)
+    stories, told = [], {}
+    with scan_store.session(Path(data_dir)) as conn:
+        for run in scan_store.recent_runs(conn, days)[:HISTORY_RUNS]:
+            live, mine = str(run["run_id"]) == live_run_id, events.get(str(run["run_id"]), [])
+            key, ended = (str(data_dir), str(run["run_id"])), (run["ended_at"], run["status"], len(mine))
+            story = _TOLD[key][1] if run["ended_at"] and _TOLD.get(key, (None,))[0] == ended else None
+            if story is None:
+                story = _tell(conn, run, live)
+                if not story.end_code and story.status in ("error", "stopped"):
+                    story.end_code, story.end_detail = _old_end(conn, data_dir, story)
+                _add_guard(story, mine)
+                story.usage = _run_usage(run, mine, running=live)
+                explain(story)
+            if run["ended_at"]:
+                told[key] = (ended, story)
+            stories.append(story)
+    for key in [key for key in list(_TOLD) if key[0] == str(data_dir) and key not in told]:
+        _TOLD.pop(key, None)      # 창의 상태 작업자와 이 창에서 연 스캔이 함께 부를 수 있다
+    _TOLD.update(told)
+    return stories
+
+
+def _old_end(conn, data_dir: Path, story: Story) -> Tuple[str, str]:
+    """왜 끝났는지를 남기지 않은 옛 실행 (판 .24.2 전) - 다른 기록에서 (`old_ends`). 못 찾으면 빈 것."""
+
+    from . import old_ends
+
+    try:
+        return old_ends.find(conn, Path(data_dir), story.run_id, story.status, story.ended)
+    except Exception:  # 덤이다 - 못 찾아도 이야기는 선다
+        import logging
+
+        logging.getLogger(__name__).debug("옛 실행이 끝난 까닭을 찾지 못했습니다", exc_info=True)
+        return "", ""
+
+
+def live(data_dir: Path, run_id: str) -> Optional[Story]:
+    """지금 도는 실행 하나 - 계정마다 어디까지 왔나 (몇 초마다 읽으므로 줄만, 안전장치 기록은 안 읽는다)."""
+
+    if not run_id:
+        return None
+    with scan_store.session(Path(data_dir)) as conn:
+        run = scan_store.run_by_id(conn, run_id)
+        if run is None:
+            return None
+        story = _tell(conn, run, True)
+        for block, row in zip(story.blocks, journal.rows(conn, run_id)):
+            if block.outcome == OUT_RUNNING:      # 끝 줄이 아직 없다 - 지금까지 잰 폴더를 센다
+                block.done_dirs = sum(dirs for _hour, dirs, _kb in journal.hourly(
+                    conn, block.account_id, row["started_at"]))
+                state = scan_store.get_account_state(conn, block.account_id)
+                counts = scan_store.checkpoint_progress(
+                    conn, block.account_id, scan_store.BASELINE, state.working_generation)
+                if counts["total"]:
+                    block.pass_dirs = (counts["done"] + counts["error"], counts["total"])
     explain(story)
     return story
 
@@ -367,7 +476,7 @@ def _add_usage(story: Story, nights, events) -> None:
 
     week = loadguard.Usage()
     for run in reversed(nights):      # 오래된 것부터 - 합의 '건 세기' 는 마지막 밤의 것
-        used = _run_usage(run, events, running=str(run["run_id"]) == story.run_id)
+        used = _run_usage(run, events, running=story.running and str(run["run_id"]) == story.run_id)
         if used is None:
             continue
         week.add(used)
@@ -393,15 +502,17 @@ def _run_usage(run, events, running: bool):
 def week_usage(data_dir: Path, events) -> Optional[object]:
     """지난 이레의 밤 · 주말 실행이 세기마다 돈 시간의 합 (`loadguard.Usage`, 없으면 None) - 오류 보고가 쓴다."""
 
-    from . import loadguard
+    from . import loadguard, scan_lock
 
     if not scan_store.db_path(Path(data_dir)).exists():
         return None
     with scan_store.session(Path(data_dir)) as conn:
         nights = [row for row in scan_store.recent_runs(conn, WEEK_DAYS) if _mode_of(row) in NIGHT_MODES]
+    # 끝이 빈 실행은 지금 잠금을 쥔 것만 도는 중이다 - 끊긴 것은 언제까지 돌았는지 몰라 세지 않는다
+    holder = scan_lock.read_lock(Path(data_dir)) if scan_lock.is_locked(Path(data_dir)) else None
     week = loadguard.Usage()
-    for index, run in enumerate(reversed(nights), 1):
-        used = _run_usage(run, events, running=index == len(nights))
+    for run in reversed(nights):
+        used = _run_usage(run, events, running=holder is not None and holder.run_id == str(run["run_id"]))
         if used is not None:
             week.add(used)
     return week if week.total > 0 else None
@@ -540,9 +651,11 @@ WHY_NO_END = "no_end"              # 끝을 적지 못함 (DB 잠김 등)
 WHY_KILLED = "killed"              # 실행째 끊김 - 부모 프로세스가 죽었거나 장비가 다시 켜짐
 WHY_ERROR = "error"                # 재다 오류 - E 코드와 글
 WHY_ERROR_UNKNOWN = "error_unknown"
-WHY_CARRY = "carry"                # 시간창 끝 · 멈춤으로 멈춤 - 다음 실행이 잇는다
+WHY_CARRY = "carry"                # 스캔 시간이 끝나 멈춤 - 다음 실행이 잇는다
+WHY_CARRY_STOP = "carry_stop"      # 시간이 남았는데 실행이 멈춤 (멈춤 요청 · 잠금 잃음 · 실행째 오류)
 WHY_BACKUP_DAY = "backup_day"      # 평일 밤 · 주말 - 백업 계정은 평일 낮에만 (2026-12-18)
 WHY_NO_ROOTS = "no_roots"          # 백업 계정인데 담기는 위치가 없어 재지 않음
+WHY_RUN_KILLED = "run_killed"      # 실행째 끊겨 이 계정까지 오지 못함
 WHY_GUARD = "guard"                # 시간창 끝 - 안전장치가 세기를 낮춰 갈래가 거기까지 못 옴 (2026-12-24)
 
 
@@ -576,7 +689,8 @@ def explain(story: Story) -> None:
             else:
                 block.why = (WHY_ERROR_UNKNOWN, {})
         elif outcome == OUT_CARRY:
-            block.why = (WHY_CARRY, {"end": _clock(block.ended or story.ended)})
+            block.why = (WHY_CARRY if story.status == "paused" else WHY_CARRY_STOP,
+                         {"end": _clock(block.ended or story.ended)})
         elif outcome == OUT_SKIPPED and block.note == journal.NOTE_NO_ROOTS:
             block.why = (WHY_NO_ROOTS, {})
 
@@ -591,6 +705,8 @@ def _why_not_reached(story: Story, block: Block, lane: List[Block], died: Option
         return WHY_DIED_HERE, {"detail": block.note_detail or "-"}
     if story.running:
         return WHY_WAITING, {}
+    if story.dead:
+        return WHY_RUN_KILLED, {"end": end}
     if died is not None and died.position < block.position:
         return WHY_LANE_DIED, {"name": died.name, "at": _clock(died.ended)}
     if story.status == "stopped":
@@ -635,4 +751,4 @@ def _add_guard(story: Story, events) -> None:
 
 # 까닭 열쇠 -> 화면 글 열쇠 (`night.reason.*`)
 REASONS = (scan_order.REASON_RESUME, scan_order.REASON_NEVER, scan_order.REASON_OVERDUE,
-           scan_order.REASON_CHANGED, scan_order.REASON_AGE)
+           scan_order.REASON_CHANGED, scan_order.REASON_AGE, scan_order.REASON_PICKED)

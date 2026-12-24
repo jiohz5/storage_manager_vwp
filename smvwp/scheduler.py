@@ -20,7 +20,7 @@ from typing import Optional
 
 from .qt.QtCore import QObject, QTimer, pyqtSignal
 
-from . import collector, nightly_scan, sqlite_db, store
+from . import collector, nightly_scan, scan_store, sqlite_db, store
 from . import config as config_module
 from .cycle import run_collection_cycle
 
@@ -296,11 +296,13 @@ class ScanStatusWorker(ThreadWorker):
         # 완료된 세대에만 매인 값 (`nightly_scan.get_status_snapshot` 의 cache).
         # 이 작업자만 쓴다 - 한 번에 하나만 돈다.
         self._settled: dict = {}
-        # 요약 '지난밤' - 실행이 바뀌었거나 도는 중이면 `NIGHT_EVERY` 초마다만 다시 읽는다
-        # (안전장치 기록을 장비마다 읽는다 - 5초마다는 무겁다).
-        self._night = (None, None, 0.0)
+        # (열쇠, (요약 '지난밤', 최근 이레의 실행들, 지금 도는 것), 읽은 때) - 실행이 바뀌었거나 도는 중이면
+        # `NIGHT_EVERY` 초마다만 다시 읽는다 (안전장치 기록을 장비마다 읽는다 - 5초마다는 무겁다).
+        self._night = (None, (None, None, None), 0.0)
         # (계정마다 끝낸 세대, 최근 늘어난 곳 재료, 읽은 때) - `_attach_recent`.
         self._recent = (None, None, 0.0)
+        # (실행, (_, _, 지금 도는 이야기), 읽은 때) - 도는 동안 더 자주 (`LIVE_EVERY`).
+        self._live = ("", (None, None, None), 0.0)
 
     def refresh_async(self) -> bool:
         """조회를 시작한다. 이미 돌고 있으면 False (건너뜀)."""
@@ -320,6 +322,8 @@ class ScanStatusWorker(ThreadWorker):
         return snapshot
 
     NIGHT_EVERY = 60.0
+    # 지금 도는 낮 · 손으로 연 실행의 계정마다 진행 (`night_story.live` - 작은 조회 몇 개).
+    LIVE_EVERY = 15.0
     # 최근 늘어난 곳 - 바퀴를 끝낸 계정이 생기면 바로, 아니면 10분마다 (기간 끝이 흘러간다).
     RECENT_EVERY = 600.0
 
@@ -349,25 +353,43 @@ class ScanStatusWorker(ThreadWorker):
             pass
 
     def _attach_night(self, snapshot) -> None:
-        """요약 '지난밤' 이야기를 붙인다 - 못 읽어도 상태는 그대로 (`night_story`)."""
+        """요약 '지난밤' 이야기 · 최근 이레의 실행들 · 지금 도는 낮 실행을 붙인다 - 못 읽어도 상태는 그대로
+        (`night_story`)."""
 
         import time
 
-        from . import night_story
+        from . import night_story, night_view, scan_lock
 
         latest = getattr(snapshot, "latest_run", None) or {}
-        key = (latest.get("run_id"), latest.get("status"), latest.get("ended_at"))
-        last_key, story, at = self._night
+        holder = scan_lock.read_lock(self._data_dir) if getattr(snapshot, "is_running", False) else None
+        live_id = holder.run_id if holder is not None else ""
+        key = (latest.get("run_id"), latest.get("status"), latest.get("ended_at"), live_id)
         now = time.monotonic()
-        if key != last_key or (story is not None and story.running and now - at >= self.NIGHT_EVERY):
+
+        def fresh(held, every: float, wanted, read):
+            """`(열쇠, 값, 읽은 때)` - 열쇠가 바뀌었거나, 도는 중이고 `every` 초가 지났으면 다시 읽는다. 스캔 DB 를
+            못 열면 (보기 전용) 수집 · 스캔이 써 둔 파일에서 (`night_view`)."""
+
+            last_key, value, at = held
+            if wanted == last_key and not (live_id and now - at >= every):
+                return held
             try:
-                story = night_story.load(self._data_dir)
+                value = read()
             except Exception:  # 지난밤을 못 읽어도 나머지 화면은 선다
-                logger.debug("지난밤 기록을 읽지 못했습니다", exc_info=True)
-                story = None
-            self._night = (key, story, now)
+                logger.debug("지난밤 기록을 DB 에서 읽지 못했습니다 - 파일에서 읽습니다", exc_info=True)
+                value = night_view.read(self._data_dir)
+            return (wanted, value, now)
+
+        self._night = fresh(self._night, self.NIGHT_EVERY, key, lambda: night_view.tell(self._data_dir))
+        night, history, live = self._night[1]
+        if night_view.other_run(night, live_id):
+            self._live = fresh(self._live, self.LIVE_EVERY, live_id,
+                               lambda: (None, None, night_story.live(self._data_dir, live_id)))
+            live = self._live[1][2]
+        elif not live_id:
+            live = None
         try:
-            snapshot.night = story
+            snapshot.night, snapshot.history, snapshot.live = night, history, live
         except AttributeError:  # pragma: no cover - 흉내 낸 스냅샷
             pass
 
@@ -494,18 +516,28 @@ class NightlyScanWorker(ThreadWorker):
         self._data_dir = data_dir
         self._get_config = get_config
 
-    def run_async(self, bypass_window: bool = False) -> bool:
-        """스캔을 시작한다. 이미 이 창에서 돌고 있으면 False."""
+    # 도는 낮 스캔이 멈추기를 이만큼까지 기다린다 (걷던 폴더는 1초 안에 서지만 `du` 엔진은 폴더 하나를 마친다).
+    MAKE_WAY_SECONDS = 600.0
+    MAKE_WAY_POLL = 2.0
 
-        return self.start(bypass_window)
+    def run_async(self, bypass_window: bool = False, only=(), make_way: bool = False) -> bool:
+        """스캔을 시작한다. 이미 이 창에서 돌고 있으면 False. `only` 는 사람이 고른 계정 id 들, `make_way` 면 지금
+        도는 스캔(낮 cron)을 멈추고 그 자리에서 시작한다."""
 
-    def _work(self, bypass_window: bool):
+        return self.start(bypass_window, tuple(only), make_way)
+
+    def _work(self, bypass_window: bool, only=(), make_way: bool = False):
+        waits = {}
+        if make_way and nightly_scan.request_stop(self._data_dir, by=scan_store.runs.STOP_PICK):
+            waits = {"lock_wait_seconds": self.MAKE_WAY_SECONDS, "lock_poll_seconds": self.MAKE_WAY_POLL}
         return nightly_scan.run_nightly_scan(
             self._data_dir,
             self._get_config(),
             triggered_by="gui",
             bypass_window=bypass_window,
+            only=only,
+            **waits,
         )
 
     def request_stop(self) -> bool:
-        return nightly_scan.request_stop(self._data_dir)
+        return nightly_scan.request_stop(self._data_dir, by=scan_store.runs.STOP_GUI)

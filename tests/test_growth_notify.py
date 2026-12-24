@@ -339,14 +339,15 @@ class AdminPinChangeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp) / "data"
             config = config_module.load_config(data_dir)
-            config.settings.admin_pin_hash = admin_auth.hash_pin("5555")
+            # 해시는 16진수라 숫자만으로는 우연히 들어 있을 수 있다 (2026-12-24 CI 에서 '5555' 가 그랬다)
+            config.settings.admin_pin_hash = admin_auth.hash_pin("pin-5555")
             config_module.save_config(data_dir, config)
 
             reloaded = config_module.load_config(data_dir)
-            self.assertTrue(admin_auth.verify_pin("5555", reloaded.settings.admin_pin_hash))
+            self.assertTrue(admin_auth.verify_pin("pin-5555", reloaded.settings.admin_pin_hash))
             # 평문이 설정 파일에 남지 않아야 한다.
             raw = config_module.config_file(data_dir).read_text(encoding="utf-8")
-            self.assertNotIn("5555", raw)
+            self.assertNotIn("pin-5555", raw)
 
 
 if __name__ == "__main__":

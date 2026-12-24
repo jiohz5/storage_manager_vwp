@@ -231,7 +231,7 @@ class PreviewTests(unittest.TestCase):
             settings=NIGHT,
         )
         snapshot = SimpleNamespace(accounts=entries, is_running=False,
-                                   pass_started_at="2026-10-22T22:00:00", recent_runs=[])
+                                   pass_started_at="2026-10-22T22:00:00")
         result = scan_overview.build(snapshot, config, now=datetime(2026, 10, 26, 14, 0))
         self.assertEqual([item.account_id for item in result.remaining], ["proj_old", "proj", "pd_backup"])
 
@@ -243,7 +243,7 @@ class PreviewTests(unittest.TestCase):
             settings=NIGHT,
         )
         snapshot = SimpleNamespace(accounts=entries, is_running=False,
-                                   pass_started_at="2026-10-22T22:00:00", recent_runs=[])
+                                   pass_started_at="2026-10-22T22:00:00")
         result = scan_overview.build(snapshot, config, now=datetime(2026, 10, 26, 14, 0))
         self.assertEqual([item.account_id for item in result.queue], ["proj", "pd_backup"])
         self.assertEqual(result.queue[1].reason, scan_order.REASON_OVERDUE)

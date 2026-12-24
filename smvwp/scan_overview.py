@@ -135,16 +135,6 @@ class Night:
 
 
 @dataclass
-class RunNight:
-    started_at: Optional[datetime]
-    ended_at: Optional[datetime]
-    status: str
-    triggered_by: str
-    dirs_done: int
-    accounts_done: int
-
-
-@dataclass
 class Overview:
     now: datetime
     running: bool
@@ -154,7 +144,6 @@ class Overview:
     nights: List[Night]
     finish_at: Optional[datetime]       # 남은 계정을 다 끝낼 어림. 다 끝났으면 None
     beyond: bool                        # MAX_NIGHTS 안에 다 못 채웠다
-    runs: List[RunNight]
 
     def count(self, state: str) -> int:
         return sum(1 for item in self.accounts if item.state == state)
@@ -267,7 +256,6 @@ def build(
         nights=nights,
         finish_at=finish_at,
         beyond=beyond,
-        runs=_runs(getattr(snapshot, "recent_runs", None), entries),
     )
 
 
@@ -500,36 +488,6 @@ def _schedule(queue, accounts, later_ids, now, settings, skip_current=False):
     return nights, False  # pragma: no cover - 시간창은 끝없이 온다
 
 
-# -- 지난 밤들 ---------------------------------------------------------------
-
-def _runs(recent_runs, entries) -> List[RunNight]:
-    """실행마다 한 일. 끝낸 계정 수는 계정의 마지막·그 앞 완료 시각으로 센다 (그보다
-    오래된 완료는 남지 않는다 - 최근 며칠에 쓰는 값이다)."""
-
-    finished = []
-    for entry in entries:
-        for stamp in (entry.last_completed_at, getattr(entry, "previous_scan_at", None)):
-            moment = scan_window.local_time_of(stamp) if stamp else None
-            if moment is not None:
-                finished.append(moment)
-
-    runs = []
-    for run in recent_runs or []:
-        started = scan_window.local_time_of(run.get("started_at"))
-        ended = scan_window.local_time_of(run.get("ended_at")) if run.get("ended_at") else None
-        until = ended or datetime.now()
-        accounts_done = sum(
-            1 for moment in finished
-            if started is not None and started <= moment <= until
-        )
-        runs.append(RunNight(
-            started_at=started, ended_at=ended, status=run.get("status") or "",
-            triggered_by=run.get("triggered_by") or "", dirs_done=int(run.get("dirs_done") or 0),
-            accounts_done=accounts_done,
-        ))
-    return runs
-
-
 # -- 화면에 쓸 글 (Qt 없음 - 시험할 수 있게) -------------------------------------
 
 # 마지막 완료가 이만큼 지나면 '오래됨' 으로 칠한다.
@@ -737,24 +695,6 @@ def stalest_text(overview: "Overview") -> "tuple[str, str]":
     return i18n.t("overview.stalest.value", name=item.name, age=age), kind
 
 
-RUN_STATUS_KEYS = {
-    "completed": ("overview.run.completed", "done"),
-    "paused": ("overview.run.paused", "soft"),
-    "stopped": ("overview.run.stopped", "stale"),
-    "error": ("overview.run.error", "stale"),
-    "running": ("overview.run.running", "doing"),
-}
-
-
-def run_why(run: RunNight) -> "tuple[str, str]":
-    key, kind = RUN_STATUS_KEYS.get(run.status, (None, "soft"))
-    return (i18n.t(key) if key else run.status), kind
-
-
-def run_done_text(run: RunNight) -> str:
-    return i18n.t("overview.run.done", accounts=run.accounts_done, dirs=f"{run.dirs_done:,}")
-
-
 def night_axis(night, start_hour: int, end_hour: int, weekend: bool = False):
     """그 밤의 시간창 전체 (지금 도는 밤이면 열린 때부터) - 막대의 축.
 
@@ -765,17 +705,6 @@ def night_axis(night, start_hour: int, end_hour: int, weekend: bool = False):
         # 금요일 밤부터 이어지는 덩어리 - 그 길이대로 (일요일 22시에 잇는 밤은 보통 밤이다).
         return night.opens, night.closes
     return night.closes - length, night.closes
-
-
-def run_night_axis(run: RunNight, start_hour: int, end_hour: int,
-                   weekend: bool = False) -> "tuple[datetime, datetime]":
-    """그 실행이 돈 밤의 시간창 - 지난 밤들을 같은 축(22~06, 주말이면 금 22~월 06)에 놓는다."""
-
-    started = run.started_at or datetime.now()
-    for opens, closes in windows(started - timedelta(days=1), start_hour, end_hour, weekend):
-        if closes > started:
-            return opens, closes
-    return started, started + timedelta(hours=8)  # pragma: no cover - 위에서 늘 돌아온다
 
 
 def home_chip(item: AccountCoverage, overview: "Overview") -> "tuple[str, str, str]":

@@ -1,4 +1,4 @@
-"""상세 스캔 탭의 '현황' - 모든 계정 한 바퀴, 이 밤 계정마다, 스캔 일정, 완료 일정, 계정별, 지난 밤들.
+"""상세 스캔 탭의 '현황' - 지금 도는 스캔, 모든 계정 한 바퀴, 이 밤 계정마다, 스캔 일정, 완료 일정, 계정별, 최근 7일.
 
 '이 밤 계정마다' (2026-12-17) - 사용자 "현황에 잘 안 보여, 어떤 계정이 이 밤에 얼마나 돌았는지인데".
 마지막 밤 · 주말 실행(도는 중이면 지금 것)에서 계정마다 한 줄: 몫 · 때 · 걸린 시간 · 잰 폴더 · 이 바퀴 ·
@@ -24,7 +24,10 @@
   그리고 지난 이레에 건 세기 그대로 돈 시간 (`night_story.Story.week`).
 - '마지막 완료' 는 하루 · 사흘 · 엿새 · 이레로 색이 갈린다 (`scan_overview.age_level`).
 
-숫자는 `smvwp.scan_overview` · `daily_pass` 가 내고 여기는 그리기만 한다.
+같은 날 "최근 7일 밤에 한 일이 더 자세히 보여야 돼" · "지금 낮 스캔을 수동 실행해도 뭔지 모르겠음" - 맨 위 '지금 도는
+스캔' 과 맨 아래 '최근 7일 - 밤마다 한 일' (`gui.run_history`).
+
+숫자는 `smvwp.scan_overview` · `daily_pass` · `run_history` 가 내고 여기는 그리기만 한다.
 """
 
 from __future__ import annotations
@@ -46,13 +49,13 @@ from ..qt.QtWidgets import (
 )
 
 from .. import (
-    daily_pass, formatting, i18n, night_story, scan_overview, scan_plan, scan_window, tiers,
+    daily_pass, formatting, i18n, night_story, run_history, scan_overview, scan_plan, scan_window, tiers,
 )
 from . import theme, widgets
 from .overview_widgets import (
-    Chip, FitBar, HourGrid, HourRow, LaneChart, LaneSpan, MiniBar, PassBar, SegmentBar, Swatch, TimelineBar,
-    WeekPlan, swatch_mark,
+    Chip, FitBar, HourGrid, HourRow, LaneChart, LaneSpan, MiniBar, PassBar, SegmentBar, Swatch, WeekPlan, swatch_mark,
 )
+from .run_history import HistoryList, LiveCard
 from .shell import IconTile, InfoTip
 
 def state_colors(state: str):
@@ -319,6 +322,8 @@ class OverviewPage(QWidget):
         self._config = None   # 하루 한 바퀴 카드가 계정의 볼륨을 본다 (`daily_pass`)
         self._cron = None   # `cron_status.CronStatus` - 상세 스캔 탭이 30초마다 읽어 넘긴다
         self._story = None   # `night_story.Story` - 이 밤 계정마다 (`show_night`)
+        self._history = None # `night_story.history` - 최근 이레의 실행들 (`show_history`)
+        self._live = None    # 지금 도는 낮 · 손으로 연 실행 (`show_live`)
         self._marked = ""    # 화면 머리에서 고른 계정 (`mark_account`)
 
         outer = QVBoxLayout(self)
@@ -337,7 +342,8 @@ class OverviewPage(QWidget):
 
         box.setSpacing(16)
         self.cards = {}
-        for name, build in (("pass", self._build_pass), ("hours", self._build_hours), ("night", self._build_night),
+        for name, build in (("live", self._build_live),
+                            ("pass", self._build_pass), ("hours", self._build_hours), ("night", self._build_night),
                             ("daily", self._build_daily),
                             ("plan", self._build_plan),
                             ("schedule", self._build_schedule),
@@ -349,6 +355,15 @@ class OverviewPage(QWidget):
         self.retranslate()
 
     # -- 짜기 ------------------------------------------------------------
+    def _build_live(self):
+        """지금 도는 스캔 - 낮 스캔과 손으로 연 스캔 (밤 실행은 '이 밤 계정마다' 가 보인다)."""
+
+        self.live_title = _label("sectionTitle")
+        self.live_card = LiveCard(_head("play", self.live_title), self.live_title)
+        self.live_card.chosen.connect(self.account_selected)
+        self.live_card.setVisible(False)
+        return self.live_card
+
     def _build_pass(self):
         card, section = _card("scan")
         top = QHBoxLayout()
@@ -584,17 +599,17 @@ class OverviewPage(QWidget):
         return card
 
     def _build_runs(self):
+        """최근 7일 - 밤마다 한 일 (`run_history.HistoryList`)."""
+
         card, section = _card()
         self.runs_title = _label("sectionTitle")
-        section.addLayout(_head("list", self.runs_title))
-        self.runs_grid = QGridLayout()
-        self.runs_grid.setHorizontalSpacing(14)
-        self.runs_grid.setVerticalSpacing(8)
-        self.runs_grid.setColumnStretch(1, 1)
-        section.addLayout(self.runs_grid)
-        self.runs_empty = _label("caption")
-        section.addWidget(self.runs_empty)
-        self.run_rows = []
+        self.runs_tip = InfoTip()
+        head = _head("list", self.runs_title, self.runs_tip)
+        self.history = HistoryList()
+        self.history.chosen.connect(self.account_selected)
+        head.addWidget(self.history.filter, 0, Qt.AlignVCenter)
+        section.addLayout(head)
+        section.addWidget(self.history)
         return card
 
     def retranslate(self) -> None:
@@ -619,7 +634,8 @@ class OverviewPage(QWidget):
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in COLUMN_KEYS])
         self.table.horizontalHeaderItem(COL_SIZE).setToolTip(i18n.t("overview.size.tip"))
         self.runs_title.setText(i18n.t("overview.runs.title"))
-        self.runs_empty.setText(i18n.t("overview.runs.empty"))
+        self.runs_tip.set_text(i18n.t("history.tip"))
+        self.live_title.setText(i18n.t("live.title"))
         self.night_tip.set_text(i18n.t("overview.night.tip"))
         self.hours_title.setText(i18n.t("overview.hours.title"))
         self.hours_tip.set_text(i18n.t("overview.hours.tip"))
@@ -628,7 +644,7 @@ class OverviewPage(QWidget):
         self.daily_table.horizontalHeaderItem(D_WEEKNIGHT).setToolTip(i18n.t("daily.col.weeknight_tip"))
         volume = self.daily_table.horizontalHeaderItem(D_VOLUME)
         volume.setToolTip(i18n.t("daily.col.volume_tip"))
-        volume.setTextAlignment(int(Qt.AlignLeft | Qt.AlignVCenter))
+        volume.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         for table, column in ((self.daily_table, D_LAST), (self.table, COL_LAST)):
             table.horizontalHeaderItem(column).setToolTip(i18n.t("overview.age.tip"))
         self._show_night()
@@ -645,7 +661,8 @@ class OverviewPage(QWidget):
         self._show_plan(overview.now, settings)
         self._show_schedule(overview, settings)
         self._show_accounts(overview)
-        self._show_runs(overview, settings)
+        self._show_history()
+        self._show_live()
         self._show_night()
 
     def show_night(self, story, account_id: str = "") -> None:
@@ -655,6 +672,27 @@ class OverviewPage(QWidget):
         self._marked = account_id or ""
         self._show_night()
         self._show_strength()
+
+    def show_history(self, stories) -> None:
+        """최근 이레의 실행들 (`night_story.history`) - 상세 스캔 탭이 스냅샷의 `history` 를 넘긴다."""
+
+        self._history = stories
+        self._show_history()
+
+    def show_live(self, story, mine: bool = False) -> None:
+        """지금 도는 낮 · 손으로 연 실행 (`night_story.live`), 없으면 None. `mine` 이면 이 창에서 연 것."""
+
+        self._live = (story, mine) if story is not None else None
+        self._show_live()
+
+    def _show_history(self) -> None:
+        if self._settings is not None:
+            self.history.show_history(self._history, self._settings, self._colors(),
+                                      self._overview.now if self._overview is not None else None)
+
+    def _show_live(self) -> None:
+        story, mine = self._live or (None, False)
+        self.live_card.show_live(story, self._overview, self._colors(), mine)
 
     def mark_account(self, account_id: str) -> None:
         """화면 머리에서 고른 계정의 줄을 세 표(이 밤 계정마다 · 하루 한 바퀴 · 계정별)에서 짚는다 - 신호 없이."""
@@ -671,10 +709,6 @@ class OverviewPage(QWidget):
                     table.selectRow(row)
                     break
             table.blockSignals(False)
-
-    @staticmethod
-    def _clock(moment) -> str:
-        return moment.strftime("%H:%M") if moment else "?"
 
     @staticmethod
     def _took(seconds) -> str:
@@ -708,13 +742,16 @@ class OverviewPage(QWidget):
         when = i18n.t(f"night.title.{story.mode}")
         self.night_title.setText(i18n.t("overview.night.title_now") if story.running
                                  else i18n.t("overview.night.title", when=when))
+        # 휴일 구간은 사나흘 이어진다 - 시각만으로는 어느 날인지 모른다
+        dated = story.started if story.mode == night_story.MODE_WEEKEND else None
         if story.running:
-            self.night_when.setText(i18n.t("night.when_running", start=self._clock(story.started)))
+            beside = story.now if dated is not None else None
+            self.night_when.setText(i18n.t("night.when_running", start=run_history.clock(story.started, beside)))
         else:
             seconds = ((story.ended - story.started).total_seconds()
                        if story.started and story.ended else None)
-            self.night_when.setText(i18n.t("night.when", start=self._clock(story.started),
-                                           end=self._clock(story.ended), duration=self._took(seconds)))
+            self.night_when.setText(i18n.t("night.when", start=run_history.clock(story.started),
+                                           end=run_history.clock(story.ended, dated), duration=self._took(seconds)))
         self.night_when.setVisible(True)
         self.night_empty.setVisible(not story.journaled)
         table.setVisible(story.journaled)
@@ -734,11 +771,7 @@ class OverviewPage(QWidget):
             name.setToolTip(i18n.t("night.tip.why", reason=i18n.t(f"night.reason.{block.reason}")))
             table.setItem(row, N_ACCOUNT, name)
             table.setCellWidget(row, N_SHARE, _chip_cell(i18n.t(f"night.share.{block.share}"), block.share))
-            if block.started is None:
-                span = "-"
-            else:
-                span = f"{self._clock(block.started)} → {self._clock(block.ended) if block.ended else ''}"
-            table.setItem(row, N_SPAN, QTableWidgetItem(span))
+            table.setItem(row, N_SPAN, QTableWidgetItem(run_history.span_text(block.started, block.ended, dated)))
             seconds = block.seconds
             if seconds is None and block.started is not None and block.outcome == night_story.OUT_RUNNING:
                 seconds = ((story.now or datetime.now()) - block.started).total_seconds()
@@ -1263,38 +1296,6 @@ class OverviewPage(QWidget):
         header = self.table.horizontalHeader()
         self.table.setColumnWidth(
             COL_LAST, max(need + 2 * theme.CELL_WIDGET_PAD, header.sectionSizeHint(COL_LAST)))
-
-    def _show_runs(self, overview, settings) -> None:
-        _clear(self.runs_grid)
-        self.run_rows = []
-        start_hour = settings.detail_scan_window_start_hour
-        end_hour = settings.detail_scan_window_end_hour
-        for row, run in enumerate(overview.runs):
-            day = scan_overview.day_text(run.started_at) if run.started_at else "-"
-            date = _label("", day)
-            date.setStyleSheet(f"font-weight: {theme.WEIGHT_BOLD};")
-            bar = TimelineBar(bar_height=14, show_axis=False)
-            if run.started_at is not None:
-                axis_start, axis_end = scan_overview.run_night_axis(
-                    run, start_hour, end_hour, scan_window.weekend_through(settings))
-                why, kind = scan_overview.run_why(run)
-                color = {"done": theme.SCAN_DONE, "stale": theme.SCAN_UNSEEN, "doing": theme.ACCENT}.get(
-                    kind, theme.SCAN_DOING)
-                end = run.ended_at or overview.now
-                bar.set_timeline(axis_start, axis_end, [(run.started_at, end, color)])
-            else:
-                why, kind = scan_overview.run_why(run)
-            span = "-" if run.started_at is None else (
-                f"{scan_overview.clock(run.started_at)} ~ "
-                f"{scan_overview.clock(run.ended_at) if run.ended_at else '…'}"
-            )
-            time_label = _label("muted", span)
-            why_label = Chip(why, kind)
-            done = _label("muted", scan_overview.run_done_text(run))
-            for column, widget in enumerate((date, bar, time_label, why_label, done)):
-                self.runs_grid.addWidget(widget, row, column, Qt.AlignVCenter)
-            self.run_rows.append((date, bar, time_label, why_label, done))
-        self.runs_empty.setVisible(not overview.runs)
 
     # -- 고르기 ----------------------------------------------------------
     def _account_at(self, row: int) -> str:

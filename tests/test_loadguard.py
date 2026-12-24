@@ -728,7 +728,7 @@ class ReportTests(unittest.TestCase):
                                           guard_held_seconds=150.0, guard_steps_down=1, guard_lowest="4x8",
                                           guard_top="7x8")
         args = SimpleNamespace(data_dir="d", stop=False, status=False, engine=None, daytime=False, now=True,
-                               wait_lock=None, full=False, parallel=None)
+                               wait_lock=None, full=False, parallel=None, account=[])
         out = text_io.StringIO()
         with patch.object(smvwp_cli, "_resolve_or_fail", return_value=Path("d")), \
                 patch.object(smvwp_cli.config_module, "load_config", return_value=config_module.AppConfig(SETTINGS, [])), \

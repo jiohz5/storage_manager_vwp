@@ -387,10 +387,10 @@ class RunTimeline(QWidget):
 class LaneSpan:
     """갈래 그림의 칸 하나 - 어느 갈래에서 언제부터 언제까지 어느 계정."""
 
-    __slots__ = ("lane", "start", "end", "color", "name", "account_id", "tip", "carries", "resumes")
+    __slots__ = ("lane", "start", "end", "color", "name", "account_id", "tip", "carries", "resumes", "bad")
 
     def __init__(self, lane: int, start: datetime, end: datetime, color: str, name: str, account_id: str = "",
-                 tip: str = "", carries: bool = False, resumes: bool = False):
+                 tip: str = "", carries: bool = False, resumes: bool = False, bad: bool = False):
         self.lane = lane
         self.start = start
         self.end = end
@@ -400,6 +400,7 @@ class LaneSpan:
         self.tip = tip
         self.carries = carries      # 창이 닫힐 때까지 못 끝나 다음 밤으로 (오른쪽 끝이 화살촉)
         self.resumes = resumes      # 앞 밤에서 이어 온 것 (왼쪽 끝이 파임)
+        self.bad = bad              # 오류 · 끊김으로 끝남 (오른쪽 끝에 빨간 띠)
 
 
 class LaneChart(QWidget):
@@ -408,8 +409,11 @@ class LaneChart(QWidget):
     2026-12-24 사용자 "지금 밤 휴일에 걸어 놓은 프로젝트 계정 전부가 어떻게 도느냐가 보여 줘야 함" · "완료 일정에도 색상
     구분". 예전 완료 일정은 막대 하나에 갈래들을 겹쳐 칠해, 함께 도는 계정은 맨 위의 것만 보였다.
 
-    다음 밤으로 넘어가는 칸은 오른쪽 끝이 화살촉. 칸에 이름이 들어가면 적고, 모자라면 툴팁이 말한다. 축은 정시마다,
-    자정에는 날짜. `compact` 는 낮은 줄 · 이름 없이 (완료 일정의 밤 칸)."""
+    다음 밤으로 넘어가는 칸은 오른쪽 끝이 화살촉, 오류로 끝난 칸은 빨간 띠. 칸에 이름이 들어가면 적고, 모자라면 툴팁이
+    말한다. 축은 정시마다, 자정에는 날짜. `compact` 는 낮은 줄 · 이름 없이 (완료 일정의 밤 칸).
+
+    `rests` 는 돌지 않은 때 `(시작, 끝, 글)` - 줄 바탕을 걷어 내고 글을 적는다. 예전 '최근 7밤' 은 막대가 일부만 차 있어도
+    왜 비었는지 말이 없었다 (2026-12-24 사용자 "막대가 일부만 차 있는데 끝까지 완주라고만 되어 있고")."""
 
     chosen = pyqtSignal(str)
     AXIS = 18
@@ -418,12 +422,14 @@ class LaneChart(QWidget):
     def __init__(self, compact: bool = False, parent=None):
         super().__init__(parent)
         self.compact = compact
+        self.sunken = compact       # 가라앉은 칸 위에 얹히나 - 줄 바탕 색이 갈린다
         self.row_height = 11 if compact else 26
         self.label_width = 0 if compact else 62
         self._axis: Optional[Tuple[datetime, datetime]] = None
         self._lanes = 1
         self._lane_name = lambda lane: str(lane + 1)
         self._spans: List[LaneSpan] = []
+        self._rests: List[Tuple[datetime, datetime, str]] = []
         self._now: Optional[datetime] = None
         self._hover = -1
         self.setMouseTracking(True)
@@ -438,12 +444,14 @@ class LaneChart(QWidget):
         return QSize(260 if self.compact else 640, self._height())
 
     def set_plan(self, axis_start: datetime, axis_end: datetime, lanes: int, spans: Sequence[LaneSpan],
-                 lane_name=None, now: Optional[datetime] = None) -> None:
-        """`lane_name(갈래) -> 글` 은 왼쪽 이름, `now` 는 세로 선 (도는 중인 밤)."""
+                 lane_name=None, now: Optional[datetime] = None,
+                 rests: Sequence[Tuple[datetime, datetime, str]] = ()) -> None:
+        """`lane_name(갈래) -> 글` 은 왼쪽 이름, `now` 는 세로 선 (도는 중인 밤), `rests` 는 돌지 않은 때."""
 
         self._axis = (axis_start, axis_end if axis_end > axis_start else axis_start + timedelta(hours=1))
         self._lanes = max(1, int(lanes))
         self._spans = list(spans)
+        self._rests = list(rests)
         if lane_name is not None:
             self._lane_name = lane_name
         self._now = now
@@ -453,6 +461,9 @@ class LaneChart(QWidget):
 
     def spans(self) -> List[LaneSpan]:
         return list(self._spans)
+
+    def rests(self) -> List[Tuple[datetime, datetime, str]]:
+        return list(self._rests)
 
     @property
     def lanes(self) -> int:
@@ -499,7 +510,7 @@ class LaneChart(QWidget):
         for lane in range(self._lanes):
             top = lane * self.row_height
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(theme.SURFACE_SUNKEN if not self.compact else theme.BORDER))
+            painter.setBrush(QColor(theme.BORDER if self.sunken else theme.SURFACE_SUNKEN))
             pad = 1.5 if self.compact else 3.0
             painter.drawRoundedRect(QRectF(self.label_width, top + pad, self.width() - self.label_width,
                                            self.row_height - 2 * pad), 3, 3)
@@ -508,7 +519,9 @@ class LaneChart(QWidget):
                 painter.drawText(QRectF(0, top, self.label_width - 8, self.row_height),
                                  Qt.AlignLeft | Qt.AlignVCenter, self._lane_name(lane))
         if self._axis is not None:
+            self._paint_rests(painter, bottom)
             self._paint_ticks(painter, bottom)
+            self._paint_rests(painter, bottom, texts=True)
             for index, span in enumerate(self._spans):
                 rect = self.rect_of(span)
                 shape = self._shape(rect, span.carries)
@@ -520,6 +533,11 @@ class LaneChart(QWidget):
                     painter.save()
                     painter.setClipPath(shape)
                     painter.fillRect(band, QBrush(QColor(255, 255, 255, 200), Qt.BDiagPattern))
+                    painter.restore()
+                if span.bad:
+                    painter.save()
+                    painter.setClipPath(shape)
+                    painter.fillRect(QRectF(rect.right() - 5, rect.top(), 5, rect.height()), QColor(theme.DANGER))
                     painter.restore()
                 if index == self._hover:
                     painter.setPen(QPen(QColor(theme.TEXT), 1.5))
@@ -537,6 +555,25 @@ class LaneChart(QWidget):
                 painter.setPen(QPen(QColor(theme.TEXT), 1.5))
                 painter.drawLine(QPointF(x, 0), QPointF(x, bottom))
         painter.end()
+
+    def _paint_rests(self, painter: QPainter, bottom: int, texts: bool = False) -> None:
+        """돌지 않은 때 - 줄 바탕을 덮는다. `texts` 면 눈금을 그린 뒤 가운데에 글을 (자리가 있으면) - 눈금 줄이 글을
+        가로지르지 않게 글 자리만 바탕색으로."""
+
+        ground, metrics = QColor(theme.SURFACE_SUNKEN if self.sunken else theme.SURFACE), painter.fontMetrics()
+        for start, end, text in self._rests:
+            left, right = self._x(start) + 1, self._x(end)
+            if not texts:
+                if right - left >= 2:
+                    painter.fillRect(QRectF(left, 0, right - left, bottom), ground)
+                continue
+            width = metrics.horizontalAdvance(text) + 12
+            if not text or bottom < 14 or width > right - left:
+                continue
+            room = QRectF((left + right - width) / 2, (bottom - 14) / 2, width, 14)
+            painter.fillRect(room, ground)
+            painter.setPen(QColor(theme.TEXT_MUTED))
+            painter.drawText(room, Qt.AlignCenter, text)
 
     def ticks(self) -> List[Tuple[float, str, bool]]:
         """`(x, 글, 자정인가)` - 자정은 날짜로 (연휴 구간은 사나흘이다)."""

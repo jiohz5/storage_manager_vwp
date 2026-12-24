@@ -40,6 +40,7 @@ DESIGN.md 1부 7절이 요구하는 안전장치들을 한 곳에 모았다:
 from __future__ import annotations
 
 import concurrent.futures
+import itertools
 import json
 import logging
 import os
@@ -48,7 +49,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Collection, Dict, List, Optional
+from typing import Callable, Collection, Dict, List, Optional, Sequence
 
 from . import (
     config as config_module,
@@ -62,6 +63,7 @@ from . import (
     loadwatch,
     lane_queue,
     lock_log,
+    night_view,
     notable,
     notifications,
     paths,
@@ -86,7 +88,6 @@ from . import (
 from .scan_status import (
     OWNERS_SHOWN,
     PASS_STARTED_KEY,
-    RECENT_RUNS,
     SUMMARY_FORMAT,
     AccountScanSnapshot,
     StatusSnapshot,
@@ -99,7 +100,7 @@ from .scan_status import (
 )
 
 __reexported__ = (
-    OWNERS_SHOWN, PASS_STARTED_KEY, RECENT_RUNS, SUMMARY_FORMAT, AccountScanSnapshot,
+    OWNERS_SHOWN, PASS_STARTED_KEY, SUMMARY_FORMAT, AccountScanSnapshot,
     StatusSnapshot, _settled_parts, _stored_summary, _summary_key, get_status_snapshot,
     outdated_summaries, save_summaries,
 )
@@ -143,6 +144,8 @@ class RunSummary:
     weekend_night: bool = False
     # 낮 방식으로 돌았나.
     daytime: bool = False
+    # 사람이 고른 계정 수 (`only`) - 평소 실행이면 0.
+    picked: int = 0
     # 부하 안전장치 (`loadguard`) - 몇 번 멈췄나 · 몇 초 쉬었나 · 몇 번 낮췄나 · 가장 낮게 (`4x8`) · 처음 세기.
     # 안전장치를 세우지 않은 실행(밤에 끔)이면 `guard_top` 이 "".
     guard_holds: int = 0
@@ -1719,15 +1722,13 @@ def _run_lane_job(job: _LaneJob) -> Optional[AccountOutcome]:
 
 
 def _deadline_at(settings, local_now: datetime, bypass_window: bool) -> Optional[datetime]:
-    """`_deadline` 과 같은 때를 시각 하나로 (자식 프로세스에 넘긴다). None = 끝까지."""
+    """`_deadline` 과 같은 때를 시각 하나로 (자식 프로세스에 넘긴다)."""
 
     start = settings.detail_scan_window_start_hour
     end = settings.detail_scan_window_end_hour
     weekend = scan_window.weekend_through(settings)
-    if not bypass_window:
+    if not bypass_window or scan_window.is_within_window(local_now, start, end, weekend):
         return scan_window.next_window_end(local_now, end, weekend, start)
-    if scan_window.is_within_window(local_now, start, end, weekend):
-        return None
     opens = local_now.replace(hour=start, minute=0, second=0, microsecond=0)
     if opens <= local_now:
         opens += timedelta(days=1)
@@ -1833,7 +1834,7 @@ def _lane_died(data_dir: Path, run_id: str, account, exc: BaseException, process
 
 
 def _acquire_with_wait(
-    data_dir: Path, triggered_by: str, wait_seconds: float, clock
+    data_dir: Path, triggered_by: str, wait_seconds: float, clock, poll_seconds: Optional[float] = None
 ) -> Optional[str]:
     """잠금을 잡는다. 이미 잡혀 있으면 `wait_seconds` 동안 기다려 본다.
 
@@ -1867,7 +1868,7 @@ def _acquire_with_wait(
                     holder.triggered_by if holder else "알 수 없음",
                 )
                 first = False
-            time.sleep(min(LOCK_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+            time.sleep(min(poll_seconds or LOCK_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
 
 
 def run_nightly_scan(
@@ -1881,6 +1882,8 @@ def run_nightly_scan(
     baseline_warmup_seconds: float = BASELINE_WARMUP_SECONDS,
     lock_wait_seconds: float = 0.0,
     full_power: bool = False,
+    only: Sequence[str] = (),
+    lock_poll_seconds: Optional[float] = None,
 ) -> RunSummary:
     """야간 상세 스캔 한 번(하룻밤 분량)을 실행한다.
 
@@ -1892,6 +1895,9 @@ def run_nightly_scan(
     `daytime_parallel_volumes` 개, 순회 `daytime_walk_workers` 스레드, 폴더 예산 5분, 그리고 부하
     안전장치가 늘 선다 (`loadguard` - 걸리면 바로 멈추고 지켜본 뒤 낮춰 다시). 22시가 되면 밤
     실행에 넘긴다. 낮 cron 실행(`triggered_by="daytime"`)은 이번 하루에 이미 잰 계정을 건너뛴다.
+
+    `only` 는 사람이 고른 계정 id 들 - 그것만 그 차례로 잰다 (백업 · 프로젝트를 가리지 않고, 오늘 이미 쟀어도 다시).
+    밤 시간창 안에서 고르면 그것을 먼저 재고 나머지 계정도 평소처럼 잇는다.
 
     `clock`/`top_level_lister`를 주입할 수 있게 해서, 테스트가 실제 벽시계나
     실제 파일시스템 없이도 전체 흐름(시간창 초과로 중단 -> 다음 호출에서
@@ -1947,6 +1953,12 @@ def run_nightly_scan(
             return RunSummary(started=False, status=STATUS_NOT_STARTED,
                               reason="이번 하루에 잴 계정을 다 쟀습니다 - 22시 밤 실행까지 쉽니다")
 
+    asked, enabled = list(dict.fromkeys(only)), {account.account_id for account in config_module.enabled_accounts(config)}
+    only = [account_id for account_id in asked if account_id in enabled]
+    if asked and not only:
+        return RunSummary(started=False, status=STATUS_NOT_STARTED,
+                          reason="고른 계정이 스캔하는 계정 목록에 없습니다 (계정 관리에서 꺼져 있거나 뺀 계정)")
+
     # `--parallel`이 설정값을 이긴다. 설정은 "평소 이렇게 돈다"이고 명령줄
     # 인자는 "이번엔 이렇게 돌려 보겠다"라, 실측을 하려면 후자가 이겨야 한다.
     # 값을 안 주면 이 밤이 주말 밤인지에 따라 평일값/주말값이 갈린다.
@@ -1960,7 +1972,7 @@ def run_nightly_scan(
         parallel_accounts = resolved
     parallel_accounts = max(1, min(16, int(parallel_accounts)))
 
-    run_id = _acquire_with_wait(data_dir, triggered_by, lock_wait_seconds, clock)
+    run_id = _acquire_with_wait(data_dir, triggered_by, lock_wait_seconds, clock, lock_poll_seconds)
     if run_id is None:
         existing = scan_lock.read_lock(data_dir)
         holder = (
@@ -1998,6 +2010,7 @@ def run_nightly_scan(
             daytime=daytime,
             skip_done=day_cron,
             day_stats=day_stats,
+            only=only,
         )
     finally:
         keeper.stop()
@@ -2026,6 +2039,7 @@ def run_nightly_scan(
     _save_summaries(data_dir, config)
     _advance_pass(data_dir, config)
     _write_scan_view(data_dir, own_config)
+    night_view.write_quietly(data_dir)
     _save_health(data_dir, config)
     _generate_reports(data_dir, config, finished_at)
     return RunSummary(
@@ -2036,6 +2050,7 @@ def run_nightly_scan(
         parallel_accounts=effective_parallel,
         weekend_night=weekend_night,
         daytime=daytime,
+        picked=len(only),
         guard_holds=day_stats.get("holds", 0),
         guard_held_seconds=day_stats.get("held_seconds", 0.0),
         guard_steps_down=day_stats.get("steps_down", 0),
@@ -2053,6 +2068,10 @@ def _write_scan_view(data_dir: Path, config) -> None:
         scan_view.write(data_dir, config)
     except Exception:  # pragma: no cover - 방어적 처리
         logger.exception("상세 스캔 결과 파일을 쓰지 못했습니다 (창은 DB 에서 읽습니다)")
+
+
+# 최근 이레의 실행 파일(`night_view`)은 상태 파일보다 드물게 - 이만큼에 한 번 (30초 x 4 = 2분).
+NIGHTS_EVERY = 4
 
 
 class _ViewKeeper:
@@ -2077,9 +2096,11 @@ class _ViewKeeper:
         self._stop.set()
 
     def _loop(self) -> None:
-        # 시작하자마자 한 번 - '지금 도는 중' 이 창에 바로 보이게.
-        while True:
+        # 시작하자마자 한 번 - '지금 도는 중' 이 창에 바로 보이게. 실행 줄은 조금 뒤에 생기므로 그 파일은 둘째부터.
+        for count in itertools.count():
             _write_scan_view(self._data_dir, self._config)
+            if count % NIGHTS_EVERY == 1:
+                night_view.write_quietly(self._data_dir)
             if self._stop.wait(max(self._interval, 0.05)):
                 return
 
@@ -2245,10 +2266,10 @@ def _deadline(settings, local_now: datetime, bypass_window: bool,
     night_end = settings.detail_scan_window_end_hour
     weekend = scan_window.weekend_through(settings)
     if scan_window.is_within_window(local_now, night_start, night_end, weekend):
-        # 야간 창 **안에서** 시작한 수동 실행은 양보할 상대가 없다 -
-        # 이것이 곧 그날 밤의 실행이다. 여기서 물러나면 눌러도 아무
-        # 일이 일어나지 않는 것처럼 보인다.
-        return lambda: False
+        # 야간 창 **안에서** 시작한 수동 실행은 양보할 상대가 없다 - 이것이 곧 그날 밤의 실행이다. 창이 닫히면
+        # 밤 실행처럼 멈춘다 (2026-12-24 - 예전에는 끝까지 돌아, 밤 세기 그대로 평일 낮에 들어섰다).
+        window_end = scan_window.next_window_end(local_now, night_end, weekend, night_start)
+        return lambda: clock() >= window_end
     return lambda: scan_window.is_within_window(clock(), night_start, night_end, weekend)
 
 
@@ -2286,6 +2307,7 @@ def _scan_under_lock(
     daytime: bool = False,
     skip_done: bool = False,
     day_stats: Optional[dict] = None,
+    only: Sequence[str] = (),
 ) -> "tuple[str, List[AccountOutcome], int]":
     """잠금을 쥔 채 하는 일 - 계정을 돌고 실행 기록을 마무리한다.
 
@@ -2314,10 +2336,22 @@ def _scan_under_lock(
         data_dir, config_module.enabled_accounts(config), settings, local_now,
         later=off_shift(daytime), strict=strict_shift(daytime, settings), urgent=urgent,
     )
+    skipped: List[AccountOutcome] = []
+    if only:
+        # 사람이 고른 계정 (2026-12-24 "타겟을 잡아서 실행하게") - 고른 차례로, 몫(백업 · 프로젝트)을 가리지 않고.
+        # 낮이면 그것만. 밤 시간창 안이면 그것을 먼저 재고 나머지도 평소처럼 - 밤을 고른 것만으로 끝내지 않게.
+        ranked, rest = picked_first(ranked, only), [row for row in ranked if row[0].account_id not in set(only)]
+        urgent.update(account.account_id for account, _later, _reason in ranked)
+        if _within_window(settings, local_now):
+            waiting, skipped = _skip_done_tonight(data_dir, [row[0] for row in rest], local_now, settings)
+            keep = {account.account_id for account in waiting} | {item.account_id for item in skipped}
+            ranked += [row for row in rest if row[0].account_id in keep]
     accounts = [account for account, _later, _reason in ranked]
     deferred_ids = {account.account_id for account, later, _reason in ranked if later}
-    skipped: List[AccountOutcome] = []
-    if not bypass_window or skip_done:
+    if only:
+        done = {item.account_id for item in skipped}
+        accounts = [account for account in accounts if account.account_id not in done]
+    elif not bypass_window or skip_done:
         accounts, skipped = _skip_done_tonight(data_dir, accounts, local_now, settings)
     # 담기는 위치를 적지 않은 백업 계정은 재지 않는다 (`scan_roots`) - 홈이 계정 설정에서 적으라고 알린다.
     rootless = [account for account in accounts if scan_roots(account) == []]
@@ -2367,6 +2401,7 @@ def _scan_under_lock(
     # 몫마다 따로 모은다 - 돌리는 쪽이 '다 끝났나' 를 제 몫의 결과 수로 본다.
     parts: List[List[AccountOutcome]] = [list(skipped)]
     status = STATUS_COMPLETED
+    failure = ""        # 실행째 예외면 그 글 (`scan_runs.end_note`)
     # 체크포인트 하나가 끝날 때마다 CPU 점유를 표본으로 모은다 (작은 파일
     # 두 개를 읽는 것이 전부라 재는 행위가 부하가 되지는 않는다).
     load = loadstat.Accumulator()
@@ -2390,7 +2425,14 @@ def _scan_under_lock(
     saver.recorder = recorder
     with scan_store.patient_session(data_dir) as conn:
         try:
+            # 끝을 적지 못하고 끊긴 앞 실행 - 잠금은 우리가 쥐었으니 살아 있을 수 없다.
+            try:
+                scan_store.close_dead_runs(conn, run_id)
+            except Exception:  # 앞 실행의 기록을 못 고쳐도 이 밤은 돈다
+                logger.warning("끊긴 앞 실행의 기록을 닫지 못했습니다", exc_info=True)
             scan_store.start_run(conn, run_id, triggered_by)
+            if only:
+                scan_store.record_picked(conn, run_id, len(set(only)))
             scan_store.record_parallelism(conn, run_id, effective_parallel, weekend_night,
                                           mode=mode_of(bool(daytime), bool(weekend_night)), threads=walk_threads)
             # 요약 '지난밤' - 어느 계정을 어느 몫 · 갈래로 왜 그 차례에 (`scan_store.run_accounts`)
@@ -2409,7 +2451,8 @@ def _scan_under_lock(
                 volumes=int(effective_parallel), allowed=int(effective_parallel),
                 workers=max(1, int(settings.checkpoint_workers)), engine=str(settings.scan_engine),
                 processes=bool(any_parallel and in_processes), accounts=int(total),
-                skipped=len(skipped), guard=guard.board() if guard is not None else None)
+                skipped=len(skipped), guard=guard.board() if guard is not None else None,
+                picked=[account.name for account in accounts if account.account_id in set(only)])
             # 기준값은 반드시 **스캔을 시작하기 전에** 잡는다. 이 표본이 없으면
             # 나중에 "스캔 때문에 튄 것"과 "원래 그랬던 것"을 구분할 수 없다.
             recorder.baseline(warmup_seconds=baseline_warmup_seconds)
@@ -2506,9 +2549,10 @@ def _scan_under_lock(
                 _reconcile_journal(conn, run_id, outcomes)
                 if status != STATUS_COMPLETED:
                     break
-        except Exception:  # pragma: no cover - 방어적 처리, 다음 실행에서 체크포인트로 재개
+        except Exception as exc:  # 다음 실행이 체크포인트로 잇는다
             logger.exception("야간 상세 스캔 중 예외 발생")
             status = STATUS_ERROR
+            failure = _note(scan_store.runs.END_ERROR, exc)
         finally:
             if guard_loop is not None:
                 guard_loop.stop()
@@ -2524,9 +2568,40 @@ def _scan_under_lock(
             scan_now.BOARD.end()
             _close_journal(conn, run_id)
             scan_store.set_current_target(conn, run_id, None, None, None)
-            scan_store.finish_run(conn, run_id, status, load=load.summary())
+            scan_store.finish_run(conn, run_id, status, load=load.summary(),
+                                  note=failure or _end_note(data_dir, run_id, status,
+                                                          not _within_window(settings, local_now), lock_lost))
             _save_run_load(conn, run_id, recorder, settings)
     return status, [outcome for part in parts for outcome in part], effective_parallel
+
+
+def picked_first(ranked, only: Sequence[str]) -> list:
+    """고른 계정의 줄만 고른 차례로 - 뒤 몫으로 미루지 않는다 (`_fair_plan` 의 줄 꼴)."""
+
+    rows = {row[0].account_id: row for row in ranked}
+    return [(rows[account_id][0], False, scan_order.REASON_PICKED) for account_id in dict.fromkeys(only)
+            if account_id in rows]
+
+
+def _within_window(settings, moment: datetime) -> bool:
+    return scan_window.is_within_window(moment, settings.detail_scan_window_start_hour,
+                                        settings.detail_scan_window_end_hour, scan_window.weekend_through(settings))
+
+
+def _end_note(data_dir: Path, run_id: str, status: str, by_day: bool, lock_lost: Callable[[], bool]) -> Optional[str]:
+    """실행이 왜 끝났나 (`scan_runs.end_note`) - 다 돌았으면 None. 누가 멈췄는지는 중지 요청 파일이 안다. `by_day` 는
+    밤 시간창 밖에서 시작했나 (`--full` 로 밤 세기를 준 낮 실행도)."""
+
+    runs, text = scan_store.runs, scan_store.run_accounts.note_text
+    if status == STATUS_PAUSED:
+        return runs.END_NIGHT_OPENS if by_day else runs.END_WINDOW
+    if status != STATUS_STOPPED:
+        return None
+    asked = scan_lock.read_stop_request(data_dir)
+    if asked is not None and asked.get("run_id") == run_id:
+        who = "@".join(part for part in (str(asked.get("user") or ""), str(asked.get("host") or "")) if part)
+        return text(runs.END_STOP, f"{asked.get('by') or '?'} {who}")
+    return runs.END_LOCK_LOST if lock_lost() else runs.END_STOP
 
 
 # 낮 실행이 쓰는 폴더 하나의 예산 (초). 순회 엔진은 안전장치를 걷던 자리에서 듣지만 (`loadguard`),
@@ -2840,7 +2915,7 @@ def _generate_reports(data_dir: Path, config: config_module.AppConfig, now: date
         logger.exception("보고서 생성 실패 (스캔 결과는 이미 저장됨)")
 
 
-def stop_own_run(data_dir: Path) -> Optional[str]:
+def stop_own_run(data_dir: Path, by: str = scan_store.runs.STOP_CLOSED) -> Optional[str]:
     """**이 프로세스가** 잠금을 쥔 실행에만 중지를 요청하고 그 run_id 를 준다.
 
     창을 닫을 때 쓴다. 남의 실행(cron, 다른 창, 다른 장비)이 쥐고 있거나 아무도
@@ -2849,7 +2924,7 @@ def stop_own_run(data_dir: Path) -> Optional[str]:
     info = scan_lock.read_lock(data_dir)
     if info is None or not scan_lock.is_mine(info):
         return None
-    scan_lock.request_stop(data_dir, info.run_id)
+    scan_lock.request_stop(data_dir, info.run_id, by=by)
     return info.run_id
 
 
@@ -2868,18 +2943,20 @@ def mark_interrupted_run(data_dir: Path, run_id: str) -> bool:
         row = scan_store.run_by_id(conn, run_id)
         if row is None or row["status"] != "running":
             return False
-        scan_store.finish_run(conn, run_id, STATUS_STOPPED)
+        scan_store.run_accounts.interrupt_running(conn, run_id)
+        scan_store.finish_run(conn, run_id, STATUS_STOPPED,
+                              note=_end_note(data_dir, run_id, STATUS_STOPPED, False, lambda: False))
 
     scan_lock.release_lock(data_dir, run_id)
     return True
 
 
-def request_stop(data_dir: Path) -> bool:
-    """현재 실행 중인 야간 스캔에 안전 중지를 요청한다. 실행 중인 게 없으면
-    False."""
+def request_stop(data_dir: Path, by: str = "") -> bool:
+    """현재 실행 중인 야간 스캔에 안전 중지를 요청한다 (`by` 는 어디서 - `scan_store.runs.STOP_*`). 실행 중인 게
+    없으면 False."""
 
     info = scan_lock.read_lock(data_dir)
     if info is None:
         return False
-    scan_lock.request_stop(data_dir, info.run_id)
+    scan_lock.request_stop(data_dir, info.run_id, by=by)
     return True

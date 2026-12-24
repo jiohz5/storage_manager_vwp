@@ -33,6 +33,7 @@ from typing import Optional
 from ..qt.QtCore import Qt, QTimer, pyqtSignal
 from ..qt.QtWidgets import (
     QComboBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -48,7 +49,7 @@ from ..qt.QtWidgets import (
 )
 
 from .. import auto_scan, config as config_module, cron_status, formatting, i18n
-from .. import nightly_scan, path_check, procio, scan_digest, scan_overview, scan_store
+from .. import nightly_scan, path_check, pick_scan, procio, run_history, scan_digest, scan_overview, scan_store
 from .. import cleanup_guide, qt, scan_window, usage_log
 from ..scheduler import NightlyScanWorker, ScanStatusWorker, ThreadWorker
 from .guide_page import GuidePage
@@ -177,12 +178,15 @@ class BannerState:
     kind: str = ""
 
 
-def running_kind(latest, mine: bool = False) -> str:
-    """도는 스캔의 종류. 마지막 실행 행이 '도는 중' 이면 그 행의 것, 아니면 모른다(빈 글) -
-    잠금은 잡았는데 아직 행을 안 남긴 몇 초 사이. 이 창이 띄운 것이면 'gui'."""
+def running_kind(latest, mine: bool = False, story=None) -> str:
+    """도는 스캔의 종류. 도는 실행의 이야기(`story` - 잠금을 쥔 실행을 바로 읽은 것)가 있으면 그것, 없으면 마지막
+    실행 행이 '도는 중' 일 때 그 행의 것 (결과 파일은 30초마다라 막 시작한 실행이 아직 없다). 그것도 없으면
+    모른다(빈 글). 이 창이 띄운 것이면 'gui'."""
 
     if mine:
         return "gui"
+    if story is not None and story.triggered_by:
+        return story.triggered_by
     if latest and str(latest.get("status") or "") == "running":
         return str(latest.get("triggered_by") or "")
     return ""
@@ -800,21 +804,29 @@ class ScanTab(QFrame):
         )
         done_total = sum(item.baseline_done for item in snapshot.accounts)
         total_total = sum(item.baseline_total for item in snapshot.accounts)
+        # 낮 · 손으로 연 스캔이면 그것이 맡은 계정들만 (계정 둘을 골라 돌려도 모든 계정의 진행이 보였다).
+        live = getattr(snapshot, "live", None) if running else None
+        if live is not None:
+            done_total, total_total = run_history.live_totals(live, snapshot.accounts)
         percent = int(done_total * 100 / total_total) if total_total else None
 
         # 머리 한 줄 - 지금 도는가(무슨 스캔이), 안 돈다면 지난번은 어떻게 끝났나.
-        kind = running_kind(latest, self._scan_worker.is_running()) if running else ""
+        night = getattr(snapshot, "night", None)
+        story = live or (night if night is not None and night.running else None)
+        kind = running_kind(latest, self._scan_worker.is_running(), story) if running else ""
         if running:
-            kind_name = now_strip.kind_text(kind)
+            kind_name = run_history.run_kind(live) if live is not None else now_strip.kind_text(kind)
             headline = (
                 i18n.t("scan.headline.running_pct", kind=kind_name, percent=percent)
                 if percent is not None
                 else i18n.t("scan.headline.running", kind=kind_name)
             )
         elif latest:
-            headline = i18n.t(
-                "scan.headline.idle", status=status_text(latest["status"])
-            )
+            # 상태 이름('중지됨') 대신 왜 끝났는지 - '밤 시간 끝' · '모두 끝냄' · '2개 못 끝냄' (`run_history`).
+            last = next(iter(getattr(snapshot, "history", None) or ()), None)
+            ended = (run_history.ending(last).chip if last is not None and last.run_id == latest.get("run_id")
+                     else status_text(latest["status"]))
+            headline = i18n.t("scan.headline.idle", status=ended)
         else:
             headline = i18n.t("scan.headline.never")
         self.scan_headline_label.setText(headline)
@@ -885,7 +897,9 @@ class ScanTab(QFrame):
         if self._scan_status_timer.interval() != wanted:
             self._scan_status_timer.start(wanted)
 
-        self.scan_run_btn.setEnabled(not running and not self._view_only)
+        # 낮 cron 스캔이 도는 중이면 그것을 멈추고 고른 계정을 먼저 잴 수 있다 (`_trigger_scan_now`).
+        self._running_kind = kind
+        self.scan_run_btn.setEnabled((not running or kind == nightly_scan.TRIGGER_DAYTIME) and not self._view_only)
         self.scan_stop_btn.setEnabled(running and not self._view_only)
         self._running = running
         # 우리 몫 - 도는 동안만 (`view/now/` 작은 파일 몇 개, 작업 스레드).
@@ -1066,7 +1080,8 @@ class ScanTab(QFrame):
             return (account, _entry_for(snapshot, account.account_id if account else None),
                     path_check.version())
         if index == TAB_OVERVIEW:
-            return (self.overview, getattr(snapshot, "night", None))
+            return (self.overview, getattr(snapshot, "night", None), getattr(snapshot, "history", None),
+                    getattr(snapshot, "live", None))
         if index == TAB_GUIDE:
             return (id(snapshot), self._health_version, path_check.version(), self._guide_account_id(),
                     self._get_config().settings.detail_scan_cold_days,
@@ -1087,6 +1102,8 @@ class ScanTab(QFrame):
             if self.overview is not None:
                 config = self._get_config()
                 self.overview_page.show_overview(self.overview, config.settings, config)
+            self.overview_page.show_history(getattr(self._scan_snapshot, "history", None))
+            self.overview_page.show_live(getattr(self._scan_snapshot, "live", None), self._scan_worker.is_running())
             # 이 밤 계정마다 (2026-12-17) - 고른 계정의 줄을 짚는다.
             self.overview_page.show_night(getattr(self._scan_snapshot, "night", None),
                                           self.scan_account_combo.currentData() or "")
@@ -1222,16 +1239,14 @@ class ScanTab(QFrame):
                 i18n.t("accounts.none_selected_body"),
             )
             return
-        reply = QMessageBox.question(
-            self,
-            i18n.t("scan.confirm_title"),
-            i18n.t("scan.confirm_body"),
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if reply != QMessageBox.Yes:
+        makes_way = bool(getattr(self, "_running", False))
+        if self._scan_worker.is_running() or (makes_way and self._running_kind != nightly_scan.TRIGGER_DAYTIME):
+            self.status_message.emit(i18n.t("scan.already_running"))
             return
-        if not self._scan_worker.run_async(bypass_window=True):
+        picked = self._pick_accounts(makes_way)
+        if not picked:
+            return
+        if not self._scan_worker.run_async(bypass_window=True, only=picked, make_way=makes_way):
             self.status_message.emit(i18n.t("scan.already_running"))
             return
         # 손으로 돌린 스캔만 남긴다. cron 이 돈 것은 `scan_runs` 에 이미 있고,
@@ -1240,8 +1255,23 @@ class ScanTab(QFrame):
         # 22시에 손으로 돌렸으면 그 밤은 처리된 것이다 - 표시해 두지 않으면
         # 자동 쪽이 같은 밤을 한 번 더 시작한다.
         self._remember_scan_window()
-        self.status_message.emit(i18n.t("scan.started"))
+        self.status_message.emit(i18n.t("pick.making_way" if makes_way else "pick.started", count=len(picked)))
+        # 무엇을 재는지 바로 보이게 - 현황 맨 위 '지금 도는 스캔' (다음 새로고침이 채운다).
+        self.show_page(TAB_OVERVIEW)
+        self.overview_page.scroll.verticalScrollBar().setValue(0)
         self.refresh()
+
+    def _pick_accounts(self, makes_way: bool) -> list:
+        """잴 계정을 고르게 한다 - 고른 계정 id 들 (그만두면 빈 것)."""
+
+        from .pick_scan_dialog import PickScanDialog
+
+        config = self._get_config()
+        dialog = PickScanDialog(
+            pick_scan.choices(self.overview, config), config.settings,
+            preselected=self.scan_account_combo.currentData() or "",
+            colors=theme.account_colors(scan_overview.color_order(config)), makes_way=makes_way, parent=self)
+        return dialog.picked() if dialog.exec() == QDialog.Accepted else []
 
     def _check_cron_async(self) -> None:
         """cron 상태를 백그라운드에서 다시 읽는다.
@@ -1420,8 +1450,10 @@ class ScanTab(QFrame):
     def _on_scan_finished(self, summary) -> None:
         if not summary.started:
             self.status_message.emit(i18n.t("scan.not_started", reason=summary.reason))
+        elif summary.picked:
+            self.status_message.emit(pick_scan.finished_text(summary))
         else:
-            self.status_message.emit(i18n.t("scan.finished", status=summary.status))
+            self.status_message.emit(i18n.t("scan.finished", status=status_text(summary.status)))
         self.refresh()
 
     def _on_scan_failed(self, message: str) -> None:

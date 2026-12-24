@@ -69,6 +69,8 @@ def strength_chips(now: "scan_now.Now") -> List[ChipSpec]:
 
     info = now.info or {}
     chips: List[ChipSpec] = [(kind_text(now.triggered_by), "doing", i18n.t("now.chip.kind_tip"))]
+    if info.get("picked"):      # 사람이 골라 돌린 것 (2026-12-24)
+        chips.append((i18n.t("now.chip.picked", count=len(info["picked"])), "doing", ", ".join(info["picked"])))
     if now.daytime:
         chips.append((i18n.t("now.chip.day_mode"), "tier_warn", i18n.t("now.chip.day_mode_tip")))
     started = info.get("started_at")

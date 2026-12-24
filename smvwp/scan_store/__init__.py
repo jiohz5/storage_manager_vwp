@@ -48,7 +48,9 @@ from .db import (
     utc_now_iso,
 )
 from .runs import (
+    close_dead_runs,
     finish_run,
+    last_sign,
     checkpoints_done_between,
     get_meta,
     set_meta,
@@ -60,11 +62,12 @@ from .runs import (
     prune_runs,
     recent_runs,
     record_parallelism,
+    record_picked,
     save_load_samples,
     set_current_target,
     start_run,
 )
-from . import changes, run_accounts
+from . import changes, run_accounts, runs
 from .checkpoints import (
     AccountDiagnosis,
     AccountScanState,
@@ -181,10 +184,13 @@ __all__ = [
     "patient_session",
     "session",
     "utc_now_iso",
+    "close_dead_runs",
     "finish_run",
+    "last_sign",
     "checkpoints_done_between",
     "changes",
     "run_accounts",
+    "runs",
     "get_meta",
     "set_meta",
     "last_runs",
@@ -195,6 +201,7 @@ __all__ = [
     "prune_runs",
     "recent_runs",
     "record_parallelism",
+    "record_picked",
     "save_load_samples",
     "set_current_target",
     "start_run",

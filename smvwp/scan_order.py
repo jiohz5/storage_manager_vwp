@@ -65,6 +65,7 @@ REASON_NEVER = "never"        # 한 번도 못 끝냄
 REASON_OVERDUE = "overdue"    # 상한을 넘겨 못 봄
 REASON_CHANGED = "changed"    # 마지막 스캔 뒤로 많이 변함
 REASON_AGE = "age"            # 차례 (오래된 순)
+REASON_PICKED = "picked"      # 사람이 골라 돌림 (`nightly_scan.run_nightly_scan(only=)` - 여기 규칙과 상관없이)
 
 
 @dataclass

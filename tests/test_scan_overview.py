@@ -36,14 +36,13 @@ def entry(name, last=None, done=0, total=0, dirs=40, speed=60.0, unseen=None, **
     return SimpleNamespace(**values)
 
 
-def overview(entries, now, pass_started_at=None, runs=(), samples=None, settings=NIGHT, running=False):
+def overview(entries, now, pass_started_at=None, samples=None, settings=NIGHT, running=False):
     config = SimpleNamespace(
         accounts=[SimpleNamespace(account_id=e.account_id, name=e.account_name, path=f"/u/{e.account_id}")
                   for e in entries],
         settings=settings,
     )
-    snapshot = SimpleNamespace(accounts=entries, is_running=running, pass_started_at=pass_started_at,
-                               recent_runs=list(runs))
+    snapshot = SimpleNamespace(accounts=entries, is_running=running, pass_started_at=pass_started_at)
     return scan_overview.build(snapshot, config, latest_samples=samples, now=now)
 
 
@@ -276,20 +275,6 @@ class AgeOfTheMapTests(unittest.TestCase):
         self.assertIsNone(self.changed(self.sample(9_999_999, "/u")))
 
 
-class RunsTests(unittest.TestCase):
-    def test_each_night_says_what_it_finished(self):
-        runs = [{"run_id": "r1", "started_at": "2026-10-25T22:00:00", "ended_at": "2026-10-26T06:00:00",
-                 "status": "paused", "triggered_by": "cron", "dirs_done": 312}]
-        result = overview([
-            entry("a", last="2026-10-26T01:00:00"),
-            entry("b", last="2026-10-26T05:00:00"),
-            entry("c", last="2026-10-20T05:00:00"),
-        ], datetime(2026, 10, 26, 14, 0), runs=runs)
-        run = result.runs[0]
-        self.assertEqual((run.status, run.dirs_done, run.accounts_done), ("paused", 312, 2))
-        self.assertEqual(run.ended_at, datetime(2026, 10, 26, 6, 0))
-
-
 class HomeTextTests(unittest.TestCase):
     """홈의 계정 표 '상세 스캔' 칸, 오늘 밤 카드, 끝 예상 타일이 쓰는 글."""
 
@@ -406,7 +391,7 @@ class AdvancePassTests(unittest.TestCase):
 
 
 class SnapshotFactsTests(unittest.TestCase):
-    """스캔 상태가 현황에 드는 사실을 싣는다 - 측정 기간, 디렉터리 수, 지난 밤들."""
+    """스캔 상태가 현황에 드는 사실을 싣는다 - 측정 기간, 디렉터리 수."""
 
     def test_a_finished_generation_carries_its_period_and_size(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -431,8 +416,6 @@ class SnapshotFactsTests(unittest.TestCase):
         self.assertEqual((item.current_dirs, item.current_measured_kb), (2, 150))
         self.assertIsNotNone(item.current_started_at)
         self.assertIsNotNone(item.last_completed_at)
-        self.assertEqual([run["run_id"] for run in snapshot.recent_runs], ["r1"])
-        self.assertEqual(snapshot.recent_runs[0]["dirs_done"], 2)
 
 
 if __name__ == "__main__":  # pragma: no cover

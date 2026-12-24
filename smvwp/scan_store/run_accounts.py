@@ -155,6 +155,16 @@ def ended(conn: sqlite3.Connection, run_id: str, account_id: str, status: str, g
     conn.commit()
 
 
+def interrupt_running(conn: sqlite3.Connection, run_id: str) -> int:
+    """실행이 밖에서 멈췄다 (창을 닫음) - 재던 계정들을 '다음에 이어서' 로. 끊긴 것(프로세스가 죽음)과 가른다."""
+
+    count = conn.execute(
+        "UPDATE scan_run_accounts SET status = ?, ended_at = ? WHERE run_id = ? AND status = ?",
+        (INTERRUPTED, utc_now_iso(), run_id, RUNNING)).rowcount
+    conn.commit()
+    return count
+
+
 def set_note(conn: sqlite3.Connection, run_id: str, account_ids: Iterable[str], note: str,
              only_status: Optional[str] = None, ended_at: Optional[str] = None) -> int:
     """그 계정들의 줄에 까닭을 적는다 (이미 있는 까닭은 그대로). `only_status` 면 그 상태인 줄만,

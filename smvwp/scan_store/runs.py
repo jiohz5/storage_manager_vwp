@@ -23,13 +23,66 @@ def start_run(conn: sqlite3.Connection, run_id: str, triggered_by: str) -> None:
     conn.commit()
 
 
-def finish_run(conn: sqlite3.Connection, run_id: str, status: str, load=None) -> None:
-    """실행을 마감한다. `load`(loadstat.Summary)를 주면 CPU 점유도 함께 남긴다.
+# 실행이 끝난 까닭 (`end_note` 열의 '|' 앞) - 화면이 제 말로 바꾼다 (`run_history`).
+END_WINDOW = "window"            # 밤 시간창이 끝남 (06시) - 재던 계정은 다음 밤이 잇는다
+END_NIGHT_OPENS = "night_opens"  # 낮 실행 - 22시가 되어 밤 실행에 자리를 넘김
+END_STOP = "stop"                # 안전 중지 - 세부는 누가 (`<어디서> <사용자>@<장비>`, `STOP_*`)
+END_LOCK_LOST = "lock_lost"      # 다른 실행 · 장비가 잠금을 가져가 스스로 물러남
+END_ERROR = "error"              # 실행째 예외 - 세부는 코드 · 자리 · 예외 글
+END_KILLED = "killed"            # 끝을 적지 못하고 끊김 - 다음 실행이 시작하며 적는다 (`close_dead_runs`)
+
+# 누가 멈췄나 (`scan_lock.request_stop(by=)`).
+STOP_GUI = "gui"                 # 창의 안전 중지 단추
+STOP_TERMINAL = "terminal"       # `smvwp_cli.py scan --stop`
+STOP_CLOSED = "closed"           # 스캔을 돌리던 창을 닫음
+STOP_SETUP_CRON = "setup_cron"   # 새 판으로 다시 띄우려고
+STOP_LOADTEST = "loadtest"       # 부하 시험이 자리를 비켜 달라고
+STOP_PICK = "pick"               # 창에서 고른 계정을 먼저 재려고 (낮 스캔)
+
+
+def close_dead_runs(conn: sqlite3.Connection, live_run_id: str = "") -> int:
+    """끝을 적지 못하고 끊긴 실행을 마감한다 - 잠금을 쥔 실행이 시작할 때 (다른 실행이 살아 있을 수 없다).
+
+    예전에는 `running` 인 채로 영영 남아 '최근 7밤에 한 일' 이 몇 밤 전 것을 '도는 중' 이라 했다. 끝 시각은 마지막
+    흔적(부하 표본 · 계정의 시작과 끝)이라 몇 분 어림이다."""
+
+    dead = conn.execute("SELECT run_id, started_at FROM scan_runs WHERE ended_at IS NULL AND status = 'running' "
+                        "AND run_id != ?", (live_run_id,)).fetchall()
+    for run_id, started_at in dead:
+        conn.execute("UPDATE scan_runs SET ended_at = ?, status = 'error', end_note = COALESCE(end_note, ?) "
+                     "WHERE run_id = ?", (last_sign(conn, run_id) or started_at, END_KILLED, run_id))
+    if dead:
+        conn.commit()
+    return len(dead)
+
+
+def last_sign(conn: sqlite3.Connection, run_id: str) -> Optional[str]:
+    """그 실행이 마지막으로 무언가를 남긴 때 (부하 표본 · 계정의 시작 · 끝). 없으면 None."""
+
+    row = conn.execute(
+        "SELECT MAX(at) FROM (SELECT MAX(sampled_at) AS at FROM scan_load_samples WHERE run_id = ? "
+        "UNION ALL SELECT MAX(started_at) FROM scan_run_accounts WHERE run_id = ? "
+        "UNION ALL SELECT MAX(ended_at) FROM scan_run_accounts WHERE run_id = ?)",
+        (run_id, run_id, run_id)).fetchone()
+    return row[0] if row else None
+
+
+def record_picked(conn: sqlite3.Connection, run_id: str, count: int) -> None:
+    """사람이 계정을 골라 돌린 실행이다 (`run_nightly_scan(only=)`)."""
+
+    conn.execute("UPDATE scan_runs SET picked = ? WHERE run_id = ?", (int(count), run_id))
+    conn.commit()
+
+
+def finish_run(conn: sqlite3.Connection, run_id: str, status: str, load=None, note: Optional[str] = None) -> None:
+    """실행을 마감한다. `load`(loadstat.Summary)를 주면 CPU 점유도, `note` 를 주면 왜 끝났는지도 (`END_*`) 남긴다.
 
     점유율을 기록해 두는 이유: 상세 스캔이 얼마나 무거운 작업인지는 계정 크기·
     파일 수·파일시스템에 따라 달라서 **미리 예측할 수 없다.** 대신 실제로 돈
     기록이 쌓이면 "이 환경에서는 이 정도"라고 말할 수 있게 된다."""
 
+    if note:
+        conn.execute("UPDATE scan_runs SET end_note = ? WHERE run_id = ?", (note, run_id))
     if load is None or not load.samples:
         conn.execute(
             "UPDATE scan_runs SET ended_at = ?, status = ? WHERE run_id = ?",

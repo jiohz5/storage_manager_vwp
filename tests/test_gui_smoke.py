@@ -2727,7 +2727,7 @@ class TonightCardTests(_GuiCase):
         return scan_overview.Overview(
             now=now, running=False, pass_started_at=None, pass_estimated=False, accounts=accounts,
             nights=[scan_overview.Night(opens, opens + timedelta(hours=8), slots)], finish_at=None,
-            beyond=False, runs=[])
+            beyond=False)
 
     def shown(self, overview, size=(1840, 960)):
         window = self.window

@@ -152,9 +152,10 @@ def parse_note(detail: str) -> dict:
 
 
 def scan_items(data_dir: Path, days: int = SCAN_DAYS, now: Optional[datetime] = None) -> List[Item]:
-    """스캔에서 난 것 - 코드마다 하나로 묶어, 어느 계정들인지와 함께 (읽기만)."""
+    """스캔에서 난 것 - 코드마다 하나로 묶어, 어느 계정들인지와 함께 (읽기만). 실행째 난 것(`scan_runs.end_note`,
+    2026-12-24)은 계정 이름 대신 '실행 전체'."""
 
-    journal = scan_store.run_accounts
+    journal, runs = scan_store.run_accounts, scan_store.runs
     if not scan_store.db_path(Path(data_dir)).exists():
         return []
     since = ((now or datetime.now(timezone.utc)) - timedelta(days=days)).isoformat()
@@ -164,12 +165,17 @@ def scan_items(data_dir: Path, days: int = SCAN_DAYS, now: Optional[datetime] = 
             "FROM scan_run_accounts a JOIN scan_runs r ON r.run_id = a.run_id "
             "WHERE r.started_at >= ? AND a.note IS NOT NULL ORDER BY at DESC LIMIT ?",
             (since, SCAN_ROWS)).fetchall()
+        rows += conn.execute(
+            "SELECT '' AS account_name, end_note AS note, COALESCE(ended_at, started_at) AS at FROM scan_runs "
+            "WHERE started_at >= ? AND (end_note LIKE ? OR end_note = ?) ORDER BY at DESC",
+            (since, runs.END_ERROR + "|%", runs.END_KILLED)).fetchall()
     found: Dict[tuple, Item] = {}
     sources = None
     for row in rows:
         note, detail = journal.split_note(row["note"])
-        if note not in (journal.NOTE_ERROR, journal.NOTE_CHECKPOINT, journal.NOTE_LANE_DIED):
+        if note not in (journal.NOTE_ERROR, journal.NOTE_CHECKPOINT, journal.NOTE_LANE_DIED, runs.END_KILLED):
             continue
+        name = row["account_name"] or i18n.t("report_issue.whole_run")
         parts = parse_note(detail)
         at = _local(row["at"])
         key = (parts["code"] or note, parts["version"], parts["error_type"])
@@ -184,12 +190,12 @@ def scan_items(data_dir: Path, days: int = SCAN_DAYS, now: Optional[datetime] = 
             item = found[key] = Item(
                 code=parts["code"] or "-", error=error, message=parts["where"], places=places, exact=exact,
                 version=parts["version"], scan=True, count=0, first=at, last=at,
-                kind=LANE_DIED if note == journal.NOTE_LANE_DIED
+                kind=LANE_DIED if note in (journal.NOTE_LANE_DIED, runs.END_KILLED)
                 else kind_of(parts["error_type"], parts["text"]))
         item.count += 1
         item.first = min((t for t in (item.first, at) if t is not None), default=None)
-        if row["account_name"] not in item.accounts:
-            item.accounts.append(row["account_name"])
+        if name not in item.accounts:
+            item.accounts.append(name)
     return list(found.values())
 
 
