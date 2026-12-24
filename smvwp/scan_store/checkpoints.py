@@ -441,54 +441,22 @@ def insert_children(conn: sqlite3.Connection, parent: sqlite3.Row, child_paths: 
     conn.commit()
 
 
-# 남은 시간 추정에 쓸 최근 완료 개수. 너무 적으면 우연에 흔들리고, 너무 많으면
-# 옛날(다른 밤, 다른 계정 상태)의 속도가 섞인다.
-ETA_SAMPLE_SIZE = 30
-# 중앙값을 내려면 최소 이만큼의 간격이 있어야 한다. 이보다 적으면 숫자를
-# 내놓지 않는다 - 근거 없는 예상 시간은 없느니만 못하다.
-ETA_MIN_INTERVALS = 4
+def finish_times(conn: sqlite3.Connection, account_id: str, kind: str, generation: int) -> List[tuple]:
+    """그 세대에서 지나간 폴더(끝냄 · 못 잼 · 쪼갬)와 그때 `[(경로, ISO 시각)]` - 한 바퀴에 든 시간의 근거
+    (`pass_time.measure`). 못 잰 것 · 쪼갠 것도 그만큼 시간을 썼다."""
+
+    return [(row[0], row[1]) for row in conn.execute(
+        "SELECT path, scanned_at FROM scan_checkpoints WHERE account_id = ? AND kind = ? AND generation = ? "
+        "AND status IN (?, ?, ?) AND scanned_at IS NOT NULL",
+        (account_id, kind, generation, STATUS_DONE, STATUS_ERROR, STATUS_SPLIT))]
 
 
-def completion_intervals(
-    conn: sqlite3.Connection,
-    account_id: str,
-    kind: str,
-    generation: int,
-    limit: int = ETA_SAMPLE_SIZE,
-) -> List[float]:
-    """최근 완료된 체크포인트들 **사이의 간격**(초) 목록.
+def pending_paths(conn: sqlite3.Connection, account_id: str, kind: str, generation: int) -> List[str]:
+    """아직 안 잰 폴더들 (`pass_time.left_seconds`)."""
 
-    평균이 아니라 간격 목록을 그대로 주는 이유는 호출부에서 중앙값을 쓰기
-    위해서다. 스캔은 밤을 걸쳐 이어지므로 "06:00에 멈췄다가 다음 날 22:00에
-    재개" 같은 16시간짜리 간격이 섞인다. 평균을 내면 그 하나가 전체를 지배해
-    남은 시간이 며칠로 나온다. 중앙값은 그런 이상치에 흔들리지 않는다.
-    """
-
-    rows = conn.execute(
-        "SELECT scanned_at FROM scan_checkpoints "
-        "WHERE account_id = ? AND kind = ? AND generation = ? "
-        "AND status IN (?, ?) AND scanned_at IS NOT NULL "
-        "ORDER BY scanned_at DESC LIMIT ?",
-        (account_id, kind, generation, STATUS_DONE, STATUS_ERROR, limit),
-    ).fetchall()
-    if len(rows) < 2:
-        return []
-
-    stamps = []
-    for row in rows:
-        try:
-            stamps.append(datetime.fromisoformat(str(row["scanned_at"])))
-        except (TypeError, ValueError):  # pragma: no cover - 깨진 값은 건너뛴다
-            continue
-    if len(stamps) < 2:
-        return []
-
-    stamps.sort()
-    return [
-        (later - earlier).total_seconds()
-        for earlier, later in zip(stamps, stamps[1:])
-        if (later - earlier).total_seconds() > 0
-    ]
+    return [row[0] for row in conn.execute(
+        "SELECT path FROM scan_checkpoints WHERE account_id = ? AND kind = ? AND generation = ? AND status = ?",
+        (account_id, kind, generation, STATUS_PENDING))]
 
 
 def generation_span(
@@ -506,61 +474,6 @@ def generation_span(
         (STATUS_DONE, STATUS_ERROR, account_id, kind, generation),
     ).fetchone()
     return int(row[0] or 0), row[1], row[2]
-
-
-def seconds_per_checkpoint(
-    conn: sqlite3.Connection, account_id: str, kind: str, generation: int
-) -> Optional[float]:
-    """그 세대에서 디렉터리(체크포인트) 하나에 걸린 시간의 중앙값(초). 모르면 None.
-
-    `estimate_remaining_seconds` 와 같은 근거다 - 밤을 건너는 긴 간격에 흔들리지
-    않게 중앙값을 쓴다."""
-
-    intervals = completion_intervals(conn, account_id, kind, generation)
-    if len(intervals) < ETA_MIN_INTERVALS:
-        return None
-    return _median(intervals)
-
-
-def _median(values: List[float]) -> float:
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    if len(ordered) % 2:
-        return ordered[middle]
-    return (ordered[middle - 1] + ordered[middle]) / 2
-
-
-def estimate_remaining_seconds(
-    conn: sqlite3.Connection,
-    account_id: str,
-    kind: str,
-    generation: int,
-    pending: int,
-) -> Optional[float]:
-    """남은 체크포인트를 다 도는 데 걸릴 대략의 시간(초). 모르면 None.
-
-    ## 이 값이 '예측'이 아닌 이유
-
-    README가 "얼마나 걸릴지 미리 예측하지 않는다"고 못 박은 것은 **돌기 전에**
-    내놓는 숫자를 말한다. 여기 값은 반대로 **지금 이 스캔이 실제로 낸 속도**를
-    관측해서 남은 개수에 곱한 것이다. 근거가 이 실행 안에 있다.
-
-    그래도 어긋날 수 있는 이유가 두 가지 있어 화면에서 '대략'이라고 말해야 한다:
-
-    1. 디렉터리마다 크기가 천차만별이라 남은 것이 지나온 것보다 무거울 수 있다.
-    2. **분모가 늘어난다.** 시간 초과로 디렉터리를 쪼개면 작업이 추가되므로
-       남은 개수 자체가 도중에 커진다.
-
-    표본이 모자라면(`ETA_MIN_INTERVALS` 미만) None을 준다. 근거 없는 숫자를
-    내놓느니 '-'가 낫다.
-    """
-
-    if pending <= 0:
-        return None
-    intervals = completion_intervals(conn, account_id, kind, generation)
-    if len(intervals) < ETA_MIN_INTERVALS:
-        return None
-    return _median(intervals) * pending
 
 
 # -- 스캔이 왜 더딘지 진단 --------------------------------------------------

@@ -491,7 +491,7 @@ def _night_order(report: Report, data_dir: Path, config, lines: List[str]) -> No
     overview = scan_overview.build(snapshot, config, samples)
     lines.append(f"이번 바퀴: 끝 {overview.count(scan_overview.DONE)} · 하는 중 "
                  f"{overview.count(scan_overview.DOING)} · 대기 {overview.count(scan_overview.WAITING)}"
-                 f" · 못 봄 {overview.count(scan_overview.UNSEEN)}  (디렉터리 {overview.percent}%)")
+                 f" · 못 봄 {overview.count(scan_overview.UNSEEN)}  (시간으로 {overview.percent}%)")
     # 하루 한 바퀴 되나 (`daily_pass` - 2026-12-16 "꼭 하루 한 바퀴 돌릴 수 있는지").
     from . import daily_pass
 

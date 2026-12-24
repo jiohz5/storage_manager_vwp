@@ -921,6 +921,18 @@ def measured_total_kb(
     return row["total"] if row and row["total"] is not None else None
 
 
+def measured_files(conn: sqlite3.Connection, account_id: str, generation: int) -> Optional[int]:
+    """그 세대에서 센 파일 수 (`measured_total_kb` 와 같은 줄들). 모르면 None (`du` 엔진 · 옛 줄).
+
+    걸리는 시간은 용량이 아니라 이 수로 정해진다 - 파일을 열지 않고 크기와 날짜만 묻는다."""
+
+    row = conn.execute(
+        f"SELECT SUM(file_count) AS total FROM ({_shallow('file_count', 0, null_depth=0)})",
+        {"account": account_id, "generation": generation, "max_depth": 0},
+    ).fetchone()
+    return row["total"] if row and row["total"] is not None else None
+
+
 def comparable_change(
     conn: sqlite3.Connection,
     account_id: str,

@@ -11,10 +11,11 @@
 그래서 둘을 따로 묻는다.
 
 ## 어림
-- 계정 하나의 한 바퀴 = 디렉터리 수 x 디렉터리 하나에 든 시간(중앙값) -
+- 계정 하나의 한 바퀴 = 지난 바퀴를 재는 데 실제로 든 시간 (`pass_time`) -
   `scan_overview.AccountCoverage.full_seconds`. 근거가 없으면 다른 계정의 중앙값을 빌린다
-  (`guessed`). 빠르기는 실제로 돈 밤의 것이라, 한 볼륨에서 둘이 같이 돌아 서로 느려졌으면
-  다음 날 어림이 그만큼 늘어난다 - 저절로 맞아진다.
+  (`guessed`). 실제로 돈 밤의 것이라, 한 볼륨에서 둘이 같이 돌아 서로 느려졌으면
+  다음 날 어림이 그만큼 늘어난다 - 저절로 맞아진다. (2026-12-24 까지는 디렉터리 하나에 든 시간의
+  중앙값 x 디렉터리 수라 몇 시간짜리가 몇 분이었다.)
 - 밤은 야간 스캔과 **같은 줄**로 돌려 본다 (`night_plan` - `lane_queue.LaneQueue`): 프로젝트 몫 다음에 백업 몫,
   갈래마다 계정 하나, 빈 갈래가 다음 계정을 집는다. 몫 시간 = 마지막 계정이 끝날 때까지.
 - **프로젝트**: 밤 시간 / 프로젝트 몫 - 1 이 넘으면 밤마다 프로젝트 한 바퀴.
@@ -44,7 +45,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
 from . import config as config_module
-from . import health, i18n, night_plan, nightly_scan, scan_overview, scan_plan, scan_window
+from . import formatting, health, i18n, night_plan, nightly_scan, scan_overview, scan_plan, scan_window
 
 VERDICT_NONE = "none"     # 잴 계정이 없다
 VERDICT_NIGHT = "night"   # 밤만으로 된다
@@ -103,7 +104,12 @@ class Row:
     volume: str
     full_seconds: float                          # 한 바퀴 (처음부터)
     guessed: bool = False
-    fraction: float = 0.0                        # 이번 바퀴에 잰 몫
+    borrowed: bool = False                       # 다른 계정들의 가운데 값이다
+    fraction: float = 0.0                        # 이번 바퀴에 잰 몫 (시간으로)
+    measured_kb: Optional[int] = None            # 지난 바퀴에 잰 크기 · 센 파일 · 잰 때 · 몇 번에 나눠
+    files: Optional[int] = None
+    period: Tuple[Optional[datetime], Optional[datetime]] = (None, None)
+    stretches: int = 0
     state: str = scan_overview.WAITING
     last_completed_at: Optional[datetime] = None
     unseen: bool = False                         # 지난번에 경로를 못 봤다 - 돌아도 잴 수 없다
@@ -240,8 +246,11 @@ def _day_hours(settings, cron) -> float:
     return max(0.0, (start_hour - opens) % 24)
 
 
-def _works(accounts, seconds: Dict[str, float], slower: float = 1.0) -> List[night_plan.Work]:
-    return [night_plan.Work(account.account_id, account.name, seconds[account.account_id] * slower,
+def _works(accounts, seconds: Dict[str, float], slower: float = 1.0, by_day=frozenset()) -> List[night_plan.Work]:
+    """`slower` 는 밤에 잰 시간을 낮 세기로 고칠 때 - 낮에 잰 계정(`by_day`)의 시간은 이미 낮의 것이다."""
+
+    return [night_plan.Work(account.account_id, account.name,
+                            seconds[account.account_id] * (1.0 if account.account_id in by_day else slower),
                             backup=health.looks_like_backup(account)) for account in accounts]
 
 
@@ -303,7 +312,8 @@ def build(overview: scan_overview.Overview, config, cron=None) -> DailyPass:
     if result.day_hours and backups:
         # 낮은 백업을 맡는다 - 볼륨마다 하나, 스레드가 적은 만큼 느리게.
         result.day_slower = max(1.0, threads / day_threads)
-        day = night_plan.fill(_EPOCH, None, _works(backups, seconds, result.day_slower), volumes,
+        by_day = {account_id for account_id, item in items.items() if item.by_day}
+        day = night_plan.fill(_EPOCH, None, _works(backups, seconds, result.day_slower, by_day), volumes,
                               max(1, int(getattr(settings, "daytime_parallel_volumes", 1))), 1)
         result.day_seconds = day.span
         result.day_lanes = day.lanes_used
@@ -330,8 +340,10 @@ def _follow_projects(result: DailyPass, overview: scan_overview.Overview, items,
         item = items[account.account_id]
         rows[account.account_id] = Row(
             account_id=account.account_id, name=account.name, volume=volumes.get(account.account_id, ""),
-            full_seconds=seconds.get(account.account_id, 0.0), guessed=item.guessed, fraction=item.fraction,
-            state=item.state, last_completed_at=item.last_completed_at, unseen=item.state == scan_overview.UNSEEN)
+            full_seconds=seconds.get(account.account_id, 0.0), guessed=item.guessed, borrowed=item.borrowed,
+            fraction=item.fraction, state=item.state, last_completed_at=item.last_completed_at,
+            unseen=item.state == scan_overview.UNSEEN, measured_kb=item.measured_kb, files=item.files,
+            period=(item.period_start, item.period_end), stretches=item.stretches)
     runnable = [account for account in projects if not rows[account.account_id].unseen]
 
     ahead = list(itertools.islice(
@@ -540,6 +552,31 @@ def need_text(row: Row) -> str:
     return i18n.t("daily.need.guessed", need=text) if row.guessed else text
 
 
+def _need_line(row: Row) -> str:
+    """한 바퀴의 시간이 어디서 온 값인가 - 지난 바퀴에 실제로 든 시간이면 언제 · 몇 번에 나눠 쟀는지."""
+
+    need = need_text(row)
+    if row.unseen or row.borrowed:
+        return i18n.t("daily.tip.need_borrowed", need=need)
+    if row.period[1] is None:
+        return i18n.t("daily.tip.need_so_far", need=need)       # 첫 바퀴를 재는 중 - 지금까지의 빠르기로
+    when = scan_overview.span_text(*row.period)
+    if row.guessed:
+        return i18n.t("daily.tip.need_rough", need=need, when=when)
+    if row.stretches > 1:
+        when = i18n.t("daily.tip.stretches", when=when, count=row.stretches)
+    return i18n.t("daily.tip.need", need=need, when=when)
+
+
+def size_text(row: Row) -> str:
+    """`61.2 TB · 1,830만` - 크기와 센 파일 수 (걸리는 시간은 용량이 아니라 파일 수로 정해진다)."""
+
+    if row.measured_kb is None:
+        return "-"
+    size = formatting.format_kb(row.measured_kb)
+    return size if row.files is None else i18n.t("daily.size", size=size, files=formatting.format_count(row.files))
+
+
 def when_text(row: Row, window: Optional[WindowPlan]) -> str:
     """다음 밤의 자리 - `갈래 3 · 22:00 → 01:10`. 이미 끝냈거나 못 돌면 `-`."""
 
@@ -589,8 +626,15 @@ def turn_tip(turn: night_plan.Turn, window: WindowPlan) -> str:
 def row_tip(row: Row, daily: DailyPass) -> str:
     """계정 하나의 툴팁 - 볼륨 · 한 바퀴 · 이번 바퀴에 잰 몫 · 다음 밤 · 휴일 구간."""
 
-    lines = [row.name, i18n.t("daily.tip.volume", volume=row.volume or "?"),
-             i18n.t("daily.tip.need", need=need_text(row), percent=percent(row.fraction))]
+    lines = [row.name, i18n.t("daily.tip.volume", volume=row.volume or "?")]
+    if row.measured_kb is not None or row.files is not None:
+        lines.append(i18n.t("daily.tip.size", size=formatting.format_kb(row.measured_kb),
+                            files=formatting.format_count(row.files)))
+    lines.append(_need_line(row))
+    if row.files and not row.guessed and not row.unseen and row.full_seconds >= 1:
+        lines.append(i18n.t("daily.tip.rate", rate=formatting.format_count(int(row.files / row.full_seconds))))
+    if 0 < row.fraction < 1:
+        lines.append(i18n.t("daily.tip.share", percent=percent(row.fraction)))
     if row.turn is not None and daily.next is not None:
         lines += turn_tip(row.turn, daily.next).split("\n")[1:]
     if daily.holiday is not None and row.holiday is not None:

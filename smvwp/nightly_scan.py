@@ -2059,13 +2059,13 @@ def run_nightly_scan(
     )
 
 
-def _write_scan_view(data_dir: Path, config) -> None:
+def _write_scan_view(data_dir: Path, config, cache: Optional[dict] = None) -> None:
     """상세 스캔 상태 파일을 쓴다. 실패해도 창이 DB 에서 읽을 뿐이다."""
 
     from . import scan_view
 
     try:
-        scan_view.write(data_dir, config)
+        scan_view.write(data_dir, config, cache=cache)
     except Exception:  # pragma: no cover - 방어적 처리
         logger.exception("상세 스캔 결과 파일을 쓰지 못했습니다 (창은 DB 에서 읽습니다)")
 
@@ -2086,6 +2086,8 @@ class _ViewKeeper:
         self._data_dir = data_dir
         self._config = config
         self._interval = scan_view.WRITE_EVERY_SECONDS
+        # 끝낸 바퀴에 매인 값 (계정마다의 요약 · 지난 바퀴의 폴더마다 든 시간) - 30초마다 다시 읽지 않게
+        self._cache: dict = {}
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="smvwp-scan-view", daemon=True)
 
@@ -2098,7 +2100,7 @@ class _ViewKeeper:
     def _loop(self) -> None:
         # 시작하자마자 한 번 - '지금 도는 중' 이 창에 바로 보이게. 실행 줄은 조금 뒤에 생기므로 그 파일은 둘째부터.
         for count in itertools.count():
-            _write_scan_view(self._data_dir, self._config)
+            _write_scan_view(self._data_dir, self._config, self._cache)
             if count % NIGHTS_EVERY == 1:
                 night_view.write_quietly(self._data_dir)
             if self._stop.wait(max(self._interval, 0.05)):

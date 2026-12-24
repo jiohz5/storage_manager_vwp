@@ -43,7 +43,7 @@ from ..qt.QtWidgets import (
 )
 
 from .. import formatting, i18n, large_files, night_story, path_check, people, scan_digest, scan_store, tiers
-from .. import partial_read, path_fit, workflow
+from .. import partial_read, pass_time, path_fit, run_history, workflow
 from . import overview_widgets, path_actions, theme, visuals, widgets
 from .shell import Segmented
 
@@ -818,20 +818,26 @@ class SummaryPage(QWidget):
         """계정 하나 - 이 계정 지난 바퀴 · 이 계정 증감 · 가장 많이 바뀐 폴더 · 이 계정 살펴볼 것."""
 
         name = digest.account_name or digest.account_id
-        # 1. 이 계정 지난 바퀴 - 언제 끝냈나, 처음 잰 때부터 끝낸 때까지, 지금 도는 바퀴는 어디까지.
+        # 1. 이 계정 지난 바퀴 - 언제 끝냈나, 재는 데 얼마 (나눠 쟀으면 며칠에 걸쳐), 지금 도는 바퀴는 어디까지.
         self.card_run.set_label(i18n.t("digest.account_run"))
         if digest.scanned_at:
-            self.card_run.show_value(
-                formatting.scan_label(digest.scanned_at),
-                i18n.t("digest.account_run_took", duration=self._duration_text(digest.pass_seconds))
-                if digest.pass_seconds is not None else name)
+            took, span = name, self._duration_text(digest.pass_seconds) if digest.pass_seconds is not None else ""
+            if digest.need_seconds:
+                need = formatting.length_text(digest.need_seconds)
+                took = i18n.t("digest.account_run_need", need=need)
+                if digest.stretches > 1 and span:
+                    took = i18n.t("digest.account_run_split", need=need, count=digest.stretches, duration=span)
+            elif span:
+                took = i18n.t("digest.account_run_took", duration=span)
+            self.card_run.show_value(formatting.scan_label(digest.scanned_at), took)
             self.card_run.set_hue("scan")
         else:
             self.card_run.show_value("-", i18n.t("digest.account_never", account=name))
             self.card_run.set_hue("")
         chips = []
         if digest.working_total and digest.working_done < digest.working_total:
-            percent = digest.working_done * 100 // digest.working_total
+            share = digest.working_share
+            percent = int(100 * (digest.working_done / digest.working_total if share is None else share))
             chips.append((i18n.t("digest.account_working", percent=percent), "doing",
                           i18n.t("digest.account_working_tip", done=digest.working_done,
                                  total=digest.working_total)))
@@ -1300,9 +1306,13 @@ class AccountsPage(QWidget):
             # 칸에는 막대와 % 만, 완료/전체 디렉터리 수는 툴팁 - 둘 다 칸에 두면 막대까지 얹은
             # 칸이 넓어 가장 작은 창에서 표가 옆으로 밀렸다.
             counts = ""
+            fraction = None
             if entry.baseline_total:
-                percent = int(entry.baseline_done * 100 / entry.baseline_total)
-                progress = f"{percent}%"
+                # 시간으로 (모르면 폴더 수로) - 큰 폴더가 뒤에 남아, 폴더 수로는 95% 인데 시간은 절반이 남는다
+                fraction = run_history.time_share([entry])
+                if fraction is None:
+                    fraction = min(1.0, entry.baseline_done / entry.baseline_total)
+                progress = f"{int(fraction * 100)}%"
                 counts = i18n.t("scan.acct.progress_counts", done=f"{entry.baseline_done:,}",
                                 total=f"{entry.baseline_total:,}") + "\n\n"
             else:
@@ -1312,8 +1322,7 @@ class AccountsPage(QWidget):
             # 진행률이 뒤로 가는 것을 고장으로 읽는다.
             progress_item.setToolTip(counts + i18n.t("scan.acct.progress_tip"))
             progress_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            if entry.baseline_total:
-                fraction = entry.baseline_done / entry.baseline_total
+            if fraction is not None:
                 progress_item.setData(widgets.CellDelegate.BAR_ROLE,
                                       (fraction, "good" if fraction >= 1 else "accent"))
             table.setItem(row, SCAN_ACCT_PROGRESS, progress_item)
@@ -1337,10 +1346,9 @@ class AccountsPage(QWidget):
             # 남은 시간은 **도는 중일 때만** 뜻이 있다. 멈춰 있는데 "약 2시간"이
             # 떠 있으면 지금도 돌고 있다는 오해를 만든다.
             eta_text = dash
-            if running and entry.eta_seconds:
-                eta_text = i18n.t(
-                    "scan.acct.eta_value", duration=format_duration(entry.eta_seconds)
-                )
+            left = pass_time.clock_of(entry)[2]
+            if running and left:
+                eta_text = i18n.t("scan.acct.eta_value", duration=format_duration(left))
             elif running and pending:
                 # 표본이 모자라 아직 못 재는 상태. 빈칸으로 두면 "안 나온다"와
                 # "0이다"가 구분되지 않는다.
@@ -1388,29 +1396,35 @@ class AccountsPage(QWidget):
         self.band.setVisible(bool(seen))
         if not seen:
             return {}
-        # 이번 바퀴가 어디까지 왔나 (디렉터리) - 우리 일의 진행이다. 계정들의 크기를 더하거나 서로의
+        # 이번 바퀴가 어디까지 왔나 (걸리는 시간으로) - 우리 일의 진행이다. 계정들의 크기를 더하거나 서로의
         # 몫(%)으로 견주지 않는다 (2026-12-21 사용자 "등록한 계정이 여러 파트 것일 수 있어 이들을
         # 통계 내는 과정이 필요 없다" - 예전에는 '찾은 용량' 합과 계정마다 그 합의 몇 % 였다).
         done = sum(entry.baseline_done or 0 for _account, entry in seen)
         planned = sum(entry.baseline_total or 0 for _account, entry in seen)
         self.band.caption.setText(i18n.t("scan.acct.band.caption"))
+        # 계정마다 (든 시간, 다 재면 드는 시간) - 얼마나 걸릴지 모르는 계정이 끼어 있으면 디렉터리 수로.
+        clock = run_history.time_parts([entry for _account, entry in seen])
+        whole = sum(size for _spent, size in clock) if clock else 0
+        if whole <= 0:
+            clock = [(entry.baseline_done or 0, entry.baseline_total or 0) for _account, entry in seen]
+            whole = planned
         if planned:
-            self.band.set_value(f"{int(done * 100 / planned)}%")
+            self.band.set_value(f"{int(100 * sum(spent for spent, _size in clock) / whole)}%")
             self.band.sub.setText(i18n.t(
                 "scan.acct.band.sub", done=f"{done:,}", total=f"{planned:,}", count=len(seen)))
         else:
             self.band.set_value(i18n.t("common.none"))
             self.band.sub.setText(i18n.t("scan.acct.band.sub_accounts", count=len(seen)))
-        # 색은 표 순서(계정 순서)로 정해 화면을 다시 그려도 같은 계정은 같은 색. 막대 조각은 계정마다
-        # 끝낸 디렉터리 (전체는 이번 바퀴의 디렉터리) - 크기가 아니다.
+        # 색은 표 순서(계정 순서)로 정해 화면을 다시 그려도 같은 계정은 같은 색. 막대 조각은 계정마다 이번 바퀴에
+        # 든 시간 (전체는 남은 시간까지) - 크기가 아니다.
         hues = {account.account_id: ACCOUNT_HUES[index % len(ACCOUNT_HUES)]
                 for index, (account, _entry) in enumerate(seen)}
         parts = []
-        for account, entry in seen:
-            parts.append((entry.baseline_done or 0, hues[account.account_id], i18n.t(
+        for (account, entry), (spent, _size) in zip(seen, clock):
+            parts.append((int(spent), hues[account.account_id], i18n.t(
                 "scan.acct.band.share_tip", name=account.name, done=f"{entry.baseline_done or 0:,}",
                 total=f"{entry.baseline_total or 0:,}")))
-        self.share.set_parts(parts, planned or None)
+        self.share.set_parts(parts, int(whole) or None)
         chips = []
         failed = sum(entry.failed_count or 0 for _account, entry in seen)
         partial = sum(len(entry.partial_paths or []) for _account, entry in seen)

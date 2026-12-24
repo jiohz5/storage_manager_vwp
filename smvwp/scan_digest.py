@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional
 
 from . import large_files as large_files_module
-from . import notable, unread
+from . import notable, pass_time, unread
 
 # `scan_store.PREVIOUS_UNMEASURED` - 지난 바퀴에 못 잰 곳 (scan_store 를 불러오지 않으려고 값만).
 PREVIOUS_UNMEASURED = "unmeasured"
@@ -177,6 +177,10 @@ class Digest:
     account_id: str = ""
     account_name: str = ""
     pass_seconds: Optional[float] = None
+    # 그 바퀴를 재는 데 실제로 든 시간 (초, `pass_time`) 과 몇 번에 나눴나 - 밤을 건너면 위의 기간보다 훨씬 짧다.
+    need_seconds: Optional[float] = None
+    stretches: int = 0
+    working_share: Optional[float] = None      # 하는 중인 바퀴를 시간으로 얼마나 왔나 (모르면 None - 폴더 수로)
     working_done: int = 0
     working_total: int = 0
     folders: List[FolderChange] = field(default_factory=list)
@@ -290,6 +294,10 @@ def _fill_account(digest: Digest, entry) -> None:
     digest.account_name = entry.account_name
     digest.pass_seconds = _span_seconds(getattr(entry, "current_started_at", None),
                                         getattr(entry, "current_finished_at", None))
+    digest.need_seconds, spent, left = pass_time.clock_of(entry)
+    digest.stretches = int(getattr(entry, "pass_stretches", 0) or 0)
+    if left is not None and spent + left > 0:
+        digest.working_share = spent / (spent + left)
     digest.working_done = getattr(entry, "baseline_done", 0) or 0
     digest.working_total = getattr(entry, "baseline_total", 0) or 0
     folders = []

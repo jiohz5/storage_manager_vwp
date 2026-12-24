@@ -84,15 +84,16 @@ def _account(body: dict) -> "scan_status.AccountScanSnapshot":
     return scan_status.AccountScanSnapshot(**fields)
 
 
-def write(data_dir: Path, config, snapshot=None) -> Path:
-    """상세 스캔 상태 한 장을 파일로. `snapshot` 이 없으면 DB 에서 읽어 만든다.
+def write(data_dir: Path, config, snapshot=None, cache: Optional[dict] = None) -> Path:
+    """상세 스캔 상태 한 장을 파일로. `snapshot` 이 없으면 DB 에서 읽어 만든다. 되풀이해 쓰는 쪽은 `cache` 를 준다 -
+    끝낸 바퀴에 매인 값을 30초마다 다시 읽지 않게 (`scan_status.get_status_snapshot`).
 
     계정 일부만 든 설정으로는 쓰지 않는다 (`home_view.write` 와 같은 까닭)."""
 
     if scope.is_narrowed(config):
         raise ValueError("계정 일부만 든 설정으로는 상세 스캔 결과 파일을 쓰지 않습니다")
     if snapshot is None:
-        snapshot = scan_status.get_status_snapshot(data_dir, config)
+        snapshot = scan_status.get_status_snapshot(data_dir, config, cache=cache)
     payload = {
         "format": FORMAT,
         "fingerprint": home_view.fingerprint(config),

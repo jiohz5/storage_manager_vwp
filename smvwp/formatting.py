@@ -164,6 +164,35 @@ def format_kb(size_kb: Optional[int]) -> str:
 
 
 
+def format_count(count) -> str:
+    """개수를 눈으로 견줄 만큼만 - `8,200` · `1,830만` · `1.2억` (영어 `18.3M`). 모르면 '-'.
+
+    단위는 언어마다 다르다 (`count.units` - `이름=크기` 를 큰 것부터)."""
+
+    if count is None:
+        return "-"
+    value = int(count)
+    for item in i18n.t("count.units").split(","):
+        unit, _sep, size = item.partition("=")
+        if value >= int(size):
+            scaled = value / int(size)
+            return f"{scaled:,.1f}{unit}" if scaled < 10 else f"{scaled:,.0f}{unit}"
+    return f"{value:,}"
+
+
+def length_text(seconds: float) -> str:
+    """걸린 시간 - `8시간` · `1시간 20분` · `40분` · `1분 미만`. 이틀이 넘어도 시간으로."""
+
+    minutes = int(round(max(0.0, seconds) / 60.0))
+    if minutes < 1:
+        return i18n.t("history.span.moment")
+    hours, rest = divmod(minutes, 60)
+    if not hours:
+        return i18n.t("history.span.minutes", minutes=rest)
+    return i18n.t("history.span.hours", hours=hours) if not rest else i18n.t(
+        "history.span.both", hours=hours, minutes=rest)
+
+
 def scan_label(completed_at, fallback_generation=None, tz=None) -> str:
     """스캔을 가리키는 이름. 완료 시각이 있으면 **날짜**로, 없으면 회차 번호로.
 

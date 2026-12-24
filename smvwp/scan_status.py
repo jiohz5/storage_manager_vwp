@@ -18,6 +18,7 @@ from typing import Callable, List, Optional, Tuple
 
 from . import (
     config as config_module,
+    pass_time,
     scan_lock,
     scan_store,
     scan_window,
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 # 옛 것은 쓰지 않고 창이 스스로 읽는다. 깜빡해도 세대가 바뀌는 다음 밤에 새로 남는다.
 # 3: 증가 경로를 증감의 크기 순으로(줄어든 곳도), 지난번 나눠 쟀거나 못 잰 경로를 가림
 #    (`previous_note`), 변화가 몰린 곳(`focus`), 큰 파일의 '견줬나'.
-SUMMARY_FORMAT = 10  # 2: 측정 기간·디렉터리 수·잰 합계·디렉터리당 시간을 보탰다
+SUMMARY_FORMAT = 11  # 2: 측정 기간·디렉터리 수·잰 합계·디렉터리당 시간을 보탰다
                      # 3: 용량 변화 줄의 '가장 많이 변한 곳'
                      # 4: 계정 증감을 두 바퀴 모두 잰 곳끼리 (`comparable_change`)
                      # 5: 크고 오래 안 바뀐 폴더 (`cold_folders`)
@@ -40,6 +41,7 @@ SUMMARY_FORMAT = 10  # 2: 측정 기간·디렉터리 수·잰 합계·디렉터
                      # 8: 과제 run 폴더마다 합계와 지난 스캔 대비 (`runs`)
                      # 9: 덜 센 경로의 못 읽은 사유와 보기 (`partial_details`)
                      # 10: run 폴더는 계정 합계에 든 것만 (`runs` 의 outside·stale)
+                     # 11: 한 바퀴를 재는 데 실제로 든 시간 · 파일 수 (`_pass_facts`)
 
 # 지금 형식에 더해 창이 그대로 읽어도 되는 옛 형식 - **칸만 보탠 판**은 바로 앞 번호를
 # 여기에 남긴다 (없는 칸은 빈 셈). 칸의 뜻이 바뀐 판이면 비운다.
@@ -48,7 +50,11 @@ SUMMARY_FORMAT = 10  # 2: 측정 기간·디렉터리 수·잰 합계·디렉터
 # 스캔 DB 를 19.6초 쥐어 수집기 표본 · 사용 기록이 밀리고 홈이 늦게 떴고, 창이 만든 요약에는
 # run 폴더가 없어(`focus` 없이) 'run 폴더별' 이 비었다 (2026-12-07 실기). 새 형식은 다음 밤
 # 스캔이나 `prepare` 가 남긴다 (`save_summaries` 는 지금 형식만 '남겼다' 로 본다).
-SUMMARY_ALSO_READABLE = (9, 8)
+SUMMARY_ALSO_READABLE = (10, 9, 8)
+
+# 이 형식으로 남긴 요약은 다시 만들지 않고 **모자란 칸만 채워** 지금 형식으로 남긴다 (`save_summaries`) - 요약 하나를 다시
+# 만들면 결과 표를 통째로 읽는다.
+SUMMARY_FILLABLE = 10
 
 
 def _summary_key(account_id: str, generation: int, top_n: int, max_depth: int,
@@ -99,6 +105,7 @@ def save_summaries(data_dir: Path, config: config_module.AppConfig) -> int:
 
     settings = config.settings
     top_n, max_depth = settings.detail_scan_top_n, settings.growth_list_max_depth
+    budget = settings.detail_task_timeout_seconds
     with scan_store.session(data_dir) as conn:
         states = scan_store.account_states(conn)
         saved = {
@@ -114,10 +121,15 @@ def save_summaries(data_dir: Path, config: config_module.AppConfig) -> int:
             key = _summary_key(account.account_id, current_gen, top_n, max_depth)
             if saved.get(account.account_id) == key:
                 continue
-            parts = _settled_parts(conn, state, current_gen, current_gen - 1, top_n, max_depth,
-                                   focus=True, cold_min_kb=settings.cleanup_min_size_kb,
-                                   trend_days=settings.folder_history_days,
-                                   account_path=account.path)
+            fillable = _summary_key(account.account_id, current_gen, top_n, max_depth, SUMMARY_FILLABLE)
+            parts = _stored_summary(conn, account.account_id, fillable)
+            if parts is not None:
+                parts.update(_pass_facts(conn, account.account_id, current_gen, budget, parts.get("current_dirs") or 0))
+            else:
+                parts = _settled_parts(conn, state, current_gen, current_gen - 1, top_n, max_depth,
+                                       focus=True, cold_min_kb=settings.cleanup_min_size_kb,
+                                       trend_days=settings.folder_history_days,
+                                       account_path=account.path, budget=budget)
             rows.append((account.account_id, key, json.dumps(_plain(parts), ensure_ascii=False),
                          scan_store.utc_now_iso()))
         ids = [account.account_id for account in config.accounts]
@@ -222,10 +234,11 @@ class AccountScanSnapshot:
     measured_delta_kb: Optional[int] = None
     delta_excluded: List[str] = field(default_factory=list)
     compared_kb: Optional[Tuple[int, int]] = None
-    # 남은 체크포인트를 다 도는 데 걸릴 **대략의** 시간(초). 이 실행이 실제로
-    # 낸 속도의 중앙값 x 남은 개수다. 표본이 모자라면 None
-    # (`scan_store.estimate_remaining_seconds` 참고).
+    # 하는 중인 바퀴에 남은 폴더를 재는 데 걸릴 **대략의** 시간(초) - 지난 바퀴에 그 폴더들에
+    # 든 시간이다 (`pass_time.left_seconds`). 근거가 없으면 None.
     eta_seconds: Optional[float] = None
+    # 하는 중인 바퀴에 지금까지 든 시간 (초). 안 하는 중이면 0.
+    spent_seconds: float = 0.0
     # 계정 경로를 못 봐 건너뛴 까닭·세부·때 (`UNAVAILABLE_*`). 없으면 None.
     unavailable_reason: Optional[str] = None
     unavailable_detail: str = ""
@@ -237,6 +250,13 @@ class AccountScanSnapshot:
     current_started_at: Optional[str] = None
     current_finished_at: Optional[str] = None
     current_measured_kb: Optional[int] = None
+    # 마지막으로 끝낸 바퀴를 재는 데 **실제로 든** 시간 (초, `pass_time.measure`) · 간격을 못 구해 위에서 잡은 값인가 ·
+    # 몇 번에 나눠 쟀나 · 센 파일 수 (`du` 엔진이면 None).
+    pass_seconds: Optional[float] = None
+    pass_rough: bool = False
+    pass_stretches: int = 0
+    current_files: Optional[int] = None
+    # 옛 판(.24.2 까지)의 창이 이 값 x 폴더 수로 한 바퀴를 낸다 - 곱하면 `pass_seconds` 가 되게 적어 둔다.
     seconds_per_dir: Optional[float] = None
     working_started_at: Optional[str] = None
     # 마지막 세대를 끝낼 때 표본이 말하던 사용량 (KB). 화면이 지금 값과 견줘 오늘 밤
@@ -264,7 +284,8 @@ class StatusSnapshot:
 
 def _settled_parts(conn, state, current_gen, previous_gen, top_n, max_depth,
                    focus: bool = False, cold_min_kb: Optional[int] = None,
-                   trend_days: int = 730, account_path: str = "") -> dict:
+                   trend_days: int = 730, account_path: str = "",
+                   budget: float = pass_time.DEFAULT_BUDGET) -> dict:
     """완료된 세대에만 매인 값들. 세대가 바뀌기 전에는 달라지지 않는다.
 
     두 스캔의 날짜는 세대를 끝낼 때 남긴 시각을 먼저 쓴다. 결과 표에서 찾으면
@@ -291,7 +312,7 @@ def _settled_parts(conn, state, current_gen, previous_gen, top_n, max_depth,
                     conn, account_id, current_gen, previous_gen, row["path"]
                 )
 
-    facts = _generation_facts(conn, account_id, current_gen)
+    facts = _generation_facts(conn, account_id, current_gen, budget)
     previous_total = (
         scan_store.measured_total_kb(conn, account_id, previous_gen) if previous_gen else None
     )
@@ -367,7 +388,7 @@ def _settled_parts(conn, state, current_gen, previous_gen, top_n, max_depth,
         ),
         # 상세 스캔 현황(`scan_overview`)이 쓰는 것: 그 세대를 언제부터 언제까지
         # 쟀나(여러 밤에 걸치면 디렉터리마다 잰 날이 다르다), 디렉터리 몇 개였나,
-        # 다 더하면 얼마였나, 디렉터리 하나에 얼마나 걸렸나(완료 일정 어림).
+        # 다 더하면 얼마였나, 재는 데 얼마나 걸렸나(완료 일정 어림).
         **facts,
     }
 
@@ -397,10 +418,11 @@ def _owners_with_change(conn, account_id: str, current_gen, previous_gen) -> Lis
     return rows[:OWNERS_SHOWN]
 
 
-def _generation_facts(conn, account_id: str, generation) -> dict:
+def _generation_facts(conn, account_id: str, generation, budget: float = pass_time.DEFAULT_BUDGET) -> dict:
     if not generation:
         return {"current_dirs": 0, "current_started_at": None, "current_finished_at": None,
-                "current_measured_kb": None, "seconds_per_dir": None}
+                "current_measured_kb": None, "pass_seconds": None, "pass_rough": False, "pass_stretches": 0,
+                "current_files": None, "seconds_per_dir": None}
     dirs, started, finished = scan_store.generation_span(
         conn, account_id, scan_store.BASELINE, generation
     )
@@ -409,10 +431,37 @@ def _generation_facts(conn, account_id: str, generation) -> dict:
         "current_started_at": started,
         "current_finished_at": finished,
         "current_measured_kb": scan_store.measured_total_kb(conn, account_id, generation),
-        "seconds_per_dir": scan_store.seconds_per_checkpoint(
-            conn, account_id, scan_store.BASELINE, generation
-        ),
+        **_pass_facts(conn, account_id, generation, budget, dirs),
     }
+
+
+def _pass_facts(conn, account_id: str, generation: int, budget: float, dirs: int) -> dict:
+    """끝낸 바퀴(폴더 `dirs` 개)를 재는 데 실제로 든 시간 · 파일 수 (`AccountScanSnapshot` 의 같은 이름 칸들)."""
+
+    whole = pass_time.measure(scan_store.finish_times(conn, account_id, scan_store.BASELINE, generation), budget)
+    return {
+        "pass_seconds": whole.seconds if whole.folders else None,
+        "pass_rough": whole.rough,
+        "pass_stretches": whole.stretches,
+        "current_files": scan_store.measured_files(conn, account_id, generation),
+        "seconds_per_dir": whole.seconds / dirs if whole.folders and dirs else None,
+    }
+
+
+def _last_pass(conn, account_id: str, generation, budget: float, cache: Optional[dict]) -> pass_time.PassTime:
+    """마지막으로 끝낸 바퀴의 폴더마다 든 시간 - 하는 중인 계정의 남은 시간을 낼 때만 읽는다. 끝낸 바퀴는 바뀌지
+    않으니 `cache` 에 둔다."""
+
+    if not generation:
+        return pass_time.PassTime()
+    key = ("pass", account_id)
+    held = cache.get(key) if cache is not None else None
+    if held is None or held[0] != generation:
+        held = (generation, pass_time.measure(
+            scan_store.finish_times(conn, account_id, scan_store.BASELINE, generation), budget))
+        if cache is not None:
+            cache[key] = held
+    return held[1]
 
 
 def get_status_snapshot(
@@ -433,6 +482,7 @@ def get_status_snapshot(
 
     clock = clock or datetime.now
     top_n = top_n or config.settings.detail_scan_top_n
+    budget = config.settings.detail_task_timeout_seconds
     now = clock()
 
     # 한 번의 읽기로 묶는다 (`sqlite_db.read_snapshot`): 계정마다 문이 여럿이라 스캔
@@ -470,8 +520,12 @@ def get_status_snapshot(
                     with sqlite_db.paused(conn) if current_gen else nullcontext():
                         settled = _settled_parts(
                             conn, state, current_gen, previous_gen, top_n,
-                            config.settings.growth_list_max_depth,
+                            config.settings.growth_list_max_depth, budget=budget,
                         )
+                elif "pass_seconds" not in settled:
+                    # 판 .24.3 전에 남긴 요약 - 이 칸만 지금 센다 (다음 `prepare` · 스캔이 채워 남긴다)
+                    settled.update(_pass_facts(conn, account.account_id, current_gen, budget,
+                                               settled.get("current_dirs") or 0))
                 remembered = (key, settled)
                 if cache is not None:
                     cache[account.account_id] = remembered
@@ -484,6 +538,14 @@ def get_status_snapshot(
             baseline_counts = scan_store.checkpoint_progress(
                 conn, account.account_id, scan_store.BASELINE, state.working_generation
             )
+            so_far, left = pass_time.PassTime(), None
+            if baseline_counts["total"]:      # 하다 만 바퀴 - 지금까지 든 시간과 남은 시간
+                so_far = pass_time.measure(scan_store.finish_times(
+                    conn, account.account_id, scan_store.BASELINE, state.working_generation), budget)
+                left = pass_time.left_seconds(
+                    _last_pass(conn, account.account_id, current_gen, budget, cache),
+                    scan_store.pending_paths(conn, account.account_id, scan_store.BASELINE, state.working_generation),
+                    so_far)
             accounts_snapshot.append(
                 AccountScanSnapshot(
                     account_id=account.account_id,
@@ -516,7 +578,8 @@ def get_status_snapshot(
                     },
                     pending_baseline_count=pending_baseline_count,
                     baseline_done=baseline_counts["done"] + baseline_counts["error"],
-                    baseline_total=baseline_counts["total"],
+                    # 쪼갠 폴더는 빼고 센다 - 그 조각들이 대신 들어 있다 (넣으면 다 재도 100% 가 안 된다)
+                    baseline_total=baseline_counts["total"] - baseline_counts["split"],
                     partial_paths=settled["partial_paths"],
                     partial_details=[tuple(item) for item in
                                      settled.get("partial_details") or []],
@@ -535,19 +598,18 @@ def get_status_snapshot(
                     measured_kb=scan_store.measured_total_kb(
                         conn, account.account_id, state.working_generation
                     ),
-                    eta_seconds=scan_store.estimate_remaining_seconds(
-                        conn,
-                        account.account_id,
-                        scan_store.BASELINE,
-                        state.working_generation,
-                        pending_baseline_count,
-                    ),
+                    eta_seconds=left,
+                    spent_seconds=so_far.seconds,
                     last_completed_at=state.last_completed_at,
                     used_kb_at_scan=state.used_kb_at_scan,
                     current_dirs=settled.get("current_dirs", 0),
                     current_started_at=settled.get("current_started_at"),
                     current_finished_at=settled.get("current_finished_at"),
                     current_measured_kb=settled.get("current_measured_kb"),
+                    pass_seconds=settled.get("pass_seconds"),
+                    pass_rough=bool(settled.get("pass_rough")),
+                    pass_stretches=int(settled.get("pass_stretches") or 0),
+                    current_files=settled.get("current_files"),
                     seconds_per_dir=settled.get("seconds_per_dir"),
                     # 하는 중인 세대를 처음 잰 때 - 하다 만 계정만 읽는다 (한둘).
                     working_started_at=(

@@ -308,14 +308,14 @@ class LiveCard(QFrame):
         box.addWidget(self.note)
         self.lines: List[tuple] = []
 
-    def show_live(self, story, overview, colors: Dict[str, str], mine: bool = False) -> None:
-        """`mine` 이면 이 창에서 연 스캔 - 창을 닫으면 멈춘다고 말한다."""
+    def show_live(self, story, overview, colors: Dict[str, str], mine: bool = False, slower: float = 1.0) -> None:
+        """`mine` 이면 이 창에서 연 스캔 - 창을 닫으면 멈춘다고 말한다. `slower` 는 `run_history.live_rows`."""
 
         self.setVisible(story is not None)
         if story is None:
             return
         now = story.now or datetime.now()
-        rows = run_history.live_rows(story, overview)
+        rows = run_history.live_rows(story, overview, slower)
         widgets.clear_layout(self.chips_row)
         self.chips: List[Chip] = [
             _chip(run_history.run_kind(story), "doing"), _chip(run_history.run_when(story), "soft"),

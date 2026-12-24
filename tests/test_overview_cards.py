@@ -36,6 +36,9 @@ def _overview(unseen: int = 1):
             account_id=f"a{index}", name=f"acct{index}", state=state,
             done_dirs=100 if state == DONE else (40 if state == DOING else 0), total_dirs=100,
             last_completed_at=now - timedelta(days=index),
+            # 한 바퀴 12시간 30분 - 하는 중인 계정은 시간으로 40% 왔다
+            full_seconds=12.5 * 3600, work_seconds=(7.5 if state == DOING else 12.5) * 3600,
+            time_share=0.4 if state == DOING else None,
         )
         if state == UNSEEN:
             item.unavailable_reason = "missing"

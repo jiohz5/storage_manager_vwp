@@ -23,14 +23,15 @@ NIGHT = SimpleNamespace(detail_scan_window_start_hour=22, detail_scan_window_end
 
 
 def entry(name, last=None, done=0, total=0, dirs=40, speed=60.0, unseen=None, **extra):
-    """스캔 상태 한 줄 (`nightly_scan.AccountScanSnapshot` 의 쓰는 칸만)."""
+    """스캔 상태 한 줄 (`nightly_scan.AccountScanSnapshot` 의 쓰는 칸만). 폴더 하나에 `speed` 초씩 든다."""
 
     values = dict(
         account_id=name, account_name=name, last_completed_at=last,
         baseline_done=done, baseline_total=total, unavailable_reason=unseen,
         current_started_at=None, current_finished_at=None, working_started_at=None,
-        current_measured_kb=None, current_dirs=dirs if last else 0, seconds_per_dir=speed if last else None,
-        eta_seconds=None, previous_scan_at=None,
+        current_measured_kb=None, current_dirs=dirs if last else 0, previous_scan_at=None,
+        pass_seconds=speed * dirs if last else None, spent_seconds=speed * done,
+        eta_seconds=speed * (total - done) if total and last else None,
     )
     values.update(extra)
     return SimpleNamespace(**values)
@@ -78,7 +79,7 @@ class PassTests(unittest.TestCase):
         self.assertTrue(result.pass_estimated)
         self.assertEqual(self.states(result), {"a": scan_overview.DONE, "b": scan_overview.WAITING})
 
-    def test_progress_counts_directories_and_leaves_out_what_cannot_be_seen(self):
+    def test_progress_is_by_time_and_leaves_out_what_cannot_be_seen(self):
         result = overview([
             entry("a", last="2026-10-25T03:00:00", dirs=30),
             entry("c", last="2026-10-20T03:00:00", done=10, total=40),
@@ -87,6 +88,16 @@ class PassTests(unittest.TestCase):
         ], self.NOW, pass_started_at="2026-10-22T22:00:00")
         self.assertEqual((result.done_dirs, result.total_dirs), (30 + 10, 30 + 40 + 30))
         self.assertEqual(result.percent, 40)
+
+    def test_many_small_folders_do_not_make_it_almost_done(self):
+        """폴더 90개를 쟀어도 남은 10개가 다섯 시간이면 거의 끝난 것이 아니다 - 큰 폴더는 쪼개져 늘 뒤에 남는다."""
+
+        result = overview([entry("a", last="2026-10-20T03:00:00", done=90, total=100, pass_seconds=6 * 3600.0,
+                                 spent_seconds=3600.0, eta_seconds=5 * 3600.0)], self.NOW,
+                          pass_started_at="2026-10-22T22:00:00")
+        item, = result.accounts
+        self.assertAlmostEqual(item.fraction, 1 / 6)
+        self.assertEqual((result.percent, item.work_seconds, item.full_seconds), (17, 5 * 3600.0, 6 * 3600.0))
 
     def test_remaining_accounts_go_in_the_nightly_order(self):
         """하다 만 것, 한 번도 못 끝낸 것, 오래전에 끝낸 것 (`nightly_scan._fair_order`)."""
@@ -237,6 +248,18 @@ class ScheduleTests(unittest.TestCase):
         new = next(item for item in result.accounts if item.account_id == "new")
         self.assertEqual(new.total_dirs, 40)
         self.assertEqual(new.work_seconds, 40 * 90.0)
+        self.assertTrue(new.guessed and new.borrowed)
+
+    def test_the_first_pass_is_estimated_from_its_own_speed(self):
+        """한 번도 못 끝낸 계정도 재는 중이면 남에게서 빌리지 않는다."""
+
+        result = overview([entry("a", last="2026-10-25T03:00:00", dirs=40, speed=90.0),
+                           entry("new", done=10, total=40, spent_seconds=3000.0, eta_seconds=9000.0)],
+                          datetime(2026, 10, 26, 14, 0), pass_started_at="2026-10-22T22:00:00")
+        new = next(item for item in result.accounts if item.account_id == "new")
+        self.assertEqual((new.full_seconds, new.work_seconds, new.fraction), (12000.0, 9000.0, 0.25))
+        self.assertTrue(new.guessed)
+        self.assertFalse(new.borrowed)
 
     def test_nothing_left_means_no_nights(self):
         result = overview([entry("a", last="2026-10-25T03:00:00")], datetime(2026, 10, 26, 14, 0),

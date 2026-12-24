@@ -18,7 +18,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from . import i18n, night_story, scan_overview, scan_window
+from . import i18n, night_story, pass_time, scan_overview, scan_window
+from .formatting import length_text
 from .night_story import (
     OUT_CARRY, OUT_CUT, OUT_DONE, OUT_FAILED, OUT_NOT_REACHED, OUT_RUNNING, OUT_SKIPPED, OUT_UNAVAILABLE, Story,
 )
@@ -239,19 +240,6 @@ def title(stretch: Stretch, now: datetime) -> str:
     return text
 
 
-def length_text(seconds: float) -> str:
-    """`8시간` · `1시간 20분` · `40분` · `1분 안 됨`."""
-
-    minutes = int(round(max(0.0, seconds) / 60.0))
-    if minutes < 1:
-        return i18n.t("history.span.moment")
-    hours, rest = divmod(minutes, 60)
-    if not hours:
-        return i18n.t("history.span.minutes", minutes=rest)
-    return i18n.t("history.span.hours", hours=hours) if not rest else i18n.t(
-        "history.span.both", hours=hours, minutes=rest)
-
-
 def clock(moment: Optional[datetime], beside: Optional[datetime] = None) -> str:
     """`06:00` - `beside` 와 날짜가 다르면 `12/24 06:00`."""
 
@@ -449,7 +437,7 @@ def row_why(row: Row) -> Tuple[str, str]:
 
     key, values = row.why
     full = i18n.t(f"night.why.{key}", **values) if key else ""
-    text = "" if row.result == OUT_DONE else full
+    text = "" if row.result == OUT_DONE and key not in night_story.WHY_JOINED_KINDS else full
     if key == night_story.WHY_ERROR:
         from . import error_report
 
@@ -534,26 +522,20 @@ class Live:
     account_id: str
     name: str
     result: str
-    fraction: float = 0.0
+    fraction: float = 0.0                      # 이번 바퀴를 얼마나 왔나 - 시간으로 (모르면 폴더 수로)
+    run_fraction: float = 0.0                  # 그 가운데 이 실행의 몫
     done_dirs: int = 0
     total_dirs: int = 0
-    run_dirs: int = 0                          # 그 가운데 이 실행에서 잰 것
+    run_dirs: int = 0                          # 이 실행에서 잰 폴더
     started: Optional[datetime] = None
     ended: Optional[datetime] = None
-    left_seconds: Optional[float] = None       # 이 실행의 빠르기로 (모르면 None)
-
-    @property
-    def run_fraction(self) -> float:
-        return min(self.fraction, self.run_dirs / self.total_dirs) if self.total_dirs else 0.0
+    left_seconds: Optional[float] = None       # 지난 바퀴에 남은 폴더들에 든 시간으로 (모르면 None)
 
 
-# 이만큼은 재 봐야 남은 시간을 말한다.
-RATE_DIRS = 3
-RATE_SECONDS = 60.0
-
-
-def live_rows(story: Story, overview) -> List[Live]:
-    """도는 실행의 계정마다 - 재는 중 · 기다림 · 끝난 것 차례. 진행은 현황(`scan_overview`)의 이번 바퀴."""
+def live_rows(story: Story, overview, slower: float = 1.0) -> List[Live]:
+    """도는 실행의 계정마다 - 재는 중 · 기다림 · 끝난 것 차례. 재는 중인 계정의 진행과 남은 시간은 방금 읽은 것
+    (`night_story.live`), 나머지는 현황(`scan_overview`)의 이번 바퀴. `slower` 는 지금 세기가 지난 바퀴보다 몇 배
+    느린가 (낮)."""
 
     coverage = {item.account_id: item for item in (overview.accounts if overview is not None else ())}
     now = story.now or datetime.now()
@@ -564,27 +546,74 @@ def live_rows(story: Story, overview) -> List[Live]:
             result = BY_RULE if block.note == journal.NOTE_BACKUP_DAY else QUEUED
         item = coverage.get(block.account_id)
         row = Live(block.account_id, block.name, result, started=block.started, ended=block.ended)
+        if item is not None:
+            row.done_dirs, row.total_dirs, row.fraction = item.done_dirs, item.total_dirs, item.fraction
         if block.pass_dirs is not None:               # 방금 읽은 것 - 현황의 결과 파일은 30초마다다
             row.done_dirs, row.total_dirs = block.pass_dirs
             row.fraction = row.done_dirs / row.total_dirs
-        elif item is not None:
-            row.done_dirs, row.total_dirs, row.fraction = item.done_dirs, item.total_dirs, item.fraction
         if result == OUT_DONE:
             row.fraction, row.run_dirs = 1.0, int(block.done_dirs or 0)
         elif result == QUEUED and item is not None and item.state == scan_overview.DONE:
             row.fraction, row.done_dirs = 0.0, 0      # 앞 바퀴를 끝낸 계정 - 이 실행에서는 처음부터
         elif result == OUT_RUNNING and block.started is not None:
-            spent, measured = (now - block.started).total_seconds(), int(block.done_dirs or 0)
-            row.run_dirs = measured
-            if spent >= RATE_SECONDS and measured >= RATE_DIRS:
-                row.left_seconds = max(0, row.total_dirs - row.done_dirs) * spent / measured
+            row.run_dirs = int(block.done_dirs or 0)
+            row.run_fraction = min(row.fraction, row.run_dirs / row.total_dirs) if row.total_dirs else 0.0
+            if block.pass_left is not None:
+                whole = block.pass_spent + block.pass_left
+                row.left_seconds = block.pass_left * max(1.0, slower)
+                if whole > 0:
+                    row.fraction = block.pass_spent / whole
+                    row.run_fraction = min(row.fraction, (now - block.started).total_seconds() / whole)
         out.append(row)
     order = {OUT_RUNNING: 0, QUEUED: 1, OUT_CARRY: 2, OUT_FAILED: 2, OUT_CUT: 2, OUT_UNAVAILABLE: 2, OUT_DONE: 3}
     return sorted(out, key=lambda row: order.get(row.result, 4))
 
 
+def _clock(entry, outcome: str = "", block=None) -> Optional[Tuple[float, float]]:
+    """계정 하나의 이번 바퀴에 `(든 시간, 다 재면 드는 시간)` 초 - 얼마나 걸릴지 모르면 None (한 번도 끝낸 적 없고 아직
+    표본도 없다). `block` 은 도는 실행의 그 계정 (`night_story`)."""
+
+    size, spent, left = pass_time.clock_of(entry)
+    if block is not None and block.pass_left is not None:       # 방금 읽은 것 (`night_story.live`)
+        spent, left = block.pass_spent, block.pass_left
+    if outcome == OUT_DONE:
+        size = size or block.seconds or 0.0
+        return size, size
+    if left is not None:
+        return spent, spent + left
+    return (0.0, size) if size else None
+
+
+def time_parts(entries) -> Optional[List[Tuple[float, float]]]:
+    """하는 중인 계정들 (`entries`, 스냅샷의 줄) 마다 `(든 시간, 다 재면 드는 시간)` - 하는 중이 아닌 계정은 `(0, 0)`.
+    하나라도 모르면 None (화면은 폴더 수로 낸다)."""
+
+    parts = [_clock(entry) if entry.baseline_total else (0.0, 0.0) for entry in entries]
+    return None if any(part is None for part in parts) else parts
+
+
+def time_share(entries, story: Optional[Story] = None) -> Optional[float]:
+    """머리의 진행률 (0 ~ 1) - **시간으로** 얼마나 왔나. `story` (도는 실행) 를 주면 그것이 맡은 계정들, 없으면 하다 만
+    계정들. `entries` 는 스냅샷의 계정들.
+
+    폴더 수로 내면 작은 폴더 수백 개를 먼저 재고 90% 라 하는데 큰 폴더 몇 개에 시간의 절반이 남는다. 하나라도 얼마나
+    걸릴지 모르면 None."""
+
+    if story is None:
+        parts = time_parts(entries)
+    else:
+        by_id = {entry.account_id: entry for entry in entries}
+        parts = [_clock(by_id[block.account_id], block.outcome, block) for block in story.blocks
+                 if block.account_id in by_id and block.outcome != OUT_SKIPPED
+                 and block.note != journal.NOTE_BACKUP_DAY]
+    if parts is None or any(part is None for part in parts):
+        return None
+    whole = sum(size for _spent, size in parts)
+    return sum(spent for spent, _size in parts) / whole if whole > 0 else None
+
+
 def live_totals(story: Story, entries) -> Tuple[int, int]:
-    """도는 실행이 맡은 계정들의 `(잰 폴더, 잴 폴더)` - 머리의 진행 막대. 예전에는 모든 계정의 합이라, 계정 둘을 골라
+    """도는 실행이 맡은 계정들의 `(잰 폴더, 잴 폴더)` - 머리의 숫자. 예전에는 모든 계정의 합이라, 계정 둘을 골라
     돌려도 다른 계정들의 몫이 섞였다. `entries` 는 스냅샷의 계정들. 한 번도 안 잰 계정이 끼어 있으면 잴 폴더 수를
     몰라 `(0, 0)` - 지어낸 % 를 보이지 않는다."""
 

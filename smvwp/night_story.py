@@ -32,7 +32,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from . import scan_order, scan_store, scan_window
+from . import pass_time, scan_order, scan_store, scan_window
 from .scan_store import run_accounts as journal
 
 MODE_DAY = "day"
@@ -86,8 +86,10 @@ class Block:
     hours: List[Tuple[datetime, int, int]] = field(default_factory=list)
     # 결과의 까닭 `(열쇠, 값)` - 화면 글 `night.why.<열쇠>` (`explain`)
     why: Tuple[str, Dict[str, str]] = ("", {})
-    # 지금 재는 계정이면 이번 바퀴의 `(잰 폴더, 잴 폴더)` (`live` 만 채운다)
+    # 지금 재는 계정이면 이번 바퀴의 `(잰 폴더, 잴 폴더)` · 지금까지 든 시간 · 남은 시간 (초, `live` 만 채운다)
     pass_dirs: Optional[Tuple[int, int]] = None
+    pass_spent: float = 0.0
+    pass_left: Optional[float] = None
 
     @property
     def tonight_dirs(self) -> int:
@@ -422,6 +424,7 @@ def history(data_dir: Path, days: float = HISTORY_DAYS, guard_events: Optional[l
             if run["ended_at"]:
                 told[key] = (ended, story)
             stories.append(story)
+    join_passes(stories)
     for key in [key for key in list(_TOLD) if key[0] == str(data_dir) and key not in told]:
         _TOLD.pop(key, None)      # 창의 상태 작업자와 이 창에서 연 스캔이 함께 부를 수 있다
     _TOLD.update(told)
@@ -442,8 +445,13 @@ def _old_end(conn, data_dir: Path, story: Story) -> Tuple[str, str]:
         return "", ""
 
 
-def live(data_dir: Path, run_id: str) -> Optional[Story]:
-    """지금 도는 실행 하나 - 계정마다 어디까지 왔나 (몇 초마다 읽으므로 줄만, 안전장치 기록은 안 읽는다)."""
+# 마지막으로 끝낸 바퀴의 폴더마다 든 시간 `{(자료 폴더, 계정): (세대, pass_time.PassTime)}` - 바뀌지 않는 값이다.
+_PASSES: Dict = {}
+
+
+def live(data_dir: Path, run_id: str, budget: float = pass_time.DEFAULT_BUDGET) -> Optional[Story]:
+    """지금 도는 실행 하나 - 계정마다 어디까지 왔나 (몇 초마다 읽으므로 줄만, 안전장치 기록은 안 읽는다). `budget` 은
+    폴더 하나의 예산 (설정 `detail_task_timeout_seconds`)."""
 
     if not run_id:
         return None
@@ -459,10 +467,67 @@ def live(data_dir: Path, run_id: str) -> Optional[Story]:
                 state = scan_store.get_account_state(conn, block.account_id)
                 counts = scan_store.checkpoint_progress(
                     conn, block.account_id, scan_store.BASELINE, state.working_generation)
-                if counts["total"]:
-                    block.pass_dirs = (counts["done"] + counts["error"], counts["total"])
+                whole = counts["total"] - counts["split"]       # 쪼갠 폴더는 그 조각들이 대신한다
+                if whole > 0:
+                    block.pass_dirs = (counts["done"] + counts["error"], whole)
+                    _add_left(conn, data_dir, block, state, budget)
     explain(story)
     return story
+
+
+def _add_left(conn, data_dir: Path, block: Block, state, budget: float) -> None:
+    """이번 바퀴에 지금까지 든 시간과 남은 시간 - 남은 폴더들에 지난 바퀴에 든 시간으로 (`pass_time`)."""
+
+    key, last = (str(data_dir), block.account_id), state.last_completed_generation
+    if last and _PASSES.get(key, (None,))[0] != last:
+        _PASSES[key] = (last, pass_time.measure(
+            scan_store.finish_times(conn, block.account_id, scan_store.BASELINE, last), budget))
+    so_far = pass_time.measure(
+        scan_store.finish_times(conn, block.account_id, scan_store.BASELINE, state.working_generation), budget)
+    block.pass_spent = so_far.seconds
+    block.pass_left = pass_time.left_seconds(
+        _PASSES[key][1] if last else None,
+        scan_store.pending_paths(conn, block.account_id, scan_store.BASELINE, state.working_generation), so_far)
+
+
+def join_passes(stories: Sequence[Story]) -> None:
+    """이어서 끝낸 계정에 그 **바퀴 전체** 를 붙인다 (`stories` 는 새것부터, `history`).
+
+    2026-12-24 사용자 "수십 테라바이트의 프로젝트 계정이 1분 완료라는 게 이해가 안 됨" - 앞 밤들에 거의 다 재고 마지막 몇
+    폴더만 이 밤에 끝낸 계정은 '끝냄 · 1분' 이었다. 이제 이 바퀴를 몇 번에 나눠 모두 얼마 걸렸는지 말한다."""
+
+    from .formatting import length_text
+
+    passes: Dict[str, List[float]] = {}         # 계정 -> 하는 중인 바퀴에 실행마다 든 시간
+    midway: Dict[str, bool] = {}                # 그 바퀴가 여기 든 실행들보다 앞에서 시작했나
+    for story in reversed(stories):
+        for block in story.blocks:
+            end = block.ended or story.ended
+            if block.started is None or end is None:
+                continue
+            if block.account_id not in passes:
+                passes[block.account_id] = []
+                midway[block.account_id] = block.reason == scan_order.REASON_RESUME
+            spans = passes[block.account_id]
+            spans.append(max(0.0, (end - block.started).total_seconds()))
+            if block.outcome != OUT_DONE:
+                continue
+            if len(spans) > 1 or midway[block.account_id]:
+                block.why = (WHY_JOINED_LEAST if midway[block.account_id] else WHY_JOINED,
+                             {"parts": str(len(spans)), "total": length_text(sum(spans))})
+            del passes[block.account_id]
+
+
+def share_passes(night: Optional[Story], stories: Sequence[Story]) -> None:
+    """요약 '지난밤' 에도 같은 말 (`join_passes`) - 따로 읽은 이야기라 같은 실행에서 옮긴다."""
+
+    told = next((story for story in stories if night is not None and story.run_id == night.run_id), None)
+    if told is None:
+        return
+    joined = {block.account_id: block.why for block in told.blocks if block.why[0] in WHY_JOINED_KINDS}
+    for block in night.blocks:
+        if block.outcome == OUT_DONE and block.account_id in joined:
+            block.why = joined[block.account_id]
 
 
 # '세기마다 돈 시간' 을 며칠 치 더하나.
@@ -520,53 +585,60 @@ def week_usage(data_dir: Path, events) -> Optional[object]:
 
 @dataclass
 class Pace:
-    """계정 하나의 이 밤 빠르기와 한 바퀴 어림 (현황 '이 밤 계정마다' 의 '이 바퀴' · '한 바퀴' 칸).
+    """계정 하나의 한 바퀴에 밤이 몇 번 드나 (현황 '이 밤 계정마다' 의 '이 바퀴' · '한 바퀴' 칸).
 
-    폴더는 체크포인트 수 - 바퀴의 잴 폴더 수(`total`)와 같은 셈이라 비율이 맞는다. 폴더마다 크기가
-    달라 어림이다 (화면이 '어림' 이라 말한다)."""
+    지난 바퀴를 재는 데 **실제로 든 시간**으로 낸다 (`pass_time`). 예전에는 이 밤에 잰 폴더 수의 빠르기로 냈다 - 이 밤에
+    작은 폴더만 쟀으면 하룻밤, 큰 폴더 몇 개만 쟀으면 일흔 밤이 나왔다."""
 
     total: int                 # 이번 바퀴에 잴 폴더
     done: int                  # 이번 바퀴에 잰 폴더 (이 밤 것 포함)
     tonight: int               # 이 밤에 잰 폴더
     worked_hours: float        # 이 밤에 그 계정을 잰 시간
     night_hours: float         # 밤 시간창의 길이
-    per_hour: Optional[float]  # 시간마다 폴더
-    per_night: Optional[int]   # 밤 내내 그 계정만 잰다면 한 밤에 폴더 몇
-    nights_per_pass: Optional[int]   # 그 빠르기로 한 바퀴에 밤 몇 번
-    nights_left: Optional[int]       # 남은 폴더에 밤 몇 번
+    full_seconds: float = 0.0  # 한 바퀴에 드는 시간 (모르면 0)
+    left_seconds: float = 0.0  # 이번 바퀴에 남은 시간
+    share: float = 0.0         # 이번 바퀴를 얼마나 왔나 (0 ~ 1)
+
+    def _nights(self, seconds: float) -> int:
+        return -(-int(round(seconds)) // max(1, int(self.night_hours * 3600)))
 
     @property
-    def done_fraction(self) -> float:
-        return min(1.0, self.done / self.total) if self.total else 0.0
+    def nights_per_pass(self) -> Optional[int]:
+        """밤 내내 그 계정만 잰다면 한 바퀴에 밤 몇 번. 모르면 None."""
+
+        return max(1, self._nights(self.full_seconds)) if self.full_seconds > 0 and self.night_hours > 0 else None
+
+    @property
+    def nights_left(self) -> Optional[int]:
+        if self.nights_per_pass is None:
+            return None
+        return self._nights(self.left_seconds)
 
     @property
     def tonight_fraction(self) -> float:
         """이 바퀴 가운데 이 밤에 잰 몫 (앞 바퀴를 끝내고 새 바퀴로 넘어갔으면 넘는 몫은 자른다)."""
 
-        return min(self.done_fraction, self.tonight / self.total) if self.total else 0.0
+        if self.full_seconds > 0:
+            return min(self.share, self.worked_hours * 3600 / self.full_seconds)
+        return min(self.share, self.tonight / self.total) if self.total else 0.0
 
 
-def pace(block: Block, total: int, done: int, night_hours: float,
-         now: Optional[datetime] = None) -> Optional[Pace]:
-    """`block` 의 이 밤 빠르기로 한 바퀴 (`total` 폴더) 에 밤이 몇 번 드나. 이 밤에 못 돌았으면 None."""
+def pace(block: Block, total: int, done: int, night_hours: float, now: Optional[datetime] = None,
+         full_seconds: float = 0.0, left_seconds: float = 0.0, share: Optional[float] = None) -> Optional[Pace]:
+    """`block` 의 계정이 한 바퀴에 밤이 몇 번 드나. 이 밤에 못 돌았으면 None. `full_seconds` 는 지난 바퀴에 실제로 든
+    시간 (모르면 0), `share` 는 이번 바퀴를 얼마나 왔나 (없으면 폴더 수로)."""
 
     if block.started is None:
         return None
-    tonight = block.tonight_dirs or int(block.done_dirs or 0)
     seconds = block.seconds
     if seconds is None:
         seconds = max(0.0, ((now or datetime.now()) - block.started).total_seconds())
-    hours = seconds / 3600.0
-    per_hour = tonight / hours if tonight and hours >= 0.05 else None
-    per_night = int(per_hour * night_hours) if per_hour and night_hours > 0 else None
     total = max(int(total or 0), int(done or 0))
-    nights = left = None
-    if per_night:
-        nights = max(1, -(-total // per_night)) if total else None
-        left = -(-max(0, total - int(done or 0)) // per_night)
-    return Pace(total=total, done=int(done or 0), tonight=tonight, worked_hours=hours,
-                night_hours=night_hours, per_hour=per_hour, per_night=per_night,
-                nights_per_pass=nights, nights_left=left)
+    if share is None:
+        share = min(1.0, int(done or 0) / total) if total else 0.0
+    return Pace(total=total, done=int(done or 0), tonight=block.tonight_dirs or int(block.done_dirs or 0),
+                worked_hours=seconds / 3600.0, night_hours=night_hours, full_seconds=float(full_seconds or 0.0),
+                left_seconds=float(left_seconds or 0.0), share=share)
 
 
 def colors(story: "Story", palette: Sequence[str], other: str) -> Dict[str, str]:
@@ -653,6 +725,9 @@ WHY_ERROR = "error"                # 재다 오류 - E 코드와 글
 WHY_ERROR_UNKNOWN = "error_unknown"
 WHY_CARRY = "carry"                # 스캔 시간이 끝나 멈춤 - 다음 실행이 잇는다
 WHY_CARRY_STOP = "carry_stop"      # 시간이 남았는데 실행이 멈춤 (멈춤 요청 · 잠금 잃음 · 실행째 오류)
+WHY_JOINED = "joined"              # 끝냄 - 앞 실행에서 재던 것을 이어서 (바퀴 전체는 몇 번에 나눠 얼마)
+WHY_JOINED_LEAST = "joined_least"  # 위와 같은데 그 바퀴의 처음은 기록 밖 (`HISTORY_DAYS` 보다 전)
+WHY_JOINED_KINDS = (WHY_JOINED, WHY_JOINED_LEAST)
 WHY_BACKUP_DAY = "backup_day"      # 평일 밤 · 주말 - 백업 계정은 평일 낮에만 (2026-12-18)
 WHY_NO_ROOTS = "no_roots"          # 백업 계정인데 담기는 위치가 없어 재지 않음
 WHY_RUN_KILLED = "run_killed"      # 실행째 끊겨 이 계정까지 오지 못함

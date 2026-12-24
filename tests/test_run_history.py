@@ -592,11 +592,19 @@ class LiveTests(_Data):
         self.add("r", at(24, 9), None, "running", [
             ("a", journal.DONE, at(24, 9), at(24, 9, 20), 8, 0), ("b", journal.RUNNING, at(24, 9, 20), None),
             ("c", journal.PLANNED, None)], by="gui", mode="day", picked=3)
+        # b 의 지난 바퀴 - 폴더 50개에 4분씩 (200분). 이번 바퀴는 어젯밤 20개, 이 실행에서 10개, 남은 것 20개.
+        last = [(f"/b/{i}", iso(at(20, 22) + timedelta(minutes=4 * (i + 1)))) for i in range(50)]
+        this = [(f"/b/{i}", iso(at(23, 22) + timedelta(minutes=4 * (i + 1)))) for i in range(20)] \
+            + [(f"/b/{i}", iso(at(24, 9, 20) + timedelta(minutes=4 * (i - 19)))) for i in range(20, 30)]
         with scan_store.session(self.data_dir) as conn:
             conn.executemany(
                 "INSERT INTO scan_checkpoints (account_id, kind, generation, path, depth, status, size_kb, scanned_at) "
-                "VALUES ('b', 'baseline', 2, ?, 1, 'done', 5, ?)", [(f"/b/{i}", iso(at(24, 9, 40))) for i in range(10)])
+                "VALUES ('b', 'baseline', ?, ?, 1, ?, 5, ?)",
+                [(1, path, "done", moment) for path, moment in last] + [(2, path, "done", moment) for path, moment in this]
+                + [(2, f"/b/{i}", "pending", None) for i in range(30, 50)])
+            scan_store.mark_generation_completed(conn, "b", 1)
             conn.commit()
+        night_story._PASSES.clear()
         self.story = night_story.live(self.data_dir, "r")
         items = [SimpleNamespace(account_id=name, done_dirs=done, total_dirs=total, fraction=done / total, state=state)
                  for name, done, total, state in (("a", 8, 8, "done"), ("b", 30, 50, "doing"), ("c", 20, 20, "done"))]
@@ -606,8 +614,11 @@ class LiveTests(_Data):
         rows = run_history.live_rows(self.story, self.overview)
         self.assertEqual([(row.name, row.result, round(row.fraction, 2)) for row in rows],
                          [("b", "running", 0.6), ("c", "queued", 0.0), ("a", "done", 1.0)])
-        # 40분에 10개 - 남은 20개는 80분
+        # 남은 20개는 지난 바퀴에 80분 - 한 바퀴 200분 가운데 이 실행이 40분
         self.assertEqual((rows[0].run_dirs, round(rows[0].left_seconds / 60)), (10, 80))
+        self.assertAlmostEqual(rows[0].run_fraction, 0.2)
+        # 낮 세기가 두 배 느리면 남은 시간도 두 배
+        self.assertEqual(round(run_history.live_rows(self.story, self.overview, 2.0)[0].left_seconds / 60), 160)
         self.assertEqual(run_history.live_summary(self.story, rows),
                          "고른 계정 3개 가운데 1개 끝냄 · 1개 재는 중 · 1개 기다림")
 
@@ -641,14 +652,22 @@ class LiveTests(_Data):
     def test_progress_is_read_now_not_from_the_half_minute_file(self):
         """결과 파일은 30초마다라, 막 시작한 계정은 0% 로 서 있었다."""
 
-        with scan_store.session(self.data_dir) as conn:
-            scan_store.mark_generation_completed(conn, "b", 1)
-            conn.executemany("INSERT INTO scan_checkpoints (account_id, kind, generation, path, depth, status) "
-                             "VALUES ('b', 'baseline', 2, ?, 1, 'pending')", [(f"/b/later{i}",) for i in range(30)])
-            conn.commit()
-        story = night_story.live(self.data_dir, "r")
-        row = run_history.live_rows(story, None)[0]
-        self.assertEqual((row.name, row.done_dirs, row.total_dirs, row.run_dirs), ("b", 10, 40, 10))
+        row = run_history.live_rows(self.story, None)[0]
+        self.assertEqual((row.name, row.done_dirs, row.total_dirs, row.run_dirs, round(row.fraction, 2)),
+                         ("b", 30, 50, 10, 0.6))
+
+    def test_the_percentage_in_the_header_is_by_time(self):
+        def snap(name, whole, spent=0.0, left=None):
+            return SimpleNamespace(account_id=name, pass_seconds=whole, spent_seconds=spent, eta_seconds=left,
+                                   baseline_total=10 if left is not None else 0)
+
+        entries = [snap("a", 1200.0), snap("b", 12000.0, 1.0, 1.0), snap("c", 6000.0), snap("z", 90000.0, 5.0, 5.0)]
+        # a 끝냄 20분 + b 는 방금 읽은 것 (120분 왔고 80분 남음) + c 는 아직 (100분), 맡지 않은 z 는 빼고
+        self.assertAlmostEqual(run_history.time_share(entries, self.story), (20 + 120) / (20 + 200 + 100))
+        self.assertAlmostEqual(run_history.time_share(entries[3:]), 0.5)
+        entries[2].pass_seconds = None
+        self.assertIsNone(run_history.time_share(entries, self.story), "한 번도 못 잰 계정 - 얼마나 남았는지 모른다")
+        self.assertIsNone(run_history.time_share([]))
 
     def test_the_card(self):
         from tests.test_gui_smoke import _app

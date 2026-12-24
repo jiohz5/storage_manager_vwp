@@ -4,9 +4,9 @@
 모든 계정을 돌았다: 낮은 백업이 먼저라, 프로젝트를 보려고 눌러도 백업부터 재고 있었다. 이제 고른 계정만 고른 차례로
 잰다 (`nightly_scan.run_nightly_scan(only=)`). 고르기 전에 걸릴 시간이 보이게 여기서 어림한다.
 
-어림은 '하루 한 바퀴 되나' 와 같은 재료다 - 계정마다 지난번에 잰 폴더 수 x 폴더 하나에 든 시간
-(`scan_overview.AccountCoverage`), 낮은 스레드가 적은 만큼 느리게 (`daily_pass` 와 같은 비). 줄은 스캔과 같다
-(`night_plan`)."""
+어림은 '하루 한 바퀴 되나' 와 같은 재료다 - 계정마다 지난 바퀴를 재는 데 실제로 든 시간
+(`scan_overview.AccountCoverage`), 밤에 잰 것을 낮에 재면 스레드가 적은 만큼 느리게 (`daily_pass` 와 같은 비). 줄은
+스캔과 같다 (`night_plan`)."""
 
 from __future__ import annotations
 
@@ -82,7 +82,8 @@ def choices(overview, config, now: Optional[datetime] = None) -> List[Choice]:
             choice.last_completed_at = item.last_completed_at
             choice.resumes = item.state == scan_overview.DOING
             choice.fraction = item.fraction if choice.resumes else 0.0
-            choice.seconds = (item.work_seconds if choice.resumes else item.full_seconds) * times
+            choice.seconds = (item.work_seconds if choice.resumes else item.full_seconds) * (
+                1.0 if item.by_day else times)
             choice.guessed = item.guessed
         out.append(choice)
     return sorted(out, key=lambda choice: (choice.backup, choice.last_completed_at or datetime.min, choice.name))

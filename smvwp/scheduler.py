@@ -352,6 +352,14 @@ class ScanStatusWorker(ThreadWorker):
         except AttributeError:  # pragma: no cover - 흉내 낸 스냅샷
             pass
 
+    def _folder_budget(self) -> float:
+        """폴더 하나의 예산 (초) - 재던 때가 아닌 간격을 가리는 데 쓴다 (`pass_time`)."""
+
+        from . import pass_time
+
+        settings = getattr(self._get_config(), "settings", None)
+        return float(getattr(settings, "detail_task_timeout_seconds", pass_time.DEFAULT_BUDGET))
+
     def _attach_night(self, snapshot) -> None:
         """요약 '지난밤' 이야기 · 최근 이레의 실행들 · 지금 도는 낮 실행을 붙인다 - 못 읽어도 상태는 그대로
         (`night_story`)."""
@@ -384,7 +392,7 @@ class ScanStatusWorker(ThreadWorker):
         night, history, live = self._night[1]
         if night_view.other_run(night, live_id):
             self._live = fresh(self._live, self.LIVE_EVERY, live_id,
-                               lambda: (None, None, night_story.live(self._data_dir, live_id)))
+                               lambda: (None, None, night_story.live(self._data_dir, live_id, self._folder_budget())))
             live = self._live[1][2]
         elif not live_id:
             live = None

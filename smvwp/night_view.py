@@ -91,8 +91,9 @@ def tell(data_dir: Path) -> Tuple[Optional["night_story.Story"], List["night_sto
     except Exception:  # 안전장치 기록을 못 읽어도 이야기는 선다
         events = []
     night = night_story.load(data_dir, events, live_run_id=live_id)
-    return night, night_story.history(data_dir, guard_events=events, live_run_id=live_id), \
-        night_story.live(data_dir, live_id) if other_run(night, live_id) else None
+    history = night_story.history(data_dir, guard_events=events, live_run_id=live_id)
+    night_story.share_passes(night, history)
+    return night, history, night_story.live(data_dir, live_id) if other_run(night, live_id) else None
 
 
 def other_run(night, live_id: str) -> bool:

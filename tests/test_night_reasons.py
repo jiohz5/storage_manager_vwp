@@ -479,15 +479,21 @@ class StoryReasonTests(unittest.TestCase):
         self.assertEqual(block.done_dirs, 3, "끝 기록이 없어도 잰 폴더를 센다")
         self.assertEqual((block.tonight_dirs, block.tonight_kb), (3, 3072))
 
-    def test_pace_turns_tonight_into_nights_per_pass(self):
+    def test_nights_per_pass_come_from_the_time_the_last_pass_took(self):
+        """예전에는 이 밤에 잰 폴더 수의 빠르기로 냈다 - 작은 폴더만 잰 밤이면 하룻밤, 큰 폴더 몇 개면 일흔 밤."""
+
         block = night_story.Block("p", "p", "project", "age", False, 0, 0, "v", journal.DONE,
                                   self.at, self.at + timedelta(hours=2), outcome=night_story.OUT_CARRY)
-        block.hours = [(self.at, 300, 0), (self.at + timedelta(hours=1), 300, 0)]
-        pace = night_story.pace(block, total=10000, done=2600, night_hours=8)
-        self.assertEqual((pace.per_hour, pace.per_night), (300.0, 2400))
-        self.assertEqual((pace.nights_per_pass, pace.nights_left), (5, 4))
-        self.assertAlmostEqual(pace.tonight_fraction, 0.06)
-        self.assertAlmostEqual(pace.done_fraction, 0.26)
+        block.hours = [(self.at, 3, 0), (self.at + timedelta(hours=1), 2, 0)]
+        hour = 3600.0
+        pace = night_story.pace(block, total=400, done=380, night_hours=8, full_seconds=20 * hour,
+                                left_seconds=9 * hour, share=0.55)
+        self.assertEqual((pace.nights_per_pass, pace.nights_left, pace.tonight), (3, 2, 5))
+        self.assertAlmostEqual(pace.tonight_fraction, 0.1)
+        self.assertAlmostEqual(pace.share, 0.55)
+        # 끝낸 바퀴가 없으면 밤 수는 모르고, 진행은 폴더 수로
+        unknown = night_story.pace(block, total=400, done=100, night_hours=8)
+        self.assertEqual((unknown.nights_per_pass, unknown.nights_left, unknown.share), (None, None, 0.25))
 
     def test_time_split_shows_walk_db_wait_index_other(self):
         block = night_story.Block("p", "p", "project", "age", False, 0, 0, "v", journal.DONE,
@@ -580,10 +586,10 @@ class OverviewHoursTests(unittest.TestCase):
                          theme.ACCOUNT_COLORS[1])
         bar = table.cellWidget(0, module.N_PASS)
         self.assertIsInstance(bar, PassBar)
-        self.assertEqual(bar.text, "40% · 이 밤 +30%", "a4 는 100 가운데 40 - 그 가운데 30 이 이 밤")
-        # 이 밤 2.5시간에 30개 -> 시간당 12 · 밤 8시간이면 96개 -> 한 바퀴 100 은 2밤, 남은 60 은 1밤
+        self.assertEqual(bar.text, "40% · 이 밤 +20%", "한 바퀴 12시간 30분 가운데 이 밤 2시간 30분 - 폴더 수(30%)가 아니라 시간으로")
+        # 한 바퀴 12시간 30분은 밤 8시간으로 2밤, 남은 7시간 30분은 1밤
         self.assertEqual(self.texts(0, module.N_NIGHTS), ["남은 1밤", "2밤"])
-        self.assertIn("시간당 12", table.cellWidget(0, module.N_NIGHTS).toolTip())
+        self.assertIn("실제로 든 시간 12시간 30분", table.cellWidget(0, module.N_NIGHTS).toolTip())
         self.assertEqual(self.texts(0, module.N_SPEED), ["-"], "도는 중 - 시간은 계정을 끝낼 때 남는다")
         self.assertEqual(self.texts(1, module.N_SPEED), ["3/초", "걷기 33%"])
         tip = table.cellWidget(1, module.N_SPEED).toolTip()

@@ -54,8 +54,9 @@ def entry(name, hours, last, done=0.0, unseen=None):
     return SimpleNamespace(
         account_id=name, account_name=name, last_completed_at=last.isoformat() if last else None,
         baseline_done=int(dirs * done), baseline_total=dirs if done else 0, unavailable_reason=unseen,
-        current_started_at=None, current_finished_at=None, working_started_at=None, current_measured_kb=None,
-        current_dirs=dirs, seconds_per_dir=hours * HOUR / dirs, eta_seconds=None, previous_scan_at=None)
+        current_started_at=None, current_finished_at=None, working_started_at=None, previous_scan_at=None,
+        current_dirs=dirs, current_measured_kb=int(hours * 1024 ** 3), current_files=int(hours * 1_000_000),
+        pass_seconds=hours * HOUR, spent_seconds=hours * HOUR * done, eta_seconds=hours * HOUR * (1 - done) if done else None)
 
 
 class _Volumes(unittest.TestCase):
@@ -430,8 +431,9 @@ class PageTests(_Volumes):
         texts = [[table.item(row, column).text() if table.item(row, column) else
                   table.cellWidget(row, column).findChild(Chip).text() for column in range(table.columnCount())]
                  for row in range(table.rowCount())]
-        self.assertEqual(texts[0], ["p1", "9일 전", "12시간", "갈래 1 · 22:00 → 06:00", "97% 까지 · 이어서", "2밤째", "v1"])
-        self.assertEqual(texts[2][3:5], ["-", "차례 못 옴"])
+        self.assertEqual(texts[0], ["p1", "12.0 TB · 1,200만개", "9일 전", "12시간", "갈래 1 · 22:00 → 06:00",
+                                    "97% 까지 · 이어서", "2밤째", "v1"])
+        self.assertEqual(texts[2][4:6], ["-", "차례 못 옴"])
         self.assertEqual([row[0] for row in texts], ["p1", "p2", "p3", "p4"])
         self.assertFalse(self.page.daily_chart.isHidden())
         name, when, chips = self.page.daily_windows[0]

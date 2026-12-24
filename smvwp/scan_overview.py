@@ -21,10 +21,12 @@
 
 남은 계정을 야간 스캔이 도는 순서(`nightly_scan._fair_order` 와 같은 규칙: 하다 만
 것, 한 번도 못 끝낸 것, 오래전에 끝낸 것)대로 밤 시간창에 채운다 - 빈 갈래가 다음 계정을
-집는 것까지 실제 스캔과 같은 줄로 (`night_plan`). 계정 하나의 남은 일은 남은 디렉터리 x
-디렉터리 하나에 걸린 시간이다 - 그 계정이 지난번에 낸 중앙값, 없으면 다른 계정들의
-중앙값. 지난 밤들의 관측으로 낸 어림이라 디렉터리 크기가 고르지 않으면 어긋난다.
-화면도 그렇게 말한다.
+집는 것까지 실제 스캔과 같은 줄로 (`night_plan`). 계정 하나의 일은 **지난 바퀴를 재는 데
+실제로 든 시간**이고, 하다 만 계정은 지난 바퀴에 그 남은 폴더들에 든 시간이다 (`pass_time`).
+한 번도 못 끝낸 계정은 다른 계정들의 가운데 값을 빌린다. 진행률도 시간으로 낸다 - 폴더 수로는
+큰 폴더가 뒤에 남아 95% 인데 시간은 절반이 남는다.
+
+(2026-12-24 까지는 폴더 하나에 걸린 시간의 중앙값 x 폴더 수였다 - 여섯 시간짜리 계정이 몇 분으로 나왔다.)
 
 백업 계정은 평일 밤에 돌지 않는다 (`nightly_scan.night_projects_only`) - 주말 · 공휴일 구간에
 프로젝트가 모두 끝난 뒤, 아니면 평일 낮. 그래서 끝 예상은 밤에 도는 계정까지다.
@@ -38,15 +40,17 @@ from datetime import datetime, timedelta
 from statistics import median
 from typing import Dict, List, Optional
 
-from . import formatting, i18n, night_plan, notable, scan_digest, scan_order, scan_window, tiers
+from . import formatting, i18n, night_plan, notable, pass_time, scan_digest, scan_order, scan_window, tiers
 
 DONE = "done"          # 이번 바퀴에 끝냈다
 DOING = "doing"        # 재다 말았다 (다음 밤에 이어서)
 WAITING = "waiting"    # 이번 바퀴에 아직
 UNSEEN = "unseen"      # 지난번에 경로를 못 봤다
 
-# 근거가 하나도 없을 때의 어림. 디렉터리 하나 2분, 계정 하나에 디렉터리 40개.
-FALLBACK_SECONDS_PER_DIR = 120.0
+# 근거가 하나도 없을 때의 어림 - 한 바퀴 80분, 폴더 40개.
+FALLBACK_SECONDS = 80 * 60.0
+# 바퀴를 처음 잰 때부터 마지막까지가 이보다 짧으면 한 번에 잰 것으로 본다 (`_spanned_seconds`).
+ONE_SITTING = 16 * 3600.0
 FALLBACK_DIRS = 40
 
 # 일정은 이 밤 수까지만 채운다. 그보다 길면 "몇 밤 넘게" 로만 말한다.
@@ -73,10 +77,16 @@ class AccountCoverage:
     change_excluded: int = 0
     current_kb: Optional[int] = None   # 지금 쓰는 양 - 그 계정만의 값을 알 때만 (아래)
     work_seconds: float = 0.0          # 다음에 잴 때 걸릴 일 어림 (하는 중이면 남은 일)
-    # 한 바퀴를 처음부터 다 잴 때 걸릴 일 어림 (`daily_pass` - 하루 한 바퀴 되나). 디렉터리 수나
-    # 빠르기를 다른 계정에서 빌렸으면 `guessed`.
+    # 한 바퀴를 처음부터 다 잴 때 걸릴 일 (`daily_pass` - 하루 한 바퀴 되나) - 지난 바퀴에 실제로 든 시간. 그 값이 없어
+    # 다른 계정에서 빌렸거나 하는 중인 첫 바퀴에서 어림했으면 `guessed`.
     full_seconds: float = 0.0
     guessed: bool = False
+    borrowed: bool = False             # 다른 계정들의 가운데 값이다 (이 계정에서 잰 것이 없다)
+    # 하는 중인 바퀴를 시간으로 얼마나 왔나 (0 ~ 1). 모르면 None - 폴더 수로 말한다.
+    time_share: Optional[float] = None
+    files: Optional[int] = None        # 지난 바퀴에 센 파일 수 - 걸리는 시간은 용량이 아니라 이것으로 정해진다
+    stretches: int = 0                 # 지난 바퀴를 몇 번에 나눠 쟀나
+    by_day: bool = False               # 지난 바퀴를 낮 시간에 끝냈다 - 그 시간은 이미 낮 세기의 것이다
     order: Optional[int] = None        # 야간 스캔이 몇 번째로 도나 (1부터). 안 돌면 None
     # 이번 바퀴에 끝낸 계정까지 다 세운 차례 (1부터, 경로를 못 본 계정은 None) - 바퀴를 끝낸 계정도 시간이
     # 남으면 다시 돈다 (`daily_pass` 가 이 차례로 모든 계정을 돌려 본다). `urgent` 면 빈 갈래가 먼저 집는다.
@@ -89,8 +99,12 @@ class AccountCoverage:
 
     @property
     def fraction(self) -> float:
+        """이번 바퀴를 얼마나 왔나 - 시간으로 (모르면 폴더 수로)."""
+
         if self.state == DONE:
             return 1.0
+        if self.time_share is not None:
+            return self.time_share
         return (self.done_dirs / self.total_dirs) if self.total_dirs else 0.0
 
     @property
@@ -158,10 +172,14 @@ class Overview:
 
     @property
     def percent(self) -> int:
-        """디렉터리 기준 진행률. 잴 것이 없으면 100."""
+        """모든 계정의 진행률 - 계정마다 한 바퀴에 드는 시간으로 무게를 준다. 잴 것이 없으면 100."""
 
-        total = self.total_dirs
-        return int(round(100 * self.done_dirs / total)) if total else 100
+        visible = [item for item in self.accounts if item.state != UNSEEN]
+        whole = sum(item.full_seconds for item in visible)
+        if whole <= 0:
+            total = self.total_dirs
+            return int(round(100 * self.done_dirs / total)) if total else 100
+        return int(round(100 * sum(item.fraction * item.full_seconds for item in visible) / whole))
 
     @property
     def queue(self) -> List[AccountCoverage]:
@@ -223,7 +241,7 @@ def build(
         _coverage(entry, by_id[entry.account_id], pass_start, latest_samples.get(entry.account_id))
         for entry in entries
     ]
-    _fill_work(accounts, entries)
+    _fill_work(accounts, entries, settings)
 
     # 밤의 예고다 - 백업 계정은 프로젝트 몫이 다 끝난 뒤 (`scan_order` 의 '낮은 백업 위주').
     from . import health
@@ -317,30 +335,59 @@ def _current_kb(sample, account) -> Optional[int]:
     return None
 
 
-def _fill_work(accounts: List[AccountCoverage], entries) -> None:
-    """남은 일(초) 어림. 근거가 없는 계정은 다른 계정들의 중앙값을 빌린다."""
+def _spanned_seconds(start: datetime, end: datetime, settings) -> float:
+    """바퀴를 처음 잰 때부터 마지막으로 잰 때까지 가운데 스캔 시간에 든 초 - 폴더마다 든 시간을 모를 때의 어림."""
+
+    whole = max(60.0, (end - start).total_seconds())
+    if whole <= ONE_SITTING:
+        return whole
+    inside = 0.0
+    for opens, closes in windows(start, settings.detail_scan_window_start_hour, settings.detail_scan_window_end_hour,
+                                 scan_window.weekend_through(settings)):
+        if opens >= end:
+            break
+        inside += (min(closes, end) - opens).total_seconds()
+    return inside or whole
+
+
+def _fill_work(accounts: List[AccountCoverage], entries, settings) -> None:
+    """한 바퀴에 걸릴 시간과 남은 일 (초) - 지난 바퀴에 실제로 든 시간으로 (`pass_time`). 끝낸 바퀴가 없는 계정은
+    다른 계정들의 가운데 값을 빌린다.
+
+    판을 바꾼 직후에는 옛 판이 남긴 결과 파일이라 그 시간이 없다 - 새 판이 다시 쓸 때까지 (`setup_cron.csh` 의 준비 ·
+    다음 수집) 잰 기간으로 어림한다."""
 
     by_id = {entry.account_id: entry for entry in entries}
-    speeds = [entry.seconds_per_dir for entry in entries if entry.seconds_per_dir]
-    dirs = [entry.current_dirs for entry in entries if entry.current_dirs]
-    speed_fallback = median(speeds) if speeds else FALLBACK_SECONDS_PER_DIR
-    dirs_fallback = int(median(dirs)) if dirs else FALLBACK_DIRS
+    clocks = {}
     for item in accounts:
         entry = by_id[item.account_id]
-        speed = entry.seconds_per_dir or speed_fallback
-        item.guessed = not entry.seconds_per_dir or not (item.total_dirs or entry.current_dirs)
-        item.full_seconds = (max(item.total_dirs, entry.current_dirs or 0) or dirs_fallback) * speed
+        whole, spent, left = pass_time.clock_of(entry)
+        item.guessed = not whole or bool(getattr(entry, "pass_rough", False))
+        if not whole and item.period_start is not None and item.period_end is not None:
+            whole = _spanned_seconds(item.period_start, item.period_end, settings)
+        clocks[item.account_id] = (whole, spent, left)
+    measured = [whole for whole, _spent, _left in clocks.values() if whole]
+    dirs = [entry.current_dirs for entry in entries if entry.current_dirs]
+    borrowed = median(measured) if measured else FALLBACK_SECONDS
+    for item in accounts:
+        entry = by_id[item.account_id]
+        whole, spent, left = clocks[item.account_id]
+        item.files = getattr(entry, "current_files", None)
+        item.stretches = int(getattr(entry, "pass_stretches", 0) or 0)
+        item.by_day = item.period_end is not None and not scan_window.is_within_window(
+            item.period_end, settings.detail_scan_window_start_hour, settings.detail_scan_window_end_hour,
+            scan_window.weekend_through(settings))
+        if item.state == DOING and left is not None and spent + left > 0:
+            item.time_share = spent / (spent + left)
+            whole = whole or spent + left        # 첫 바퀴 - 지금까지의 빠르기로
+        item.borrowed = not whole
+        item.full_seconds = whole or borrowed
+        # 이번 바퀴에 끝낸 계정도 그 뒤로 많이 변했으면 다시 잰다 (`_queue`) - 그때도 지난번만큼
+        item.work_seconds = item.full_seconds
         if item.state == DOING:
-            left = max(0, item.total_dirs - item.done_dirs)
-            item.work_seconds = entry.eta_seconds if entry.eta_seconds else left * speed
-        elif item.state == WAITING:
-            if not item.total_dirs:
-                item.total_dirs = dirs_fallback
-            item.work_seconds = item.total_dirs * speed
-        elif item.state == DONE:
-            # 이번 바퀴에 끝낸 계정도 그 뒤로 많이 변했으면 다시 잰다 (`_queue`) -
-            # 그때 걸릴 시간은 지난번만큼으로 어림한다.
-            item.work_seconds = (item.total_dirs or dirs_fallback) * speed
+            item.work_seconds = left if left is not None else item.full_seconds * (1.0 - item.fraction)
+        elif item.state == WAITING and not item.total_dirs:
+            item.total_dirs = int(median(dirs)) if dirs else FALLBACK_DIRS
 
 
 def _queue(accounts: List[AccountCoverage], entries, latest_samples, settings,
@@ -610,7 +657,7 @@ def age_level(last_completed_at: Optional[datetime], now: datetime) -> "tuple[st
     return i18n.t(text) if text else i18n.t("overview.age.days", days=days), kind
 
 
-def _span_text(start: Optional[datetime], end: Optional[datetime]) -> str:
+def span_text(start: Optional[datetime], end: Optional[datetime]) -> str:
     if start is None:
         return i18n.t("common.none")
     head = start.strftime("%m/%d %H:%M")
@@ -625,7 +672,7 @@ def period_text(item: AccountCoverage) -> str:
 
     if item.state == DOING and item.working_started_at is not None:
         return i18n.t("overview.period.doing", start=item.working_started_at.strftime("%m/%d %H:%M"))
-    return _span_text(item.period_start, item.period_end)
+    return span_text(item.period_start, item.period_end)
 
 
 def progress_text(item: AccountCoverage) -> str:
@@ -647,6 +694,15 @@ def size_text(item: AccountCoverage) -> str:
     return i18n.t("overview.size.with_now", measured=measured,
                   current=formatting.format_kb(item.current_kb),
                   delta=formatting.format_kb_delta(item.changed_kb))
+
+
+def pass_facts(item: AccountCoverage) -> List[str]:
+    """크기 칸의 툴팁에 붙이는 줄 - 지난 바퀴에 센 파일 수와 재는 데 실제로 든 시간. 모르면 빈 것."""
+
+    if item.guessed or item.period_end is None:
+        return []
+    return [i18n.t("overview.size.facts", files=formatting.format_count(item.files),
+                   need=formatting.length_text(item.full_seconds))]
 
 
 def next_text(item: AccountCoverage, overview: "Overview") -> str:

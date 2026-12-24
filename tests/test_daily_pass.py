@@ -215,7 +215,7 @@ class VerdictTests(unittest.TestCase):
 class CoverageTests(unittest.TestCase):
     """계정마다 한 바퀴 시간 (`scan_overview.AccountCoverage.full_seconds`)."""
 
-    def test_a_full_pass_is_every_directory_at_the_measured_speed_even_when_half_done(self):
+    def test_a_full_pass_is_what_the_last_one_really_took_even_when_half_done(self):
         from tests.test_scan_overview import entry, overview
 
         result = overview([
@@ -227,9 +227,9 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(by_id["a"].full_seconds, 3000.0)
         self.assertEqual(by_id["b"].full_seconds, 2400.0)
         self.assertFalse(by_id["a"].guessed)
-        # 한 번도 못 끝낸 계정은 다른 계정들의 중앙값을 빌린다
+        # 한 번도 못 끝낸 계정은 다른 계정들의 가운데 값을 빌린다
         self.assertTrue(by_id["c"].guessed)
-        self.assertEqual(by_id["c"].full_seconds, 70 * 45.0)
+        self.assertEqual(by_id["c"].full_seconds, 2700.0)
 
 
 if __name__ == "__main__":  # pragma: no cover

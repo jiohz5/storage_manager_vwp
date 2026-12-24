@@ -808,11 +808,14 @@ class ScanTab(QFrame):
         live = getattr(snapshot, "live", None) if running else None
         if live is not None:
             done_total, total_total = run_history.live_totals(live, snapshot.accounts)
-        percent = int(done_total * 100 / total_total) if total_total else None
-
         # 머리 한 줄 - 지금 도는가(무슨 스캔이), 안 돈다면 지난번은 어떻게 끝났나.
         night = getattr(snapshot, "night", None)
         story = live or (night if night is not None and night.running else None)
+        # 진행률은 시간으로 - 폴더 수로는 작은 폴더 수백 개를 먼저 재고 90% 라 한다 (`run_history.time_share`).
+        share = run_history.time_share(snapshot.accounts, story if running else None)
+        if share is None and total_total:      # 시간을 모른다 (판을 바꾼 직후) - 폴더 수로
+            share = min(1.0, done_total / total_total)
+        percent = int(share * 100) if share is not None else None
         kind = running_kind(latest, self._scan_worker.is_running(), story) if running else ""
         if running:
             kind_name = run_history.run_kind(live) if live is not None else now_strip.kind_text(kind)
@@ -838,17 +841,14 @@ class ScanTab(QFrame):
         # **툴팁에 적어 두면** 숫자를 지어내는 것이 아니다. 문장에 매번 붙여
         # 두었더니 상태 줄이 두 줄로 접혀 탭 자리를 먹었다.
         parts = []
-        if total_total:
-            self.scan_progress.setRange(0, total_total)
-            self.scan_progress.setValue(done_total)
-            parts.append(
-                i18n.t(
-                    "scan.progress_counts",
-                    done=done_total, total=total_total, percent=percent,
-                )
-            )
+        if percent is not None:
+            self.scan_progress.setRange(0, 100)
+            self.scan_progress.setValue(percent)
         else:
             self.scan_progress.setRange(0, 0)
+        if total_total:
+            parts.append(i18n.t("scan.progress_counts", done=done_total, total=total_total,
+                                percent="-" if percent is None else f"{percent}%"))
         # 멈춰 있어도 남은 작업은 보여 준다 - 아침에 멈춘 밤은 다음 밤에
         # 이어서 돈다는 뜻이다.
         if pending_total:

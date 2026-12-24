@@ -49,7 +49,7 @@ from ..qt.QtWidgets import (
 )
 
 from .. import (
-    daily_pass, formatting, i18n, night_story, run_history, scan_overview, scan_plan, scan_window, tiers,
+    daily_pass, formatting, i18n, night_story, pick_scan, run_history, scan_overview, scan_plan, scan_window, tiers,
 )
 from . import theme, widgets
 from .overview_widgets import (
@@ -107,9 +107,9 @@ def _walk_kind(share: float) -> str:
 NIGHT_ROW = 36
 
 # '하루 한 바퀴 되나' 의 프로젝트 계정 표
-DAILY_COLUMN_KEYS = ("daily.col.account", "daily.col.last", "daily.col.need", "daily.col.when", "daily.col.result",
-                     "daily.col.weeknight", "daily.col.volume")
-(D_ACCOUNT, D_LAST, D_NEED, D_WHEN, D_RESULT, D_WEEKNIGHT, D_VOLUME) = range(7)
+DAILY_COLUMN_KEYS = ("daily.col.account", "daily.col.size", "daily.col.last", "daily.col.need", "daily.col.when",
+                     "daily.col.result", "daily.col.weeknight", "daily.col.volume")
+(D_ACCOUNT, D_SIZE, D_LAST, D_NEED, D_WHEN, D_RESULT, D_WEEKNIGHT, D_VOLUME) = range(8)
 DAILY_ROW = 34
 
 # 결과 -> 알약 종류 (요약의 `SummaryPage.NIGHT_OUTCOME_CHIPS` 와 같은 색)
@@ -642,6 +642,8 @@ class OverviewPage(QWidget):
         self.night_table.setHorizontalHeaderLabels([i18n.t(key) for key in NIGHT_COLUMN_KEYS])
         self.daily_table.setHorizontalHeaderLabels([i18n.t(key) for key in DAILY_COLUMN_KEYS])
         self.daily_table.horizontalHeaderItem(D_WEEKNIGHT).setToolTip(i18n.t("daily.col.weeknight_tip"))
+        self.daily_table.horizontalHeaderItem(D_SIZE).setToolTip(i18n.t("daily.col.size_tip"))
+        self.daily_table.horizontalHeaderItem(D_NEED).setToolTip(i18n.t("daily.col.need_tip"))
         volume = self.daily_table.horizontalHeaderItem(D_VOLUME)
         volume.setToolTip(i18n.t("daily.col.volume_tip"))
         volume.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -692,7 +694,10 @@ class OverviewPage(QWidget):
 
     def _show_live(self) -> None:
         story, mine = self._live or (None, False)
-        self.live_card.show_live(story, self._overview, self._colors(), mine)
+        # 지난 바퀴는 거의 밤에 쟀다 - 낮 세기로 돌면 남은 시간도 그만큼 길게
+        slower = (pick_scan.slower(self._settings, story.now or datetime.now())
+                  if story is not None and self._settings is not None and story.mode == night_story.MODE_DAY else 1.0)
+        self.live_card.show_live(story, self._overview, self._colors(), mine, slower)
 
     def mark_account(self, account_id: str) -> None:
         """화면 머리에서 고른 계정의 줄을 세 표(이 밤 계정마다 · 하루 한 바퀴 · 계정별)에서 짚는다 - 신호 없이."""
@@ -794,7 +799,10 @@ class OverviewPage(QWidget):
                 table.setItem(row, N_PASS, QTableWidgetItem(
                     "-" if item is None else scan_overview.progress_text(item)))
             else:
-                pace = night_story.pace(block, item.total_dirs, item.done_dirs, self._night_hours(), story.now)
+                pace = night_story.pace(
+                    block, item.total_dirs, item.done_dirs, self._night_hours(), story.now,
+                    full_seconds=0.0 if item.borrowed else item.full_seconds, share=item.fraction,
+                    left_seconds=item.work_seconds if item.state == scan_overview.DOING else 0.0)
                 table.setCellWidget(row, N_PASS, self._pass_bar(item, pace, palette[block.account_id]))
             self._show_nights(row, pace)
             self._show_speed(row, block)
@@ -875,10 +883,10 @@ class OverviewPage(QWidget):
             note = i18n.t("overview.night.nights_left", left=pace.nights_left)
         else:
             note = i18n.t("overview.night.nights_done")
-        tip = i18n.t("overview.night.nights_tip", hours=f"{pace.worked_hours:.1f}", tonight=f"{pace.tonight:,}",
-                     per_hour=f"{int(pace.per_hour or 0):,}", night=f"{pace.night_hours:.0f}",
-                     per_night=f"{pace.per_night:,}", total=f"{pace.total:,}", nights=pace.nights_per_pass,
-                     remaining=f"{max(0, pace.total - pace.done):,}", left=pace.nights_left or 0)
+        tip = i18n.t("overview.night.nights_tip", full=formatting.length_text(pace.full_seconds),
+                     night=f"{pace.night_hours:.0f}", nights=pace.nights_per_pass,
+                     remaining=formatting.length_text(pace.left_seconds) if pace.left_seconds else "0",
+                     left=pace.nights_left or 0, hours=f"{pace.worked_hours:.1f}", tonight=f"{pace.tonight:,}")
         table.setCellWidget(row, N_NIGHTS, _chip_cell(
             i18n.t("overview.night.nights", nights=pace.nights_per_pass), _nights_kind(pace.nights_per_pass),
             note=note, tip=tip))
@@ -980,6 +988,7 @@ class OverviewPage(QWidget):
 
     def _show_pass(self, overview) -> None:
         self.pass_percent.setText(f"{overview.percent}%")
+        self.pass_percent.setToolTip(i18n.t("overview.pass.percent_tip"))
         self.pass_counts.setText(scan_overview.pass_counts_text(overview))
         self.pass_stats["started"][1].setText(scan_overview.started_text(overview))
         finish = self.pass_stats["finish"][1]
@@ -1145,7 +1154,12 @@ class OverviewPage(QWidget):
             name.setData(Qt.DecorationRole, swatch_mark(colors.get(row.account_id, theme.ACCOUNT_OTHER)))
             name.setToolTip(tip)
             table.setItem(index, D_ACCOUNT, name)
-            table.setItem(index, D_NEED, QTableWidgetItem(daily_pass.need_text(row)))
+            size = QTableWidgetItem(daily_pass.size_text(row))
+            size.setToolTip(tip)
+            table.setItem(index, D_SIZE, size)
+            need = QTableWidgetItem(daily_pass.need_text(row))
+            need.setToolTip(tip)
+            table.setItem(index, D_NEED, need)
             table.setItem(index, D_WHEN, QTableWidgetItem(daily_pass.when_text(row, window)))
             text, kind = daily_pass.result_chip(row, window)
             table.setCellWidget(index, D_RESULT, _chip_cell(text, kind, tip=tip))
@@ -1273,7 +1287,7 @@ class OverviewPage(QWidget):
             age, kind = scan_overview.age_level(item.last_completed_at, overview.now)
             self.table.setCellWidget(row, COL_LAST, _chip_cell(age, kind))
             size = QTableWidgetItem(scan_overview.size_text(item))
-            size.setToolTip(i18n.t("overview.size.tip"))
+            size.setToolTip("\n".join([i18n.t("overview.size.tip")] + scan_overview.pass_facts(item)))
             self.table.setItem(row, COL_SIZE, size)
             self.table.setItem(row, COL_NEXT, QTableWidgetItem(scan_overview.next_text(item, overview)))
         self._fit_chips()
