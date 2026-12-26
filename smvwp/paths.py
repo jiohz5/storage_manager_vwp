@@ -355,23 +355,24 @@ def forget_silent() -> None:
         _silent.clear()
 
 
-def _written_mount(text: str) -> "tuple":
+def _written_mount(text: str, entries: Iterable) -> "tuple":
     """적힌 글자로 본 마운트 `(지점, 종류)` - 저장소에 묻지 않는다. 모르면 `("", "")`."""
 
     best = ("", "")
-    for _origin, mount_point, fs_type in _mount_entries():
+    for _origin, mount_point, fs_type in entries:
         if _holds(mount_point, text) and len(mount_point) >= len(best[0]):
             best = (mount_point, fs_type)
     return best
 
 
-def _ask(text: str, call: Callable):
+def _ask(text: str, call: Callable, entries: Optional[Iterable] = None):
     """저장소에 묻는 `call()` 의 값 (예외도 그대로). 답이 없으면 `answers.NoAnswer`.
 
-    적힌 경로가 NFS 마운트 위면 그 마운트를 함께 적어 둔다 - 같은 볼륨의 다른 계정도 답이 없다."""
+    적힌 경로가 NFS 마운트 위면 그 마운트를 함께 적어 둔다 - 같은 볼륨의 다른 계정도 답이 없다. `entries` 는
+    부른 쪽이 이미 읽은 마운트 목록 (없으면 `/proc/mounts`)."""
 
     written = posixpath.normpath(text.replace("\\", "/"))
-    point, fs_type = _written_mount(written)
+    point, fs_type = _written_mount(written, _mount_entries() if entries is None else entries)
     place = point if fs_type.lower() in NETWORK_FILESYSTEMS else written
     now = time.monotonic()
     with _silent_lock:
@@ -391,14 +392,14 @@ def _ask(text: str, call: Callable):
         raise
 
 
-def _followed(path: Path) -> "tuple":
+def _followed(path: Path, entries: Optional[Iterable] = None) -> "tuple":
     """`(마운트 지점과 견줄 표기, 저장소가 답했나)` - `_mount_comparable`."""
 
     text = str(path)
     answered = True
     if FOLLOWS_LINKS:
         try:
-            text = _ask(text, lambda: os.path.realpath(text))
+            text = _ask(text, lambda: os.path.realpath(text), entries)
         except answers.NoAnswer:
             answered = False
         except OSError:  # pragma: no cover - 방어적 처리
@@ -406,7 +407,7 @@ def _followed(path: Path) -> "tuple":
     return posixpath.normpath(text.replace("\\", "/")), answered
 
 
-def _mount_comparable(path: Path) -> str:
+def _mount_comparable(path: Path, entries: Optional[Iterable] = None) -> str:
     """마운트 지점과 견줄 수 있는 표기로 바꾼다.
 
     **심링크는 반드시 풀어야 한다** - `/user/proj`가 NFS 마운트를 가리키는
@@ -416,7 +417,7 @@ def _mount_comparable(path: Path) -> str:
     저장소가 답하지 않으면 적힌 글자 그대로다 (`_ask`).
     """
 
-    return _followed(path)[0]
+    return _followed(path, entries)[0]
 
 
 def filesystem_type(path: Path, source: Optional[Path] = None) -> Optional[str]:
@@ -501,7 +502,7 @@ def volume_key(path: Path, source: Optional[Path] = None) -> str:
     if not entries:
         return str(path)
 
-    target, answered = _followed(path)
+    target, answered = _followed(path, entries)
     best_point = best_type = ""
     best_origin = None
     for origin, mount_point, fs_type in entries:
@@ -530,7 +531,7 @@ def account_mount_points(account_paths: Iterable, source: Optional[Path] = None)
     entries = _mount_entries(source)
     chosen: Set[str] = set()
     for path in account_paths:
-        target = _mount_comparable(Path(str(path)))
+        target = _mount_comparable(Path(str(path)), entries)
         best = None
         for _origin, mount_point, fs_type in entries:
             if _holds(mount_point, target):

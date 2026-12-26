@@ -176,8 +176,11 @@ class MountsReadOnceTests(unittest.TestCase):
                 self.reads.append(path)
             return original(path, *args, **kwargs)
 
+        # 심링크를 따라가는 길(리눅스)로 - 개발 PC(윈도)에서도 같은 것을 센다
         for patcher in (patch.object(paths, "PROC_MOUNTS", self.mounts),
                         patch.object(paths, "_mounts_cache", None, create=True),
+                        patch.object(paths, "FOLLOWS_LINKS", True),
+                        patch.object(paths.os.path, "realpath", lambda path, **_options: path),
                         patch.object(Path, "read_text", counted)):
             patcher.start()
             self.addCleanup(patcher.stop)
