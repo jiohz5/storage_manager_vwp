@@ -371,6 +371,41 @@ class GuardTests(unittest.TestCase):
                             fallback=loadguard.Reference(rtt=0.4, where="test"))
         self.assertEqual(guard.ref.rtt, 0.9, "잰 것이 있으면 그것으로")
 
+    def test_a_blind_guard_does_not_stand_until_morning(self):
+        """세운 뒤 재는 쪽이 고장 났다 (/proc 를 못 읽음). 예전에는 다시 걸 근거가 없어 아침까지 모두 서 있었다."""
+
+        guard = self.guard()
+        self.feed(guard, heavy(), loadguard.BRAKE_SAMPLES)
+        self.assertEqual(self.levels, [(0, 8)])
+        steps = int(loadguard.BLIND_SECONDS / loadguard.GUARD_SECONDS)
+        self.feed(guard, None, steps - 1)
+        self.assertEqual(guard.state, loadguard.STATE_HOLD, "잠깐 못 읽은 것은 기다린다")
+        self.feed(guard, None, 1)
+        self.assertEqual((guard.state, self.levels[-1]), (loadguard.STATE_RUN, (4, 8)), "한 단계 낮춰 다시 건다")
+        self.assertEqual(self.kinds(guard), [loadguard.KIND_HOLD, loadguard.KIND_DOWN])
+        self.assertIn(loadguard.BLIND_REASON, loadguard.event_text(guard.events[-1]))
+        self.feed(guard, None, 1000)
+        self.assertEqual((guard.state, len(guard.events)), (loadguard.STATE_RUN, 2), "도는 동안은 그대로 둔다")
+        self.feed(guard, heavy(), loadguard.BRAKE_SAMPLES)
+        self.assertEqual(guard.state, loadguard.STATE_HOLD, "다시 보이면 다시 지킨다")
+
+    def test_a_few_missing_samples_do_not_let_it_go_early(self):
+        guard = self.guard()
+        self.feed(guard, heavy(), loadguard.BRAKE_SAMPLES)
+        for _ in range(loadguard.SETTLE_SAMPLES + loadguard.MONITOR_SAMPLES - 1):
+            self.feed(guard, None, 5)
+            self.feed(guard, quiet(), 1)
+        self.assertEqual(guard.state, loadguard.STATE_HOLD)
+        self.feed(guard, quiet(), 1)
+        self.assertEqual((guard.state, self.kinds(guard)[-1]), (loadguard.STATE_RUN, loadguard.KIND_DOWN))
+
+    def test_by_day_a_blind_wait_ends_too(self):
+        guard = self.guard(daytime=True)
+        self.hold_and_watch(guard, heavy(), heavy())
+        self.assertEqual(guard.state, loadguard.STATE_WAIT)
+        self.feed(guard, None, int(loadguard.BLIND_SECONDS / loadguard.GUARD_SECONDS))
+        self.assertEqual(guard.state, loadguard.STATE_RUN)
+
     def test_every_change_goes_to_the_journal(self):
         with tempfile.TemporaryDirectory() as tmp:
             journal = loadguard.Journal(Path(tmp), "r1", host="m1")
@@ -484,6 +519,38 @@ class GuardLoopTests(unittest.TestCase):
         loop.stop()
         self.assertEqual(guard.holds, 1)
         self.assertIn(loadguard.STATE_HOLD, seen)
+
+
+    def test_a_meter_that_fails_or_never_answers_counts_as_nothing_seen(self):
+        """재는 쪽의 예외도, 돌아오지 않는 것도 '못 봤다' 다 - 안전장치 스레드가 거기 서면 아무도 다시 걸지 못한다."""
+
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        def fails():
+            raise OSError("mountstats 를 못 읽음")
+
+        for name, sample in (("예외", fails), ("답 없음", lambda: gate.wait(30))):
+            with self.subTest(name), patch.object(loadguard, "SAMPLE_SECONDS", 0.05, create=True), \
+                    patch.object(loadguard, "BLIND_SECONDS", 0.2, create=True):
+                meter = _Meter([heavy()] * loadguard.BRAKE_SAMPLES)
+                guard = loadguard.LoadGuard(2, 2, SETTINGS)
+                guard.set_reference([quiet()])
+                loop = loadguard.GuardLoop(guard, meter, interval=0.01)
+                for _ in range(loadguard.BRAKE_SAMPLES):
+                    loop.tick()
+                self.assertEqual(guard.state, loadguard.STATE_HOLD)
+                meter.sample = sample
+                before = threading.active_count()
+                loop.start()
+                deadline = time.monotonic() + 10
+                while guard.state != loadguard.STATE_RUN and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                time.sleep(0.3)
+                extra = threading.active_count() - before
+                loop.stop()
+                self.assertEqual(guard.state, loadguard.STATE_RUN)
+                self.assertLessEqual(extra, 2, "안 돌아오는 것을 벌마다 하나씩 쌓지 않는다")
 
 
 def _tree(root: Path, width=2, depth=2, files=300):

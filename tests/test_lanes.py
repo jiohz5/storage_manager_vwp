@@ -245,8 +245,8 @@ class RunLanesTests(unittest.TestCase):
                                               settled=lambda lane, item, exc: seen.append((item.name, exc is None)))
         self.assertEqual(status, nightly_scan.STATUS_PAUSED)
         self.assertEqual(sorted(self.names(outcomes)), ["b", "c"])
-        self.assertEqual([name for name, _lane, _turn in self.started].count("a"), 2, "맨 뒤에 한 번 더")
-        self.assertEqual(sorted(seen), [("a", False), ("a", False), ("b", True), ("c", True)])
+        self.assertEqual([name for name, _lane, _turn in self.started].count("a"), 4, "맨 뒤에 세 번 더")
+        self.assertEqual(sorted(seen), [("a", False)] * 4 + [("b", True), ("c", True)])
 
     def test_a_lane_that_cannot_start_does_not_end_the_run(self):
         items = accounts("a:v1 b:v2")

@@ -59,7 +59,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import loadtest
+from . import answers, loadtest
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +90,12 @@ LIMIT_RISE = 1.5
 MEMORY_RISE = 2.0
 # 우리 없이도 무거울 때 (낮 실행) 이만큼만 서서 기다린다 - 넘으면 약하게 이어 간다.
 WAIT_SECONDS = 600.0
+# 선 채로 이만큼 한 벌도 못 쟀으면 (/proc 를 못 읽음 · 재는 쪽의 오류) 한 단계 낮춰 다시 건다. 예전에는 다시 걸 근거가
+# 없어 아침까지 모두 서 있었다 (2026-12-26 점검). 도는 동안 못 재는 것은 그대로 둔다.
+BLIND_SECONDS = 180.0
+BLIND_REASON = "부하를 잴 수 없음"
+# 한 벌을 재는 데 이보다 오래 걸리면 못 잰 것으로 친다.
+SAMPLE_SECONDS = 30.0
 # 남의 부하가 이만큼 (3분) 잦아들면 약하게 이어 가던 것을 멈추기 전 세기로.
 EASE_SAMPLES = 18
 # 남이 바쁜 동안 이어 갈 세기 - 한 갈래에 스레드 이만큼까지 (평일 낮은 더 약하게).
@@ -388,6 +394,7 @@ class LoadGuard:
         self._eased = 0
         self._calm = 0
         self._held_at: Optional[float] = None
+        self._seen_at = clock()             # 마지막으로 한 벌을 잰 때
         self._since = _utc_iso()
         self._reason = ""
         self._capped: set = set()
@@ -475,16 +482,29 @@ class LoadGuard:
 
     # -- 벌마다 --
     def observe(self, sample: Optional[dict]) -> None:
-        if not sample:
-            return
+        """한 벌 (못 쟀으면 None)."""
+
         actions: List[Tuple[str, dict]] = []
         with self._lock:
-            if self.state == STATE_RUN:
-                actions = self._while_running(sample)
+            if not sample:
+                actions = self._while_blind()
             else:
-                actions = self._while_held(sample)
+                self._seen_at = self._clock()
+                actions = self._while_running(sample) if self.state == STATE_RUN else self._while_held(sample)
         for kind, fields in actions:
             self._tell(kind, fields)
+
+    def _while_blind(self) -> List[Tuple[str, dict]]:
+        if self.state == STATE_RUN or self._clock() - self._seen_at < BLIND_SECONDS:
+            return []
+        before = self.level
+        self._lower()
+        held = round(self._resume(Reference()), 1)
+        self._reason = BLIND_REASON
+        if self.level == before:
+            return [(KIND_SAME, {"level": label(before), "held": held, "values": {}, "bottom": True})]
+        return [(KIND_DOWN, {"from": label(before), "to": label(self.level), "letters": self._brake_letters,
+                             "reasons": [BLIND_REASON], "held": held, "values": {}})]
 
     def _heavy(self, quiet: dict, ref: Reference) -> List[str]:
         return heavy_without_us(quiet, self._settings, self._day_now(), strict=self.daytime, ref=ref)
@@ -771,6 +791,7 @@ class GuardLoop:
         self._on_sample = on_sample
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._late: Optional[threading.Event] = None      # 아직 안 돌아온 벌
 
     def baseline(self, seconds: float = BASE_SECONDS, fallback: Optional[Reference] = None) -> None:
         """걸기 전의 '쉴 때'. 재지 못하는 장비(/proc 없음)거나 계정이 NFS 위에 없으면 (잴 왕복이 없다) 기다리지
@@ -789,12 +810,29 @@ class GuardLoop:
             logger.debug("안전장치 바탕을 재지 못했습니다", exc_info=True)
         self.guard.set_reference([sample] if sample else [], "start", fallback=fallback)
 
-    def tick(self) -> None:
+    def _sample(self) -> Optional[dict]:
+        """한 벌. 못 쟀거나 `SAMPLE_SECONDS` 안에 안 돌아오면 None - 이 스레드가 거기 서면 세운 갈래를 다시 걸 이가
+        없다. 안 돌아온 것이 있으면 새로 묻지 않는다."""
+
+        if self._late is not None and not self._late.is_set():
+            return None
+        self._late = back = threading.Event()
+
+        def ask() -> Optional[dict]:
+            try:
+                return self._meter.sample()
+            finally:
+                back.set()
+
         try:
-            sample = self._meter.sample()
-        except Exception:
-            logger.debug("안전장치 한 벌을 재지 못했습니다", exc_info=True)
-            return
+            return answers.within(SAMPLE_SECONDS, ask, "부하 표본")
+        except Exception as exc:
+            logger.log(logging.WARNING if isinstance(exc, answers.NoAnswer) else logging.DEBUG,
+                       "안전장치 한 벌을 재지 못했습니다", exc_info=True)
+            return None
+
+    def tick(self) -> None:
+        sample = self._sample()
         try:
             self.guard.observe(sample)
             if self._on_sample is not None:

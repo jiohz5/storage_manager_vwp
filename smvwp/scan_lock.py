@@ -18,7 +18,9 @@ DESIGN.md 1부 2-4 "안전한 중지, 강제 kill 없음" 원칙: 임의 PID에 
 장비에 뜰 수 있고, cron 은 setup_cron 을 돌린 장비에 있다). pid 는 그 장비
 안에서만 뜻이 있으므로 잠금에 **장비 이름**을 함께 적는다.
 
-- 같은 장비의 잠금은 지금처럼 pid 로 살아 있는지 본다.
+- 같은 장비의 잠금은 pid 로 살아 있는지 본다. 그 번호가 살아 있어도 잠금 파일의 시각이
+  `REUSED_PID_SECONDS` 넘게 멈춰 있으면 죽은 것으로 본다 - 장비가 꺼졌다 켜진 뒤 다른 프로그램이 그
+  번호를 받은 것이다. 예전에는 그 프로그램이 끝날 때까지 밤마다 '이미 실행 중' 이었다 (2026-12-26).
 - 다른 장비의 잠금은 pid 로 알 수 없다. 쥔 쪽이 `HEARTBEAT_SECONDS` 마다 잠금
   파일의 시각을 갱신하므로, 그것이 `FOREIGN_STALE_SECONDS` 넘게 멈춰 있으면 죽은
   것으로 본다. 예전에는 다른 장비의 pid 를 이 장비에서 찾아(당연히 없으니) 죽은
@@ -37,6 +39,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass
@@ -68,6 +71,9 @@ def stop_request_file(data_dir: Path) -> Path:
 # 밀리지 않는다 - 10분은 장비 사이 시계 차이까지 넉넉히 덮는다.
 HEARTBEAT_SECONDS = 60
 FOREIGN_STALE_SECONDS = 10 * 60
+# 같은 장비의 pid 가 살아 있는데 이만큼 갱신이 없으면 다른 프로그램이 받은 번호다. 밤 실행이 기다리는
+# 시간(20분, `nightly_scan.DEFAULT_LOCK_WAIT_SECONDS`)보다 짧게 - 22시에 막 켜진 장비도 그 밤을 시작한다.
+REUSED_PID_SECONDS = 15 * 60
 
 
 def this_host() -> str:
@@ -116,17 +122,40 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def read_lock(data_dir: Path) -> Optional[LockInfo]:
-    path = lock_file(data_dir)
-    if not path.exists():
-        return None
+def _read_json(path: Path) -> Optional[dict]:
+    """그 파일의 JSON 객체 - 없거나, 못 읽거나(NFS 가 잠깐 삐끗해도), 깨졌으면 None. 예외를 내지 않는다."""
+
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def read_lock(data_dir: Path) -> Optional[LockInfo]:
+    """잠금의 내용. 없어도 None, 못 읽어도 None 이다 - 정말 없는지는 `is_gone`."""
+
+    raw = _read_json(lock_file(data_dir))
+    if raw is None:
+        return None
+    try:
         # 아는 항목만 읽는다. 모르는 항목 하나 때문에 잠금을 '없음' 으로 읽으면
         # 살아 있는 잠금을 가져가게 된다.
         return LockInfo(**{key: raw[key] for key in LockInfo.__dataclass_fields__ if key in raw})
-    except (OSError, json.JSONDecodeError, TypeError):
+    except TypeError:
         return None
+
+
+def is_gone(data_dir: Path) -> bool:
+    """잠금 파일이 정말 없나. 잠깐 못 본 것(NFS)은 없는 것이 아니다."""
+
+    try:
+        os.stat(str(lock_file(data_dir)))
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
 
 
 def is_mine(info: LockInfo) -> bool:
@@ -135,14 +164,42 @@ def is_mine(info: LockInfo) -> bool:
     return info.on_this_host and info.pid == os.getpid()
 
 
-def _holder_alive(data_dir: Path, info: LockInfo) -> bool:
-    if info.on_this_host:
-        return _pid_alive(info.pid)
+def _server_now(data_dir: Path) -> float:
+    """파일서버의 지금 - 새로 만든 파일의 시각. 못 만들면(읽기만 되는 사람) 이 장비의 시계."""
+
+    probe = data_dir / f"nightly_scan.clock.{this_host()}.{os.getpid()}.{threading.get_ident()}"
     try:
-        age = time.time() - lock_file(data_dir).stat().st_mtime
+        with open(probe, "w", encoding="utf-8"):
+            pass
+        return os.stat(str(probe)).st_mtime
+    except OSError:
+        return time.time()
+    finally:
+        try:
+            os.unlink(str(probe))
+        except OSError:
+            pass
+
+
+def _quiet_too_long(data_dir: Path, limit: float) -> bool:
+    """쥔 쪽이 `limit` 초 넘게 잠금 파일의 시각을 갱신하지 않았나. 못 보면 아니라고 한다.
+
+    시각은 파일서버가 적는다. 이 장비의 시계와 어긋나 있으면 살아 있는 잠금도 낡아 보이므로, 낡아 보일 때만
+    파일서버의 시계로 다시 잰다."""
+
+    try:
+        written = os.stat(str(lock_file(data_dir))).st_mtime
+    except FileNotFoundError:
+        return True
     except OSError:
         return False
-    return age < FOREIGN_STALE_SECONDS
+    return time.time() - written >= limit and _server_now(data_dir) - written >= limit
+
+
+def _holder_alive(data_dir: Path, info: LockInfo) -> bool:
+    if info.on_this_host:
+        return _pid_alive(info.pid) and not _quiet_too_long(data_dir, REUSED_PID_SECONDS)
+    return not _quiet_too_long(data_dir, FOREIGN_STALE_SECONDS)
 
 
 def is_locked(data_dir: Path) -> bool:
@@ -166,6 +223,8 @@ def touch(data_dir: Path, run_id: str) -> bool:
     except FileNotFoundError:
         return False
     except (OSError, ValueError):
+        return True
+    if not isinstance(raw, dict):
         return True
     if raw.get("run_id") != run_id:
         return False
@@ -249,11 +308,21 @@ def acquire_lock(data_dir: Path, triggered_by: str) -> str:
                 continue
             raise LockBusyError("잠금 파일을 회수하지 못했습니다")
 
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
-            json.dump(asdict(info), stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
+                json.dump(asdict(info), stream, ensure_ascii=False, indent=2)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+        except BaseException:
+            # 다 못 쓴 잠금 (디스크가 참 등) - 남겨 두면 낡을 때까지 아무도, 우리도 시작하지 못한다
+            held = read_lock(data_dir)
+            if held is None or held.run_id == info.run_id:
+                try:
+                    os.unlink(str(path))
+                except OSError:
+                    pass
+            raise
         return info.run_id
 
     raise LockBusyError("잠금을 얻지 못했습니다")  # pragma: no cover - 위에서 끝난다
@@ -281,7 +350,7 @@ def release_lock(data_dir: Path, run_id: str) -> None:
             return
         except FileNotFoundError:
             return
-        except PermissionError:
+        except OSError:      # 윈도의 PermissionError, NFS 의 잠깐
             if attempt == RELEASE_TRIES - 1:
                 raise
             time.sleep(RELEASE_RETRY_SECONDS)
@@ -310,26 +379,22 @@ def _user() -> str:
 def read_stop_request(data_dir: Path) -> Optional[dict]:
     """남아 있는 안전 중지 요청 - 다음 실행이 아직 시작하지 않았다는 뜻이다. 없으면 None."""
 
-    try:
-        raw = json.loads(stop_request_file(data_dir).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return raw if isinstance(raw, dict) and raw.get("run_id") else None
+    raw = _read_json(stop_request_file(data_dir))
+    return raw if raw is not None and raw.get("run_id") else None
 
 
 def is_stop_requested(data_dir: Path, run_id: str) -> bool:
-    path = stop_request_file(data_dir)
-    if not path.exists():
-        return False
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return False
-    return raw.get("run_id") == run_id
+    """이 실행을 멈추라 했나. 못 읽었으면 아니라고 한다 - 몇 초 뒤 다시 묻는다. 도는 동안 갈래마다 1초에 한 번
+    묻는 것이라, 예외를 내면 파일서버가 한 번 삐끗한 것으로 그 계정이 끝난다 (2026-12-26)."""
+
+    raw = _read_json(stop_request_file(data_dir))
+    return raw is not None and raw.get("run_id") == run_id
 
 
 def clear_stop_request(data_dir: Path) -> None:
+    """지난 요청을 지운다. 못 지워도 그만이다 - 요청은 그 실행 번호에만 듣는다."""
+
     try:
         stop_request_file(data_dir).unlink()
-    except FileNotFoundError:
+    except OSError:
         pass

@@ -654,19 +654,24 @@ class NightlyScanOrchestratorTests(unittest.TestCase):
         예전에는 `finish_run` 등이 예외를 내면 잠금을 푸는 줄까지 오지 못했다.
         cron 실행이면 프로세스가 끝나며 낡은 잠금이 되지만, **창 안에서 돈
         실행은 창이 살아 있는 한 '실행 중'으로 남아** 그 창도 그날 밤 cron 도
-        스캔을 시작하지 못했다. 이 시험 프로세스가 곧 '살아 있는 창'이다."""
+        스캔을 시작하지 못했다. 이 시험 프로세스가 곧 '살아 있는 창'이다.
+
+        2026-12-26 부터는 예외도 밖으로 내지 않는다 - 다 잰 밤의 요약 · 보고서까지 잃지 않게."""
 
         locked = sqlite3.OperationalError("database is locked")
-        with self._patch_commands(FakeCommandRunner()), \
-                patch("smvwp.nightly_scan.scan_store.finish_run", side_effect=locked):
-            with self.assertRaises(sqlite3.OperationalError):
-                nightly_scan.run_nightly_scan(
-                    self.data_dir,
-                    self.config,
-                    bypass_window=True,
-                    clock=lambda: datetime(2026, 7, 31, 23, 0),
-                    top_level_lister=self.lister,
-                )
+        with self._patch_commands(FakeCommandRunner()), patch("smvwp.sqlite_db._sleep"), \
+                patch("smvwp.nightly_scan.scan_store.finish_run", side_effect=locked), \
+                patch("smvwp.nightly_scan._generate_reports") as reported, \
+                self.assertLogs("smvwp.nightly_scan", "ERROR"):
+            summary = nightly_scan.run_nightly_scan(
+                self.data_dir,
+                self.config,
+                bypass_window=True,
+                clock=lambda: datetime(2026, 7, 31, 23, 0),
+                top_level_lister=self.lister,
+            )
+        self.assertEqual(summary.accounts[0].baseline_status, "done")
+        reported.assert_called_once()
         self.assertFalse(scan_lock.is_locked(self.data_dir))
 
     def test_lock_is_released_when_the_scan_db_cannot_open(self):
@@ -674,7 +679,7 @@ class NightlyScanOrchestratorTests(unittest.TestCase):
         # 패키지가 다시 내보낸 이름과 원래 자리를 둘 다 막는다 - 어느 쪽으로
         # 부르든 실패해야 한다.
         with patch("smvwp.scan_store.connect", side_effect=broken), \
-                patch("smvwp.scan_store.db.connect", side_effect=broken):
+                patch("smvwp.scan_store.db.connect", side_effect=broken), patch("smvwp.sqlite_db._sleep"):
             with self.assertRaises(sqlite3.OperationalError):
                 nightly_scan.run_nightly_scan(
                     self.data_dir,

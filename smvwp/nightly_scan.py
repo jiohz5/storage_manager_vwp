@@ -44,14 +44,16 @@ import itertools
 import json
 import logging
 import os
+import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Collection, Dict, List, Optional, Sequence
+from typing import Callable, Collection, Dict, List, Optional, Sequence, Set
 
 from . import (
+    answers,
     config as config_module,
     detail_scan,
     dir_memo,
@@ -67,6 +69,7 @@ from . import (
     notable,
     notifications,
     paths,
+    raw_names,
     reports,
     loadstat,
     servermon,
@@ -125,6 +128,7 @@ class AccountOutcome:
     search_status: str = "skipped"
     search_entries: int = 0
     busy: bool = False   # 스캔 DB 가 잠겨 못 끝냄 - 이 실행에서 다시 (`_run_lanes` · `_again_after_lock`)
+    stuck: bool = False  # 시간창이 끝나고도 갈래가 안 돌아와 놓았다 (`_run_lanes` - 답 없는 저장소)
 
 
 @dataclass
@@ -241,19 +245,17 @@ class _CheckpointDispatcher:
         self._later = set()
         self._given_up = set()
         self._put_backs: Dict[int, int] = {}
+        # 재다 오류가 나 이 실행에서는 더 집지 않는 것 (`_Troubled`) - DB 에는 아직 pending 이다.
+        self._aside = set()
 
     def claim(self, conn, account_id: str, kind: str, generation: int):
         """다음 체크포인트를 잡는다. 남은 것이 없으면 None. 미뤄 둔 것은 다른 것이 다 나간 뒤에."""
 
         with self._lock:
-            row = scan_store.next_pending(
-                conn, account_id, kind, generation,
-                exclude_ids=self._claimed | self._later | self._given_up
-            )
+            never = self._claimed | self._given_up | self._aside
+            row = scan_store.next_pending(conn, account_id, kind, generation, exclude_ids=never | self._later)
             if row is None and self._later:
-                row = scan_store.next_pending(
-                    conn, account_id, kind, generation, exclude_ids=self._claimed | self._given_up
-                )
+                row = scan_store.next_pending(conn, account_id, kind, generation, exclude_ids=never)
                 if row is not None:
                     self._later.discard(row["id"])
             if row is not None:
@@ -272,6 +274,14 @@ class _CheckpointDispatcher:
             self._later.add(checkpoint_id)
             return True
 
+    def later(self, checkpoint_id) -> None:
+        with self._lock:
+            self._later.add(checkpoint_id)
+
+    def set_aside(self, checkpoint_id) -> None:
+        with self._lock:
+            self._aside.add(checkpoint_id)
+
     def given_up(self) -> int:
         with self._lock:
             return len(self._given_up)
@@ -283,6 +293,120 @@ class _CheckpointDispatcher:
     def busy(self) -> int:
         with self._lock:
             return len(self._claimed)
+
+
+# 다시 해도 똑같이 나는 오류 - 넣을 수 없는 값 · 우리 코드의 잘못, 두 번 물어도 답 없는 저장소. 나머지(메모리 ·
+# 스레드 · 저장소)는 다음 밤에는 될 수 있다 (`_Troubled`).
+_SURE_ERRORS = (ValueError, TypeError, ArithmeticError, LookupError, AttributeError, AssertionError, RecursionError,
+                sqlite3.InterfaceError, sqlite3.DataError, sqlite3.IntegrityError, sqlite3.ProgrammingError,
+                answers.NoAnswer)
+
+
+class _Troubled:
+    """재다 오류가 난 폴더 - 그 폴더의 일로 끝낸다.
+
+    예전에는 폴더 하나에서 예상 못한 오류가 나면 그 계정이 거기서 섰다. 줄의 앞자리라 밤마다 같은 자리에서 섰고, 나머지
+    폴더는 재지도 못한 채 바퀴가 영영 끝나지 않았다 (2026-12-26 점검).
+
+    - 첫 번은 맨 뒤로 미뤄 한 번 더 (`AGAIN`). 까닭은 대기 줄에 적어 다음 밤에도 맨 뒤에 간다.
+    - 또 나면 바로 아래 폴더로 쪼갠다 (`SPLIT`, 시간 초과와 같은 길) - 큰 폴더를 통째로 잃지 않고 탈난 곳만 남는다.
+    - 더 쪼갤 것이 없으면: 다시 해도 똑같을 오류(`_SURE_ERRORS`)거나 세 번째 실행이면 '못 잼' 으로 적고 바퀴를 끝낸다
+      (`close`), 아니면 대기로 두고 다음 밤에.
+    - 처음 하는 것이 `STREAK` 개 이어서 오류면 폴더가 아니라 우리 쪽이 고장난 것이다 - 이 계정은 거기서 멈춘다. 못 잰
+      것이 잰 것보다 많거나 `BAD_MAX` 개를 넘어도 바퀴를 끝내지 않는다 (지난 바퀴의 값이 지워지지 않게)."""
+
+    AGAIN, SPLIT, ASIDE, HOPELESS = "again", "split", "aside", "hopeless"
+    STREAK = 5
+    SPLITS_MAX = 20
+    BAD_MAX = 10
+    GIVE_UP_RUNS = 3
+
+    def __init__(self, run_id: str = ""):
+        self._run_id = run_id or ""
+        self._lock = threading.Lock()
+        self._tries: Dict[int, int] = {}       # 이번에 재며 오류가 난 번
+        self._before: Dict[int, int] = {}      # 이 실행 전에 오류가 난 실행의 수
+        self._streak = 0
+        self._splits = 0
+        self.bad: Dict[int, str] = {}      # 못 잼으로 적을 것 {id: 까닭}
+        self.waiting = 0                   # 이 실행에서 끝내 못 해 대기로 둔 것
+
+    def fine(self) -> None:
+        with self._lock:
+            self._streak = 0
+
+    def failed(self, conn, checkpoint, exc: BaseException) -> str:
+        """`checkpoint` 를 재다 `exc` 가 났다 - 어떻게 할지."""
+
+        number = checkpoint["id"]
+        sure = isinstance(exc, _SURE_ERRORS)
+        why = f"{feedback.exception_code(exc)} {type(exc).__name__}: {exc}"[:200]
+        with self._lock:
+            tries = self._tries[number] = self._tries.get(number, 0) + 1
+            first = tries == 1
+            if first:
+                self._streak += 1
+                self._before[number] = scan_store.failed_before(checkpoint, self._run_id)
+            before = self._before[number]
+            hopeless = self._streak >= self.STREAK
+        if first:
+            self._keep_why(conn, number, before + 1, why)
+        if hopeless:
+            return self.HOPELESS
+        if first and not (before and sure):
+            return self.AGAIN
+        if self._split(conn, checkpoint):
+            return self.SPLIT
+        with self._lock:
+            if sure or before + 1 >= self.GIVE_UP_RUNS:
+                self.bad[number] = why
+            else:
+                self.waiting += 1
+        return self.ASIDE
+
+    def _keep_why(self, conn, number: int, count: int, why: str) -> None:
+        try:
+            sqlite_db.retry_busy(conn, lambda: scan_store.note_failure(conn, number, count, why, self._run_id),
+                                 waits=JOURNAL_RETRY_WAITS)
+        except Exception:      # 못 적으면 다음 밤에 한 번 더 앞에서 해 볼 뿐이다
+            logger.warning("폴더의 까닭을 적지 못했습니다", exc_info=True)
+
+    def _split(self, conn, checkpoint) -> bool:
+        with self._lock:
+            if self._splits >= self.SPLITS_MAX:
+                return False
+            self._splits += 1
+        path = raw_names.real(checkpoint["path"])
+        try:
+            children = answers.listed(path, lambda: detail_scan.list_immediate_subdirs(path),
+                                      detail_scan.LISTING_SECONDS)
+        except answers.NoAnswer:
+            return False
+        if not children:
+            return False
+
+        def write() -> None:
+            scan_store.mark_split(conn, checkpoint["id"], commit=False)
+            scan_store.insert_children(conn, checkpoint, children)
+
+        try:
+            sqlite_db.retry_busy(conn, write)
+        except sqlite3.Error:
+            logger.warning("탈난 폴더를 쪼개지 못했습니다: %s", checkpoint["path"], exc_info=True)
+            return False
+        return True
+
+    def close(self, conn, account_id: str, kind: str, generation: int) -> bool:
+        """다른 것이 다 끝났다 - 못 잰 것을 '못 잼' 으로 적는다. 너무 많으면 적지 않고 False."""
+
+        if not self.bad:
+            return True
+        measured = scan_store.checkpoint_progress(conn, account_id, kind, generation)["done"]
+        if len(self.bad) > min(self.BAD_MAX, measured):
+            return False
+        for number, why in self.bad.items():
+            sqlite_db.retry_busy(conn, lambda: scan_store.mark_error(conn, number, why))
+        return True
 
 
 def _drain_checkpoints(
@@ -299,21 +423,30 @@ def _drain_checkpoints(
 ) -> bool:
     """이 계정의 대기 체크포인트를 작업자 `workers`개로 비운다.
 
-    끝까지 비웠으면 `DRAIN_DONE`, 중지·시간창으로 멈췄으면 `DRAIN_INTERRUPTED`,
-    체크포인트 처리가 예상 못한 오류로 끝났으면 `DRAIN_FAILED`.
+    끝까지 비웠으면 `DRAIN_DONE` (재다 오류가 난 폴더 몇은 '못 잼' 으로 적고 - `_Troubled`),
+    중지·시간창으로 멈췄으면 `DRAIN_INTERRUPTED`, 오류로 못 비웠으면 `DRAIN_FAILED`.
 
     `handle(conn, checkpoint)`가 체크포인트 하나를 처리한다 (크기 측정).
     """
 
     dispatcher = _CheckpointDispatcher()
+    troubled = _Troubled(run_id)
     interrupted = threading.Event()
     failed = threading.Event()
+    hopeless = threading.Event()
+
+    def note(exc: BaseException, path: str) -> None:
+        # 까닭은 밤 기록에 (`run_accounts.NOTE_CHECKPOINT` - 화면의 '오류' 옆, 오류 보고)
+        detail_scan.clock_add(account.account_id,
+                              note=_note(scan_store.run_accounts.NOTE_CHECKPOINT, exc, path))
 
     def worker():
         with scan_store.patient_session(data_dir) as conn:
             while True:
                 if should_stop() or deadline_reached():
                     interrupted.set()
+                    return
+                if hopeless.is_set():
                     return
                 if dispatcher.given_up() >= BUSY_GIVE_UPS:
                     # 잠김이 가시지 않는다 - 더 걸어 봐야 넣지 못한다 (NFS 에 헛걸음만).
@@ -343,33 +476,45 @@ def _drain_checkpoints(
                     _show_target(conn, run_id, account.account_id, kind, checkpoint["path"])
                 # 여럿이어도 '지금 어디' 는 메모리 판에 (`scan_now` - 몇 초마다 작은 파일로).
                 scan_now.BOARD.working(account.account_id, account.name, checkpoint["path"])
+                path = checkpoint["path"]
                 try:
                     handle(conn, checkpoint)
+                    troubled.fine()
                 except Exception as exc:
-                    if sqlite_db.is_busy(exc) and dispatcher.put_back(checkpoint["id"]):
+                    sqlite_db.let_go(conn)
+                    if sqlite_db.passes(exc):
                         # 잰 것을 넣다 스캔 DB 가 (넣기의 다시 하기 `detail_scan.SAVE_RETRY_WAITS` 를 다
                         # 써도) 잠겨 있었다. 그 하나 때문에 계정의 밤을 멈추지 않는다 - 대기로 두고 다른
                         # 것을 다 한 뒤 다시 (2026-12-21 실기 `E-DXHK6-NWBJ2-OE`, 프로젝트 계정들이
-                        # '오류' 로 그 밤을 잃음).
-                        logger.warning("스캔 DB 가 잠겨 넣지 못했습니다 - 대기로 두고 맨 뒤에 다시: %s",
-                                       checkpoint["path"])
-                        lock_log.write(data_dir, lock_log.LATER, account=account.name, path=checkpoint["path"])
-                        continue
-                    # 예상 못한 오류(예: NFS 위의 "database is locked"). 예전에는
-                    # 작업자가 여럿이면 이 예외가 스레드만 조용히 끝냈고, 다 죽으면
-                    # 아무도 중단을 알리지 않아 체크포인트가 대기 중인데도 세대가
-                    # '완료' 로 기록됐다. 그 체크포인트는 대기로 남아 다음 실행이
-                    # 이어받는다. 까닭은 밤 기록에 (`run_accounts.NOTE_CHECKPOINT` - 화면의 '오류' 옆).
-                    logger.exception("체크포인트 처리 실패: %s", checkpoint["path"])
-                    detail_scan.clock_add(account.account_id, note=_note(
-                        scan_store.run_accounts.NOTE_CHECKPOINT, exc, checkpoint["path"]))
-                    failed.set()
-                    if sqlite_db.is_busy(exc):
-                        # 다시 해도 잠겼던 것은 이 실행에서 놓는다 (대기로 남아 다음 실행이 잇는다) -
-                        # 다른 작업자는 남은 것을 계속 한다.
-                        lock_log.write(data_dir, lock_log.SKIP, account=account.name, path=checkpoint["path"])
-                        continue
-                    return
+                        # '오류' 로 그 밤을 잃음). 다시 해도 안 되던 것은 이 실행에서 놓는다 - 대기로 남아 다음
+                        # 실행이 잇고, 다른 작업자는 남은 것을 계속 한다.
+                        back = dispatcher.put_back(checkpoint["id"])
+                        if sqlite_db.is_busy(exc):
+                            lock_log.write(data_dir, lock_log.LATER if back else lock_log.SKIP,
+                                           account=account.name, path=path)
+                        if back:
+                            logger.warning("스캔 DB 에 넣지 못했습니다 (%s) - 대기로 두고 맨 뒤에 다시: %s", exc, path)
+                        else:
+                            logger.exception("체크포인트 처리 실패: %s", path)
+                            note(exc, path)
+                            failed.set()
+                    elif isinstance(exc, sqlite3.DatabaseError) and not isinstance(exc, _SURE_ERRORS):
+                        # 폴더가 아니라 우리 DB 의 일이다 (디스크가 참 · 깨짐 · 읽기 전용) - 더 걸어 봐야 넣지 못한다.
+                        logger.exception("체크포인트 처리 실패: %s", path)
+                        note(exc, path)
+                        failed.set()
+                        hopeless.set()
+                    else:
+                        what = troubled.failed(conn, checkpoint, exc)
+                        logger.exception("폴더를 재다 오류 (%s): %s", what, path)
+                        if what == troubled.AGAIN:
+                            dispatcher.later(checkpoint["id"])
+                        elif what != troubled.SPLIT:
+                            dispatcher.set_aside(checkpoint["id"])
+                            note(exc, path)
+                        if what == troubled.HOPELESS:
+                            failed.set()
+                            hopeless.set()
                 finally:
                     scan_now.BOARD.idle()
                     dispatcher.release(checkpoint["id"])
@@ -401,9 +546,16 @@ def _drain_checkpoints(
         for thread in threads:
             thread.join()
 
-    if failed.is_set():
+    if failed.is_set() or troubled.waiting:
         return DRAIN_FAILED
-    return DRAIN_INTERRUPTED if interrupted.is_set() else DRAIN_DONE
+    if interrupted.is_set():
+        return DRAIN_INTERRUPTED
+    if troubled.bad:
+        with scan_store.patient_session(data_dir) as conn:
+            if not troubled.close(conn, account.account_id, kind, generation):
+                return DRAIN_FAILED
+        logger.warning("%s: 폴더 %d개를 못 잼으로 두고 바퀴를 끝냅니다", account.name, len(troubled.bad))
+    return DRAIN_DONE
 
 
 # 잠겨 못 넣은 체크포인트를 맨 뒤로 미루는 번 (하나마다) - 넘으면 이 실행에서는 놓는다 (`_CheckpointDispatcher`).
@@ -430,16 +582,14 @@ def _one_lane() -> bool:
 
 
 def _show_target(conn, run_id: str, account_id: str, kind: str, path: str) -> None:
-    """'지금 이 경로' (표시 전용) - 잠겨 못 적어도 스캔은 간다."""
+    """'지금 이 경로' (표시 전용) - 못 적어도 스캔은 간다."""
 
     try:
         scan_store.set_current_target(conn, run_id, account_id, kind, path)
     except Exception as exc:
-        if conn.in_transaction:
-            conn.rollback()
-        if not sqlite_db.is_busy(exc):
-            raise
-        logger.info("지금 경로를 적지 못했습니다 (스캔 DB 잠김 - 표시만 늦습니다): %s", path)
+        sqlite_db.let_go(conn)
+        logger.log(logging.INFO if sqlite_db.passes(exc) else logging.WARNING,
+                   "지금 경로를 적지 못했습니다 (표시만 늦습니다, %s): %s", exc, path)
 
 
 def _engine_plan(settings) -> "tuple[str, int, int]":
@@ -507,7 +657,7 @@ def _fair_plan(data_dir: Path, accounts, settings=None, now: Optional[datetime] 
     now = now or datetime.now()
     latest = _latest_samples(data_dir, [account.account_id for account in accounts])
     candidates = []
-    with scan_store.session(data_dir) as conn:
+    with scan_store.patient_session(data_dir) as conn:
         states = scan_store.account_states(conn)
         for index, account in enumerate(accounts):
             state = states.get(account.account_id) or scan_store.AccountScanState(
@@ -612,6 +762,7 @@ def _journal_note(conn, run_id: str, account_ids, note: str) -> None:
     try:
         scan_store.run_accounts.set_note(conn, run_id, account_ids, note)
     except Exception:  # 기록 실패가 스캔을 막지 않는다
+        sqlite_db.let_go(conn)      # 이 연결은 밤새 열려 있다 - 못 쓴 채 쥐고 있으면 아무도 DB 를 못 쓴다
         logger.warning("지난밤 기록(까닭)을 남기지 못했습니다", exc_info=True)
 
 
@@ -626,6 +777,7 @@ def _reconcile_journal(conn, run_id: str, outcomes) -> None:
                 run_accounts.ended(conn, run_id, outcome.account_id, outcome.baseline_status,
                                    outcome.baseline_generation, None)
     except Exception:  # 기록 실패가 스캔을 막지 않는다
+        sqlite_db.let_go(conn)
         logger.warning("지난밤 기록(끝 맞추기)을 남기지 못했습니다", exc_info=True)
 
 
@@ -640,6 +792,7 @@ def _close_journal(conn, run_id: str) -> None:
             run_accounts.set_note(conn, run_id, running, run_accounts.NOTE_NO_END,
                                   only_status=run_accounts.RUNNING, ended_at=scan_store.utc_now_iso())
     except Exception:  # 기록 실패가 스캔을 막지 않는다
+        sqlite_db.let_go(conn)
         logger.warning("지난밤 기록(마무리)을 남기지 못했습니다", exc_info=True)
 
 
@@ -724,6 +877,11 @@ def backfill_scan_usage(data_dir: Path, config: config_module.AppConfig) -> int:
     return len(found)
 
 
+# 계정을 시작할 때 저장소의 첫 답을 기다리는 한도 (초). 그래도 답이 없으면 '볼 수 없음' 으로 두고 다음 계정으로 간다 -
+# 예전에는 끊긴 볼륨의 계정 하나가 갈래 하나를 밤새 붙들었다 (2026-12-26). 그 계정은 나중에 다시 (`UNSEEN_WAITS`).
+ACCOUNT_ANSWER_SECONDS = 60.0
+
+
 def _default_top_level_lister(account_path: str) -> List[str]:
     return detail_scan.list_immediate_subdirs(account_path)
 
@@ -747,9 +905,19 @@ def _process_baseline(
     # 이어 재면 깔려 있던 체크포인트가 전부 '사라진 경로' 로 0 이 되어 결국 빈
     # 세대가 완료된다.
     roots = scan_roots(account)
+    try:
+        # 백업 계정은 계정 설정의 '담기는 위치' 아래만 (`scan_roots`). 없는 위치는 빼고 알린다.
+        if roots:
+            top_dirs = answers.within(ACCOUNT_ANSWER_SECONDS,
+                                      lambda: [root for root in roots if os.path.isdir(root)], account.path)
+        else:
+            top_dirs = answers.listed(account.path, lambda: top_level_lister(account.path), ACCOUNT_ANSWER_SECONDS)
+    except answers.NoAnswer as exc:
+        logger.warning("%s: %s - 이번엔 건너뛰고 지난 결과를 그대로 둡니다", account.name, exc.strerror)
+        scan_store.mark_unavailable(conn, account.account_id, UNAVAILABLE_UNREADABLE, exc.strerror[:300],
+                                    _utc_iso(clock()))
+        return BASELINE_UNAVAILABLE, generation
     if roots:
-        # 백업 계정 - 계정 설정의 '담기는 위치' 아래만 (`scan_roots`). 없는 위치는 빼고 알린다.
-        top_dirs = [root for root in roots if os.path.isdir(root)]
         if len(top_dirs) < len(roots):
             logger.warning("%s: 담기는 위치 가운데 없는 것이 있습니다 (%s) - 있는 것만 잽니다", account.name,
                            ", ".join(root for root in roots if root not in top_dirs))
@@ -765,8 +933,6 @@ def _process_baseline(
             # 섞지 않고 위치로 처음부터 (우리 DB 줄만 지운다)
             logger.info("%s: 잴 범위가 바뀌어 세대 %s 를 담기는 위치로 처음부터 잽니다", account.name, generation)
             scan_store.reset_generation(conn, account.account_id, scan_store.BASELINE, generation)
-    else:
-        top_dirs = top_level_lister(account.path)
     unseen = _unavailable_reason(conn, account, state, top_dirs)
     if unseen is not None:
         reason, detail = unseen
@@ -929,7 +1095,7 @@ def finish_generation(conn, data_dir: Path, account, generation: int, settings,
     try:
         record_scan_usage(data_dir, account.account_id, conn=conn)
     except Exception:
-        conn.rollback()
+        sqlite_db.let_go(conn)
         logger.warning("끝낸 때의 사용량을 남기지 못했습니다: %s", account.name, exc_info=True)
     # 잰 범위 - 계정 전체면 빈 글, 백업 계정은 담기는 위치 (`scan_roots`). 앞 바퀴와 범위가 다르면 견주지
     # 않는다 - 계정 전체로 잰 앞 바퀴와 위치만 잰 이 바퀴를 견주면 위치 밖이 모두 '줄었다' 가 된다.
@@ -946,7 +1112,8 @@ def finish_generation(conn, data_dir: Path, account, generation: int, settings,
         if not roots:
             scan_store.record_folder_history(conn, account.account_id, generation, account.path, finished)
         scan_store.prune_folder_history(conn, settings.folder_history_days)
-    except Exception:  # pragma: no cover - 방어적 처리
+    except Exception:
+        sqlite_db.let_go(conn)
         logger.exception("폴더 이력을 남기지 못했습니다: %s", account.name)
     # 바로 앞 바퀴와 견줘 크게 바뀐 폴더 · 큰 파일 (`scan_store.changes`, '최근 늘어난 곳') - 옛 세대를
     # 지우기 전에. 폴더 이력 다음이어야 앞 바퀴를 끝낸 때를 폴더 이력에서 찾는다.
@@ -959,14 +1126,23 @@ def finish_generation(conn, data_dir: Path, account, generation: int, settings,
         scan_store.changes.prune(conn)
         if recorded:
             logger.info("바뀐 곳 %s: %d줄", account.name, recorded)
-    except Exception:  # pragma: no cover - 방어적 처리
+    except Exception:
+        sqlite_db.let_go(conn)
         logger.exception("바뀐 곳을 남기지 못했습니다: %s", account.name)
     if not same_scope:
         try:
             scan_store.set_meta(conn, scope_key, scope)
         except Exception:  # pragma: no cover - 방어적 처리
+            sqlite_db.let_go(conn)
             logger.exception("잰 범위를 남기지 못했습니다: %s", account.name)
-    scan_store.prune_old_generations(conn, account.account_id, settings.detail_scan_keep_generations)
+    # 정리가 실패해도 밖으로 내지 않는다. 예전에는 이 줄만 바깥이라, 여기서 DB 가 잠기면 '이어서 잽니다'
+    # (`_process_account`) 가 **다음 세대를 처음부터** 한 번 더 쟀다 - 막 끝낸 계정을 통째로 (2026-12-26). 못 지운 것은
+    # 다음 바퀴가 지운다.
+    try:
+        scan_store.prune_old_generations(conn, account.account_id, settings.detail_scan_keep_generations)
+    except Exception:
+        sqlite_db.let_go(conn)
+        logger.warning("옛 세대를 정리하지 못했습니다 (다음 바퀴가 다시 합니다): %s", account.name, exc_info=True)
 
 
 def _unavailable_reason(conn, account, state, top_dirs) -> "Optional[tuple[str, str]]":
@@ -981,9 +1157,13 @@ def _unavailable_reason(conn, account, state, top_dirs) -> "Optional[tuple[str, 
 
     if top_dirs:
         return None
-    try:
+
+    def open_it() -> None:
         with os.scandir(account.path):
             pass
+
+    try:
+        answers.within(ACCOUNT_ANSWER_SECONDS, open_it, account.path)
     except OSError as exc:
         return UNAVAILABLE_UNREADABLE, str(exc.strerror or exc)
     previous = state.last_completed_generation
@@ -1030,14 +1210,17 @@ def _process_account(
                 )
                 break
             except Exception as exc:
-                # 스캔 DB 잠김은 지나간다 - 끝낸 폴더는 남아 있으니 쉬었다 그 자리부터 잇는다.
-                if not waits or not sqlite_db.is_busy(exc) or deadline_reached():
+                # 스캔 DB 잠김 · NFS 의 잠깐은 지나간다 - 끝낸 폴더는 남아 있으니 쉬었다 그 자리부터 잇는다.
+                sqlite_db.let_go(conn)      # 쉬는 동안 · 까닭을 적는 동안 우리가 쥐고 있지 않게
+                if not waits or not sqlite_db.passes(exc) or deadline_reached():
                     raise
-                conn.rollback()
                 wait = waits.pop(0)
-                logger.warning("%s: 스캔 DB 가 잠겨 %.0f초 뒤 이어서 잽니다 (%s)", account.name, wait,
+                locked = sqlite_db.is_busy(exc)
+                logger.warning("%s: %s %.0f초 뒤 이어서 잽니다 (%s)", account.name,
+                               "스캔 DB 가 잠겨" if locked else "스캔 DB 를 잠깐 못 읽어", wait,
                                feedback.exception_code(exc))
-                lock_log.write(data_dir, lock_log.AGAIN, account=account.name, seconds=wait, round=0)
+                if locked:
+                    lock_log.write(data_dir, lock_log.AGAIN, account=account.name, seconds=wait, round=0)
                 _sleep(wait)
     except BaseException as exc:
         _journal_end(conn, run_id, account, scan_store.run_accounts.FAILED, None, since,
@@ -1103,15 +1286,16 @@ def _note(code: str, exc: BaseException, where: str = "") -> str:
 JOURNAL_RETRY_WAITS = (2.0, 5.0, 15.0)
 
 
-def _journal_write(account, what: str, write) -> None:
+def _journal_write(conn, account, what: str, write) -> None:
     waits = list(JOURNAL_RETRY_WAITS)
     while True:
         try:
             write()
             return
         except Exception as exc:  # 기록 실패가 스캔을 막지 않는다
-            if waits and sqlite_db.is_busy(exc):
-                time.sleep(waits.pop(0))
+            sqlite_db.let_go(conn)      # 쉬는 동안에도 쥐고 있지 않는다
+            if waits and sqlite_db.passes(exc):
+                _sleep(waits.pop(0))
                 continue
             logger.warning("%s: 지난밤 기록(%s)을 남기지 못했습니다", account.name, what, exc_info=True)
             return
@@ -1127,6 +1311,7 @@ def _journal_start(conn, run_id: Optional[str], account, lane: Optional[int] = N
     try:
         return scan_store.run_accounts.started(conn, run_id, account.account_id, lane=lane)
     except Exception:  # 기록 실패가 스캔을 막지 않는다
+        sqlite_db.let_go(conn)
         logger.warning("%s: 지난밤 기록(시작)을 남기지 못했습니다", account.name, exc_info=True)
         return None
 
@@ -1139,15 +1324,27 @@ def _journal_end(conn, run_id: Optional[str], account, status: str, generation, 
     note = note or (clock.note if clock is not None and clock.note else None)
     if not run_id:
         return note
-    _journal_write(account, "끝", lambda: scan_store.run_accounts.ended(
+    _journal_write(conn, account, "끝", lambda: scan_store.run_accounts.ended(
         conn, run_id, account.account_id, status, generation, since, note=note, clock=clock))
     return note
 
 
 def _journal_index(conn, run_id: Optional[str], account, seconds: float) -> None:
     if run_id:
-        _journal_write(account, "이름 목록", lambda: scan_store.run_accounts.index_done(
+        _journal_write(conn, account, "이름 목록", lambda: scan_store.run_accounts.index_done(
             conn, run_id, account.account_id, seconds))
+
+
+def _failed(outcome: "AccountOutcome") -> bool:
+    """오류로 못 끝냈나 (스캔 DB 잠김은 따로 - `busy`)."""
+
+    return outcome.baseline_status == DRAIN_FAILED and not outcome.busy
+
+
+def _unseen(outcome: "AccountOutcome") -> bool:
+    """계정 경로를 볼 수 없었나 (답 없는 저장소 · 빠진 마운트 · 없는 경로)."""
+
+    return outcome.baseline_status == BASELINE_UNAVAILABLE
 
 
 def _process_account_safely(conn, data_dir, account, *args) -> "AccountOutcome":
@@ -1161,8 +1358,7 @@ def _process_account_safely(conn, data_dir, account, *args) -> "AccountOutcome":
         return _process_account(conn, data_dir, account, *args)
     except Exception as exc:
         logger.exception("계정 %s 를 재다 오류 - 갈래는 다음 계정으로 갑니다", account.name)
-        if conn.in_transaction:
-            conn.rollback()      # 다음 계정이 같은 연결을 쓴다
+        sqlite_db.let_go(conn)
         return AccountOutcome(account_id=account.account_id, account_name=account.name,
                               baseline_status=DRAIN_FAILED, baseline_generation=None,
                               busy=sqlite_db.is_busy(exc))
@@ -1205,6 +1401,20 @@ def _again_after_lock(data_dir: Path, accounts, outcomes: List["AccountOutcome"]
     for index in failed():
         lock_log.write(data_dir, lock_log.LEFT, account=outcomes[index].account_name,
                        account_id=outcomes[index].account_id)
+
+
+def _again_after_error(accounts, outcomes: List["AccountOutcome"], run_one, stopped) -> None:
+    """하나씩 돌 때 - 오류로 못 끝냈거나 경로가 안 보였던 계정을 다른 계정을 다 돈 뒤 한 번 더 (`_run_lanes` 와 같은
+    약속). 끝낸 폴더는 남아 있어 다시 재는 값은 못 잰 폴더뿐이고, 재다 오류가 난 폴더는 맨 뒤로 간다 (`_Troubled`)."""
+
+    by_id = {account.account_id: account for account in accounts}
+    for index, outcome in enumerate(outcomes):
+        if stopped():
+            return
+        if (_failed(outcome) or _unseen(outcome)) and outcome.account_id in by_id:
+            logger.warning("%s %s 를 한 번 더 잽니다", "오류로 못 끝낸" if _failed(outcome) else "경로가 안 보였던",
+                           outcome.account_name)
+            outcomes[index] = run_one(by_id[outcome.account_id])
 
 
 def _plan_rows(ranked, phases, lane_counts, skipped) -> list:
@@ -1273,7 +1483,6 @@ def _outcome_interrupted(outcome: AccountOutcome) -> bool:
 
 
 def _run_accounts_serial(
-    conn,
     data_dir: Path,
     accounts: List[config_module.Account],
     settings: config_module.Settings,
@@ -1286,14 +1495,21 @@ def _run_accounts_serial(
     outcomes: List[AccountOutcome],
     active: _ActiveCounter,
 ) -> str:
-    """지금까지의 동작 그대로 - 계정을 하나씩 순서대로."""
+    """계정을 하나씩 순서대로. 연결은 계정마다 새로 연다 - NFS 핸들이 끊긴 연결은 다시는 안 되는데, 하나를 밤새 쓰면
+    그 뒤 계정이 모두 그 연결로 못 끝낸다 (갈래로 돌 때는 원래 계정마다 하나다)."""
 
     def run_one(account):
         active.enter()
         try:
-            return _process_account_safely(
-                conn, data_dir, account, settings, clock, should_stop, deadline_reached,
-                top_level_lister, load, run_id)
+            with scan_store.patient_session(data_dir) as conn:
+                return _process_account_safely(
+                    conn, data_dir, account, settings, clock, should_stop, deadline_reached,
+                    top_level_lister, load, run_id)
+        except sqlite3.Error as exc:      # 연결을 못 열었다
+            logger.exception("계정 %s 를 재려는데 스캔 DB 를 열지 못했습니다", account.name)
+            return AccountOutcome(account_id=account.account_id, account_name=account.name,
+                                  baseline_status=DRAIN_FAILED, baseline_generation=None,
+                                  busy=sqlite_db.is_busy(exc))
         finally:
             active.leave()
 
@@ -1307,6 +1523,7 @@ def _run_accounts_serial(
         if _outcome_interrupted(outcome):
             return STATUS_STOPPED if should_stop() else STATUS_PAUSED
     _again_after_lock(data_dir, accounts, outcomes, run_one, lambda: should_stop() or deadline_reached())
+    _again_after_error(accounts, outcomes, run_one, lambda: should_stop() or deadline_reached())
     if any(_outcome_interrupted(outcome) for outcome in outcomes):
         return STATUS_STOPPED if should_stop() else STATUS_PAUSED
     return STATUS_COMPLETED
@@ -1365,6 +1582,20 @@ def volumes_of(accounts) -> Dict[str, str]:
 CHILD_LOCK_CHECK_SECONDS = 60.0
 # 빈 갈래가 있는데 걸 계정이 없을 때 (안전장치가 갈래를 줄임 · 남은 계정의 볼륨이 참) 다시 보는 간격.
 LANE_POLL_SECONDS = 2.0
+# 갈래가 죽은 계정을 다시 재기 전에 쉬는 초들 - 처음은 곧바로 맨 뒤에 세운다. 메모리가 모자라 프로세스가 안 뜨는 것도, 앱
+# 폴더를 갈아 끼우는 동안 자식이 못 뜨는 것도 잠깐이면 지나간다. 끝낸 폴더는 남아 있어 다시 재는 값은 못 잰 폴더뿐이다.
+DEATH_WAITS = (0.0, 600.0, 1800.0)
+# 경로가 안 보였던 계정(답 없는 저장소 · 빠진 마운트)을 이 실행 안에서 다시 보기까지 쉬는 초들 - 파일서버도 automount
+# 도 밤사이 돌아온다. 예전에는 22시에 안 보이면 그 밤을 통째로 잃었다. 사람이 누른 실행은 처음 하나만 쓴다 (앞에서
+# 기다리는 사람이 있다).
+UNSEEN_WAITS = (0.0, 900.0, 2700.0)
+# 시간창이 끝난 뒤 · 멈추라 한 뒤 갈래가 돌아오기를 기다리는 한도 (초). 폴더 하나의 예산(15분)과 넣기 · 이름 목록 잇기를
+# 넉넉히 덮는다. 넘으면 저장소가 답이 없는 것이다 - 그 갈래를 놓고 실행을 끝낸다. 예전에는 끝없이 기다렸고, 그동안 잠금을
+# 쥐고 있어 다음 밤도 그다음 밤도 시작하지 못했다 (2026-12-26 점검).
+LANE_GRACE_SECONDS = 40 * 60.0
+STOP_GRACE_SECONDS = 10 * 60.0
+# 계정을 끝낸 자식 프로세스가 나가기를 기다리는 한도 (초).
+RETIRE_SECONDS = 10.0
 
 
 def raw_stop(should_stop):
@@ -1458,24 +1689,35 @@ def _run_lanes(
     throttle: Optional[_Throttle] = None,
     settled: Optional[Callable[[int, object, Optional[BaseException]], None]] = None,
     urgent: Collection[str] = (),
+    abandon: Optional[Callable[[int, object], None]] = None,
+    unseen_waits: Optional[Sequence[float]] = None,
 ) -> str:
     """갈래들이 줄에서 계정을 집어 다 돌 때까지. 갈래를 띄우는 법(`launch(갈래, 차례, 계정)`)과 거두는 법
-    (`settled(갈래, 계정, 예외 또는 None)`)만 스레드와 프로세스가 다르다.
+    (`settled(갈래, 계정, 예외 또는 None)`, 답이 없어 놓을 때는 `abandon(갈래, 계정)`)만 스레드와 프로세스가 다르다.
 
     - 안전장치가 갈래를 줄여 놓은 동안에는 새 계정을 시작하지 않는다 - 시작만 하고 선 계정이 늘지 않게.
     - 스캔 DB 가 잠겨 못 끝낸 계정은 `LOCK_ROUND_WAITS` 쉬고 이 실행 안에서 다시 (`_again_after_lock` 과 같은
       약속). 그동안 갈래는 다른 계정을 돈다.
-    - 갈래가 죽으면(메모리 · 세그폴트 · kill) 그 계정을 맨 뒤에 한 번 더 세운다. 두 번 죽이면 놓는다.
-    - 멈춤 요청 · 시간창이 끝나면 새로 걸지 않고, 도는 갈래가 폴더 사이에서 스스로 물러나기를 기다린다."""
+    - 갈래가 죽으면(메모리 · 세그폴트 · kill) 그 계정을 맨 뒤에 다시 세운다. 또 죽으면 쉬었다 다시 (`DEATH_WAITS`).
+    - 오류로 끝난 계정, 멈추라 하지 않았는데 돌아온 계정은 다른 계정을 다 건 뒤 한 번 더.
+    - 경로가 안 보였던 계정은 `unseen_waits` 만큼 쉬며 다시 본다 (안 주면 다른 계정을 다 건 뒤 한 번).
+    - 멈춤 요청 · 시간창이 끝나면 새로 걸지 않고, 도는 갈래가 폴더 사이에서 스스로 물러나기를 기다린다 - 길어야
+      `LANE_GRACE_SECONDS` · `STOP_GRACE_SECONDS`. 그래도 안 돌아오면 놓는다.
+    - 아무 갈래도 못 떴으면 예외다 - '다 돌았다' 가 아니다."""
 
     queue = lane_queue.LaneQueue(accounts, volumes_of(accounts), per_volume, urgent)
     idle = list(range(max(1, int(lanes))))
     pending: Dict[concurrent.futures.Future, tuple] = {}
-    later: List[tuple] = []                      # (다시 잴 때, 계정) - 스캔 DB 가 잠겨 못 끝냄
+    later: List[tuple] = []                      # (다시 잴 때, 계정, 잠겨서인가) - 쉬었다 다시 잴 것
+    kept: Dict[str, AccountOutcome] = {}         # 다시 재기로 한 계정의 앞 결과 - 다시 못 재면 이것이 끝이다
     rounds: Dict[str, int] = {}                  # 잠겨 다시 재기로 한 수
-    locked: Dict[str, AccountOutcome] = {}       # 아직 다시 재지 못한 계정의 마지막 결과
-    died: set = set()
+    looks: Dict[str, int] = {}                   # 경로가 안 보여 다시 보기로 한 수
+    second: Set[str] = set()                     # 한 번 더 재기로 한 계정 (오류 · 까닭 없이 돌아옴)
+    deaths: Dict[str, int] = {}                  # 갈래가 죽은 수
+    unseen_waits = UNSEEN_WAITS[:1] if unseen_waits is None else unseen_waits
+    last_death: Optional[BaseException] = None
     interrupted = False
+    closing_at: Optional[float] = None           # 새로 걸지 않기 시작한 때
 
     def closing() -> bool:
         return should_stop() or past_deadline()
@@ -1487,10 +1729,11 @@ def _run_lanes(
         now = time.monotonic()
         for item in [item for item in later if item[0] <= now]:
             later.remove(item)
-            account = item[1]
-            number = rounds[account.account_id]
-            lock_log.write(data_dir, lock_log.AGAIN, account=account.name,
-                           seconds=LOCK_ROUND_WAITS[number - 1], round=number)
+            _when, account, after_lock = item
+            if after_lock:
+                number = rounds[account.account_id]
+                lock_log.write(data_dir, lock_log.AGAIN, account=account.name,
+                               seconds=LOCK_ROUND_WAITS[number - 1], round=number)
             queue.put_back(account)
         while idle and room():
             account = queue.take()
@@ -1504,8 +1747,26 @@ def _run_lanes(
                 future.set_exception(exc)
             pending[future] = (lane, account)
 
+    def once_more(account, outcome: Optional[AccountOutcome], why: str) -> bool:
+        """이 실행 안에서 한 번 더 - 이미 그랬거나 끝나는 중이면 False."""
+
+        if account.account_id in second or closing():
+            return False
+        second.add(account.account_id)
+        if outcome is not None:
+            kept[account.account_id] = outcome
+        logger.warning("%s %s - 다른 계정을 다 건 뒤 한 번 더 잽니다", account.name, why)
+        queue.put_back(account, last=True)
+        return True
+
+    def after(wait: float, account) -> None:
+        if wait:
+            later.append((time.monotonic() + wait, account, False))
+        else:
+            queue.put_back(account, last=True)
+
     def finished(lane: int, account, future) -> None:
-        nonlocal interrupted
+        nonlocal interrupted, last_death
         queue.done(account)
         idle.append(lane)
         idle.sort()
@@ -1517,25 +1778,42 @@ def _run_lanes(
                 throttle.clear(lane)
             if settled is not None:
                 settled(lane, account, exc)
-            if account.account_id not in died and not closing():
-                died.add(account.account_id)
-                logger.warning("%s 는 다른 계정을 다 건 뒤 새 갈래로 한 번 더 잽니다", account.name)
-                queue.put_back(account, last=True)
+            last_death = exc
+            count = deaths[account.account_id] = deaths.get(account.account_id, 0) + 1
+            if count <= len(DEATH_WAITS) and not closing():
+                wait = DEATH_WAITS[count - 1]
+                logger.warning("%s 는 %s 새 갈래로 다시 잽니다 (%d/%d)", account.name,
+                               f"{wait / 60:.0f}분 뒤" if wait else "다른 계정을 다 건 뒤", count, len(DEATH_WAITS))
+                after(wait, account)
             return
         if settled is not None:
             settled(lane, account, None)
-        if outcome is None:       # 시작하기 전에 시간창이 끝났거나 멈춤 요청
-            return
+        if outcome is None or _outcome_interrupted(outcome):
+            # 시작하기 전에(None) 또는 재다 물러났다. 시간창이 끝났거나 멈추라 한 것이 아니면 - 자식이 잠금 파일을 잠깐 못
+            # 읽은 것 등이다 (2026-12-26). 그 계정을 이 밤에서 빼지 않는다.
+            if once_more(account, outcome, "가 멈추라 하지 않았는데 돌아왔습니다") or outcome is None:
+                return
         number = rounds.get(account.account_id, 0)
         if outcome.busy and number < len(LOCK_ROUND_WAITS):
             wait = LOCK_ROUND_WAITS[number]
             rounds[account.account_id] = number + 1
-            locked[account.account_id] = outcome
-            later.append((time.monotonic() + wait, account))
+            kept[account.account_id] = outcome
+            later.append((time.monotonic() + wait, account, True))
             logger.warning("스캔 DB 가 잠겨 못 끝낸 %s 를 %.0f초 뒤 다시 잽니다 (%d/%d)", account.name, wait,
                            number + 1, len(LOCK_ROUND_WAITS))
             return
-        locked.pop(account.account_id, None)
+        if _failed(outcome) and once_more(account, outcome, "를 오류로 못 끝냈습니다"):
+            return
+        look = looks.get(account.account_id, 0)
+        if _unseen(outcome) and look < len(unseen_waits) and not closing():
+            looks[account.account_id] = look + 1
+            kept[account.account_id] = outcome
+            logger.warning("%s 의 경로가 안 보입니다 - %s 다시 봅니다 (%d/%d)", account.name,
+                           f"{unseen_waits[look] / 60:.0f}분 뒤" if unseen_waits[look] else "다른 계정을 다 건 뒤",
+                           look + 1, len(unseen_waits))
+            after(unseen_waits[look], account)
+            return
+        kept.pop(account.account_id, None)      # 결과가 나왔다 - 앞의 것은 버린다
         outcomes.append(outcome)
         interrupted = interrupted or _outcome_interrupted(outcome)
         if outcome.busy:
@@ -1543,28 +1821,51 @@ def _run_lanes(
         elif number and outcome.baseline_status == DRAIN_DONE:
             lock_log.write(data_dir, lock_log.RECOVERED, account=account.name, account_id=account.account_id)
 
+    def give_up() -> None:
+        """갈래들이 끝내 안 돌아온다 (답 없는 저장소) - 놓는다. 재던 계정은 다음 실행이 잇는다."""
+
+        nonlocal interrupted
+        interrupted = True
+        for lane, account in pending.values():
+            logger.error("%s 를 재던 갈래가 %.0f분을 기다려도 돌아오지 않아 놓습니다 - 저장소가 답이 없습니다. "
+                         "다음 실행이 잇습니다", account.name, (time.monotonic() - closing_at) / 60)
+            kept.pop(account.account_id, None)
+            outcomes.append(AccountOutcome(account_id=account.account_id, account_name=account.name,
+                                           baseline_status=DRAIN_INTERRUPTED, baseline_generation=None, stuck=True))
+            if abandon is not None:
+                abandon(lane, account)
+        pending.clear()
+
     while True:
         ending = closing()
         if not ending:
+            closing_at = None
             start_ready()
+        elif closing_at is None:
+            closing_at = time.monotonic()
         more = not ending and (len(queue) or later)
         if not pending:
             if not more:
                 break
             _sleep(LANE_POLL_SECONDS if len(queue) else min(
-                LANE_POLL_SECONDS, max(0.0, min(when for when, _account in later) - time.monotonic())))
+                LANE_POLL_SECONDS, max(0.0, min(item[0] for item in later) - time.monotonic())))
             continue
-        # 걸 것이 남았으면 자주 본다 - 안전장치가 갈래를 되돌렸거나 다시 잴 때가 됐거나
+        if ending and time.monotonic() - closing_at >= (STOP_GRACE_SECONDS if should_stop() else LANE_GRACE_SECONDS):
+            give_up()
+            break
+        # 자주 본다 - 안전장치가 갈래를 되돌렸거나, 다시 잴 때가 됐거나, 시간창이 끝났거나
         ready, _waiting = concurrent.futures.wait(
-            list(pending), timeout=LANE_POLL_SECONDS if more else None,
-            return_when=concurrent.futures.FIRST_COMPLETED)
+            list(pending), timeout=LANE_POLL_SECONDS, return_when=concurrent.futures.FIRST_COMPLETED)
         for future in [future for future in pending if future in ready]:     # 건 차례대로
             lane, account = pending.pop(future)
             finished(lane, account, future)
 
-    for account_id, outcome in locked.items():   # 다시 잴 때가 오기 전에 시간창이 끝났다 - 다음 실행이 잇는다
+    for account_id, outcome in kept.items():     # 다시 잴 때가 오기 전에 시간창이 끝났다 - 다음 실행이 잇는다
         outcomes.append(outcome)
-        lock_log.write(data_dir, lock_log.LEFT, account=outcome.account_name, account_id=account_id)
+        if outcome.busy:
+            lock_log.write(data_dir, lock_log.LEFT, account=outcome.account_name, account_id=account_id)
+    if accounts and last_death is not None and not outcomes:
+        raise RuntimeError(f"갈래를 하나도 띄우지 못했습니다 - {type(last_death).__name__}: {last_death}") from last_death
     if interrupted or len(outcomes) < len(accounts):
         # 시작도 못 한 계정이 남았다면 완주가 아니다. 다음 실행이 이어받는다.
         return STATUS_STOPPED if should_stop() else STATUS_PAUSED
@@ -1587,6 +1888,7 @@ def _run_accounts_parallel(
     per_volume: int = 1,
     throttle: Optional["_Throttle"] = None,
     urgent: Collection[str] = (),
+    unseen_waits: Optional[Sequence[float]] = None,
 ) -> str:
     """갈래를 **스레드로** (`scan_in_processes` 를 끈 때 · 시험).
 
@@ -1624,10 +1926,14 @@ def _run_accounts_parallel(
             if gate is not None:
                 gate.release()
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=lanes, thread_name_prefix="smvwp-lane") as pool:
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=lanes, thread_name_prefix="smvwp-lane")
+    try:
         return _run_lanes(data_dir, accounts, lanes, per_volume,
                           lambda lane, turn, account: pool.submit(work, lane, turn, account),
-                          should_stop, deadline_reached, outcomes, throttle, urgent=urgent)
+                          should_stop, deadline_reached, outcomes, throttle, urgent=urgent,
+                          unseen_waits=unseen_waits)
+    finally:
+        pool.shutdown(wait=not any(outcome.stuck for outcome in outcomes))
 
 
 # 자식 프로세스가 받은 세기 (`_child_init`) - 없으면 차례 없이 돈다.
@@ -1637,6 +1943,37 @@ _CHILD_THROTTLE: Optional[tuple] = None
 def _child_init(allowed, turns, threads=None) -> None:
     global _CHILD_THROTTLE
     _CHILD_THROTTLE = (allowed, turns, threads)
+
+
+# 부모가 죽은 뒤 갈래가 재던 것을 접기를 기다리는 한도 (초) - 넘으면 (답 없는 저장소) 그대로 나간다.
+ORPHAN_SECONDS = 600.0
+_PARENT_GONE = threading.Event()
+_LANE_IDLE = threading.Event()        # 이 자식이 지금 재고 있지 않다
+_LANE_IDLE.set()
+_parent_watch: Optional[threading.Thread] = None
+
+
+def _watch_parent() -> None:
+    """자식 프로세스마다 하나 - 부모가 죽으면(메모리가 모자라 커널이 죽임 · kill) 재던 것을 접는 대로 나간다.
+
+    풀의 자식은 부모가 사라진 줄 모르고 다음 일을 영영 기다린다 (CPython). 그런 밤마다 갈래 수만큼의 프로세스가 메모리를
+    쥔 채 남았다 (2026-12-26 점검)."""
+
+    import multiprocessing
+
+    global _parent_watch
+    parent = multiprocessing.parent_process()
+    if parent is None or _parent_watch is not None:      # 부모와 같은 프로세스 (시험) · 이미 보고 있다
+        return
+
+    def watch() -> None:
+        parent.join()
+        _PARENT_GONE.set()                  # 재는 쪽이 듣고 접는다 (`_run_lane_job` 의 `lost`)
+        _LANE_IDLE.wait(ORPHAN_SECONDS)
+        os._exit(0)                         # 결과를 받을 이도, 다음 일을 줄 이도 없다
+
+    _parent_watch = threading.Thread(target=watch, name="smvwp-parent", daemon=True)
+    _parent_watch.start()
 
 
 @dataclass
@@ -1673,7 +2010,7 @@ def _child_logging(job: _LaneJob) -> None:
     root.addHandler(stream)
     for path in job.log_files:
         try:
-            handler = logging.FileHandler(path, encoding="utf-8")
+            handler = logging.FileHandler(path, encoding="utf-8", errors="backslashreplace")
         except OSError:
             continue
         handler.setFormatter(form)
@@ -1684,18 +2021,20 @@ def _run_lane_job(job: _LaneJob) -> Optional[AccountOutcome]:
     """자식 프로세스에서 - 계정 하나. 시작하기 전에 멈출 때가 됐으면 None."""
 
     _child_logging(job)
+    _on_the_side("부모 지켜보기", _watch_parent)
     data_dir = Path(job.data_dir)
     checked = {"at": None, "lost": False}
 
     def lost() -> bool:
         # 부모가 죽었으면 (cron 프로세스가 강제 종료) 멈춘다 - 잠금 없이 돌지 않게.
-        if os.getppid() != job.parent_pid:
+        if _PARENT_GONE.is_set() or os.getppid() != job.parent_pid:
             return True
         now = time.monotonic()
         if checked["at"] is None or now - checked["at"] >= CHILD_LOCK_CHECK_SECONDS:
             checked["at"] = now
             held = scan_lock.read_lock(data_dir)
-            checked["lost"] = held is None or held.run_id != job.run_id
+            # 못 읽은 것(NFS 의 잠깐)은 잃은 것이 아니다 - 정말 없어졌을 때만
+            checked["lost"] = held.run_id != job.run_id if held is not None else scan_lock.is_gone(data_dir)
         return checked["lost"]
 
     def should_stop() -> bool:
@@ -1717,7 +2056,9 @@ def _run_lane_job(job: _LaneJob) -> Optional[AccountOutcome]:
     # 프로세스에서 불렸으면(시험) 부모의 판에 그대로 적는다 - 열면 부모 판을 닫는다.
     own_board = not scan_now.BOARD.active
     if own_board:
-        scan_now.BOARD.begin(data_dir, job.run_id, role=scan_now.ROLE_GROUP, group=job.account.name)
+        _on_the_side("진행 보기", lambda: scan_now.BOARD.begin(
+            data_dir, job.run_id, role=scan_now.ROLE_GROUP, group=job.account.name))
+    _LANE_IDLE.clear()
     try:
         if ask() or deadline_reached():
             return None
@@ -1729,7 +2070,8 @@ def _run_lane_job(job: _LaneJob) -> Optional[AccountOutcome]:
         if gate is not None:
             gate.release()
         if own_board:
-            scan_now.BOARD.end()
+            _on_the_side("진행 보기", scan_now.BOARD.end)
+        _LANE_IDLE.set()
 
 
 def _deadline_at(settings, local_now: datetime, bypass_window: bool) -> Optional[datetime]:
@@ -1766,6 +2108,7 @@ def _run_accounts_in_processes(
     per_volume: int = 1,
     throttle: Optional[_Throttle] = None,
     urgent: Collection[str] = (),
+    unseen_waits: Optional[Sequence[float]] = None,
 ) -> str:
     """갈래를 **프로세스로** - 결과는 같은 DB 로.
 
@@ -1781,10 +2124,24 @@ def _run_accounts_in_processes(
     extra = {} if throttle is None else {"initializer": _child_init, "initargs": throttle.shared()}
     running: Dict[int, tuple] = {}      # 갈래 -> (풀, 그 프로세스들)
 
-    def retire(lane: int, wait: bool) -> list:
+    def retire(lane: int, gently: bool, kill: bool = False) -> list:
+        """그 갈래의 풀을 거둔다. 끝낸 자식(`gently`)은 제 발로 나가기를 잠깐 기다리고, 안 나가면(답 없는 저장소를 보던
+        스레드가 남음) 또는 `kill` 이면 우리가 띄운 그 프로세스를 끝낸다. 예전에는 나갈 때까지 끝없이 기다렸다."""
+
         pool, processes = running.pop(lane, (None, []))
-        if pool is not None:
-            pool.shutdown(wait=wait, cancel_futures=not wait)
+        if pool is None:
+            return processes
+        keeper = getattr(pool, "_executor_manager_thread", None)     # 자식이 나가면 끝나는 스레드 (CPython 의 속)
+        pool.shutdown(wait=False, cancel_futures=True)
+        if gently and keeper is not None:
+            keeper.join(RETIRE_SECONDS)
+            kill = kill or keeper.is_alive()
+        if kill:
+            for process in processes:
+                try:
+                    process.kill()
+                except Exception:      # 이미 끝났다
+                    logger.debug("갈래 프로세스를 끝내지 못했습니다", exc_info=True)
         return processes
 
     def launch(lane: int, turn: int, account) -> "concurrent.futures.Future":
@@ -1803,18 +2160,22 @@ def _run_accounts_in_processes(
         return future
 
     def settled(lane: int, account, exc: Optional[BaseException]) -> None:
-        processes = retire(lane, wait=exc is None)
+        processes = retire(lane, gently=exc is None)
         if exc is not None:
             _lane_died(data_dir, run_id, account, exc, processes)
+
+    def abandon(lane: int, account) -> None:
+        retire(lane, gently=False, kill=True)
+        _lane_died(data_dir, run_id, account, TimeoutError("시간창이 끝나고도 답이 없어 놓았습니다"))
 
     logger.info("계정 %d개를 %d갈래(프로세스)로 돌립니다 - 한 볼륨에 %d개까지", len(accounts), lanes, per_volume)
     try:
         return _run_lanes(data_dir, accounts, lanes, per_volume, launch, should_stop,
                           lambda: deadline_at is not None and datetime.now() >= deadline_at,
-                          outcomes, throttle, settled, urgent)
+                          outcomes, throttle, settled, urgent, abandon, unseen_waits)
     finally:
         for lane in list(running):
-            retire(lane, wait=False)
+            retire(lane, gently=False)
 
 
 def _exit_codes(processes) -> str:
@@ -1879,7 +2240,12 @@ def _acquire_with_wait(
                     holder.triggered_by if holder else "알 수 없음",
                 )
                 first = False
-            time.sleep(min(poll_seconds or LOCK_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+        except OSError:
+            # 22시 정각에 파일서버가 삐끗했다 - 예전에는 이 예외 하나로 그 밤이 통째로 없었다 (2026-12-26)
+            if time.monotonic() >= deadline:
+                raise
+            logger.warning("잠금 파일을 만들지 못했습니다 - 다시 해 봅니다", exc_info=True)
+        time.sleep(min(poll_seconds or LOCK_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
 
 
 def run_nightly_scan(
@@ -1999,11 +2365,12 @@ def run_nightly_scan(
 
     day_stats: dict = {}
     keeper = _LockKeeper(data_dir, run_id)
-    keeper.start()
     # 창이 DB 대신 읽는 상세 스캔 상태 파일을 도는 동안 몇십 초마다 (`scan_view`).
     viewer = _ViewKeeper(data_dir, own_config)
-    viewer.start()
     try:
+        # 스레드를 못 띄워도 돈다 - 잠금은 갈래들이 물을 때마다도 갱신한다 (`_LockKeeper.lost`)
+        _on_the_side("잠금 갱신", keeper.start)
+        _on_the_side("상세 스캔 상태 파일", viewer.start)
         status, outcomes, effective_parallel = _scan_under_lock(
             data_dir,
             config,
@@ -2032,7 +2399,7 @@ def run_nightly_scan(
         # 끝나며 낡은 잠금으로 판정되지만, **창 안에서 돈 실행은 창이 살아 있는
         # 한 '실행 중'으로 남아** 그 창도 그날 밤 cron 도 스캔을 시작하지
         # 못했다 (`scan_lock` 은 pid 로 살아 있는지 본다).
-        scan_lock.release_lock(data_dir, run_id)
+        _on_the_side("잠금 풀기", lambda: scan_lock.release_lock(data_dir, run_id))
 
     # 아래 후처리는 모두 "이미 저장된 스캔 결과"를 소비하기만 한다. 여기서
     # 실패해도 스캔 자체의 성패를 뒤집지 않는다.
@@ -2045,14 +2412,15 @@ def run_nightly_scan(
     # 것으로 보이고 cooldown 계산도 그만큼 어긋난다.
     # (주말 밤 판정이 '끝나는 아침'을 보는 것과 같은 이유다.)
     finished_at = clock()
-    _notify_growth(data_dir, config, outcomes, finished_at)
-    _prune_orphan_search_indexes(data_dir, config)
-    _save_summaries(data_dir, config)
-    _advance_pass(data_dir, config)
-    _write_scan_view(data_dir, own_config)
-    night_view.write_quietly(data_dir)
-    _save_health(data_dir, config)
-    _generate_reports(data_dir, config, finished_at)
+    # 하나가 실패해도 나머지는 한다 - 요약 하나를 못 쓴 것으로 보고서까지 안 나오지 않게.
+    _on_the_side("급증 알림", lambda: _notify_growth(data_dir, config, outcomes, finished_at))
+    _on_the_side("옛 이름 목록 정리", lambda: _prune_orphan_search_indexes(data_dir, config))
+    _on_the_side("상세 스캔 요약", lambda: _save_summaries(data_dir, config))
+    _on_the_side("한 바퀴 기록", lambda: _advance_pass(data_dir, config))
+    _on_the_side("상세 스캔 상태 파일", lambda: _write_scan_view(data_dir, own_config))
+    _on_the_side("지난밤 파일", lambda: night_view.write_quietly(data_dir))
+    _on_the_side("헬스체크", lambda: _save_health(data_dir, config))
+    _on_the_side("보고서", lambda: _generate_reports(data_dir, config, finished_at))
     return RunSummary(
         started=True,
         status=status,
@@ -2068,6 +2436,19 @@ def run_nightly_scan(
         guard_lowest=day_stats.get("lowest", ""),
         guard_top=day_stats.get("top", ""),
     )
+
+
+def _on_the_side(what: str, call: Callable[[], object], default=None):
+    """덤 하나 - 부하 기록 · 진행 판 · 안전장치가 재는 것 · 끝난 뒤의 요약. 실패해도 스캔은 돈다 (까닭은 로그에).
+
+    예전에는 이 가운데 하나가 예외를 내면 (`can't start new thread`, NFS 의 EIO) 계정을 하나도 못 재고 그 밤이 끝났다
+    (2026-12-26 점검)."""
+
+    try:
+        return call()
+    except Exception:
+        logger.warning("%s - 실패했지만 스캔은 그대로 돕니다", what, exc_info=True)
+        return default
 
 
 def _write_scan_view(data_dir: Path, config, cache: Optional[dict] = None) -> None:
@@ -2291,7 +2672,8 @@ def _save_run_load(conn, run_id: str, recorder, settings) -> None:
 
     try:
         # 도는 동안 이미 보낸 것(`_LoadSaver`)은 빼고 남은 것만.
-        _save_samples(conn, run_id, recorder)
+        if recorder is not None:
+            _save_samples(conn, run_id, recorder)
         scan_store.prune_load_samples(conn, settings.load_sample_retention_days)
         # 스캔 중 표본은 촘촘해서 금방 쌓인다 - 상시 표본보다 짧게 둔다.
         scan_store.prune_server_samples(
@@ -2300,6 +2682,7 @@ def _save_run_load(conn, run_id: str, recorder, settings) -> None:
             source=scan_store.SOURCE_SCAN,
         )
     except Exception:  # pragma: no cover - 측정 기록 실패가 스캔을 실패로 만들지 않는다
+        sqlite_db.let_go(conn)
         logger.exception("리소스 표본 저장 실패")
 
 
@@ -2331,6 +2714,7 @@ def _scan_under_lock(
     settings = config.settings
     scan_lock.clear_stop_request(data_dir)
 
+    # 여기부터 차례를 정할 때까지는 아직 아무 계정도 걸지 않았다 - DB 가 잠깐 잠긴 것으로 밤을 잃지 않게 기다린다.
     # 이 규칙 전에 끝난 스캔에는 그때의 사용량이 없다 - 순서를 정하기 전에 채운다.
     try:
         backfill_scan_usage(data_dir, config)
@@ -2345,10 +2729,10 @@ def _scan_under_lock(
     # 낮은 백업 위주, 밤은 프로젝트 위주 (2026-12-13) - 몫이 아닌 계정은 몫이 다 끝난 뒤에
     # 따로 돈다 (`scan_order` 의 '낮은 백업 위주').
     urgent: set = set()
-    ranked = _fair_plan(
+    ranked = sqlite_db.patiently(lambda: _fair_plan(
         data_dir, config_module.enabled_accounts(config), settings, local_now,
         later=off_shift(daytime), strict=strict_shift(daytime, settings), urgent=urgent,
-    )
+    ), data_dir)
     skipped: List[AccountOutcome] = []
     if only:
         # 사람이 고른 계정 (2026-12-24 "타겟을 잡아서 실행하게") - 고른 차례로, 몫(백업 · 프로젝트)을 가리지 않고.
@@ -2407,12 +2791,15 @@ def _scan_under_lock(
             effective_parallel, walk_threads, settings, mode=mode_of(bool(daytime), bool(weekend_night)),
             daytime=bool(daytime), day_hours=None if daytime else working_hours(settings, clock),
             on_level=on_level, journal=loadguard.Journal(data_dir, run_id))
-        guard_loop = loadguard.GuardLoop(
-            guard, _new_guard_meter([account.path for account in config_module.enabled_accounts(config)]),
-            on_sample=lambda current: scan_now.BOARD.update(guard=current.board()))
+        meter = _on_the_side("안전장치가 재는 것", lambda: _new_guard_meter(
+            [account.path for account in config_module.enabled_accounts(config)]))
+        if meter is not None:
+            guard_loop = loadguard.GuardLoop(
+                guard, meter, on_sample=lambda current: scan_now.BOARD.update(guard=current.board()))
 
     # 몫마다 따로 모은다 - 돌리는 쪽이 '다 끝났나' 를 제 몫의 결과 수로 본다.
     parts: List[List[AccountOutcome]] = [list(skipped)]
+    unseen_waits = UNSEEN_WAITS if triggered_by in ("cron", TRIGGER_DAYTIME) else UNSEEN_WAITS[:1]
     status = STATUS_COMPLETED
     failure = ""        # 실행째 예외면 그 글 (`scan_runs.end_note`)
     # 체크포인트 하나가 끝날 때마다 CPU 점유를 표본으로 모은다 (작은 파일
@@ -2433,8 +2820,9 @@ def _scan_under_lock(
         scan_now.BOARD.server_sample(sample, watch.verdict())
         saver.maybe()
 
-    recorder = _new_recorder(settings, load, active, on_server_sample,
-                             account_paths=[account.path for account in config_module.enabled_accounts(config)])
+    recorder = _on_the_side("부하 기록", lambda: _new_recorder(
+        settings, load, active, on_server_sample,
+        account_paths=[account.path for account in config_module.enabled_accounts(config)]))
     saver.recorder = recorder
     with scan_store.patient_session(data_dir) as conn:
         try:
@@ -2442,22 +2830,28 @@ def _scan_under_lock(
             try:
                 scan_store.close_dead_runs(conn, run_id)
             except Exception:  # 앞 실행의 기록을 못 고쳐도 이 밤은 돈다
+                sqlite_db.let_go(conn)
                 logger.warning("끊긴 앞 실행의 기록을 닫지 못했습니다", exc_info=True)
-            scan_store.start_run(conn, run_id, triggered_by)
+            sqlite_db.retry_busy(conn, lambda: scan_store.start_run(conn, run_id, triggered_by))
             if only:
-                scan_store.record_picked(conn, run_id, len(set(only)))
-            scan_store.record_parallelism(conn, run_id, effective_parallel, weekend_night,
-                                          mode=mode_of(bool(daytime), bool(weekend_night)), threads=walk_threads)
-            # 요약 '지난밤' - 어느 계정을 어느 몫 · 갈래로 왜 그 차례에 (`scan_store.run_accounts`)
+                sqlite_db.retry_busy(conn, lambda: scan_store.record_picked(conn, run_id, len(set(only))))
+            sqlite_db.retry_busy(conn, lambda: scan_store.record_parallelism(
+                conn, run_id, effective_parallel, weekend_night,
+                mode=mode_of(bool(daytime), bool(weekend_night)), threads=walk_threads))
+            # 요약 '지난밤' - 어느 계정을 어느 몫 · 갈래로 왜 그 차례에 (`scan_store.run_accounts`). 이 연결은 갈래들이
+            # 도는 밤 내내 쉰다 - 못 썼으면 반드시 놓는다 (`sqlite_db.let_go`, 2026-12-26).
             try:
-                scan_store.run_accounts.plan(conn, run_id, _plan_rows(ranked, phases, lane_counts, skipped))
+                plan_rows = _plan_rows(ranked, phases, lane_counts, skipped)
+                sqlite_db.retry_busy(conn, lambda: scan_store.run_accounts.plan(conn, run_id, plan_rows),
+                                     waits=JOURNAL_RETRY_WAITS)
             except Exception:  # 기록 실패가 스캔을 막지 않는다
+                sqlite_db.let_go(conn)
                 logger.warning("지난밤 기록(차례)을 남기지 못했습니다", exc_info=True)
             if rootless:
                 _journal_note(conn, run_id, [account.account_id for account in rootless],
                               scan_store.run_accounts.note_text(scan_store.run_accounts.NOTE_NO_ROOTS))
             # 진행 보기가 '무슨 스캔이 몇으로 어디를' 읽는 판 - 우리 몫도 몇 초마다 잰다.
-            scan_now.BOARD.begin(
+            _on_the_side("진행 보기", lambda: scan_now.BOARD.begin(
                 data_dir, run_id, role=scan_now.ROLE_RUN, live=True, triggered_by=triggered_by,
                 daytime=bool(daytime), weekend=bool(weekend_night), started_at=_utc_iso(local_now),
                 mode=mode_of(bool(daytime), bool(weekend_night)),
@@ -2465,16 +2859,18 @@ def _scan_under_lock(
                 workers=max(1, int(settings.checkpoint_workers)), engine=str(settings.scan_engine),
                 processes=bool(any_parallel and in_processes), accounts=int(total),
                 skipped=len(skipped), guard=guard.board() if guard is not None else None,
-                picked=[account.name for account in accounts if account.account_id in set(only)])
+                picked=[account.name for account in accounts if account.account_id in set(only)]))
             # 기준값은 반드시 **스캔을 시작하기 전에** 잡는다. 이 표본이 없으면
             # 나중에 "스캔 때문에 튄 것"과 "원래 그랬던 것"을 구분할 수 없다.
-            recorder.baseline(warmup_seconds=baseline_warmup_seconds)
-            recorder.start()
+            if recorder is not None:
+                _on_the_side("부하 기준값", lambda: recorder.baseline(warmup_seconds=baseline_warmup_seconds))
+                _on_the_side("부하 기록", recorder.start)
             if guard_loop is not None:
                 # 안전장치가 견줄 '쉴 때' 도 걸기 전에 (시험은 바탕 대기를 0 으로 부른다 - 그때는 기다리지 않는다)
-                guard_loop.baseline(seconds=loadguard.BASE_SECONDS if baseline_warmup_seconds > 0 else 0.0,
-                                    fallback=loadguard.fallback_reference(data_dir))
-                guard_loop.start()
+                _on_the_side("안전장치 기준값", lambda: guard_loop.baseline(
+                    seconds=loadguard.BASE_SECONDS if baseline_warmup_seconds > 0 else 0.0,
+                    fallback=loadguard.fallback_reference(data_dir)))
+                _on_the_side("부하 안전장치", guard_loop.start)
 
             deadline_reached = _deadline(settings, local_now, bypass_window, clock)
 
@@ -2518,6 +2914,7 @@ def _scan_under_lock(
                         data_dir, phase, settings, run_id,
                         _deadline_at(settings, local_now, bypass_window), should_stop,
                         outcomes, active, lanes, per_volume, throttle=throttle, urgent=urgent,
+                        unseen_waits=unseen_waits,
                     )
                 elif lanes > 1:
                     status = _run_accounts_parallel(
@@ -2536,6 +2933,7 @@ def _scan_under_lock(
                         per_volume,
                         throttle=throttle,
                         urgent=urgent,
+                        unseen_waits=unseen_waits,
                     )
                 else:
                     # 하나씩 돌 때도 안전장치는 듣는다 - 멈춤과 스레드 수 (1x8 -> 1x4 -> …).
@@ -2543,7 +2941,6 @@ def _scan_under_lock(
                         if throttle is not None else None
                     try:
                         status = _run_accounts_serial(
-                            conn,
                             data_dir,
                             phase,
                             settings,
@@ -2568,24 +2965,40 @@ def _scan_under_lock(
             failure = _note(scan_store.runs.END_ERROR, exc)
         finally:
             if guard_loop is not None:
-                guard_loop.stop()
+                _on_the_side("부하 안전장치", guard_loop.stop)
             if guard is not None:
-                guard.close()
+                _on_the_side("부하 안전장치", guard.close)
                 if day_stats is not None:
                     day_stats.update(holds=guard.holds, held_seconds=guard.held_seconds,
                                      steps_down=guard.steps_down, lowest=guard.lowest_label(),
                                      top=loadguard.label(guard.top))
             # 기록기를 먼저 세운다. 스캔이 끝난 뒤의 표본은 "스캔 중"이 아니므로
             # 시계열에 섞이면 평균과 최고치를 함께 흐린다.
-            recorder.stop()
-            scan_now.BOARD.end()
+            if recorder is not None:
+                _on_the_side("부하 기록", recorder.stop)
+            _on_the_side("진행 보기", scan_now.BOARD.end)
             _close_journal(conn, run_id)
-            scan_store.set_current_target(conn, run_id, None, None, None)
-            scan_store.finish_run(conn, run_id, status, load=load.summary(),
-                                  note=failure or _end_note(data_dir, run_id, status,
-                                                          not _within_window(settings, local_now), lock_lost))
+            _close_run(conn, run_id, status, load.summary(),
+                       failure or _end_note(data_dir, run_id, status, not _within_window(settings, local_now),
+                                            lock_lost))
             _save_run_load(conn, run_id, recorder, settings)
     return status, [outcome for part in parts for outcome in part], effective_parallel
+
+
+def _close_run(conn, run_id: str, status: str, load, note: Optional[str]) -> None:
+    """실행 줄을 마감한다 - 잠겨 있으면 기다렸다. 끝내 못 써도 예외를 내지 않는다.
+
+    예전에는 여기서 DB 가 잠기면 밤새 다 돌고도 예외로 끝나, 요약 · 헬스체크 · 보고서가 하나도 안 남고 그 실행은 '도는
+    중' 인 채였다 (2026-12-26). 못 닫은 줄은 다음 실행이 닫는다 (`close_dead_runs`)."""
+
+    def write() -> None:
+        scan_store.set_current_target(conn, run_id, None, None, None)
+        scan_store.finish_run(conn, run_id, status, load=load, note=note)
+
+    try:
+        sqlite_db.retry_busy(conn, write)
+    except Exception:
+        logger.exception("실행 기록을 닫지 못했습니다 (다음 실행이 닫습니다) - 스캔 결과는 이미 저장됐습니다")
 
 
 def picked_first(ranked, only: Sequence[str]) -> list:
@@ -2689,19 +3102,24 @@ def _skip_done_tonight(data_dir, accounts, local_now, settings):
     # 낮 실행(`DAYTIME`)도 같은 규칙 - 이번 하루에 이미 잰 계정은 밤이 다시 연다.
     tonight = scan_window.cycle_key(local_now, start, end, weekend)
     remaining, skipped = [], []
-    with scan_store.session(data_dir) as conn:
-        for account in accounts:
-            state = scan_store.get_account_state(conn, account.account_id)
-            finished = scan_window.local_time_of(state.last_completed_at) if state.last_completed_at else None
-            if finished is not None and scan_window.cycle_key(finished, start, end, weekend) == tonight:
-                skipped.append(AccountOutcome(
-                    account_id=account.account_id,
-                    account_name=account.name,
-                    baseline_status=BASELINE_SKIPPED,
-                    baseline_generation=state.last_completed_generation,
-                ))
-            else:
-                remaining.append(account)
+
+    def read():
+        with scan_store.patient_session(data_dir) as conn:
+            return scan_store.account_states(conn)
+
+    states = sqlite_db.patiently(read, data_dir)
+    for account in accounts:
+        state = states.get(account.account_id) or scan_store.AccountScanState(account_id=account.account_id)
+        finished = scan_window.local_time_of(state.last_completed_at) if state.last_completed_at else None
+        if finished is not None and scan_window.cycle_key(finished, start, end, weekend) == tonight:
+            skipped.append(AccountOutcome(
+                account_id=account.account_id,
+                account_name=account.name,
+                baseline_status=BASELINE_SKIPPED,
+                baseline_generation=state.last_completed_generation,
+            ))
+        else:
+            remaining.append(account)
     return remaining, skipped
 
 
@@ -2726,10 +3144,11 @@ def _notify_growth(
         return 0
 
     accounts_by_id = {a.account_id: a for a in config.accounts}
-    state = notifications.load_notify_state(data_dir)
     sent = 0
+    state = None
 
     try:
+        state = notifications.load_notify_state(data_dir)
         with scan_store.session(data_dir) as conn:
             for outcome in outcomes:
                 if outcome.baseline_status != "done":
@@ -2784,7 +3203,11 @@ def _notify_growth(
         # 못 보낸 것이 스캔을 실패로 만들지는 않는다.
         logger.exception("급증 알림 발송 실패 (스캔 결과는 이미 저장됨)")
 
-    notifications.save_notify_state(data_dir, state)
+    try:
+        if state is not None:
+            notifications.save_notify_state(data_dir, state)
+    except Exception:  # 이 뒤에 요약 · 헬스체크 · 보고서가 남아 있다
+        logger.exception("급증 알림 상태를 남기지 못했습니다 (같은 알림이 한 번 더 갈 수 있습니다)")
     return sent
 
 

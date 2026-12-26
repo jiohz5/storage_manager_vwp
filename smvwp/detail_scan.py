@@ -35,7 +35,7 @@ import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
-from . import lock_log, procio, scan_store, snapshots, sqlite_db, walker
+from . import answers, lock_log, procio, raw_names, scan_store, snapshots, sqlite_db, walker
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +146,8 @@ class DuTreeOutcome:
     timed_out: bool = False
     # 안전 중지로 끊겼다 (순회 엔진만 - `du` 는 폴더를 다 잰 뒤에 멈춘다). `timed_out` 도 참.
     stopped: bool = False
+    # 답 없는 저장소에 붙들린 스레드를 두고 나왔다 (순회 엔진만, `walker.STUCK_SECONDS`)
+    stuck: bool = False
     partial: bool = False        # 권한 등으로 일부를 못 읽었는가
     error_message: Optional[str] = None
     # 순회 엔진이 경로마다 곁다리로 모은 것 (`walker.WalkOutcome.details`). `du` 엔진은
@@ -211,6 +213,10 @@ def _parse_du_tree(stdout: str) -> List["tuple"]:
     return entries
 
 
+# `du` 가 찍은 경로를 우리가 준 경로와 견주고 다시 묻는다 - UTF-8 이 아닌 이름도 바이트 그대로 (`raw_names`).
+_NAME_ERRORS = "surrogateescape"
+
+
 def run_du_tree(path: str, timeout_seconds: int, max_depth: int = 3) -> DuTreeOutcome:
     """서브트리 하나를 한 번의 `du -k`로 잰다.
 
@@ -222,7 +228,7 @@ def run_du_tree(path: str, timeout_seconds: int, max_depth: int = 3) -> DuTreeOu
     command = du_tree_command(path, max_depth)
     timed_out = False
     try:
-        proc = procio.run_utf8(prefix + command, timeout=timeout_seconds)
+        proc = procio.run_utf8(prefix + command, timeout=timeout_seconds, errors=_NAME_ERRORS)
         stdout, stderr, returncode = proc.stdout, proc.stderr, proc.returncode
     except subprocess.TimeoutExpired as exc:
         # 죽이기 전까지 찍힌 줄은 그대로 쓸 수 있다 (위 docstring 참고).
@@ -239,7 +245,7 @@ def run_du_tree(path: str, timeout_seconds: int, max_depth: int = 3) -> DuTreeOu
     # 결과가 하나도 없고 시간 초과도 아니면 접두사 없이 한 번 더 해 본다.
     if not entries and not timed_out and prefix and returncode not in (0, None):
         try:
-            bare = procio.run_utf8(command, timeout=timeout_seconds)
+            bare = procio.run_utf8(command, timeout=timeout_seconds, errors=_NAME_ERRORS)
         except subprocess.TimeoutExpired as exc:
             timed_out = True
             bare = None
@@ -353,6 +359,7 @@ def measure_tree(
             completed=outcome.completed,
             timed_out=outcome.timed_out,
             stopped=outcome.stopped,
+            stuck=outcome.stuck,
             partial=outcome.partial,
             error_message=outcome.error_message,
         )
@@ -383,7 +390,7 @@ def _decode_stream(raw) -> str:
     if raw is None:
         return ""
     if isinstance(raw, bytes):
-        return raw.decode("utf-8", errors="replace")
+        return raw.decode("utf-8", errors=_NAME_ERRORS)
     return str(raw)
 
 
@@ -500,15 +507,20 @@ def process_one_checkpoint(
     """
 
     generation = generation if generation is not None else checkpoint["generation"]
-    path = checkpoint["path"]
+    path = raw_names.real(checkpoint["path"])      # 여기부터는 파일시스템에 묻는 이름 (DB 의 것은 `raw_names.stored`)
 
     # 예전 규칙(이름이 꼭 `.snapshot`)으로 깔린 스냅샷 체크포인트 - 재지 않고 끝낸다. 스캔을
     # 시작할 때 걷어내지만(`scan_store.drop_snapshot_rows`) 그 사이 깔린 것이 있을 수 있다.
     if snapshots.is_snapshot_dir(os.path.basename(path.rstrip("/"))):
         return _write_retrying(conn, path, lambda: _mark_empty(conn, checkpoint, generation))
 
-    chunk = names.chunk(checkpoint["id"]) if names is not None and engine == ENGINE_PYTHON else None
-    walk_memo = memo.load(path) if memo is not None and engine == ENGINE_PYTHON else None
+    # 이름 목록과 폴더 기억은 덤이다 - 그쪽이 안 돼도 크기는 잰다 (`_extra`)
+    chunk = walk_memo = None
+    if engine == ENGINE_PYTHON:
+        if names is not None:
+            chunk = _extra("이름 목록 조각 열기", path, lambda: names.chunk(checkpoint["id"]))
+        if memo is not None:
+            walk_memo = _extra("폴더 기억 읽기", path, lambda: memo.load(path))
     account_id = _account_of(checkpoint)
     walk_started = time.monotonic()
     try:
@@ -521,12 +533,12 @@ def process_one_checkpoint(
         )
     except BaseException:
         if chunk is not None:
-            chunk.discard()
+            _extra("이름 목록 조각 버리기", path, chunk.discard)
         raise
     clock_add(account_id, walk=time.monotonic() - walk_started,
               items=int(getattr(outcome, "file_count", 0) or 0) + int(getattr(outcome, "dir_count", 0) or 0))
     if walk_memo is not None:
-        memo.save(walk_memo)
+        _extra("폴더 기억 남기기", path, lambda: memo.save(walk_memo))
         if walk_memo.reused:
             logger.info("폴더 기억 %s: %d개 중 %d개는 그대로라 다시 읽지 않았습니다", path,
                         walk_memo.read + walk_memo.reused, walk_memo.reused)
@@ -534,7 +546,7 @@ def process_one_checkpoint(
         # 멈춰서 끊겼고 끝난 하위 폴더가 없다 - 잰 것이 없을 뿐 실패가 아니다. 시간 초과 길로
         # 보내면 하위 폴더가 없는 폴더는 '15분 안에 안 끝남' 오류가 된다.
         if chunk is not None:
-            chunk.discard()
+            _extra("이름 목록 조각 버리기", path, chunk.discard)
         return scan_store.STATUS_PENDING
     # 이름 조각은 잰 것을 저장(커밋)하기 **전에** 제 이름으로 바꾼다 - 저장이 실패하면 이
     # 체크포인트는 대기로 남아 다시 재고, 같은 조각을 새로 쓴다.
@@ -581,6 +593,16 @@ SAVE_RETRY_WAITS = (5.0, 15.0, 30.0, 60.0)
 _sleep = time.sleep
 
 
+def _extra(what: str, path: str, call):
+    """덤으로 하는 일 하나 - 실패해도 크기 재기는 그대로 간다 (그때는 None)."""
+
+    try:
+        return call()
+    except Exception:
+        logger.warning("%s 실패 (크기는 그대로 잽니다): %s", what, path, exc_info=True)
+        return None
+
+
 def _mark_empty(conn, checkpoint, generation) -> str:
     scan_store.drop_rows_under(conn, checkpoint["account_id"], generation, checkpoint["path"])
     scan_store.mark_done(conn, checkpoint["id"], size_kb=0)
@@ -588,8 +610,8 @@ def _mark_empty(conn, checkpoint, generation) -> str:
 
 
 def _write_retrying(conn, path: str, write, account_id: Optional[str] = None):
-    """`write()` 를 한 트랜잭션으로. 잠겨서 못 하면 되돌리고 쉬었다 다시 (`SAVE_RETRY_WAITS`).
-    쉰 시간은 그 계정의 시계에 (`clock_add`)."""
+    """`write()` 를 한 트랜잭션으로. 잠겨서(또는 저장소가 삐끗해 - `sqlite_db.passes`) 못 하면 되돌리고 쉬었다
+    다시 (`SAVE_RETRY_WAITS`). 쉰 시간은 그 계정의 시계에 (`clock_add`)."""
 
     waits = list(SAVE_RETRY_WAITS)
     attempt = 0
@@ -600,14 +622,19 @@ def _write_retrying(conn, path: str, write, account_id: Optional[str] = None):
         except BaseException as exc:
             # 반쯤 넣은 것을 남기지 않는다 - 부르는 쪽이 이 연결로 다음 것을 커밋하면
             # 함께 실려 버린다. commit 이 잠겨 못 끝났으면 잠금을 쥔 채라 바로 놓아야 한다.
-            conn.rollback()
-            if not waits or not sqlite_db.is_busy(exc):
+            sqlite_db.let_go(conn)
+            if not waits or not sqlite_db.passes(exc):
                 raise
             wait = waits.pop(0)
-            logger.warning("잰 것을 넣으려는데 스캔 DB 가 잠겨 있습니다 - %.0f초 뒤 다시 (%d/%d): %s",
-                           wait, attempt, len(SAVE_RETRY_WAITS), path)
-            lock_log.write(getattr(conn, "data_dir", None), lock_log.WAIT, db=getattr(conn, "db_label", ""),
-                           op="save", path=path, seconds=wait, thread=threading.current_thread().name)
+            shown = raw_names.stored(path)
+            if sqlite_db.is_busy(exc):
+                logger.warning("잰 것을 넣으려는데 스캔 DB 가 잠겨 있습니다 - %.0f초 뒤 다시 (%d/%d): %s",
+                               wait, attempt, len(SAVE_RETRY_WAITS), shown)
+                lock_log.write(getattr(conn, "data_dir", None), lock_log.WAIT, db=getattr(conn, "db_label", ""),
+                               op="save", path=shown, seconds=wait, thread=threading.current_thread().name)
+            else:
+                logger.warning("잰 것을 스캔 DB 에 넣지 못했습니다 (%s) - %.0f초 뒤 다시 (%d/%d): %s",
+                               exc, wait, attempt, len(SAVE_RETRY_WAITS), shown)
             _sleep(wait)
             clock_add(account_id, wait=wait)
 
@@ -628,9 +655,13 @@ def _finish_names(chunk, path: str, outcome) -> None:
             chunk.finish(keep=search_index.keep_after_timeout(path, finished))
         else:
             chunk.finish()
-    except OSError:
+    except Exception:      # OSError 만이 아니다 - 디스크가 차 잘린 조각은 EOFError · zlib.error 로도 온다
         logger.warning("이름 목록 조각을 남기지 못했습니다: %s", path, exc_info=True)
-        chunk.discard()
+        _extra("이름 목록 조각 버리기", path, chunk.discard)
+
+
+# 답 없는 저장소에 붙들렸던 폴더의 바로 아래 목록에서 첫 답을 기다리는 한도 (초, `answers.listed`).
+LISTING_SECONDS = 60.0
 
 
 def _save_inputs(path: str, outcome) -> "tuple[dict, Optional[List[str]]]":
@@ -638,8 +669,23 @@ def _save_inputs(path: str, outcome) -> "tuple[dict, Optional[List[str]]]":
 
     owners = getattr(outcome, "owners", None)
     names = {uid: owner_name(uid) for uid in owners} if owners else {}
-    subdirs = list_immediate_subdirs(path) if outcome.timed_out and not outcome.completed else None
+    if not outcome.timed_out or outcome.completed:
+        return names, None
+    if not getattr(outcome, "stuck", False):
+        return names, list_immediate_subdirs(path)
+    # 걷다가 답 없는 저장소에 붙들렸다. 이 폴더는 답하면 남은 아래 폴더로 쪼갠다 - 탈난 곳만 남는다. 이 폴더도 답이
+    # 없거나 쪼갤 것이 없으면 예외다: 부른 쪽이 맨 뒤에 한 번 더, 그래도면 '못 잼' (`nightly_scan._Troubled`).
+    subdirs = answers.listed(path, lambda: list_immediate_subdirs(path), LISTING_SECONDS)
+    if not _unmeasured(outcome, subdirs):
+        raise answers.NoAnswer(walker.STUCK_SECONDS, path)
     return names, subdirs
+
+
+def _unmeasured(outcome, subdirs: Optional[List[str]]) -> List[str]:
+    """끊긴 폴더의 바로 아래 가운데 아직 못 끝낸 것."""
+
+    measured = {entry_path.rstrip("/") for entry_path, _ in outcome.entries}
+    return [child for child in (subdirs or []) if child.rstrip("/") not in measured]
 
 
 def _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds, owner_names: dict,
@@ -647,7 +693,7 @@ def _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds, owner_
     """한 트랜잭션 안에서 넣기만 한다 - 네트워크로 묻는 것(`_save_inputs`)은 이미 끝났다."""
 
     account_id = checkpoint["account_id"]
-    path = checkpoint["path"]
+    path = raw_names.real(checkpoint["path"])      # `outcome` · `subdirs` 의 경로와 같은 꼴로 견준다
 
     if outcome.entries:
         # 이 폴더를 지금 다시 쟀다 - 위 폴더가 시간 초과로 끊기며 먼저 남긴 그 아래 줄은
@@ -687,11 +733,7 @@ def _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds, owner_
     if outcome.timed_out:
         # 아직 안 끝난 자식만 다시 큐에 넣는다. 이미 나온 것은 저장됐으므로
         # 다시 걷지 않는다 - 예전 방식과 갈리는 지점이다.
-        measured = {entry_path.rstrip("/") for entry_path, _ in outcome.entries}
-        remaining = [
-            child for child in (subdirs or [])
-            if child.rstrip("/") not in measured
-        ]
+        remaining = _unmeasured(outcome, subdirs)
         if remaining:
             scan_store.mark_split(conn, checkpoint["id"], commit=False)
             scan_store.insert_children(conn, checkpoint, remaining)

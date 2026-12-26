@@ -29,9 +29,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, Iterator, Optional, Sequence
 
-from . import lock_log, paths
+from . import lock_log, paths, raw_names
 
 logger = logging.getLogger(__name__)
+
+# UTF-8 이 아닌 이름도 넣고 찾게 (`raw_names`) - 이 프로세스의 모든 연결에 한 번.
+sqlite3.register_adapter(str, raw_names.stored)
 
 # 이미 스키마를 확인한 DB 파일. **이 프로세스 안에서만** 유효하다.
 #
@@ -172,9 +175,9 @@ class TimedConnection(sqlite3.Connection):
                 cursor = super().execute(*args, **kwargs)
                 break
             except sqlite3.OperationalError as exc:
-                if not waits or self.in_transaction or not is_busy(exc):
+                if not waits or self.in_transaction or not passes(exc):
                     raise
-                _wait_out(waits, "읽으려는데", self.db_label, self.data_dir, "read")
+                _wait_out(waits, "읽으려는데", self.db_label, self.data_dir, "read", exc)
         self._write_begun()
         return cursor
 
@@ -194,6 +197,13 @@ class TimedConnection(sqlite3.Connection):
     def commit(self):
         try:
             return super().commit()
+        except BaseException:
+            # 읽는 쪽이 `CONNECT_TIMEOUT_SECONDS` 넘게 있어 커밋이 잠김으로 끝났다. 트랜잭션은 열린 채고, SQLite 는
+            # 남의 **읽기까지** 막는 잠금(PENDING)을 쥐고 있다 - 부르는 쪽이 오류만 적고 넘어가면 이 연결이 닫힐 때까지
+            # 아무도 DB 를 못 쓴다. 밤새 열어 두는 연결이면 그 밤이다 (2026-12-26 - 차례를 까는 기록 하나로 그 밤의 모든
+            # 계정이 'database is locked'). 못 넣은 것은 예외로 이미 알렸으니 여기서 놓는다.
+            let_go(self)
+            raise
         finally:
             self._write_ended()
 
@@ -222,6 +232,33 @@ def is_busy(exc: BaseException) -> bool:
 
     text = str(exc).lower()
     return isinstance(exc, sqlite3.OperationalError) and ("locked" in text or "busy" in text)
+
+
+# 데이터 폴더(NFS)가 잠깐 삐끗할 때 SQLite 가 내는 글 - 서버 전환 · 끊긴 핸들 · 잠금 서버의 재시작.
+_PASSING_TEXTS = ("disk i/o error", "unable to open database file", "locking protocol")
+
+
+def passes(exc: BaseException) -> bool:
+    """잠시 뒤 다시 하면 되는 실패인가 - 잠김(`is_busy`)과 NFS 가 잠깐 삐끗한 것. **스캔 프로세스가 쓴다.**
+
+    예전에는 잠김만 다시 해서, 그사이 'disk I/O error' 한 번이면 그 계정의 밤이 끝났다 (2026-12-26). 디스크가 찬 것 ·
+    깨진 것 · 읽기 전용은 기다린다고 되지 않는다. 창은 쓰지 않는다 - 다음 차례에 다시 읽는다."""
+
+    return is_busy(exc) or (isinstance(exc, sqlite3.OperationalError)
+                            and any(text in str(exc).lower() for text in _PASSING_TEXTS))
+
+
+def let_go(conn: sqlite3.Connection) -> None:
+    """열린 트랜잭션을 되돌려 잠금을 놓는다 - 실패해도 예외를 내지 않는다.
+
+    쓰다 난 오류를 삼키고 넘어가는 자리(덤으로 남기는 기록)는 반드시 이것을 부른다 - 안 놓으면 그 연결이 쉬는 동안 남이
+    다 기다린다 (`TimedConnection.commit`)."""
+
+    try:
+        if conn.in_transaction:
+            conn.rollback()
+    except sqlite3.Error:  # pragma: no cover - 되돌리기도 안 되는 연결 (파일이 사라짐 등)
+        logger.warning("스캔 DB 의 열린 쓰기를 되돌리지 못했습니다", exc_info=True)
 
 
 def connect(
@@ -273,26 +310,48 @@ PATIENT_WAITS = (5.0, 15.0, 30.0, 60.0)
 _sleep = time.sleep
 
 
-def _wait_out(waits: list, what: str, label: str, data_dir: Optional[Path] = None, op: str = "") -> None:
+def _wait_out(waits: list, what: str, label: str, data_dir: Optional[Path], op: str, exc: BaseException) -> None:
     wait = waits.pop(0)
-    lock_log.write(data_dir, lock_log.WAIT, db=label, op=op, where=_caller(), seconds=wait,
-                   thread=threading.current_thread().name)
-    logger.info("%s DB 가 잠겨 있습니다 (%s) - %.0f초 뒤 다시", what, label or "?", wait)
+    if is_busy(exc):
+        lock_log.write(data_dir, lock_log.WAIT, db=label, op=op, where=_caller(), seconds=wait,
+                       thread=threading.current_thread().name)
+        logger.info("%s DB 가 잠겨 있습니다 (%s) - %.0f초 뒤 다시", what, label or "?", wait)
+    else:      # 잠김 이야기(`lock_log`)가 아니다 - 누가 붙잡은 것이 아니라 저장소가 삐끗했다
+        logger.warning("%s DB 가 말을 듣지 않습니다 (%s, %s) - %.0f초 뒤 다시", what, label or "?", exc, wait)
     _sleep(wait)
 
 
 def retry_busy(conn: sqlite3.Connection, write, waits: Optional[Sequence[float]] = None):
-    """`write()` 한 트랜잭션을 - 잠기면 되돌리고 쉬었다 다시. 다 써도 잠겼으면 그 오류."""
+    """`write()` 한 트랜잭션을 - 잠기면(또는 `passes`) 되돌리고 쉬었다 다시. 다 써도 안 되면 그 오류."""
 
     left = list(PATIENT_WAITS if waits is None else waits)
     while True:
         try:
             return write()
         except sqlite3.OperationalError as exc:
-            conn.rollback()
-            if not left or not is_busy(exc):
+            let_go(conn)
+            if not left or not passes(exc):
                 raise
-            _wait_out(left, "쓰려는데", getattr(conn, "db_label", ""), getattr(conn, "data_dir", None), "write")
+            _wait_out(left, "쓰려는데", getattr(conn, "db_label", ""), getattr(conn, "data_dir", None), "write", exc)
+        except BaseException:
+            let_go(conn)
+            raise
+
+
+def patiently(work, data_dir: Optional[Path] = None, waits: Optional[Sequence[float]] = None):
+    """`work()` 를 통째로 - 잠겨 있으면(또는 `passes`) 쉬었다 **처음부터** 다시. 연결은 `work` 가 스스로 연다.
+
+    스캔을 시작하며 차례를 정하는 일처럼 여러 번 읽는 것에. 예전에는 그때 DB 가 30초 넘게 잠겨 있으면 계정을 하나도 못
+    돌고 실행째 끝났다 (2026-12-26)."""
+
+    left = list(PATIENT_WAITS if waits is None else waits)
+    while True:
+        try:
+            return work()
+        except sqlite3.OperationalError as exc:
+            if not left or not passes(exc):
+                raise
+            _wait_out(left, "읽으려는데", "scan", data_dir, "read", exc)
 
 
 @contextmanager
@@ -309,9 +368,9 @@ def patient(connect_fn: Callable[[Path], sqlite3.Connection], data_dir: Path) ->
             conn = connect_fn(data_dir)
             break
         except sqlite3.OperationalError as exc:
-            if not waits or not is_busy(exc):
+            if not waits or not passes(exc):
                 raise
-            _wait_out(waits, "열려는데", "scan", data_dir, "open")
+            _wait_out(waits, "열려는데", "scan", data_dir, "open", exc)
     if isinstance(conn, TimedConnection):
         conn.patience = PATIENT_WAITS
     try:

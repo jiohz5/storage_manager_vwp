@@ -336,12 +336,29 @@ def command_collect(args) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    records = run_collection_cycle(data_dir, config)
+    try:
+        records = run_collection_cycle(data_dir, config)
+    finally:
+        _revive_night_scan(data_dir, config)
     failed = [r for r in records if not r.ok]
     print(f"수집 완료: {len(records)}개 계정, 실패 {len(failed)}건")
     for record in failed:
         print(f"  - {record.account_id}: {record.error_message}")
     return 0
+
+
+def _revive_night_scan(data_dir, config) -> None:
+    """끝을 못 내고 사라진 밤 스캔을 다시 띄운다 (`revive`) - 못 봐도 수집은 그대로, 다음 수집이 다시 본다."""
+
+    from smvwp import revive
+
+    try:
+        said = revive.check(data_dir, config.settings)
+    except Exception as exc:  # noqa: BLE001
+        print(f"밤 스캔이 끊겼는지 보지 못했습니다 - 다음 수집이 다시 봅니다: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return
+    if said:
+        print(said)
 
 
 # -- cron ------------------------------------------------------------------
@@ -1290,7 +1307,29 @@ def command_scan(args) -> int:
             f"  - {outcome.account_name}: 기준선 세대 {outcome.baseline_generation} "
             f"({outcome.baseline_status})"
         )
-    return 0 if summary.status in (nightly_scan.STATUS_COMPLETED, nightly_scan.STATUS_PAUSED) else 1
+    code = 0 if summary.status in (nightly_scan.STATUS_COMPLETED, nightly_scan.STATUS_PAUSED) else 1
+    if any(outcome.stuck for outcome in summary.accounts):
+        _leave_now(code)
+    return code
+
+
+def _leave_now(code: int) -> None:
+    """답 없는 저장소에 붙들려 두고 온 갈래가 있다 - 파이썬은 끝날 때 그것이 돌아오기를 끝없이 기다린다. 할 일은 다
+    했고 기록도 닫았으니 기다리지 않고 나간다."""
+
+    import logging
+    import os
+
+    from smvwp import feedback
+
+    feedback.say_goodbye()
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError):
+            pass
+    os._exit(code)
 
 
 def _fmt_seconds(value) -> str:

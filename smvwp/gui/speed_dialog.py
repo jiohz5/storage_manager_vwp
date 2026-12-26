@@ -205,7 +205,7 @@ class SpeedDialog(QDialog):
     def _show_reach(self) -> None:
         for part, (parallel, workers) in REACH_PARTS.items():
             room = self._volumes
-            if part == "night":   # 평일 밤은 한 볼륨에서도 몇 갈래
+            if part != "day":   # 밤 · 주말은 한 볼륨에서도 몇 갈래 (`nightly_scan.night_per_volume`)
                 room = scan_speed.lane_room(self._accounts, self.spins["night_volume_accounts"].value())
             reach = scan_speed.reach(self.spins[parallel].value(), self.spins[workers].value(), room)
             self.reach_chips[part].setText(i18n.t(

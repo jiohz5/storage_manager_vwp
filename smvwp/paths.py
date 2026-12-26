@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import posixpath
 import shutil
@@ -26,7 +27,11 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Mapping, Optional, Set
+from typing import Callable, Iterable, List, Mapping, Optional, Set
+
+from . import answers
+
+logger = logging.getLogger("smvwp.paths")
 
 
 class DataDirError(Exception):
@@ -227,12 +232,16 @@ def format_bytes(size_bytes: Optional[int]) -> str:
 def assert_not_inside_monitored_paths(data_dir: Path, monitored_paths) -> None:
     """데이터 디렉터리가 모니터링 대상 계정 경로 내부(또는 그 자체)가 아님을
     확인한다. 읽기 전용 불변식을 설정 단계에서부터 강제하기 위한 안전망이다.
-    """
+
+    계정의 저장소가 답하지 않으면 적힌 글자로 견준다 - 점검을 건너뛰지는 않는다 (예전에는 거기서 끝없이
+    기다려, 볼륨 하나가 끊기면 설정을 읽는 창 · 수집 · 밤 스캔이 모두 멎었다)."""
 
     resolved_data_dir = data_dir.resolve()
     for raw_path in monitored_paths:
         try:
-            monitored = Path(raw_path).resolve()
+            monitored = _ask(str(raw_path), Path(raw_path).resolve)
+        except answers.NoAnswer:
+            monitored = Path(os.path.abspath(raw_path))
         except OSError:
             continue
         if resolved_data_dir == monitored or resolved_data_dir.is_relative_to(monitored):
@@ -324,6 +333,79 @@ def _read_mounts(source: Path) -> List["tuple"]:
     return entries
 
 
+# -- 답 없는 저장소 ----------------------------------------------------------
+#
+# 심링크를 풀려면 저장소에 물어야 한다. hard 마운트의 파일서버가 답이 없으면 그 물음은 돌아오지 않는다. 시작할
+# 때 모든 계정의 경로를 묻는 자리(볼륨 나누기 · 설정 읽기)에서 볼륨 하나가 밤 전체를 세웠다 (2026-12-26 점검).
+# 정한 만큼만 기다리고, 답 없던 자리는 한동안 다시 묻지 않고 적힌 글자로 본다.
+
+RESOLVE_SECONDS = 5.0          # 경로 하나를 기다리는 한도
+RESOLVE_TOTAL_SECONDS = 20.0   # 답 없는 것들에 이만큼 썼으면 그 뒤로는 하나에 `RESOLVE_QUICK_SECONDS` 만
+RESOLVE_QUICK_SECONDS = 0.2
+SILENT_TTL_SECONDS = 600.0     # 답 없던 자리를 다시 묻기까지
+FOLLOWS_LINKS = os.name == "posix"
+_silent: dict = {}             # 답 없던 자리 -> (그때 monotonic, 기다린 초)
+_silent_lock = threading.Lock()
+
+
+def forget_silent() -> None:
+    """답 없던 자리들을 잊는다 (시험 · 사람이 다시 확인할 때)."""
+
+    with _silent_lock:
+        _silent.clear()
+
+
+def _written_mount(text: str) -> "tuple":
+    """적힌 글자로 본 마운트 `(지점, 종류)` - 저장소에 묻지 않는다. 모르면 `("", "")`."""
+
+    best = ("", "")
+    for _origin, mount_point, fs_type in _mount_entries():
+        if _holds(mount_point, text) and len(mount_point) >= len(best[0]):
+            best = (mount_point, fs_type)
+    return best
+
+
+def _ask(text: str, call: Callable):
+    """저장소에 묻는 `call()` 의 값 (예외도 그대로). 답이 없으면 `answers.NoAnswer`.
+
+    적힌 경로가 NFS 마운트 위면 그 마운트를 함께 적어 둔다 - 같은 볼륨의 다른 계정도 답이 없다."""
+
+    written = posixpath.normpath(text.replace("\\", "/"))
+    point, fs_type = _written_mount(written)
+    place = point if fs_type.lower() in NETWORK_FILESYSTEMS else written
+    now = time.monotonic()
+    with _silent_lock:
+        for old in [name for name, (when, _seconds) in _silent.items() if now - when >= SILENT_TTL_SECONDS]:
+            del _silent[old]
+        if place in _silent:
+            raise answers.NoAnswer(_silent[place][1], text)
+        spent = sum(seconds for _when, seconds in _silent.values())
+    limit = RESOLVE_SECONDS if spent < RESOLVE_TOTAL_SECONDS else RESOLVE_QUICK_SECONDS
+    try:
+        return answers.within(limit, call, text)
+    except answers.NoAnswer:
+        with _silent_lock:
+            _silent[place] = (time.monotonic(), limit)
+        logger.warning("저장소가 %.1f초 안에 답하지 않습니다 (%s) - %.0f분 동안 적힌 경로로 봅니다",
+                       limit, place, SILENT_TTL_SECONDS / 60)
+        raise
+
+
+def _followed(path: Path) -> "tuple":
+    """`(마운트 지점과 견줄 표기, 저장소가 답했나)` - `_mount_comparable`."""
+
+    text = str(path)
+    answered = True
+    if FOLLOWS_LINKS:
+        try:
+            text = _ask(text, lambda: os.path.realpath(text))
+        except answers.NoAnswer:
+            answered = False
+        except OSError:  # pragma: no cover - 방어적 처리
+            pass
+    return posixpath.normpath(text.replace("\\", "/")), answered
+
+
 def _mount_comparable(path: Path) -> str:
     """마운트 지점과 견줄 수 있는 표기로 바꾼다.
 
@@ -331,15 +413,10 @@ def _mount_comparable(path: Path) -> str:
     심링크면, 풀지 않고는 그 경로가 NFS 위라는 사실을 알 수 없다. 다만 그
     해석은 POSIX에서만 뜻이 있다 (`/proc/mounts`가 있는 곳). 개발 PC에서는
     `/user`가 `C:\\user`로 바뀌어 오히려 비교가 깨지므로 문자열만 다듬는다.
+    저장소가 답하지 않으면 적힌 글자 그대로다 (`_ask`).
     """
 
-    text = str(path)
-    if os.name == "posix":
-        try:
-            text = os.path.realpath(text)
-        except OSError:  # pragma: no cover - 방어적 처리
-            pass
-    return posixpath.normpath(text.replace("\\", "/"))
+    return _followed(path)[0]
 
 
 def filesystem_type(path: Path, source: Optional[Path] = None) -> Optional[str]:
@@ -347,13 +424,22 @@ def filesystem_type(path: Path, source: Optional[Path] = None) -> Optional[str]:
 
     가장 긴 마운트 지점이 이긴다 - `/`와 `/user`가 둘 다 접두사면 `/user`가
     실제로 그 경로를 담고 있는 마운트다.
+
+    여기만은 답을 끝까지 기다린다 - 데이터 디렉터리의 저널 모드(`journal_mode_for`)가 이것으로 정해진다.
+    짐작으로 '로컬' 이라 하면 NFS 위의 DB 를 WAL 로 열어 깨뜨린다.
     """
 
     entries = _mount_entries(source)
     if not entries:
         return None
 
-    target = _mount_comparable(path)
+    target = str(path)
+    if FOLLOWS_LINKS:
+        try:
+            target = os.path.realpath(target)
+        except OSError:  # pragma: no cover - 방어적 처리
+            pass
+    target = posixpath.normpath(target.replace("\\", "/"))
 
     best_point = ""
     best_type = None
@@ -415,13 +501,15 @@ def volume_key(path: Path, source: Optional[Path] = None) -> str:
     if not entries:
         return str(path)
 
-    target = _mount_comparable(path)
-    best_point = ""
+    target, answered = _followed(path)
+    best_point = best_type = ""
     best_origin = None
-    for origin, mount_point, _fs_type in entries:
+    for origin, mount_point, fs_type in entries:
         if target == mount_point or target.startswith(mount_point.rstrip("/") + "/"):
             if len(mount_point) >= len(best_point):
-                best_point, best_origin = mount_point, origin
+                best_point, best_origin, best_type = mount_point, origin, fs_type
+    if not answered and best_type.lower() not in NETWORK_FILESYSTEMS:
+        return str(path)     # 어디를 가리키는 심링크인지 듣지 못했다 - 로컬 디스크로 묶지 않는다
     return best_origin or best_point or str(path)
 
 

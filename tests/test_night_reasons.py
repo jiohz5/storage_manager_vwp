@@ -400,8 +400,8 @@ class LaneDiedTests(unittest.TestCase):
         self.assertEqual([outcome.account_name for outcome in outcomes], ["a2", "b1", "a1"])
         self.assertEqual((rows["a1"]["status"], rows["a1"]["note"]), (journal.DONE, None))
 
-    def test_a_lane_that_dies_twice_notes_why_and_the_others_carry_on(self):
-        status, outcomes, rows = self.run_lanes(bad="a1", deaths=2)
+    def test_a_lane_that_keeps_dying_notes_why_and_the_others_carry_on(self):
+        status, outcomes, rows = self.run_lanes(bad="a1", deaths=9)
         self.assertEqual(sorted(outcome.account_name for outcome in outcomes), ["a2", "b1"])
         self.assertEqual(status, nightly_scan.STATUS_PAUSED, "a1 은 끝을 못 냈다")
         code, detail = journal.split_note(rows["a1"]["note"])

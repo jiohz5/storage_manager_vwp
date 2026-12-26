@@ -65,7 +65,7 @@ def write(data_dir: Optional[Path], kind: str, **fields) -> None:
                 os.replace(str(path), str(path) + ".1")
             with open(path, "a", encoding="utf-8") as handle:
                 handle.write(json.dumps(event, ensure_ascii=False) + "\n")
-    except OSError:
+    except (OSError, ValueError):     # ValueError - 넣을 수 없는 글 (UTF-8 이 아닌 이름)
         logger.debug("잠김 기록을 쓰지 못했습니다: %s", path, exc_info=True)
 
 

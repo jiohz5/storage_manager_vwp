@@ -76,12 +76,12 @@ class PruneInPiecesTests(unittest.TestCase):
         self.assertEqual(self.rows("baseline_large_files"), {3: 12, 4: 12})
 
     def test_a_locked_database_only_postpones_it(self):
+        for passing in ("database is locked", "disk I/O error"):
+            with patch.object(results, "_delete_in_pieces", side_effect=sqlite3.OperationalError(passing)):
+                self.assertEqual(scan_store.prune_old_generations(self.conn, "a1", keep_last=2), 0)
+            self.assertFalse(self.conn.in_transaction)
         with patch.object(results, "_delete_in_pieces",
-                          side_effect=sqlite3.OperationalError("database is locked")):
-            self.assertEqual(scan_store.prune_old_generations(self.conn, "a1", keep_last=2), 0)
-        self.assertFalse(self.conn.in_transaction)
-        with patch.object(results, "_delete_in_pieces",
-                          side_effect=sqlite3.OperationalError("disk I/O error")), \
+                          side_effect=sqlite3.OperationalError("no such table: baseline_results")), \
                 self.assertRaises(sqlite3.OperationalError):
             scan_store.prune_old_generations(self.conn, "a1", keep_last=2)
 

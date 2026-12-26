@@ -179,12 +179,15 @@ class CurrentTargetTests(_Scan):
             board.begin(self.data_dir, "r", role=scan_now.ROLE_GROUP, group="vol_a")
             self.assertFalse(nightly_scan._one_lane())
 
-    def test_other_errors_still_surface(self):
+    def test_other_errors_are_said_but_do_not_stop_it_either(self):
+        """표시 전용 칸이다 - 무슨 까닭으로 못 적든 계정을 세우지 않는다. 잠김이 아니면 로그에는 남긴다."""
+
         with scan_store.session(self.data_dir) as conn:
             with patch.object(scan_store, "set_current_target",
-                              side_effect=sqlite3.OperationalError("no such table: scan_runs")):
-                with self.assertRaises(sqlite3.OperationalError):
-                    nightly_scan._show_target(conn, "r", "a1", "baseline", "/p/x")
+                              side_effect=sqlite3.OperationalError("no such table: scan_runs")), \
+                    self.assertLogs("smvwp.nightly_scan", "WARNING"):
+                nightly_scan._show_target(conn, "r", "a1", "baseline", "/p/x")
+            self.assertFalse(conn.in_transaction)
 
 
 class UsageLogBusyTests(unittest.TestCase):

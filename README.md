@@ -214,11 +214,12 @@ crontab -l | grep storage_manager_vwp_v2
 
 | 시각 | 하는 일 |
 |---|---|
-| 매 15분 | `df`/inode 경량 수집 (`smvwp_cli.py collect`) + **밀린 보고서 생성** |
+| 매 15분 | `df`/inode 경량 수집 (`smvwp_cli.py collect`) + **밀린 보고서 생성** + **끊긴 밤 스캔 다시 띄우기** |
 | 매일 22:00 | 야간 상세 스캔 (`smvwp_cli.py scan`) — 06:00에 체크포인트 남기고 자동 정지 |
 | 06~21시 매시 15분 | 낮 상세 스캔 (`scan --daytime`) — 밤이 못 끝낸 계정만, 약하게 |
 
-야간 스캔을 즉시 멈추려면 (강제 kill 아님, 다음 체크포인트에서 안전 정지):
+야간 스캔을 즉시 멈추려면 (강제 kill 아님, 다음 체크포인트에서 안전 정지 - `kill` 로 죽인 밤 스캔은
+15분 수집이 '끊겼다' 로 보고 다시 띄웁니다):
 
 ```csh
 $STORAGE_MANAGER_PYTHON_BIN smvwp_cli.py scan --data-dir "$STORAGE_MANAGER_DATA_DIR" --stop

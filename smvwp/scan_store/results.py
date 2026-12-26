@@ -684,23 +684,26 @@ def prune_old_generations(conn: sqlite3.Connection, account_id: str, keep_last: 
     #
     # **아래 조기 반환보다 위에 둔다.** 지울 세대가 없으면 그대로 돌아가는데,
     # 그 뒤에 두면 계정이 세대를 여럿 쌓기 전까지 이 찌꺼기가 안 치워진다.
-    conn.execute(
-        "DELETE FROM scan_checkpoints WHERE account_id = ? AND kind = 'activity'",
-        (account_id,),
-    )
-    conn.commit()
-
-    completed = _result_generations(conn, account_id)
+    # 있을 때만 쓴다 - 없는데도 쓰기 잠금을 잡으러 가면, 그때 잠겨 있다는 것만으로 정리가 실패한다.
     removed = 0
     try:
+        if conn.execute("SELECT 1 FROM scan_checkpoints WHERE account_id = ? AND kind = 'activity' LIMIT 1",
+                        (account_id,)).fetchone() is not None:
+            conn.execute(
+                "DELETE FROM scan_checkpoints WHERE account_id = ? AND kind = 'activity'",
+                (account_id,),
+            )
+            conn.commit()
+
+        completed = _result_generations(conn, account_id)
         for generation in completed[keep_last:]:
             for table in _PRUNED_TABLES:
                 count = _delete_in_pieces(conn, table, account_id, generation)
                 if table == "baseline_results":
                     removed += count
     except sqlite3.OperationalError as exc:
-        conn.rollback()
-        if not sqlite_db.is_busy(exc):
+        sqlite_db.let_go(conn)
+        if not sqlite_db.passes(exc):
             raise
         # 정리는 급하지 않다 - 못 지운 세대는 다음 바퀴를 끝낼 때 다시 찾아 지운다.
         logger.info("스캔 DB 가 잠겨 옛 세대 정리를 다음 바퀴로 미룹니다: %s", account_id)

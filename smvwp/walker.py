@@ -125,6 +125,14 @@ PARK_SECONDS = 0.2
 # `hold` 가 이 값을 내면 그만 걷는다 (시간창이 끝났다 - 쉬던 자리에서 시간이 다 된 것처럼 접는다).
 HOLD_GIVE_UP = -1
 
+# 이만큼 아무것도 못 읽은 스레드는 답 없는 저장소에 붙들린 것이다. 남은 스레드가 모두 그렇거나, 끝낼 때(폴더
+# 예산 · 멈춤)가 됐는데 그런 스레드만 남았으면 두고 나온다. 예전에는 돌아올 때까지 끝없이 기다려, 끊긴 마운트
+# 하나가 든 계정은 밤마다 같은 자리에서 밤을 다 썼다 (2026-12-26 점검). 파일서버가 넘어가는 몇 분(takeover)은
+# 견딘다. 큰 폴더를 읽느라 늦는 것은 읽고 있으니 기다린다 (`STOP_ENTRY_MASK` 항목마다 살아 있다고 적는다).
+STUCK_SECONDS = 300.0
+# 걷는 스레드들을 기다리는 쪽이 '끝낼 때가 됐나' 를 보는 간격. 다 나오면 곧바로 안다.
+WATCH_SECONDS = 1.0
+
 
 DAY = 86400
 
@@ -205,6 +213,8 @@ class WalkOutcome:
     timed_out: bool = False
     # 시간이 아니라 '멈춰' 로 끊겼다 (`should_stop` · `stop()`) - 그때는 `timed_out` 도 참
     stopped: bool = False
+    # 답 없는 저장소에 붙들린 스레드를 두고 나왔다 (`STUCK_SECONDS`) - 이 폴더에는 더 묻지 않는다
+    stuck: bool = False
     partial: bool = False         # 권한 등으로 일부를 못 읽었는가
     error_message: Optional[str] = None
     file_count: int = 0
@@ -313,6 +323,13 @@ class ParallelWalker:
         self._stop = threading.Event()
         # 다 걸었다 (큐가 비고 아무도 일하지 않는다) - 안전장치로 서 있던 스레드도 나온다.
         self._finished = threading.Event()
+        # 폴더를 읽고 있는 스레드마다 마지막으로 나아간 때 (`STUCK_SECONDS`). 쉬거나 기다리는 스레드는 없다.
+        self._reading: dict = {}
+        self._stuck = False
+        # 결과를 내러 갔다 - 두고 온 스레드가 뒤늦게 답을 받아도 아무것도 고치지 않는다 (`_tree_lock` 안에서)
+        self._closed = False
+        self._error: Optional[BaseException] = None      # 폴더가 아니라 우리 탓인 오류 (메모리)
+        self._side_noted = False
 
         self._root_node = _Node(path=self.root, depth=0, parent=None, kept=True)
         # **결과로 낼 깊이까지의** 노드. 결과를 낼 때 한 번 훑으면 되므로 목록이면
@@ -475,6 +492,7 @@ class ParallelWalker:
             if (self._finished.is_set() or self._stop.is_set() or self._stopped or self._expired()
                     or self._asked_to_stop()):
                 return False
+            self._reading.pop(index, None)      # 쉬는 것은 붙들린 것이 아니다
             time.sleep(PARK_SECONDS)
 
     def _expired(self) -> bool:
@@ -570,7 +588,13 @@ class ParallelWalker:
 
         # 폴더 기억 (백업 계정) - 시각이 같으면 다시 읽지 않는다 (`dir_memo`).
         memo = self._memo if dir_info is not None else None
-        kept = memo.reuse(node.path, dir_info, names is not None) if memo is not None else None
+        kept = None
+        if memo is not None:
+            try:
+                kept = memo.reuse(node.path, dir_info, names is not None)
+            except Exception:      # 기억이 이상하면 읽는다
+                self._note_side("폴더 기억", node.path)
+                memo = None
         # 다시 읽는 폴더를 기억에 넘길 것 - 하위 폴더 이름(빼기 전), 날마다의 블록, 파일 이름.
         subdir_names: Optional[List[str]] = [] if memo is not None and kept is None else None
         days: Optional[dict] = {} if subdir_names is not None else None
@@ -610,6 +634,7 @@ class ParallelWalker:
                         if self._hold is not None and not self._wait_turn(index):
                             self._stop.set()
                             raise _Abandoned(node.path)
+                        self._reading[index] = time.monotonic()
                     try:
                         if entry.is_dir(follow_symlinks=False):
                             if subdir_names is not None:
@@ -679,26 +704,38 @@ class ParallelWalker:
             unreadable += 1
             self._note_unreadable(node.path, partial_read.reason_of(exc), partial_read.KIND_DIR)
 
-        if subdir_names is not None and listed:
+        if self._closed:
+            raise _Abandoned(node.path)     # 우리를 두고 결과를 냈다 - 뒤늦은 답이다
+        # 아래 셋은 덤이다 - 실패해도(NFS, 이상한 기억) 크기는 잰다.
+        if memo is not None and subdir_names is not None and listed:
             from . import dir_memo
 
-            memo.note(node.path, dir_info, dir_memo.Listing(
-                subdirs=subdir_names, blocks=blocks - own_dir_blocks, files=files, logical=logical,
-                newest=newest, days=days, owners={uid: list(tally) for uid, tally in owners.items()},
-                big=[(kb, os.path.basename(path)) for kb, path in big],
-                verify=list(verify_seen), names=file_names,
-            ), memorable=not hardlinks and unreadable == 0)
-        found = verify.pick(node.path, verify_seen) if listed and verify_seen else []
+            try:
+                memo.note(node.path, dir_info, dir_memo.Listing(
+                    subdirs=subdir_names, blocks=blocks - own_dir_blocks, files=files, logical=logical,
+                    newest=newest, days=days, owners={uid: list(tally) for uid, tally in owners.items()},
+                    big=[(kb, os.path.basename(path)) for kb, path in big],
+                    verify=list(verify_seen), names=file_names,
+                ), memorable=not hardlinks and unreadable == 0)
+            except Exception:
+                self._note_side("폴더 기억", node.path)
+        found = []
+        if listed and verify_seen:
+            try:
+                found = verify.pick(node.path, verify_seen)
+            except Exception:
+                self._note_side("검증 파일 고르기", node.path)
         if listed and names:
-            # 목록 파일 쓰기가 실패해도(NFS) 크기는 잰다 - 이름은 덤이다.
             try:
                 self._names.write(names)
-            except OSError:
-                logger.warning("이름 목록에 쓰지 못했습니다: %s", node.path, exc_info=True)
+            except Exception:
+                self._note_side("이름 목록 쓰기", node.path)
 
         # 트리 갱신만 잠금 안에서 한다. 카운터는 스레드 지역으로 세고 끝에
         # 한 번만 합친다 - 디렉터리마다 잠금을 잡을 이유가 없다.
         with self._tree_lock:
+            if self._closed:
+                raise _Abandoned(node.path)
             for key, block_count, size, modified, uid in hardlinks:
                 if key in self._seen_inodes:
                     continue
@@ -825,6 +862,27 @@ class ParallelWalker:
                         self._fail_samples[index] = sample
                         break
 
+    def _note_side(self, what: str, path: str) -> None:
+        """덤 하나가 실패했다 - 걷기마다 처음 한 번만 까닭까지 (폴더마다면 로그가 넘친다)."""
+
+        level = logging.DEBUG if self._side_noted else logging.WARNING
+        self._side_noted = True
+        logger.log(level, "%s 실패 (크기는 그대로 잽니다): %s", what, path, exc_info=True)
+
+    def _leave_out(self, node: _Node, exc: Exception) -> None:
+        """예상 못한 오류가 난 폴더 - 그 폴더 하나만 '못 읽음' 으로 치고 위 폴더는 끝낸다.
+
+        예전에는 읽던 스레드가 죽어 그 위 폴더가 끝나지 않았고, 체크포인트가 통째로 '알 수 없는 오류' 였다."""
+
+        logger.warning("폴더 하나를 읽다 예상 못한 오류 (그 폴더만 빼고 잽니다): %s", node.path, exc_info=True)
+        self._note_unreadable(node.path, partial_read.reason_of(exc), partial_read.KIND_DIR)
+        with self._tree_lock:
+            if self._closed or node.complete:
+                return
+            node.pending_children = 0       # 자식은 줄에 넣지 못했다
+            node.scanned = True
+            self._settle(node)
+
     def _offer_dir(self, candidate: tuple) -> None:
         """바로 든 파일이 많은 폴더 후보 하나 (`_tree_lock` 안에서). `_offer_large` 와 같다."""
 
@@ -847,6 +905,7 @@ class ParallelWalker:
                 if node is None:
                     return
                 children: List[_Node] = []
+                self._reading[index] = time.monotonic()
                 try:
                     found, scanned, failed, children = self._scan_one(node, index)
                     files += found
@@ -854,7 +913,16 @@ class ParallelWalker:
                     unreadable += failed
                 except _Abandoned:
                     return     # 이 폴더는 끝나지 않았다 - 세지 않고 큐만 반납한다 (아래 finally)
+                except MemoryError as exc:
+                    self._error = exc      # 그 폴더의 탓이 아니다 - 이 걷기를 접고 나중에 다시 (`run`)
+                    self.stop()
+                    return
+                except Exception as exc:
+                    self._leave_out(node, exc)
+                    dirs += 1
+                    unreadable += 1
                 finally:
+                    self._reading.pop(index, None)
                     # 무슨 일이 있어도 큐를 반납한다. 안 하면 `_busy` 가 남아
                     # 순회가 끝나지 않는다.
                     self._finish(children)
@@ -875,24 +943,59 @@ class ParallelWalker:
         with self._cond:
             self._queue.append(self._root_node)
 
-        try:
-            if self.workers == 1:
-                self._worker()
-            else:
-                threads = [
-                    threading.Thread(
-                        target=self._worker, args=(index,), name=f"smvwp-walk-{index}", daemon=True
-                    )
-                    for index in range(self.workers)
-                ]
-                for thread in threads:
-                    thread.start()
-                for thread in threads:
-                    thread.join()
-        except OSError as exc:  # pragma: no cover - 방어적 처리
-            return WalkOutcome(error_message=str(exc))
+        # 하나로 걸을 때도 스레드에 맡긴다 - 답 없는 저장소에 붙들려도 여기서 두고 나올 수 있게.
+        threads = []
+        for index in range(self.workers):
+            thread = threading.Thread(target=self._worker, args=(index,), name=f"smvwp-walk-{index}", daemon=True)
+            try:
+                thread.start()
+            except RuntimeError as exc:      # can't start new thread - 띄운 만큼으로 걷는다
+                logger.warning("걷는 스레드를 %d개까지만 띄웠습니다 (%d개를 바랐음): %s", index, self.workers, exc)
+                break
+            threads.append(thread)
+        if threads:
+            try:
+                self._wait_for(threads)
+            except BaseException:       # Ctrl+C - 두고 가는 스레드가 계속 걷지 않게
+                self.stop()
+                raise
+        else:
+            self._worker()
+        if self._error is not None:
+            raise self._error
+        with self._tree_lock:
+            self._closed = True
+            return self._build_outcome()
 
-        return self._build_outcome()
+    def _wait_for(self, threads: List[threading.Thread]) -> None:
+        """걷는 스레드들이 나오기를 기다린다. 답 없는 저장소에 붙들린 것만 남았으면 두고 나온다 (`STUCK_SECONDS`).
+
+        끝낼 때가 됐는지는 여기서도 본다 - 걷는 스레드가 모두 붙들렸거나 할 일을 기다리고 있으면 볼 스레드가 없다."""
+
+        while True:
+            alive = [thread for thread in threads if thread.is_alive()]
+            if not alive:
+                return
+            alive[0].join(timeout=WATCH_SECONDS)
+            if not alive[0].is_alive():
+                continue
+            ending = self._stop.is_set() or self._expired() or self._asked_to_stop()
+            if ending:
+                self._stop.set()
+                self._wake_all()
+                left = sum(thread.is_alive() for thread in threads)
+            else:
+                with self._cond:
+                    left = self._busy + len(self._queue)      # 아직 읽을 것이 있거나 안전장치로 쉬는 스레드가 있으면 더 크다
+            now = time.monotonic()
+            held = sum(now - since >= STUCK_SECONDS for since in list(self._reading.values()))
+            if held and held >= left:
+                self._stuck = True
+                logger.warning("저장소가 %.0f초 넘게 답하지 않아 걷던 스레드 %d개를 두고 나옵니다: %s",
+                               STUCK_SECONDS, held, self.root)
+                self._stop.set()
+                self._wake_all()
+                return
 
     def _build_outcome(self) -> WalkOutcome:
         """완료된 디렉터리만 `du -k --max-depth=N` 모양으로 낸다."""
@@ -932,6 +1035,7 @@ class ParallelWalker:
             completed=root.complete,
             timed_out=self._stop.is_set() and not root.complete,
             stopped=self._stopped and not root.complete,
+            stuck=self._stuck,
             partial=self.unreadable > 0,
             # 첫 줄은 예전과 같고, 사유별 수와 보기 경로가 뒤따른다 (`partial_read`).
             error_message=partial_read.walker_message(

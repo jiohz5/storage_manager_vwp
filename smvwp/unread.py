@@ -58,7 +58,8 @@ ENTERED_BY_STAGE = {
 # 계정을 건너뛴 까닭 (`nightly_scan.UNAVAILABLE_*`) - 사유 열쇠로
 REASON_EMPTY = "empty"
 REASON_TIMEOUT = "timeout"
-_TIMEOUT_WORDS = ("초 내에 끝나지 않았", "timed out", "timeout")
+# 뒤의 '답하지 않' 은 답 없는 저장소 (`answers.NoAnswer`)
+_TIMEOUT_WORDS = ("초 내에 끝나지 않았", "timed out", "timeout", "답하지 않")
 
 # 참고로만 띄우는 자리 (2026-12-21 사용자 "못 담은 데 - 1GB 미만이면 그냥 참고 차원으로, 상세 보기 하면
 # 이런 게 있었다 정도면. 보니까 home 의 . 으로 시작하는 폴더들이었다"). 못 연 자리 자체의 크기는 알 수
@@ -123,6 +124,11 @@ def is_minor(place: "Place", root: str = "") -> bool:
     return place.folder_kb is not None and place.folder_kb < MINOR_KB
 
 
+def _is_timeout(message: Optional[str]) -> bool:
+    lowered = (message or "").lower()
+    return any(word in lowered for word in _TIMEOUT_WORDS)
+
+
 def _first_line(text: str) -> str:
     return (text or "").strip().splitlines()[0] if (text or "").strip() else ""
 
@@ -136,12 +142,12 @@ def from_account(snapshot, root: str = "") -> List[Place]:
     unavailable = getattr(snapshot, "unavailable_reason", None)
     if unavailable:
         detail = getattr(snapshot, "unavailable_detail", "") or ""
-        reason = REASON_EMPTY if unavailable == REASON_EMPTY else partial_read.reason_of_text(detail)
+        reason = (REASON_EMPTY if unavailable == REASON_EMPTY
+                  else REASON_TIMEOUT if _is_timeout(detail) else partial_read.reason_of_text(detail))
         places.append(Place(account_id, name, STAGE_ACCOUNT, root or name, reason, detail=_first_line(detail)))
 
     for path, message in getattr(snapshot, "failed_paths", None) or ():
-        lowered = (message or "").lower()
-        if any(word in lowered for word in _TIMEOUT_WORDS):
+        if _is_timeout(message):
             stage, reason = STAGE_TIMEOUT, REASON_TIMEOUT
         else:
             stage = STAGE_TOP if _is_top(path, root) else STAGE_INNER

@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Dict, Iterable, List, Optional
 
+from . import raw_names
+
 GONE = "gone"
 PRESENT = "present"
 UNKNOWN = "unknown"
@@ -68,7 +70,7 @@ def look(path: str, stat: Callable = os.lstat) -> Look:
     """한 경로를 한 번 본다."""
 
     try:
-        info = stat(path)
+        info = stat(raw_names.real(path))      # DB 에서 온 이름 - 되돌리지 않으면 있는 것도 '없어짐' 이 된다
     except FileNotFoundError:
         return Look(GONE)
     except OSError:

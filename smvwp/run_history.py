@@ -59,8 +59,9 @@ RESULTS = (
 RESULT_KINDS = dict(RESULTS)
 _ORDER = {name: index for index, (name, _kind) in enumerate(RESULTS)}
 
-# 바로 이어 다시 시작한 것으로 볼 틈 (setup_cron 은 멈추기를 기다렸다 곧 띄운다).
-RESTART_GAP = timedelta(minutes=15)
+# 바로 이어 다시 시작한 것으로 볼 틈 (setup_cron 은 멈추기를 기다렸다 곧 띄우고, 끊긴 밤 스캔은 15분 수집이 다시
+# 띄운다 - `revive`. 끊긴 때는 마지막 흔적이라 몇 분 이르다).
+RESTART_GAP = timedelta(minutes=20)
 # 창이 닫히기 이만큼 전에 끝났으면 '일찍 끝났다' 고 말한다.
 EARLY = timedelta(minutes=10)
 # 창이 열리고 이만큼 지나도 실행이 없으면 '안 돎' - 연휴 구간이 사나흘 뒤에야 닫히기를 기다리지 않는다.

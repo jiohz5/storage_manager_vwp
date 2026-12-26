@@ -509,7 +509,7 @@ class FeedbackLog(logging.Handler):
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 handler = logging.handlers.RotatingFileHandler(
                     str(self.path), maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUP_COUNT,
-                    encoding="utf-8", delay=True)
+                    encoding="utf-8", delay=True, errors="backslashreplace")
                 handler.setFormatter(logging.Formatter("%(message)s"))
                 self._file = handler
             for line in lines:
@@ -625,6 +625,13 @@ def _goodbye() -> None:
         _write(handler.stream(), "\n".join(lines) + "\n")
     except Exception:  # pragma: no cover - 끝나는 길
         pass
+
+
+def say_goodbye() -> None:
+    """끝 줄을 지금 - `os._exit` 로 나가는 길은 `atexit` 를 지나지 않는다 (`smvwp_cli._leave_now`)."""
+
+    if _INSTALLED is not None and _INSTALLED.interactive:
+        _goodbye()
 
 
 # ---------------------------------------------------------------------------

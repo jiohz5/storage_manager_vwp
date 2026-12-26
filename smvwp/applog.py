@@ -65,7 +65,8 @@ def log_to_file(path: Path) -> Optional[logging.Handler]:
         logger.warning("오류 기록 위치를 만들지 못했습니다: %s", path.parent, exc_info=True)
         return None
     handler = logging.handlers.RotatingFileHandler(
-        target, maxBytes=MAX_BYTES, backupCount=BACKUP_COUNT, encoding="utf-8", delay=True
+        target, maxBytes=MAX_BYTES, backupCount=BACKUP_COUNT, encoding="utf-8", delay=True,
+        errors="backslashreplace",      # UTF-8 이 아닌 이름이 든 줄도 남는다 (`raw_names`)
     )
     handler.setLevel(logging.WARNING)
     handler.setFormatter(logging.Formatter(FORMAT))

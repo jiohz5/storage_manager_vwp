@@ -141,6 +141,24 @@ class SpeedDialogTests(_gui_case()):
         dialog.spins["checkpoint_workers"].setValue(16)
         self.assertIn("16", dialog.reach_chips["night"].text())
 
+    def test_a_weekend_runs_several_accounts_of_a_volume_too(self):
+        """판 .24.1 부터 주말도 한 볼륨에 여러 계정이다 - 화면은 볼륨 수로만 세고 있었다."""
+
+        config = config_module.load_config(self.data_dir)
+        for name in ("x1", "x2", "x3"):
+            folder = self.data_dir.parent / "more" / name
+            folder.mkdir(parents=True)
+            config_module.add_account(config, name, str(folder), data_dir=self.data_dir)
+        config_module.save_config(self.data_dir, config)
+        with patch("smvwp.paths.volume_key", return_value="vol"):
+            dialog = self.dialog()
+            for name, value in (("nightly_parallel_accounts", 7), ("weekend_parallel_accounts", 7),
+                                ("night_volume_accounts", 3)):
+                dialog.spins[name].setValue(value)
+            texts = {part: chip.text() for part, chip in dialog.reach_chips.items()}
+        for part, lanes in (("night", 3), ("weekend", 3), ("day", 1)):
+            self.assertIn(f" {lanes}갈래", texts[part])
+
     def test_saving_writes_the_values(self):
         dialog = self.dialog()
         dialog.spins["checkpoint_workers"].setValue(16)

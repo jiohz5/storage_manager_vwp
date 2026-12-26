@@ -60,7 +60,7 @@ from ..qt.QtWidgets import (
     QVBoxLayout,
 )
 
-from .. import i18n
+from .. import i18n, raw_names
 from ..scheduler import ThreadWorker, emit_safely
 from . import icons, theme, widgets
 
@@ -272,7 +272,7 @@ class TerminalLaunch:
                     stdout=subprocess.DEVNULL, stderr=errors, start_new_session=True, env=env,
                 )
                 if script:
-                    process.stdin.write(script.encode())
+                    process.stdin.write(os.fsencode(script))
                     process.stdin.close()
             except OSError as exc:
                 errors.close()
@@ -373,7 +373,7 @@ def open_terminal(path: str, is_file: bool, parent=None) -> Optional[TerminalLau
 
     usage_log.note(usage_log.TERMINAL_OPENED)
     folder = folder_for(path, is_file)
-    command = terminal_command(folder)
+    command = terminal_command(raw_names.real(folder))      # 터미널은 진짜 이름으로 (`raw_names`)
     if command is not None:
         # 그 과제 그룹으로 (newgrp) - 거기서 만든 파일이 과제 그룹을 받게. 안 되면 그냥 연다.
         attempts = terminal_attempts(command, path_group(path), os.environ)
@@ -406,7 +406,7 @@ def stat_facts(path: str):
     from ..detail_scan import owner_name
 
     try:
-        info = os.lstat(path)
+        info = os.lstat(raw_names.real(path))
     except FileNotFoundError:
         return i18n.t("paths.owner.gone"), None
     except OSError:

@@ -109,6 +109,7 @@ def run_utf8(
     command: Sequence[str],
     timeout: Optional[int] = None,
     input_text: Optional[str] = None,
+    errors: str = "replace",
 ) -> subprocess.CompletedProcess:
     """명령을 실행하고 stdout/stderr를 UTF-8 문자열로 디코딩해 돌려준다.
 
@@ -117,7 +118,8 @@ def run_utf8(
 
     반환 타입은 `subprocess.run(text=True)`와 같아서 호출부는 그대로 `.stdout`,
     `.returncode`를 쓰면 된다. 예외(`TimeoutExpired`, `FileNotFoundError` 등)도
-    그대로 올라가므로 각 호출부가 기존처럼 처리한다.
+    그대로 올라가므로 각 호출부가 기존처럼 처리한다. 출력의 경로를 도로 파일시스템에 묻는
+    쪽은 `errors="surrogateescape"` 로 - 'replace' 면 UTF-8 이 아닌 이름은 되돌릴 수 없다.
 """
 
     completed = subprocess.run(
@@ -130,12 +132,12 @@ def run_utf8(
     return subprocess.CompletedProcess(
         args=completed.args,
         returncode=completed.returncode,
-        stdout=_decode(completed.stdout),
-        stderr=_decode(completed.stderr),
+        stdout=_decode(completed.stdout, errors),
+        stderr=_decode(completed.stderr, errors),
     )
 
 
-def _decode(raw: Optional[bytes]) -> str:
+def _decode(raw: Optional[bytes], errors: str = "replace") -> str:
     if not raw:
         return ""
-    return raw.decode(ENCODING, errors="replace")
+    return raw.decode(ENCODING, errors=errors)

@@ -279,29 +279,51 @@ def next_pending(
     중간 상태를 두면 프로세스가 죽었을 때 그 행을 되돌리는 복구 로직이
     따로 필요해진다. 배정 정보는 이 프로세스 메모리에만 두므로, 죽으면 함께
     사라지고 DB에는 여전히 pending만 남아 다음 실행이 그대로 이어받는다.
+
+    재다 오류가 났던 것(`note_failure` 로 까닭이 적힌 대기)은 다른 것이 다 나간 **뒤에** 준다. 예전에는 줄의 앞자리라
+    밤마다 그 폴더부터 하다 섰다 (2026-12-26).
     """
 
-    if not exclude_ids:
-        return conn.execute(
-            """
-            SELECT * FROM scan_checkpoints
-            WHERE account_id = ? AND kind = ? AND generation = ? AND status = 'pending'
-            ORDER BY id LIMIT 1
-            """,
-            (account_id, kind, generation),
+    ids = list(exclude_ids or ())
+    skip = f"AND id NOT IN ({','.join('?' for _ in ids)}) " if ids else ""
+    for tried in ("AND error_message IS NULL ", ""):
+        row = conn.execute(
+            "SELECT * FROM scan_checkpoints "
+            "WHERE account_id = ? AND kind = ? AND generation = ? AND status = 'pending' "
+            f"{skip}{tried}ORDER BY id LIMIT 1",
+            (account_id, kind, generation, *ids),
         ).fetchone()
+        if row is not None:
+            return row
+    return None
 
-    ids = list(exclude_ids)
-    placeholders = ",".join("?" for _ in ids)
-    return conn.execute(
-        f"""
-        SELECT * FROM scan_checkpoints
-        WHERE account_id = ? AND kind = ? AND generation = ? AND status = 'pending'
-          AND id NOT IN ({placeholders})
-        ORDER BY id LIMIT 1
-        """,
-        (account_id, kind, generation, *ids),
-    ).fetchone()
+
+# 재다 오류가 난 대기 줄의 까닭 앞머리 - 몇 번의 실행에서 그랬나 (`failed_before`).
+_FAILED = "{count}번째 실패 · "
+
+
+def note_failure(conn: sqlite3.Connection, checkpoint_id: int, count: int, why: str, run_id: str = "") -> None:
+    """재다 오류가 난 폴더 - 대기인 채로 까닭과 몇 번째 실행인지를 적는다 (다음에는 맨 뒤에, `next_pending`)."""
+
+    conn.execute(
+        "UPDATE scan_checkpoints SET error_message = ? WHERE id = ? AND status = 'pending'",
+        (_FAILED.format(count=count) + _run_mark(run_id) + why, checkpoint_id),
+    )
+    conn.commit()
+
+
+def _run_mark(run_id: str) -> str:
+    return f"실행 {str(run_id or '-')[:8]} · "
+
+
+def failed_before(row, run_id: str = "") -> int:
+    """그 대기 줄이 오류가 난 **다른** 실행의 수 (`note_failure`) - 없으면 0. 한 실행 안에서 그 계정을 두 번 재도
+    (`nightly_scan._run_lanes` 의 두 번째 기회) 한 번으로 센다."""
+
+    head, mark, rest = str(row["error_message"] or "").partition(_FAILED.format(count=""))
+    if not mark or not head.isdigit():
+        return 0
+    return int(head) - (1 if rest.startswith(_run_mark(run_id)) else 0)
 
 
 def mark_done(
@@ -420,7 +442,7 @@ def mark_split(conn: sqlite3.Connection, checkpoint_id: int, commit: bool = True
     남고 자식이 없으면 그 아래는 이 바퀴에서 아무도 재지 않는다."""
 
     conn.execute(
-        "UPDATE scan_checkpoints SET status = 'split', scanned_at = ? WHERE id = ?",
+        "UPDATE scan_checkpoints SET status = 'split', error_message = NULL, scanned_at = ? WHERE id = ?",
         (utc_now_iso(), checkpoint_id),
     )
     if commit:

@@ -252,16 +252,33 @@ class BusyDoesNotStopTheAccountTests(_StoreCase):
         self.assertIn("E-", clock.note)
         self.assertIn("database is locked", clock.note)
 
-    def test_other_errors_still_stop_at_once(self):
+    def test_another_error_costs_only_that_folder(self):
+        """2026-12-26 까지는 거기서 계정이 섰다 - 다음 밤에도 같은 폴더가 맨 앞이라 바퀴가 영영 끝나지 않았다."""
+
         self.seed(["/acct/x", "/acct/y"])
         tries = []
 
         def handle(conn, checkpoint):
             tries.append(checkpoint["path"])
+            if checkpoint["path"] == "/acct/x":
+                raise ValueError("bad row")
+            scan_store.mark_done(conn, checkpoint["id"], size_kb=1)
+
+        self.assertEqual(self.drain(handle, workers=1), nightly_scan.DRAIN_DONE)
+        self.assertEqual(tries, ["/acct/x", "/acct/y", "/acct/x"])
+        with scan_store.session(self.data_dir) as conn:
+            self.assertEqual([path for path, _why in scan_store.failed_paths(conn, "a1", 1)], ["/acct/x"])
+        self.assertIn("bad row", detail_scan.take_clock("a1").note)
+
+    def test_when_every_folder_fails_nothing_is_closed(self):
+        self.seed(["/acct/x", "/acct/y"])
+
+        def handle(conn, checkpoint):
             raise ValueError("bad row")
 
         self.assertEqual(self.drain(handle, workers=1), nightly_scan.DRAIN_FAILED)
-        self.assertEqual(tries, ["/acct/x"])
+        with scan_store.session(self.data_dir) as conn:
+            self.assertIsNotNone(scan_store.next_pending(conn, "a1", scan_store.BASELINE, 1))
 
     def test_a_worker_dying_outside_a_checkpoint_leaves_its_reason(self):
         self.seed(["/acct/x", "/acct/y"])

@@ -64,9 +64,12 @@ def _forget_gone_paths():
 
 @pytest.fixture(autouse=True)
 def _do_not_rest_for_locks(monkeypatch):
-    """잠겨 못 끝낸 계정을 다시 재기 전의 쉼(60초 · 300초)을 시험에서는 두지 않는다 - 다시 재는 것은 그대로."""
+    """잠겨 못 끝낸 계정 · 갈래가 죽은 계정 · 경로가 안 보인 계정을 다시 재기 전의 쉼(60초 · 300초, 10분 · 30분, 15분 ·
+    45분)을 시험에서는 두지 않는다 - 다시 재는 것은 그대로."""
 
     nightly = sys.modules.get("smvwp.nightly_scan")
     if nightly is not None:
         monkeypatch.setattr(nightly, "LOCK_ROUND_WAITS", (0.0, 0.0))
+        monkeypatch.setattr(nightly, "DEATH_WAITS", (0.0, 0.0, 0.0))
+        monkeypatch.setattr(nightly, "UNSEEN_WAITS", (0.0, 0.0, 0.0))
     yield
