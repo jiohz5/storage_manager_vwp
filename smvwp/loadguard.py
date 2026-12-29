@@ -1055,14 +1055,20 @@ def usage(events: Sequence[dict], run_id: str, started: datetime, ended: datetim
 
 
 def code_token(events: Sequence[dict]) -> str:
-    """오류 보고 한 줄 끝 - `G<멈춤>-<낮춤>-<가장 낮게>` (낮춘 적 없으면 `x`). 기록이 없으면 ""."""
+    """오류 보고 한 줄 끝 - 낮 스캔 `Gd<멈춤>-<낮춤>-<가장 낮게>`, 밤 · 주말 스캔 `Gn…` (낮춘 적 없으면 `x`).
+    기록이 없는 쪽은 없다.
 
-    holds = sum(1 for event in events if event.get("kind") == KIND_HOLD)
-    downs = [event for event in events if event.get("kind") == KIND_DOWN]
-    if not holds and not downs:
-        return ""
-    lowest = min((str(event.get("to") or "") for event in downs), key=weight, default="")
-    return f"G{holds}-{len(downs)}-{lowest or 'x'}"
+    2026-12-29 까지는 둘을 섞어 `G…` 하나였다 - 낮은 1x2 에서 한 번만 낮춰도 1x1 이라 흔한 일이고 밤이 거기까지
+    내려갔으면 큰일인데, 한 줄로는 어느 쪽인지 알 수 없었다."""
+
+    tokens = []
+    for letter, daytime in (("d", True), ("n", False)):
+        mine = [event for event in events if (event.get("mode") == "day") is daytime]
+        holds = sum(1 for event in mine if event.get("kind") == KIND_HOLD)
+        downs = [str(event.get("to") or "") for event in mine if event.get("kind") == KIND_DOWN]
+        if holds or downs:
+            tokens.append(f"G{letter}{holds}-{len(downs)}-{min(downs, key=weight, default='') or 'x'}")
+    return " ".join(tokens)
 
 
 def event_text(event: dict) -> str:

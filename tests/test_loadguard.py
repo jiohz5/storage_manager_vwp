@@ -437,7 +437,7 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(len(events), 2)
         tallies = loadguard.tally(events)
         self.assertEqual((tallies["day"].holds, tallies["night"].downs, tallies["night"].lowest), (1, 1, "4x16"))
-        self.assertEqual(loadguard.code_token(events), "G1-1-4x16")
+        self.assertEqual(loadguard.code_token(events), "Gd1-0-x Gn0-1-4x16")
         self.assertEqual(loadguard.code_token([]), "")
 
     def test_old_lines_and_broken_lines_are_left_out(self):
@@ -465,6 +465,23 @@ class JournalTests(unittest.TestCase):
         for part in ("낮 낮춤 7x8 -> 4x8", "NFS 왕복 3.2ms", "왕복 3.2/0.6", "op 900", "70초 쉼"):
             self.assertIn(part, text)
         self.assertTrue(text.endswith("[m1]"), text)
+
+    def test_the_token_tells_the_day_from_the_night(self):
+        """2026-12-29 실기 `G15-12-1x1` - 낮 스캔은 1x2 에서 한 번만 낮춰도 1x1 이라 흔한 일이고, 밤이 거기까지
+        내려갔으면 큰일인데 한 줄로는 어느 쪽인지 알 수 없었다. 주말은 밤과 같은 규칙이다."""
+
+        for _ in range(3):
+            self.write("m1", kind="hold", mode="day", level="1x2", top="1x2")
+            self.write("m1", kind="down", mode="day", top="1x2", **{"from": "1x2", "to": "1x1"})
+        self.assertEqual(loadguard.code_token(loadguard.read_events(self.data_dir)), "Gd3-3-1x1")
+        self.write("m1", kind="hold", mode="weekend", level="7x16", top="7x16")
+        self.write("m1", kind="hold", mode="night", level="7x16", top="7x16")
+        self.assertEqual(loadguard.code_token(loadguard.read_events(self.data_dir)), "Gd3-3-1x1 Gn2-0-x")
+        lines = feedback.decode("SM V1229.5 Z-w3-e0 Gd3-3-1x1 Gn2-0-x", {})
+        self.assertTrue(any("낮 스캔" in line and "멈춤 3번 · 낮춤 3번 · 가장 낮게 1x1" in line for line in lines), lines)
+        self.assertTrue(any("밤 · 주말 스캔" in line and "멈춤 2번 · 낮춤 0번 · 낮춘 적 없음" in line
+                            for line in lines), lines)
+        self.assertFalse(any(": ?" in line for line in lines), lines)
 
     def test_the_feedback_decoder_reads_the_token(self):
         lines = feedback.decode("SM V1216.1 Z-w0-e0 G3-2-2x8", {})

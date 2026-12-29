@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import itertools
 import os
 import unittest
 
@@ -23,6 +24,33 @@ except ImportError:  # pragma: no cover - Qt 없는 환경
     HAVE_QT = False
 
 GB = 1024 * 1024
+
+# 색약에게 보이는 색 (Machado 2009, 가장 심한 정도) - 선형 RGB 에 곱한다
+EYES = {
+    "보통": ((1, 0, 0), (0, 1, 0), (0, 0, 1)),
+    "적색약": ((0.152286, 1.052583, -0.204868), (0.114503, 0.786281, 0.099216), (-0.003882, -0.048116, 1.051998)),
+    "녹색약": ((0.367322, 0.860646, -0.227968), (0.280085, 0.672501, 0.047413), (-0.011820, 0.042940, 0.968881)),
+    "청색약": ((1.255528, -0.076749, -0.178779), (-0.078411, 0.930809, 0.147602), (0.004733, 0.691367, 0.303900)),
+}
+
+
+def _seen(colour, eye):
+    """그 눈에 보이는 색의 OKLab x 100."""
+
+    channels = [int(colour[at:at + 2], 16) / 255 for at in (1, 3, 5)]
+    linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4 for value in channels]
+    red, green, blue = (min(1.0, max(0.0, sum(a * b for a, b in zip(row, linear)))) for row in EYES[eye])
+    cone = [value ** (1 / 3) for value in (
+        0.4122214708 * red + 0.5363325363 * green + 0.0514459929 * blue,
+        0.2119034982 * red + 0.6806995451 * green + 0.1073969566 * blue,
+        0.0883024619 * red + 0.2817188376 * green + 0.6299787005 * blue)]
+    return [100 * sum(a * b for a, b in zip(row, cone)) for row in (
+        (0.2104542553, 0.7936177850, -0.0040720468), (1.9779984951, -2.4285922050, 0.4505937099),
+        (0.0259040371, 0.7827717662, -0.8086757660))]
+
+
+def apart(one, other, eye="보통"):
+    return sum((a - b) ** 2 for a, b in zip(_seen(one, eye), _seen(other, eye))) ** 0.5
 
 
 class UnitSplitTests(unittest.TestCase):
@@ -42,12 +70,29 @@ class UnitSplitTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(widgets.unit_split(text))
 
-    def test_every_unit_has_its_own_colour_deeper_as_it_grows(self):
+    def test_every_unit_has_a_clearly_different_colour(self):
+        """2026-12-29 사용자 "TB GB 등 단위가 색상이 비슷해서 좀 명확히 다른 색상으로" - 남보라 한 색조의 진하기로만 갈려
+        KB 와 MB 는 거의 같은 색, MB 와 GB 도 이웃이었다. 색약에게도 갈려야 한다."""
+
         from smvwp.gui import theme, widgets
 
+        for name, tokens in (("밝은 화면", theme.LIGHT_TOKENS), ("어두운 화면", theme.DARK_TOKENS)):
+            colours = {unit: tokens["CHIPS"][kind][0] for unit, kind in widgets.UNIT_KINDS.items()}
+            self.assertEqual(len(colours), 5)
+            for one, other in itertools.combinations(colours, 2):
+                for eye in EYES:
+                    with self.subTest(theme=name, units=f"{one} {other}", eye=eye):
+                        self.assertGreater(apart(colours[one], colours[other], eye), 15 if eye == "보통" else 10)
+
+    def test_mb_gb_and_tb_each_have_their_own_hue(self):
+        from smvwp.gui import theme
+
         for tokens in (theme.LIGHT_TOKENS, theme.DARK_TOKENS):
-            backgrounds = [tokens["CHIPS"][widgets.UNIT_KINDS[unit]][0] for unit in ("KB", "MB", "GB", "TB", "PB")]
-            self.assertEqual(len(set(backgrounds)), 5)
+            hues = []
+            for unit in ("unit_mb", "unit_gb", "unit_tb"):
+                red, green, blue = (int(tokens["CHIPS"][unit][0][at:at + 2], 16) for at in (1, 3, 5))
+                hues.append(max((red, "빨강 쪽"), (green, "초록 쪽"), (blue, "파랑 쪽"))[1])
+            self.assertEqual(len(set(hues)), 3, hues)
 
 
 @unittest.skipUnless(HAVE_QT, "Qt 없음")

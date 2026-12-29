@@ -2595,7 +2595,7 @@ STRINGS = {
     "report_issue.chip.warn": "경고 {count}",
     "report_issue.chip.slow": "느림 {count}",
     "report_issue.chip.guard": "안전장치 {count}",
-    "report_issue.chip.guard_tip": "하루 동안 부하 안전장치가 스캔을 멈춘 수 - 한 줄 끝 G<멈춤>-<낮춤>-<가장 낮게> 로 넘어갑니다.",
+    "report_issue.chip.guard_tip": "하루 동안 부하 안전장치가 스캔을 멈춘 수 - 한 줄 끝에 낮 스캔은 Gd<멈춤>-<낮춤>-<가장 낮게>, 밤 · 주말 스캔은 Gn… 으로 넘어갑니다.",
     "report_issue.detail": "자세히 복사",
     "report_issue.detail_tip": "한 줄로 모자랄 때 - 숫자 · 시각 · 말이 그대로인 줄(최근 200), 코드마다 몇 번,\n부하 시험 코드, 부하 안전장치 7일 기록을 함께 복사합니다.",
     "report_issue.detail_note": "한 줄로 모자라면 - 숫자 · 시각까지 모두",

@@ -2587,7 +2587,7 @@ STRINGS = {
     "report_issue.chip.warn": "Warnings {count}",
     "report_issue.chip.slow": "Slow {count}",
     "report_issue.chip.guard": "Guard {count}",
-    "report_issue.chip.guard_tip": "How often the load guard stopped a scan in the last day - goes to the end of the line as G<stops>-<lowered>-<lowest>.",
+    "report_issue.chip.guard_tip": "How often the load guard stopped a scan in the last day - goes to the end of the line as Gd<stops>-<lowered>-<lowest> for day scans and Gn… for night and weekend scans.",
     "report_issue.detail": "Copy details",
     "report_issue.detail_tip": "When one line is not enough - the lines with numbers, times and messages (last 200), how often each code came,\nthe load test codes and 7 days of load guard records.",
     "report_issue.detail_note": "When one line is not enough - with numbers and times",

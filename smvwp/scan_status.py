@@ -163,6 +163,12 @@ def _summary_row(conn, account, state, settings, saved_key: Optional[str] = None
     return account.account_id, key, json.dumps(_plain(parts), ensure_ascii=False), scan_store.utc_now_iso()
 
 
+def _lacks(parts: dict) -> bool:
+    """옛 판이 남긴 요약이라 `_fill` 이 셀 칸이 있나."""
+
+    return "pass_seconds" not in parts or "left_out" not in parts
+
+
 def _fill(conn, account, generation: int, budget: float, parts: dict) -> None:
     """옛 판이 남긴 요약에 없는 칸만 지금 센다 - 요약을 다시 만들면 결과 표를 통째로 읽는다."""
 
@@ -488,6 +494,13 @@ def _pass_facts(conn, account_id: str, generation: int, budget: float, dirs: int
     }
 
 
+def _pass_kept(account_id: str, generation, cache: Optional[dict]) -> bool:
+    """`_last_pass` 가 DB 를 읽지 않고 답하나."""
+
+    held = cache.get(("pass", account_id)) if cache is not None else None
+    return not generation or (held is not None and held[0] == generation)
+
+
 def _last_pass(conn, account_id: str, generation, budget: float, cache: Optional[dict]) -> pass_time.PassTime:
     """마지막으로 끝낸 바퀴의 폴더마다 든 시간 - 하는 중인 계정의 남은 시간을 낼 때만 읽는다. 끝낸 바퀴는 바뀌지
     않으니 `cache` 에 둔다."""
@@ -495,13 +508,12 @@ def _last_pass(conn, account_id: str, generation, budget: float, cache: Optional
     if not generation:
         return pass_time.PassTime()
     key = ("pass", account_id)
-    held = cache.get(key) if cache is not None else None
-    if held is None or held[0] != generation:
-        held = (generation, pass_time.measure(
-            scan_store.finish_times(conn, account_id, scan_store.BASELINE, generation), budget))
-        if cache is not None:
-            cache[key] = held
-    return held[1]
+    if _pass_kept(account_id, generation, cache):
+        return cache[key][1]
+    whole = pass_time.measure(scan_store.finish_times(conn, account_id, scan_store.BASELINE, generation), budget)
+    if cache is not None:
+        cache[key] = (generation, whole)
+    return whole
 
 
 def get_status_snapshot(
@@ -535,6 +547,7 @@ def get_status_snapshot(
 
         accounts_snapshot = []
         for index, account in enumerate(config.accounts, start=1):
+            sqlite_db.breathe(conn)       # 느린 저장소면 계정 사이에서 남의 commit 을 들여보낸다
             # 화면이 첫 읽기 동안 "계정 3/12" 로 보여 준다 (작업 스레드에서 불린다).
             if on_account is not None:
                 on_account(index, len(config.accounts))
@@ -558,7 +571,11 @@ def get_status_snapshot(
                 ) if current_gen else None
                 counted = settled is None and bool(current_gen)
                 if settled is not None:
-                    _fill(conn, account, current_gen, budget, settled)
+                    if _lacks(settled):
+                        # 판을 올린 뒤 요약을 다시 남기기 전까지 - 폴더 줄을 다 읽으므로 묶음을 풀고 센다. 쥔 채
+                        # 세면 계정 수만큼 이어져 수집 · 스캔의 commit 이 다 기다렸다 (2026-12-29 실기).
+                        with sqlite_db.paused(conn):
+                            _fill(conn, account, current_gen, budget, settled)
                 elif remembered is not None:
                     settled = remembered[1]
                 else:
@@ -585,10 +602,13 @@ def get_status_snapshot(
             )
             so_far, left = pass_time.PassTime(), None
             if baseline_counts["total"]:      # 하다 만 바퀴 - 지금까지 든 시간과 남은 시간
+                # 지난 바퀴의 폴더 줄을 다 읽는다 (기억이 있으면 안 읽는다) - 읽기 묶음 밖에서.
+                with nullcontext() if _pass_kept(account.account_id, current_gen, cache) else sqlite_db.paused(conn):
+                    last_pass = _last_pass(conn, account.account_id, current_gen, budget, cache)
                 so_far = pass_time.measure(scan_store.finish_times(
                     conn, account.account_id, scan_store.BASELINE, state.working_generation), budget)
                 left = pass_time.left_seconds(
-                    _last_pass(conn, account.account_id, current_gen, budget, cache),
+                    last_pass,
                     scan_store.pending_paths(conn, account.account_id, scan_store.BASELINE, state.working_generation),
                     so_far)
             accounts_snapshot.append(

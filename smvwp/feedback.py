@@ -861,8 +861,10 @@ def decode(text: str, sources: Mapping[str, List[str]]) -> List[str]:
     return out
 
 
-# 오류 보고 한 줄 끝의 부하 안전장치 (`loadguard.code_token`) - `G<멈춤>-<낮춤>-<가장 낮게>`.
-_GUARD = re.compile(r"(?<![A-Za-z0-9])G(\d+)-(\d+)-(\d+[xX]\d+|[xX])(?![A-Za-z0-9])")
+# 오류 보고 한 줄 끝의 부하 안전장치 (`loadguard.code_token`) - `Gd<멈춤>-<낮춤>-<가장 낮게>` 낮, `Gn…` 밤 · 주말.
+# 글자 없는 `G…` 는 둘을 섞어 세던 판 (.29.4 까지).
+_GUARD = re.compile(r"(?<![A-Za-z0-9])G([dDnN]?)(\d+)-(\d+)-(\d+[xX]\d+|[xX])(?![A-Za-z0-9])")
+_GUARD_WHEN = {"d": "낮 스캔", "n": "밤 · 주말 스캔", "": "낮 · 밤 안 가림"}
 
 
 def _decode_feedback(text: str, index: Mapping[str, List[Tuple[str, int, str]]]) -> List[str]:
@@ -871,8 +873,9 @@ def _decode_feedback(text: str, index: Mapping[str, List[Tuple[str, int, str]]])
     out: List[str] = []
     guards = []
     for found in _GUARD.finditer(text):
-        lowest = found.group(3)
-        guards.append(f"G: 부하 안전장치 (창을 연 때까지 하루) - 멈춤 {found.group(1)}번 · 낮춤 {found.group(2)}번"
+        lowest = found.group(4)
+        guards.append(f"G: 부하 안전장치 · {_GUARD_WHEN[found.group(1).lower()]} (창을 연 때까지 하루) - "
+                      f"멈춤 {found.group(2)}번 · 낮춤 {found.group(3)}번"
                       + (f" · 가장 낮게 {lowest.lower()}" if lowest.lower() != "x" else " · 낮춘 적 없음"))
     text = _GUARD.sub(" ", text)
     after_z = False

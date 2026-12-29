@@ -75,6 +75,8 @@ CACHE_KIB = 64 * 1024
 # 잠금을 잡고 commit 까지 놓지 않는다 - 그 사이가 남의 쓰기를 막는 시간이다. 잠금을 기다린
 # 시간은 들지 않는다 (잡은 뒤부터 잰다). `diagnose` 가 이 줄을 자리별로 모은다.
 LONG_WRITE_SECONDS = 10.0
+# 묶어 읽기(`read_snapshot`)가 이만큼 쥐었으면 덩이 사이에서 한 번 놓는다 (`breathe`).
+BREATHE_SECONDS = 1.0
 LONG_WRITE_PREFIX = "쓰기 잠금을 오래 쥠: "
 # 묶은 읽기(`read_snapshot`)를 그만큼 넘게 쥔 것. DELETE 저널(NFS)에서는 그동안 남의 commit 이
 # 기다리므로, 쓰기를 막는 것은 같다 - `diagnose` 가 쓰기와 같은 줄에 '읽기' 로 모은다.
@@ -510,6 +512,18 @@ def paused(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     try:
         yield conn
     finally:
+        _snapshot_begin(conn)
+
+
+def breathe(conn: sqlite3.Connection, after: float = BREATHE_SECONDS) -> None:
+    """`read_snapshot` 안에서 한 덩이(계정 하나)를 읽고 나서 - 쥔 지 `after` 초가 넘었으면 놓았다 다시 잡는다.
+
+    덩이가 몇 개든 NFS 가 빠르면 한 번의 읽기 그대로고, 느리면 기다리던 commit 이 덩이 사이에 들어간다.
+    덩이 하나는 여전히 같은 시점이다."""
+
+    started = conn._read_started if isinstance(conn, TimedConnection) else None
+    if started is not None and _clock() - started >= after:
+        _snapshot_end(conn)
         _snapshot_begin(conn)
 
 

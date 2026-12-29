@@ -2123,8 +2123,7 @@ class LargeDirsPage(QWidget):
         path_actions.fit_text_column(table, DIR_SIZE, widgets.CellDelegate.BAR_MIN + 10)
         path_actions.fit_text_column(table, DIR_SHARE, widgets.CellDelegate.BAR_MIN + 10)
         path_actions.fit_text_column(table, DIR_CHANGE)
-        table.setSortingEnabled(True)
-        table.sortItems(DIR_SIZE, Qt.DescendingOrder)
+        widgets.sort_rows(table, DIR_SIZE)
         fit_table(table)
 
 
@@ -2609,69 +2608,75 @@ class RunsPage(QWidget):
         changes = [abs(scan_store.run_change(row)) for _a, _r, row in live
                    if scan_store.run_change(row) is not None]
         self.cells.scale = max(changes, default=0)
-        dash = i18n.t("common.none")
-        table.setRowCount(len(rows))
-        for index, (account, root, row) in enumerate(rows):
-            removed_row = (account, row["path"]) in removed
-            # 스캔이 없다고 한 것이든 새로고침이 없다고 본 것이든 크기 말고는 비운다.
-            gone_row = row["note"] == scan_store.RUN_NOTE_GONE or removed_row
-            table.setItem(index, RUN_ACCOUNT, QTableWidgetItem(account))
-            item = path_actions.path_item(self._label(root, row), row["path"])
-            item.setData(widgets.CellDelegate.PATH_ROLE, True)
-            item.setToolTip(row["path"])
-            table.setItem(index, RUN_NAME, item)
-
-            if removed_row:
-                size_item = removed_item(row["path"], row["kb"])
-            elif gone_row:
-                size_item = widgets.NumericItem(i18n.t("runs.gone"), 0)
-                size_item.setData(widgets.CellDelegate.CHIP_ROLE, (size_item.text(), "change_down"))
-                size_item.setToolTip(i18n.t("runs.gone_tip",
-                                            size=formatting.format_kb(row["prev"] or 0)))
-            else:
-                size_item = widgets.NumericItem(formatting.format_kb(row["kb"]), row["kb"])
-                size_item.setData(widgets.CellDelegate.BAR_ROLE, (row["kb"] / biggest, "accent"))
-            table.setItem(index, RUN_SIZE, size_item)
-
-            change = None if removed_row else scan_store.run_change(row)
-            if row["note"] == scan_store.RUN_NOTE_NEW and not removed_row:
-                change_item = widgets.NumericItem(i18n.t("runs.new"), change)
-                change_item.setData(widgets.CellDelegate.CHIP_ROLE, (change_item.text(), "change_up"))
-                change_item.setToolTip(i18n.t("runs.new_tip"))
-            elif change is None:
-                change_item = widgets.NumericItem(dash, None)
-                if row["note"] == scan_store.RUN_NOTE_UNKNOWN and compared:
-                    change_item.setToolTip(i18n.t("runs.unknown_tip"))
-            else:
-                change_item = widgets.NumericItem(formatting.format_kb_delta(change), change)
-                change_item.setData(widgets.CellDelegate.VALUE_ROLE, change)
-                if row["prev"] is not None and not gone_row:
-                    change_item.setToolTip(i18n.t("runs.was", size=formatting.format_kb(row["prev"])))
-            table.setItem(index, RUN_CHANGE, change_item)
-
-            files = row.get("files")
-            table.setItem(index, RUN_FILES, widgets.NumericItem(
-                f"{files:,}" if files is not None and not gone_row else dash,
-                files if not gone_row else None))
-            table.setItem(index, RUN_TOUCHED, path_actions.age_item(
-                row["path"], None if gone_row else row.get("newest"), True))
-            table.setItem(index, RUN_BACKUP, self._backup_item(row["path"], gone_row))
-            cold, kb = row.get("cold"), row["kb"]
-            if cold is not None and kb and not gone_row:
-                share = min(100.0, cold / kb * 100)
-                cold_item = widgets.NumericItem(f"{share:.0f}%", share)
-                cold_item.setData(widgets.CellDelegate.BAR_ROLE, (share / 100, "neutral"))
-                cold_item.setToolTip(i18n.t("runs.cold_tip", size=formatting.format_kb(cold),
-                                               days=self.cold_days))
-            else:
-                cold_item = widgets.NumericItem(dash, None)
-            table.setItem(index, RUN_COLD, cold_item)
-            for column in (RUN_SIZE, RUN_CHANGE, RUN_FILES, RUN_COLD):
-                table.item(index, column).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.paths.start_owners()
-        table.setSortingEnabled(True)
-        table.sortItems(RUN_SIZE, Qt.DescendingOrder)
+        # 이미 그려진 표를 다시 채우면 칸 폭을 여러 번 다시 잰다 - 채우고 줄 세우는 동안 멈춘다 (`TableHold`).
+        with widgets.TableHold(table):
+            table.setRowCount(len(rows))
+            for index, (account, root, row) in enumerate(rows):
+                table.setItem(index, RUN_ACCOUNT, QTableWidgetItem(account))
+                self._fill_row(index, root, row, (account, row["path"]) in removed, biggest, compared)
+            self.paths.start_owners()
+            widgets.sort_rows(table, RUN_SIZE)
         fit_table(table)
+
+    def _fill_row(self, index: int, root: str, row: dict, removed_row: bool, biggest: int, compared: bool) -> None:
+        """run 하나 - `removed_row` 는 새로고침이 없다고 본 것."""
+
+        table = self.table
+        dash = i18n.t("common.none")
+        # 스캔이 없다고 한 것이든 새로고침이 없다고 본 것이든 크기 말고는 비운다.
+        gone_row = row["note"] == scan_store.RUN_NOTE_GONE or removed_row
+        item = path_actions.path_item(self._label(root, row), row["path"])
+        item.setData(widgets.CellDelegate.PATH_ROLE, True)
+        item.setToolTip(row["path"])
+        table.setItem(index, RUN_NAME, item)
+
+        if removed_row:
+            size_item = removed_item(row["path"], row["kb"])
+        elif gone_row:
+            size_item = widgets.NumericItem(i18n.t("runs.gone"), 0)
+            size_item.setData(widgets.CellDelegate.CHIP_ROLE, (size_item.text(), "change_down"))
+            size_item.setToolTip(i18n.t("runs.gone_tip",
+                                        size=formatting.format_kb(row["prev"] or 0)))
+        else:
+            size_item = widgets.NumericItem(formatting.format_kb(row["kb"]), row["kb"])
+            size_item.setData(widgets.CellDelegate.BAR_ROLE, (row["kb"] / biggest, "accent"))
+        table.setItem(index, RUN_SIZE, size_item)
+
+        change = None if removed_row else scan_store.run_change(row)
+        if row["note"] == scan_store.RUN_NOTE_NEW and not removed_row:
+            change_item = widgets.NumericItem(i18n.t("runs.new"), change)
+            change_item.setData(widgets.CellDelegate.CHIP_ROLE, (change_item.text(), "change_up"))
+            change_item.setToolTip(i18n.t("runs.new_tip"))
+        elif change is None:
+            change_item = widgets.NumericItem(dash, None)
+            if row["note"] == scan_store.RUN_NOTE_UNKNOWN and compared:
+                change_item.setToolTip(i18n.t("runs.unknown_tip"))
+        else:
+            change_item = widgets.NumericItem(formatting.format_kb_delta(change), change)
+            change_item.setData(widgets.CellDelegate.VALUE_ROLE, change)
+            if row["prev"] is not None and not gone_row:
+                change_item.setToolTip(i18n.t("runs.was", size=formatting.format_kb(row["prev"])))
+        table.setItem(index, RUN_CHANGE, change_item)
+
+        files = row.get("files")
+        table.setItem(index, RUN_FILES, widgets.NumericItem(
+            f"{files:,}" if files is not None and not gone_row else dash,
+            files if not gone_row else None))
+        table.setItem(index, RUN_TOUCHED, path_actions.age_item(
+            row["path"], None if gone_row else row.get("newest"), True))
+        table.setItem(index, RUN_BACKUP, self._backup_item(row["path"], gone_row))
+        cold, kb = row.get("cold"), row["kb"]
+        if cold is not None and kb and not gone_row:
+            share = min(100.0, cold / kb * 100)
+            cold_item = widgets.NumericItem(f"{share:.0f}%", share)
+            cold_item.setData(widgets.CellDelegate.BAR_ROLE, (share / 100, "neutral"))
+            cold_item.setToolTip(i18n.t("runs.cold_tip", size=formatting.format_kb(cold),
+                                           days=self.cold_days))
+        else:
+            cold_item = widgets.NumericItem(dash, None)
+        table.setItem(index, RUN_COLD, cold_item)
+        for column in (RUN_SIZE, RUN_CHANGE, RUN_FILES, RUN_COLD):
+            table.item(index, column).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
     def _backup_item(self, path: str, gone: bool) -> QTableWidgetItem:
         """백업 칸 - 대조 상태 알약과 찾은 곳 툴팁. 정렬은 위험한 것이 위로."""
@@ -2844,6 +2849,5 @@ class OwnersPage(QWidget):
             table.setItem(index, OWNER_FILES, files)
             for column in (OWNER_SIZE, OWNER_DELTA, OWNER_FILES):
                 table.item(index, column).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        table.setSortingEnabled(True)
-        table.sortItems(OWNER_SIZE, Qt.DescendingOrder)
+        widgets.sort_rows(table, OWNER_SIZE)
         fit_table(table)

@@ -285,7 +285,7 @@ class SidebarReportTests(_gui_case()):
         QApplication.processEvents()
         with patch.object(ReportIssueDialog, "exec", lambda self: 0):
             dialog = self.window._open_report_issue()
-        self.assertTrue(dialog.line.text().endswith(" G1-1-4x8"), dialog.line.text())
+        self.assertTrue(dialog.line.text().endswith(" Gd1-1-4x8"), dialog.line.text())
         decoded = feedback.decode(dialog.line.text(), {})
         self.assertTrue(any("멈춤 1번 · 낮춤 1번 · 가장 낮게 4x8" in line for line in decoded), decoded)
         dialog.detail_btn.click()

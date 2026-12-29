@@ -266,8 +266,7 @@ class PeoplePage(QWidget):
             table.setItem(row, PEOPLE_OLD, old)
             for column in (PEOPLE_TOTAL, PEOPLE_DELTA, PEOPLE_OLD):
                 table.item(row, column).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        table.setSortingEnabled(True)
-        table.sortItems(PEOPLE_TOTAL, Qt.DescendingOrder)
+        widgets.sort_rows(table, PEOPLE_TOTAL)
         hold.release()
         chosen = 0
         for row in range(table.rowCount()):
@@ -317,8 +316,7 @@ class PeoplePage(QWidget):
             size.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             spots_table.setItem(row, SPOT_SIZE, size)
             spots_table.setItem(row, SPOT_AGE, path_actions.age_item(spot.path, spot.mtime))
-        spots_table.setSortingEnabled(True)
-        spots_table.sortItems(SPOT_SIZE, Qt.DescendingOrder)
+        widgets.sort_rows(spots_table, SPOT_SIZE)
         path_actions.fit_text_column(spots_table, SPOT_SIZE, widgets.CellDelegate.BAR_MIN + 10)
         fit_table(spots_table)
 

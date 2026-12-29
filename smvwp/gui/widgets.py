@@ -300,6 +300,21 @@ def read_only_table(columns=0, headers=None, row_height: int = 30,
     return table
 
 
+def sort_rows(table: QTableWidget, column: int, order=Qt.DescendingOrder) -> None:
+    """다 채운 표의 정렬을 켠다 - 사람이 머리글을 눌러 바꾼 차례면 그대로, 아니면 `column` 으로. 줄은 한 번만 세운다.
+
+    `setSortingEnabled(True)` 는 그 자리에서 지금 고른 칸으로 한 번 세운다. 그 뒤에 `sortItems` 를 또 부르면 두 번이고,
+    줄 견주기가 파이썬(`NumericItem.__lt__`)이라 그대로 두 배다 (2026-12-29 실기 `W-GTKZQ-6HWQ8` - run 폴더별에서
+    창이 멈췄다). 정렬을 꺼 둔 동안 고른 칸만 바꿔 두면 켤 때 한 번이다."""
+
+    header = table.horizontalHeader()
+    now = (header.sortIndicatorSection(), header.sortIndicatorOrder())
+    if getattr(table, "default_sort", now) == now:
+        header.setSortIndicator(column, order)
+    table.default_sort = (column, order)
+    table.setSortingEnabled(True)
+
+
 class TableHold:
     """표를 한꺼번에 채우거나 고치는 동안 정렬과 '값에 맞추는 칸' 폭 재기를 멈춘다.
 
@@ -490,7 +505,7 @@ def paint_chip(painter, left: float, middle: float, text: str, kind: str,
 
 # 크기 단위 알약 - `3.2 TB` 의 단위를 색 알약으로 (2026-12-18 사용자 "표현에서 항상 단위 GB · TB · MB 별
 # 컬러 알약 아이콘을 적용해 눈에 띄게"). `1.2 TB` 와 `1.2 GB` 는 글자로는 한 자 차이라 훑을 때 같아 보였다.
-# 색은 한 색조의 옅음 -> 짙음 (클수록 짙다 - `theme.CHIPS` 의 unit_*).
+# 색은 단위마다 다른 색조 (`theme.CHIPS` 의 unit_*).
 UNIT_TEXT = re.compile(r"^(.*\d)\s(KB|MB|GB|TB|PB)$")
 UNIT_KINDS = {"KB": "unit_kb", "MB": "unit_mb", "GB": "unit_gb", "TB": "unit_tb", "PB": "unit_pb"}
 UNIT_HEIGHT = 15

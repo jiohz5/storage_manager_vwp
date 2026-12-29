@@ -433,8 +433,7 @@ class GuidePage(QWidget):
             table.setItem(row, COL_WHY, self._why_item(item))
         self.paths.start_owners()
         path_actions.fit_text_column(table, COL_SIZE, widgets.CellDelegate.BAR_MIN + 10)
-        table.setSortingEnabled(True)
-        table.sortItems(COL_SIZE, Qt.DescendingOrder)
+        widgets.sort_rows(table, COL_SIZE)
         if items:
             table.selectRow(0)
         else:

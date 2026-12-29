@@ -302,7 +302,7 @@ def _read_plan(data_dir, config, samples, cache=None, step=lambda _key: None):
     되면 훨씬 나쁜 실패가 된다 - 예측을 그렇게 다루는 것과 같은 이유다."""
 
     from . import config as config_module
-    from . import health, nightly_scan, priority
+    from . import health, nightly_scan, priority, scan_view
 
     step("dashboard.step.health")
     try:
@@ -318,7 +318,9 @@ def _read_plan(data_dir, config, samples, cache=None, step=lambda _key: None):
     step("dashboard.step.scan")
     scan_accounts = []
     try:
-        scan_accounts = nightly_scan.get_status_snapshot(
+        # 수집 · 야간 스캔이 써 둔 결과 파일이 믿을 만하면 그것만 (`scan_view`) - 예전에는 늘 DB 에서 읽어, 스캔이
+        # 도는 밤에도 수집이 15분마다 그 DB 를 쥐었고 홈이 늦었다 (2026-12-29 실기).
+        scan_accounts = scan_view.load(
             data_dir, config, cache=cache.setdefault("scan", {}) if cache is not None else None
         ).accounts
     except Exception:
