@@ -28,6 +28,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from .results import generation_completed_at
+
 KIND_FOLDER = "folder"
 KIND_FILE = "file"
 KIND_DIR = "dir"
@@ -172,13 +174,7 @@ def _since(conn: sqlite3.Connection, account_id: str, at: str, previous: int) ->
         "SELECT MAX(completed_at) FROM folder_history WHERE account_id = ? AND completed_at < ?",
         (account_id, at),
     ).fetchone()
-    if row and row[0]:
-        return row[0]
-    row = conn.execute(
-        "SELECT MAX(completed_at) FROM baseline_results WHERE account_id = ? AND generation = ?",
-        (account_id, previous),
-    ).fetchone()
-    return row[0] if row else None
+    return row[0] if row and row[0] else generation_completed_at(conn, account_id, previous)
 
 
 def _sizes(conn, account_id: str, generation: int) -> Dict[str, Tuple[int, int]]:

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import _thread
+import signal
 import sqlite3
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -53,6 +56,100 @@ class HoldTests(_Data):
         with scan_store.session(self.data_dir) as conn, patch.object(sqlite_db, "_sleep"):
             sqlite_db.retry_busy(conn, write)
         self.assertEqual(self.kinds(), [lock_log.WAIT])
+
+
+class WhoReallyHeldItTests(_Data):
+    """2026-12-29 실기 리포트: 잠김 129번에 '화면 읽기 30초' 는 기다리기만 한 쪽이었고, '붙잡은 쪽을 못 찾은 것' 이 117번.
+
+    NFS 의 저널(DELETE)로 - 읽는 동안은 커밋이, 커밋하는 동안은 읽기가 기다린다."""
+
+    # 줄 하나를 내기까지 한참 도는 읽기 · 줄을 길게 내는 읽기
+    COUNTING = ("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200000) "
+                "SELECT COUNT(*) FROM n, scan_meta")
+    LISTING = ("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000) "
+               "SELECT i FROM n, scan_meta")
+
+    def setUp(self):
+        super().setUp()
+        for target, name, value in ((sqlite_db.paths, "journal_mode_for", lambda _path: "DELETE"),
+                                    (lock_log, "HOLD_SECONDS", 0.02), (sqlite_db, "CONNECT_TIMEOUT_SECONDS", 0.4)):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with scan_store.session(self.data_dir) as conn:
+            conn.execute("INSERT INTO scan_meta VALUES ('k', '1')")
+            conn.commit()
+        lock_log.path_for(self.data_dir).unlink(missing_ok=True)      # 첫 연결이 표를 만든 것
+        self.other = sqlite3.connect(str(scan_store.db_path(self.data_dir)), isolation_level=None,
+                                     check_same_thread=False)
+        self.addCleanup(self.other.close)
+
+    def holds(self):
+        return [event for event in lock_log.read(self.data_dir) if event["kind"] == lock_log.HOLD]
+
+    def test_one_that_only_waited_is_not_a_holder(self):
+        with scan_store.session(self.data_dir) as conn:
+            self.other.execute("BEGIN EXCLUSIVE")
+            for read in (lambda: self.grouped(conn), lambda: conn.execute("SELECT * FROM scan_meta").fetchall()):
+                with self.assertRaises(sqlite3.OperationalError):
+                    read()
+            self.assertFalse(conn.in_transaction)
+            self.assertEqual(self.holds(), [])
+            # 기다렸다 읽은 것도 - 읽는 데 든 시간만 센다
+            timer = threading.Timer(0.15, lambda: self.other.execute("ROLLBACK"))
+            timer.start()
+            self.assertEqual(len(conn.execute("SELECT * FROM scan_meta").fetchall()), 1)
+            timer.join()
+        self.assertEqual(self.holds(), [])
+
+    def grouped(self, conn):
+        with sqlite_db.read_snapshot(conn):
+            return conn.execute("SELECT * FROM scan_meta").fetchall()
+
+    def test_a_long_read_that_is_not_grouped_is_noted_too(self):
+        def count(conn):
+            return conn.execute(self.COUNTING).fetchone()
+
+        def listed(conn):
+            return conn.execute(self.LISTING).fetchall()
+
+        def one_by_one(conn):
+            for _row in conn.execute(self.LISTING):
+                pass
+
+        with scan_store.session(self.data_dir) as conn:
+            for read in (count, listed, one_by_one):
+                read(conn)
+                hold, = self.holds()
+                lock_log.path_for(self.data_dir).unlink()
+                self.assertEqual(hold["mode"], "read")
+                self.assertIn(read.__name__, hold["where"])
+            conn.execute("SELECT * FROM scan_meta").fetchall()
+        self.assertEqual(self.holds(), [], "짧은 읽기는 안 남긴다")
+
+    def test_an_interrupt_in_the_middle_of_a_read_stays_an_interrupt(self):
+        """읽는 도중의 Ctrl+C 가 '못 읽음(interrupted)' 으로 바뀌면 그 계정만 실패로 적고 다음으로 넘어간다."""
+
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        with scan_store.session(self.data_dir) as conn:
+            timer = threading.Timer(0.05, _thread.interrupt_main)
+            timer.start()
+            with self.assertRaises(KeyboardInterrupt):
+                conn.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000000) "
+                             "SELECT COUNT(*) FROM n").fetchone()
+            timer.join()
+
+    def test_a_commit_that_waited_for_a_reader_says_so(self):
+        self.other.execute("BEGIN")
+        self.other.execute("SELECT * FROM scan_meta").fetchall()
+        with scan_store.session(self.data_dir) as conn:
+            with self.assertRaises(sqlite3.OperationalError):
+                conn.execute("INSERT INTO scan_meta VALUES ('k2', '1')")
+                conn.commit()
+        hold, = self.holds()
+        self.assertEqual(hold["mode"], "write")
+        self.assertGreater(hold["commit"], 0.3)
+        self.assertGreaterEqual(hold["seconds"], hold["commit"])
 
 
 class SameNightAgainTests(_Data):
@@ -194,6 +291,14 @@ class StoryTests(_Data):
         self.assertIsNone(error_report.lock_item(self.data_dir))
         self.event(lock_log.HOLD, 10, seconds=40, where="x")
         self.assertIsNone(error_report.lock_item(self.data_dir))
+
+    def test_a_commit_held_up_by_a_reader_is_not_blamed_on_the_writer_alone(self):
+        self.event(lock_log.HOLD, 95, pid=7, seconds=31, commit=30, where="scan_store.results.delete_under:9")
+        self.event(lock_log.WAIT, 100, seconds=30, op="save")
+        text = error_report.report_text([error_report.lock_item(self.data_dir)])
+        self.assertIn("그중 30초는 커밋", text)
+        self.event(lock_log.HOLD, 95, pid=8, seconds=20, commit=1, where="scan_store.results._delete_in_pieces:9")
+        self.assertEqual(error_report.report_text([error_report.lock_item(self.data_dir)]).count("커밋이"), 1)
 
     def test_it_says_who_held_it_what_was_done_and_who_is_left(self):
         self.event(lock_log.HOLD, 95, pid=7, seconds=80, where="scan_store.results._delete_in_pieces:9")

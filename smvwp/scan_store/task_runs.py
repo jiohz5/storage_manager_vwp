@@ -49,6 +49,7 @@ import sqlite3
 from typing import Dict, Iterable, List, Optional
 
 from .. import snapshots, workflow
+from .results import unit_rows
 
 # 줄의 '견줌' 칸.
 RUN_NOTE_COMPARED = ""        # 두 세대 모두에 있다 - prev 가 지난 크기
@@ -87,16 +88,8 @@ def is_task_run(path: str, account_path: str = "") -> bool:
 def _units(conn, account_id: str, generation: int) -> Dict[str, Optional[str]]:
     """그 세대의 측정 단위 `{경로: 잰 때}` - 계정 합계가 더하는 줄 (`measured_total_kb`)."""
 
-    return {
-        row["path"].rstrip("/"): row["completed_at"]
-        for row in conn.execute(
-            "SELECT path, completed_at FROM baseline_results "
-            "WHERE account_id = ? AND generation = ? AND depth <= 0 "
-            "UNION ALL SELECT path, completed_at FROM baseline_results "
-            "WHERE account_id = ? AND generation = ? AND depth IS NULL",
-            (account_id, generation, account_id, generation),
-        )
-    }
+    return {row["path"].rstrip("/"): row["completed_at"]
+            for row in unit_rows(conn, account_id, generation, "path, completed_at")}
 
 
 def _unit_of(path: str, units: Dict[str, Optional[str]], account_path: str) -> Optional[str]:

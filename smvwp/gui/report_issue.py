@@ -250,7 +250,7 @@ class ReportIssueDialog(QDialog):
         self.check_btn.setEnabled(True)
         self.report_btn.setEnabled(True)
         self.check_label.setText("\n".join(
-            f"{'✓' if check.ok else '✗'} {check.name}: {check.text}" for check in self.checks))
+            f"{error_report.MARKS[check.ok][1]} {check.name}: {check.text}" for check in self.checks))
 
     def _on_check_failed(self, message: str) -> None:
         self.check_btn.setEnabled(True)

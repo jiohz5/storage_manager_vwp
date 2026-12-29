@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from . import __version__, feedback, i18n, lock_log, scan_store, sqlite_db, store
+from . import __version__, feedback, i18n, lock_log, scan_lock, scan_store, sqlite_db, store
 
 SCAN_DAYS = 7
 SCAN_ROWS = 300
@@ -233,6 +233,7 @@ def ordered(items: Sequence[Item]) -> List[Item]:
 
 # 붙잡은 코드 자리(`모듈.함수`)의 앞머리 -> 무슨 일이었나 (`report_issue.lock.job.*`). 앞의 것이 이긴다.
 _JOBS = (("scan_store.results._delete_in_pieces", "prune"), ("scan_store.results.prune", "prune"),
+         ("reports", "report"),
          ("scan_store.checkpoints.reset", "prune"), ("scan_store.snapshot_rows", "prune"),
          ("scan_store.results", "save"), ("scan_store.checkpoints", "save"), ("detail_scan", "save"),
          ("scan_store.changes", "finish"), ("scan_store.server", "load"), ("scan_store.runs", "journal"),
@@ -271,15 +272,18 @@ def lock_item(data_dir: Path, days: int = SCAN_DAYS) -> Optional[Item]:
             continue
         for hold in found:
             entry = guilty.setdefault((hold.get("role", "?"), hold.get("where", "?")),
-                                      {"waits": 0, "longest": 0.0, "hosts": set()})
+                                      {"waits": 0, "longest": 0.0, "commit": 0.0, "hosts": set()})
             entry["waits"] += 1
-            entry["longest"] = max(entry["longest"], float(hold.get("seconds") or 0))
+            if float(hold.get("seconds") or 0) >= entry["longest"]:
+                entry["longest"], entry["commit"] = float(hold.get("seconds") or 0), float(hold.get("commit") or 0)
             entry["hosts"].add(str(hold.get("host")))
     lines = [t("report_issue.lock.basics"), "", f"[{t('report_issue.lock.why')}]"]
     for (role, where), entry in sorted(guilty.items(), key=lambda pair: -pair[1]["waits"]):
         lines.append("- " + t("report_issue.lock.holder", job=_job(where), role=role, where=where,
                               host=", ".join(sorted(entry["hosts"])), waits=entry["waits"],
                               longest=f"{entry['longest']:.0f}"))
+        if entry["commit"] > entry["longest"] / 2:      # 쥐고만 있었다 - 읽는 쪽이 안 끝나서
+            lines.append("    " + t("report_issue.lock.holder_commit", commit=f"{entry['commit']:.0f}"))
     if unknown or not guilty:
         lines.append("- " + t("report_issue.lock.unknown", count=max(unknown, 1)))
     lines += ["", f"[{t('report_issue.lock.did')}]"]
@@ -382,10 +386,14 @@ def _aware(text) -> Optional[datetime]:
 
 # -- 점검 ---------------------------------------------------------------------
 
+# 결과 -> (리포트의 글자, 창의 표시)
+MARKS = {True: ("OK ", "✓"), False: ("NG ", "✗"), None: ("-- ", "–")}
+
+
 @dataclass
 class Check:
     name: str
-    ok: bool
+    ok: Optional[bool]      # None - 지금은 알 수 없다 (스캔이 쓰고 있다)
     text: str
     kind: str = ""
 
@@ -401,6 +409,11 @@ def run_checks(data_dir: Path, timeout: float = CHECK_TIMEOUT_SECONDS) -> List[C
             continue
         out.append(_check(f"{key}_read", lambda path=path: _read_db(path, timeout)))
         out.append(_check(f"{key}_write", lambda path=path: _lock_db(path, timeout)))
+        # 스캔이 도는 동안 스캔 DB 가 잠깐 잠기는 것은 고장이 아니다 (2026-12-29 실기 'NG 스캔 DB 쓰기 잠금').
+        if key == "scan" and scan_lock.is_locked(data_dir):
+            for check in out[-2:]:
+                if check.kind == BUSY:
+                    check.ok, check.text = None, i18n.t("report_issue.check.scanning", seconds=f"{timeout:.0f}")
     out.append(_check("folder", lambda: _write_file(data_dir)))
     return out
 
@@ -486,5 +499,5 @@ def report_text(items: Sequence[Item], checks: Sequence[Check] = (), line: str =
         out += ["", f"[{number}] {item.title()} · {source}"] + item_lines(item)
     if checks:
         out += ["", f"== {t('report_issue.check.title')}"]
-        out += [f"{'OK ' if check.ok else 'NG '} {check.name}: {check.text}" for check in checks]
+        out += [f"{MARKS[check.ok][0]} {check.name}: {check.text}" for check in checks]
     return "\n".join(out)

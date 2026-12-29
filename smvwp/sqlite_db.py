@@ -33,6 +33,9 @@ from . import lock_log, paths, raw_names
 
 logger = logging.getLogger(__name__)
 
+# 잠금을 쥔 시간을 재는 시계 - 연결마다, 문장마다 본다.
+_clock = time.monotonic
+
 # UTF-8 이 아닌 이름도 넣고 찾게 (`raw_names`) - 이 프로세스의 모든 연결에 한 번.
 sqlite3.register_adapter(str, raw_names.stored)
 
@@ -109,9 +112,62 @@ def _caller_at():
 _WRITE_WORDS = ("INSERT", "UPDATE", "DELETE", "REPLACE")
 
 
-def _note_hold(conn, mode: str, where: str, held: float) -> None:
+def _note_hold(conn, mode: str, where: str, held: float, **more) -> None:
     lock_log.write(conn.data_dir, lock_log.HOLD, db=conn.db_label, mode=mode, where=where,
-                   seconds=round(held, 1), thread=threading.current_thread().name)
+                   seconds=round(held, 1), thread=threading.current_thread().name, **more)
+
+
+# SQLite 가 명령을 이만큼 돌 때마다 시계를 한 번 본다 (`_clock_into`).
+TICK_STEPS = 100_000
+
+
+def _clock_into(ticks: list) -> Callable[[], None]:
+    """SQLite 가 도는 동안 부를 것 - 그때를 `ticks` 에 적는다. 첫 것이 문장이 **잠금을 얻어 돌기 시작한 때**다.
+
+    `execute` 는 남이 놓기를 기다린 것과 첫 줄을 낼 때까지 읽은 것을 가르지 않는데, 기다린 시간은 '쥔 시간' 이
+    아니다. 기다리는 동안에는 명령이 안 돈다.
+
+    **파이썬 함수를 걸지 않는다** - 그 안에서 받은 Ctrl+C 는 sqlite3 가 삼켜 `interrupted` 오류로 바꾼다. 이것은
+    파이썬 코드가 한 줄도 안 돌아 문장이 끝난 뒤 제대로 난다. `append` 는 None 을 줘서 문장을 끊지 않는다."""
+
+    return map(ticks.append, iter(_clock, None)).__next__
+
+
+class TimedCursor(sqlite3.Cursor):
+    """묶지 않은 읽기 하나가 잠금을 쥔 시간도 남긴다 - DELETE 저널(NFS)에서는 다 읽을 때까지 남의 커밋이 기다린다.
+
+    2026-12-29 실기 리포트의 '붙잡은 쪽을 못 찾은 것 117번': 한 바퀴를 통째로 읽는 문장은 어디에도 안 남았다."""
+
+    conn: Optional["TimedConnection"] = None
+    began: Optional[float] = None       # 잠금을 얻은 때. 다 읽었거나 재지 않는 문장이면 None
+
+    def _over(self) -> None:
+        began, self.began = self.began, None
+        if began is not None and _clock() - began >= lock_log.HOLD_SECONDS:
+            _note_hold(self.conn, "read", _caller(), _clock() - began)
+
+    def fetchone(self):
+        try:
+            return super().fetchone()
+        finally:
+            self._over()
+
+    def fetchall(self):
+        try:
+            return super().fetchall()
+        finally:
+            self._over()
+
+    def __iter__(self):
+        try:
+            while True:
+                try:
+                    row = super().__next__()
+                except StopIteration:
+                    return
+                yield row
+        finally:
+            self._over()
 
 
 class TimedConnection(sqlite3.Connection):
@@ -126,6 +182,8 @@ class TimedConnection(sqlite3.Connection):
     _write_started = None
     _write_where = ""
     _write_site = None
+    _commit_began = None              # 커밋을 부른 때 - 그 뒤는 읽는 쪽이 끝나기를 기다린 시간이 대부분이다
+    _ticks: Optional[list] = None     # 지금 문장이 돌던 때들 (`_clock_into`)
     db_label = ""
     data_dir: Optional[Path] = None   # 잠김 기록을 둘 곳 (`lock_log`)
     # 묶은 읽기 안인가 (`read_snapshot`) - 그 BEGIN 은 쓰기가 아니다. 쥔 시간은 따로 잰다.
@@ -136,16 +194,18 @@ class TimedConnection(sqlite3.Connection):
 
     def _write_begun(self) -> None:
         if self._write_started is None and self.in_transaction and not self._snapshot:
-            self._write_started = time.monotonic()
+            self._write_started = _clock()
             self._write_where, self._write_site = _caller_at()
 
     def _write_ended(self) -> None:
         started, self._write_started = self._write_started, None
         if started is None:
             return
-        held = time.monotonic() - started
+        now = _clock()
+        held = now - started
         if held >= lock_log.HOLD_SECONDS:
-            _note_hold(self, "write", self._write_where, held)
+            commit = now - self._commit_began if self._commit_began is not None else 0.0
+            _note_hold(self, "write", self._write_where, held, commit=round(commit, 1))
         if held >= LONG_WRITE_SECONDS:
             logger.warning("%s%.1f초 - %s - %s (%s)", LONG_WRITE_PREFIX, held, self.db_label or "?",
                            self._write_where, threading.current_thread().name,
@@ -171,13 +231,18 @@ class TimedConnection(sqlite3.Connection):
         # 쓰기는 부르는 쪽이 되돌리고 다시 한다 (`detail_scan._write_retrying`). 묶은 읽기 안도 아니다.
         waits = [] if self.in_transaction else list(self.patience)
         while True:
+            cursor = self.cursor(TimedCursor)
+            if self._ticks:
+                self._ticks.clear()
             try:
-                cursor = super().execute(*args, **kwargs)
+                cursor.execute(*args, **kwargs)
                 break
             except sqlite3.OperationalError as exc:
                 if not waits or self.in_transaction or not passes(exc):
                     raise
                 _wait_out(waits, "읽으려는데", self.db_label, self.data_dir, "read", exc)
+        if self._ticks is not None and not self.in_transaction:
+            cursor.conn, cursor.began = self, self._ticks[0] if self._ticks else _clock()
         self._write_begun()
         return cursor
 
@@ -195,6 +260,7 @@ class TimedConnection(sqlite3.Connection):
         return cursor
 
     def commit(self):
+        self._commit_began = _clock()
         try:
             return super().commit()
         except BaseException:
@@ -206,6 +272,7 @@ class TimedConnection(sqlite3.Connection):
             raise
         finally:
             self._write_ended()
+            self._commit_began = None
 
     def rollback(self):
         try:
@@ -220,11 +287,13 @@ class TimedConnection(sqlite3.Connection):
             self._write_ended()
 
     def __exit__(self, exc_type, exc, tb):
+        self._commit_began = _clock() if exc_type is None else None
         try:
             return super().__exit__(exc_type, exc, tb)
         finally:
             if not self.in_transaction:
                 self._write_ended()
+            self._commit_began = None
 
 
 def is_busy(exc: BaseException) -> bool:
@@ -283,6 +352,8 @@ def connect(
     conn.db_label = path.name
     conn.data_dir = data_dir
     conn.row_factory = sqlite3.Row
+    conn._ticks = []
+    conn.set_progress_handler(_clock_into(conn._ticks), TICK_STEPS)
     key = str(path)
     try:
         # 연결마다의 설정이라 파일에는 아무것도 쓰지 않는다 (잠금도 안 잡는다).
@@ -443,11 +514,23 @@ def paused(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
 
 
 def _snapshot_begin(conn: sqlite3.Connection) -> None:
-    if isinstance(conn, TimedConnection):
+    timed = isinstance(conn, TimedConnection)
+    if timed:
         conn._snapshot = True     # 쓰기로 세지 않는다 (`TimedConnection._write_begun`)
-        conn._read_started = time.monotonic()
-        conn._read_where, conn._read_site = _caller_at()
-    conn.execute("BEGIN")
+        where, site = _caller_at()
+    try:
+        conn.execute("BEGIN")
+        # BEGIN 은 잠금을 안 잡는다 - 첫 읽기가 잡는다. 그것을 여기서 하고 **잡은 뒤부터** 잰다. 예전에는 30초를 기다리다
+        # 못 읽은 쪽이 '읽기 잠금을 30.1초 쥠' 으로 남아, 막힌 쪽이 막은 쪽으로 보였다 (2026-12-29 실기 리포트).
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+    except BaseException:
+        if timed:
+            conn._snapshot = False
+        let_go(conn)
+        raise
+    if timed:
+        conn._read_started = _clock()
+        conn._read_where, conn._read_site = where, site
 
 
 def _snapshot_end(conn: sqlite3.Connection) -> None:
@@ -457,7 +540,7 @@ def _snapshot_end(conn: sqlite3.Connection) -> None:
         if isinstance(conn, TimedConnection):
             started, conn._read_started = conn._read_started, None
             conn._snapshot = False
-            held = time.monotonic() - started if started is not None else 0.0
+            held = _clock() - started if started is not None else 0.0
             if held >= lock_log.HOLD_SECONDS:
                 _note_hold(conn, "read", conn._read_where, held)
             if held >= LONG_WRITE_SECONDS:

@@ -42,6 +42,15 @@ def _shallow(columns: str, max_depth: int, null_depth: int) -> str:
     return sql
 
 
+def unit_rows(conn: sqlite3.Connection, account_id: str, generation: int, columns: str) -> sqlite3.Cursor:
+    """그 세대의 재는 단위(깊이 0) 줄들 - 계정 합계가 더하는 것 (`measured_total_kb`). 그 줄만 읽는다.
+
+    `depth = 0 OR depth IS NULL` 로 쓰면 SQLite 가 깊이 인덱스를 못 써 세대를 통째로 읽는다 (`_shallow`)."""
+
+    return conn.execute(_shallow(columns, 0, null_depth=0),
+                        {"account": account_id, "generation": generation, "max_depth": 0})
+
+
 def generation_completed_at(
     conn: sqlite3.Connection, account_id: str, generation: int
 ) -> Optional[str]:
@@ -49,14 +58,13 @@ def generation_completed_at(
 
     화면과 보고서는 스캔을 **날짜로** 가리킨다. "3번째 스캔"은 내부 번호라
     사용자에게 아무 기준점이 못 되지만, "260819 스캔"은 그날 무슨 일이
-    있었는지와 바로 연결된다."""
+    있었는지와 바로 연결된다.
 
-    row = conn.execute(
-        "SELECT MAX(completed_at) AS at FROM baseline_results "
-        "WHERE account_id = ? AND generation = ?",
-        (account_id, generation),
-    ).fetchone()
-    return row["at"] if row and row["at"] else None
+    저장 한 번의 줄은 모두 같은 때를 달고 거의 늘 재는 단위가 들어 있어 (`save_tree_entries`) 단위만 본다. 끊겨서 깊은
+    줄만 남긴 저장은 남은 폴더를 뒤에 다시 재며 단위가 생긴다."""
+
+    return max((row["completed_at"] for row in unit_rows(conn, account_id, generation, "completed_at")
+                if row["completed_at"]), default=None)
 
 
 def save_tree_entries(
@@ -129,6 +137,18 @@ _RESULT_TABLES = ("baseline_results", "baseline_large_files", "baseline_large_di
                   "baseline_verify_files")
 
 
+def delete_under(conn: sqlite3.Connection, table: str, keys: str, values: tuple, root: str) -> int:
+    """`keys` (`account_id = ? ...`) 의 줄 가운데 `root` 와 그 아래 것을 지운다. 지운 줄 수. 우리 DB 의 줄만.
+
+    **문장 둘로.** `path = ? OR (path > ? AND path < ?)` 로 묶으면 SQLite 가 경로 범위를 못 써 `keys` 의 줄을 다
+    읽는다. 12-08 부터 12-29 까지 그랬다 - 폴더를 하나 저장할 때마다 그 계정이 이번 바퀴에 남긴 줄 전부를, 쓰기
+    잠금을 쥔 채로 (100만 줄이면 페이지 29,415번, 나누면 7번). 아래 것은 `/` 다음 글자가 `0` 이라 범위 하나다."""
+
+    head = f"DELETE FROM {table} WHERE {keys} AND "
+    itself = conn.execute(head + "path = ?", (*values, root)).rowcount
+    return itself + conn.execute(head + "path > ? AND path < ?", (*values, root + "/", root + "0")).rowcount
+
+
 def drop_rows_under(conn: sqlite3.Connection, account_id: str, generation: int, path: str) -> int:
     """이 세대에서 `path` 와 그 아래 줄을 지운다 - 이 폴더를 지금 다시 재니 옛 줄은 낡았다.
     폴더 줄과 함께 큰 파일 · 큰 폴더 · 검증 파일 줄도 (`_RESULT_TABLES`). 지운 폴더 줄 수.
@@ -137,21 +157,12 @@ def drop_rows_under(conn: sqlite3.Connection, account_id: str, generation: int, 
     이미 끝난 폴더(run 도)의 줄도 함께 남는다. 그 아래 폴더를 따로 다시 잴 때(몇 시간 뒤 ·
     다음 밤) 지워졌거나 이름이 바뀐 것은 새로 잰 것이 모르니, 옛 줄이 남아 run 합계가 계정
     합계보다 커졌다 (2026-12-08 실기). 다시 재는 폴더 아래의 체크포인트는 늘 이것보다 뒤에
-    재므로 남의 몫을 지우지 않는다. 우리 DB 의 줄만 지운다.
-
-    `account_id, generation, path` 가 기본 키라 경로 범위 하나다 (`/` 다음 글자가 `0`)."""
+    재므로 남의 몫을 지우지 않는다."""
 
     root = path.rstrip("/")
-    dropped = 0
-    for table in _RESULT_TABLES:
-        cursor = conn.execute(
-            f"DELETE FROM {table} WHERE account_id = ? AND generation = ? "
-            "AND (path = ? OR (path > ? AND path < ?))",
-            (account_id, generation, root, root + "/", root + "0"),
-        )
-        if table == "baseline_results":
-            dropped = cursor.rowcount or 0
-    return dropped
+    dropped = {table: delete_under(conn, table, "account_id = ? AND generation = ?", (account_id, generation), root)
+               for table in _RESULT_TABLES}
+    return dropped["baseline_results"]
 
 
 def tree_entries(
@@ -746,6 +757,9 @@ def _delete_in_pieces(conn: sqlite3.Connection, table: str, account_id: str, gen
     예전에는 표 여섯을 한 커밋에 지워 수백만 줄이면 그동안 아무도 스캔 DB 에 못 썼다."""
 
     kind = "AND kind = 'baseline' " if table == "scan_checkpoints" else ""
+    # 결과 표는 경로 차례로 고른다 - 한 폴더의 줄은 표에도 기본 키에도 붙어 있다. 차례를 안 주면 SQLite 가 크기
+    # 인덱스로 골라 줄마다 다른 페이지다 (측정: 5천 줄 한 조각에 읽기 17,273번 -> 4,637번, 2026-12-29).
+    order = "ORDER BY path " if table == "baseline_results" else ""
     limit = PRUNE_ROWS_FIRST
     removed = 0
     while True:
@@ -756,7 +770,7 @@ def _delete_in_pieces(conn: sqlite3.Connection, table: str, account_id: str, gen
         started = time.monotonic()
         count = conn.execute(
             f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} "
-            f"WHERE account_id = ? {kind}AND generation = ? LIMIT ?)",
+            f"WHERE account_id = ? {kind}AND generation = ? {order}LIMIT ?)",
             (account_id, generation, limit),
         ).rowcount
         conn.commit()
@@ -996,16 +1010,13 @@ def comparable_change(
         root for root in roots
         if not any(root.startswith(other + "/") for other in roots)
     )
-    left_out = {generation: 0 for generation in generations}
-    for root in roots:
-        for generation in generations:
-            row = conn.execute(
-                "SELECT SUM(size_kb) AS total FROM baseline_results WHERE account_id = ? "
-                "AND generation = ? AND (depth = 0 OR depth IS NULL) "
-                "AND (path = ? OR (path > ? AND path < ?))",
-                (account_id, generation, root, root + "/", root + "0"),
-            ).fetchone()
-            left_out[generation] += row["total"] or 0
+    left_out = {
+        generation: sum(
+            row["size_kb"] or 0 for row in unit_rows(conn, account_id, generation, "path, size_kb")
+            if any(row["path"] == root or row["path"].startswith(root + "/") for root in roots)
+        ) if roots else 0
+        for generation in generations
+    }
     current_kb -= left_out[current_generation]
     previous_kb -= left_out[previous_generation]
     return {
@@ -1042,11 +1053,7 @@ def record_folder_history(
     않는다 (반쪽 값이 추세선을 거짓으로 꺾는다)."""
 
     totals: Dict[str, int] = {}
-    for row in conn.execute(
-        "SELECT path, size_kb FROM baseline_results WHERE account_id = ? AND generation = ? "
-        "AND (depth = 0 OR depth IS NULL)",
-        (account_id, generation),
-    ):
+    for row in unit_rows(conn, account_id, generation, "path, size_kb"):
         top = _top_of(row["path"], account_path)
         if top is not None:
             totals[top] = totals.get(top, 0) + (row["size_kb"] or 0)

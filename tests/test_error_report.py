@@ -12,7 +12,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from smvwp import config as config_module
-from smvwp import detail_scan, error_report, feedback, i18n, nightly_scan, scan_order, scan_store, sqlite_db
+from smvwp import (detail_scan, error_report, feedback, i18n, nightly_scan, scan_lock, scan_order, scan_store,
+                   sqlite_db)
 
 from tests.test_gui_smoke import HAVE_QT, _GuiCase
 
@@ -184,6 +185,22 @@ class ReportTests(_Data):
         bad = [check for check in error_report.run_checks(self.data_dir, timeout=0) if not check.ok]
         self.assertEqual([check.kind for check in bad], [error_report.BUSY])
         self.assertFalse([p for p in self.data_dir.iterdir() if p.name.startswith(".error-check")])
+
+    def test_a_lock_held_while_a_scan_runs_is_not_called_broken(self):
+        """2026-12-29 실기 리포트 "NG 스캔 DB 쓰기 잠금" (10:15) - 15분마다 도는 낮 스캔이 쓰던 때였다."""
+
+        with scan_store.session(self.data_dir):
+            pass
+        run_id = scan_lock.acquire_lock(self.data_dir, "cron")
+        self.addCleanup(scan_lock.release_lock, self.data_dir, run_id)
+        other = sqlite3.connect(str(scan_store.db_path(self.data_dir)), isolation_level=None)
+        self.addCleanup(other.close)
+        other.execute("BEGIN EXCLUSIVE")
+        checks = error_report.run_checks(self.data_dir, timeout=0)
+        self.assertIsNone(checks[1].ok)
+        self.assertNotIn(False, [check.ok for check in checks])
+        self.assertNotIn("NG ", error_report.report_text([], checks))
+        self.assertIn(i18n.t("report_issue.check.scanning", seconds="0"), checks[1].text)
 
 
 @unittest.skipUnless(HAVE_QT, "Qt 없음")

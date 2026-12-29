@@ -24,6 +24,7 @@ import sqlite3
 from typing import Dict, List, Set
 
 from .. import snapshots
+from .results import delete_under
 
 # 세대마다 경로 범위로 지우는 표 - 기본 키가 (account_id, generation, path) 라 범위 하나다.
 _GENERATION_TABLES = ("baseline_results", "baseline_large_files", "baseline_large_dirs",
@@ -101,29 +102,10 @@ def drop_snapshot_rows(conn: sqlite3.Connection, account_id: str, account_path: 
     tops = _snapshot_tops(conn, account_id, root, generations)
     removed = 0
     for top in sorted(tops):
-        # 그 폴더 자신과 그 아래 - `/` 다음 글자가 `0` 이라 '…/' 이상 '…0' 미만이 그 아래다.
-        low, high = top + "/", top + "0"
         for table in _GENERATION_TABLES:
             for generation in generations:
-                removed += conn.execute(
-                    f"DELETE FROM {table} WHERE account_id = ? AND generation = ? "
-                    "AND (path = ? OR (path > ? AND path < ?))",
-                    (account_id, generation, top, low, high),
-                ).rowcount
-        removed += conn.execute(
-            "DELETE FROM scan_checkpoints WHERE account_id = ? "
-            "AND (path = ? OR (path > ? AND path < ?))",
-            (account_id, top, low, high),
-        ).rowcount
-        removed += conn.execute(
-            "DELETE FROM folder_history WHERE account_id = ? "
-            "AND (path = ? OR (path > ? AND path < ?))",
-            (account_id, top, low, high),
-        ).rowcount
+                removed += delete_under(conn, table, "account_id = ? AND generation = ?", (account_id, generation), top)
         # 최근 늘어난 곳의 줄도 (`changes`) - 스냅샷이 '없어진 폴더' 로 남지 않게.
-        removed += conn.execute(
-            "DELETE FROM size_changes WHERE account_id = ? "
-            "AND (path = ? OR (path > ? AND path < ?))",
-            (account_id, top, low, high),
-        ).rowcount
+        for table in ("scan_checkpoints", "folder_history", "size_changes"):
+            removed += delete_under(conn, table, "account_id = ?", (account_id,), top)
     return {"dirs": sorted(top[len(root) + 1:] for top in tops), "rows": removed}

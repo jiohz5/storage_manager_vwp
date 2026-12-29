@@ -5,7 +5,8 @@
 `<데이터>/logs/dblock-<장비>.jsonl` 에 한 줄씩 남기고 (`loadguard.Journal` 과 같은 방식), 오류 보고가
 시각으로 짝지어 읽는다 (`error_report.lock_item`).
 
-- `hold`: `HOLD_SECONDS` 넘게 잠금을 쥠 (쓰기 · 묶은 읽기) - 어느 코드가 몇 초.
+- `hold`: `HOLD_SECONDS` 넘게 잠금을 쥠 (쓰기 · 읽기) - 어느 코드가 몇 초. 쓰기의 `commit` 은 그중 커밋에 든 초로, 거의
+  읽는 쪽이 끝나기를 기다린 것이다 (그 읽기도 `hold` 로 남는다).
 - `wait`: 잠겨 있어 쉬었다 다시 함. `later`: 폴더 하나를 맨 뒤로 미룸. `skip`: 그 폴더를 이 실행에서는 건너뜀.
 - `again`: 계정을 이어서 잼 (`round` 0 - 그 자리에서, 1 부터 - 같은 갈래의 다른 계정을 다 돈 뒤).
 - `recovered`: 다시 해서 끝냄. `left`: 끝내 못 함 - 다음 실행이 잇는다.
