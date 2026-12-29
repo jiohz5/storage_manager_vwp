@@ -59,6 +59,7 @@ from . import (
     dir_memo,
     feedback,
     health,
+    left_out,
     loadguard,
     loadtest,
     loadtest_mark,
@@ -68,6 +69,7 @@ from . import (
     night_view,
     notable,
     notifications,
+    partial_read,
     paths,
     raw_names,
     reports,
@@ -938,6 +940,7 @@ def _process_baseline(
         scan_store.clear_unavailable(conn, account.account_id)
 
     if not scan_store.is_seeded(conn, account.account_id, scan_store.BASELINE, generation):
+        _note_entrance(conn, account, generation, roots, top_dirs)
         scan_store.seed_checkpoints(conn, account.account_id, scan_store.BASELINE, generation, top_dirs)
 
     engine, checkpoint_workers, walk_workers = _engine_plan(settings)
@@ -950,6 +953,8 @@ def _process_baseline(
 
     names = _name_collector(conn, data_dir, account, generation, engine)
     memo = _dir_memo(data_dir, account, settings, generation, engine)
+    # 합계에 들지 않은 곳을 이름으로 남길 몫 (`left_out`) - 계정 하나가 DB 를 부풀리지 않게.
+    budget = scan_store.left_rows.budget(conn, account.account_id, generation)
     # 검증별 - 이름 규칙 (`verify_files`, 설정 verify_rules). 이름 계산뿐이라 더 묻지 않는다.
     verify = verify_files.matcher_for(settings)
     # 걷는 중에도 묻는다 - 큰 폴더 하나(최대 15분)를 다 걷고서야 멈추지 않게 (게이트 없이)
@@ -975,6 +980,7 @@ def _process_baseline(
             verify=verify,
             memo=memo,
             hold=hold,
+            budget=budget,
         )
 
     drained = _drain_checkpoints(
@@ -1008,6 +1014,26 @@ def _process_baseline(
     # 끝낸 시각은 이 스캔의 시계로 남긴다 - "이 밤에 이미 끝냈나" 를 그것으로 본다.
     finish_generation(conn, data_dir, account, generation, settings, clock())
     return "done", generation
+
+
+def _note_entrance(conn, account, generation: int, roots, top_dirs) -> None:
+    """바퀴를 깔 때 한 번 - 계정 바로 아래에서 재지 않는 것 (스냅샷 · 링크로 건 폴더 · 낱개 파일 · 담기는 위치 밖) 을 남긴다
+    (`left_out.survey`). 덤이다 - 못 살펴도, 못 적어도 스캔은 그대로 돈다."""
+
+    try:
+        rows = answers.within(ACCOUNT_ANSWER_SECONDS, lambda: left_out.survey(account.path, roots or None), account.path)
+    except Exception:
+        logger.warning("%s: 계정 바로 아래에서 빠지는 것을 살피지 못했습니다 (재는 것은 그대로입니다)", account.name,
+                       exc_info=True)
+        rows = [left_out.Row(left_out.START, "", left_out.UNSEEN)]
+    # 담기는 위치인데 지금 없는 것 - 아무도 재지 않는다
+    rows += [left_out.Row(left_out.DIR, root, partial_read.GONE) for root in roots or () if root not in top_dirs]
+    try:
+        scan_store.left_rows.clear(conn, account.account_id, generation, commit=False)
+        scan_store.left_rows.save(conn, account.account_id, generation, rows)
+    except Exception:
+        sqlite_db.let_go(conn)
+        logger.warning("%s: 계정 바로 아래에서 빠지는 것을 남기지 못했습니다", account.name, exc_info=True)
 
 
 def _dir_memo(data_dir: Path, account, settings, generation: int, engine: str):

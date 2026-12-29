@@ -41,7 +41,7 @@ from ..qt.QtWidgets import (
 )
 
 from .. import account_detail, config as config_module
-from .. import formatting, i18n, partial_read, quota, tiers
+from .. import formatting, i18n, quota, tiers
 from ..scheduler import ThreadWorker
 from . import scan_pages, theme, widgets
 from .overview_widgets import Chip
@@ -480,18 +480,11 @@ class AccountDetailDialog(QDialog):
         self.scan_label.setText("  ·  ".join(parts))
 
         # 못 잰 곳이 있으면 숫자를 그대로 믿으면 안 된다.
-        troubles = []
-        tips = []
-        if scan.failed_count:
-            troubles.append(i18n.t("scan.acct.note_failed", count=scan.failed_count))
-        if scan.partial_paths:
-            # 몇 곳인지와 가장 많은 사유는 글로, 어디를 왜 못 읽었나는 툴팁으로.
-            parts = scan_pages.partial_parts(scan)
-            troubles.append(scan_pages.partial_text("scan.acct.note_partial", parts))
-            tips.append(partial_read.tooltip(parts, detail.path))
-        self.scan_trouble.setText("  ·  ".join(troubles))
-        self.scan_trouble.setToolTip("\n\n".join(tips))
-        self.scan_trouble.setVisible(bool(troubles))
+        missing = scan_pages.missing_chips(scan, detail)
+        self.scan_trouble.setVisible(bool(missing))
+        for text, _kind, tip in missing:
+            self.scan_trouble.setText(text)
+            self.scan_trouble.setToolTip(tip)
 
     def _show_health(self, detail) -> None:
         if not detail.health:

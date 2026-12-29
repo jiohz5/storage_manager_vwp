@@ -342,16 +342,16 @@ def _findings(accounts, settings) -> List[Finding]:
                     count=entry.failed_count, urgent=True,
                 )
             )
-        if entry.partial_paths:
+        met = unread.met_counts(entry)
+        if met.get("unread") or met.get("minor"):
             # 권한이 없어 덜 세어진 것이다. 모르고 보면 "안 늘었네"로 잘못
             # 읽으므로 반드시 알려야 한다 - 다만 못 읽은 곳이 모두 작은 폴더 안이거나 숨김(.)이면
             # 참고로 맨 뒤에 (2026-12-21 사용자 "1GB 미만이면 참고 차원으로").
-            places = unread.from_account(entry)
-            minor = bool(places) and all(place.minor for place in places)
+            minor = not met.get("unread")
             (normal if minor else urgent).append(
                 Finding(
                     kind=FINDING_PARTIAL, account=name, account_id=entry.account_id,
-                    count=len(entry.partial_paths), urgent=not minor, minor=minor,
+                    count=met["minor"] if minor else met["unread"], urgent=not minor, minor=minor,
                 )
             )
 

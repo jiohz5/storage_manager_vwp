@@ -1121,7 +1121,8 @@ class ScanTabHeightTests(_GuiCase):
 
         tabs = self.window._scan_tab.detail_tabs
         self.assertEqual(tabs.count(), len(TAB_KEYS))
-        self.assertEqual(len(TAB_KEYS), 11)  # 현황·요약·최근 늘어난 곳·계정별·정리 지침·용량 변화·큰 파일·큰 폴더·run 폴더·사람별·검증별
+        # 현황·요약·최근 늘어난 곳·계정별·정리 지침·용량 변화·큰 파일·큰 폴더·run 폴더·사람별·검증별·못 읽은 곳
+        self.assertEqual(len(TAB_KEYS), 12)
 
     def test_each_detail_tab_has_a_name(self):
         tabs = self.window._scan_tab.detail_tabs

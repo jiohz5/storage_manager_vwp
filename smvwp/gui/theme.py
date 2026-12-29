@@ -1177,6 +1177,7 @@ QPushButton#segment {{
     font-size: {FONT_CAPTION + 1}px; font-weight: {WEIGHT_BOLD};
 }}
 QPushButton#segment:hover:!checked {{ color: {TEXT}; }}
+QPushButton#segment:disabled {{ color: {TEXT_FAINT}; }}
 QPushButton#segment:checked {{
     background: {raised_face}; color: {TEXT};
     border-color: {BORDER_STRONG}; border-top-color: {EDGE_LIGHT}; border-bottom-color: {EDGE_DARK};
@@ -1195,6 +1196,7 @@ QPushButton#chipButton[tone="plain"] {{ background: {SURFACE_SUNKEN}; color: {TE
 /* 요약의 '못 읽은 곳' - 알릴 것은 노랑, 작은 자리뿐이면 흐린 '참고' (2026-12-21). */
 QPushButton#chipButton[tone="warn"] {{ background: {CHIPS["tier_warn"][0]}; color: {CHIPS["tier_warn"][1]}; border: 1px solid {BORDER_STRONG}; }}
 QPushButton#chipButton[tone="quiet"] {{ background: transparent; color: {TEXT_FAINT}; border: 1px dashed {BORDER}; }}
+QPushButton#chipButton[flat="true"] {{ padding-right: 10px; }}
 QPushButton#chipButton:hover {{ border-color: {ACCENT}; }}
 QPushButton#chipButton:disabled {{
     background: transparent; color: {TEXT_FAINT}; border: 1px solid transparent; padding-right: 10px;

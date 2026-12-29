@@ -11,7 +11,7 @@ import sqlite3
 import time
 from typing import Dict, List, Optional
 
-from .. import sqlite_db
+from .. import left_out, sqlite_db
 from . import laps
 from .db import utc_now_iso
 
@@ -135,6 +135,8 @@ def save_tree_entries(
 # 것이 그 바퀴 끝까지 남았다 (run 합계가 계정보다 커졌던 2026-12-08 과 같은 종류).
 _RESULT_TABLES = ("baseline_results", "baseline_large_files", "baseline_large_dirs",
                   "baseline_verify_files")
+# 합계에 들지 않은 곳(`left_rows`)은 재다 만난 것만 - 바퀴를 깔 때 계정 입구에서 적은 것은 폴더를 다시 재도 그대로다.
+_MET_WHILE_MEASURING = "kind NOT IN ({})".format(", ".join(f"'{kind}'" for kind in left_out.ENTRANCE))
 
 
 def delete_under(conn: sqlite3.Connection, table: str, keys: str, values: tuple, root: str) -> int:
@@ -151,7 +153,7 @@ def delete_under(conn: sqlite3.Connection, table: str, keys: str, values: tuple,
 
 def drop_rows_under(conn: sqlite3.Connection, account_id: str, generation: int, path: str) -> int:
     """이 세대에서 `path` 와 그 아래 줄을 지운다 - 이 폴더를 지금 다시 재니 옛 줄은 낡았다.
-    폴더 줄과 함께 큰 파일 · 큰 폴더 · 검증 파일 줄도 (`_RESULT_TABLES`). 지운 폴더 줄 수.
+    폴더 줄과 함께 큰 파일 · 큰 폴더 · 검증 파일 · 합계에 들지 않은 곳의 줄도. 지운 폴더 줄 수.
 
     큰 폴더를 시간 안에 못 끝내면 끝난 아래 폴더까지만 남기는데, 못 끝난 아래 폴더 **안에서**
     이미 끝난 폴더(run 도)의 줄도 함께 남는다. 그 아래 폴더를 따로 다시 잴 때(몇 시간 뒤 ·
@@ -160,8 +162,9 @@ def drop_rows_under(conn: sqlite3.Connection, account_id: str, generation: int, 
     재므로 남의 몫을 지우지 않는다."""
 
     root = path.rstrip("/")
-    dropped = {table: delete_under(conn, table, "account_id = ? AND generation = ?", (account_id, generation), root)
-               for table in _RESULT_TABLES}
+    ours, keys = "account_id = ? AND generation = ?", (account_id, generation)
+    dropped = {table: delete_under(conn, table, ours, keys, root) for table in _RESULT_TABLES}
+    delete_under(conn, "baseline_left_out", f"{ours} AND {_MET_WHILE_MEASURING}", keys, root)
     return dropped["baseline_results"]
 
 
@@ -708,7 +711,7 @@ def prune_old_generations(conn: sqlite3.Connection, account_id: str, keep_last: 
 # 옛 세대를 지우는 표. **`baseline_results` 가 맨 뒤** - 지울 세대를 이 표에서 찾으므로, 도중에
 # 멈춰도(kill · 잠김) 다음 바퀴가 나머지를 마저 지운다. 큰 파일 · 사람별도 빠뜨리면 영원히 쌓인다.
 _PRUNED_TABLES = ("scan_checkpoints", "baseline_large_files", "baseline_owners", "baseline_large_dirs",
-                  "baseline_verify_files", "baseline_results")
+                  "baseline_verify_files", "baseline_left_out", "baseline_results")
 
 # 한 번에 지우는 줄 수 - 처음 값과 범위. 쥔 시간이 `PRUNE_HOLD_SECONDS` 에 가깝게 스스로 맞춘다
 # (NFS 와 로컬 디스크는 몇십 배 다르다).

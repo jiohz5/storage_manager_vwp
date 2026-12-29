@@ -81,6 +81,7 @@ from .scan_tab import ScanTab
 from .scan_pages import TAB_KEYS as SCAN_PAGE_KEYS
 from .scan_pages import TAB_GROWTH as SCAN_TAB_GROWTH
 from .scan_pages import TAB_RUNS as SCAN_TAB_RUNS
+from .scan_pages import TAB_UNREAD as SCAN_TAB_UNREAD
 from .account_dialog import AccountDialog
 from .first_run import FirstRunDialog
 from .reports_dialog import ReportsDialog
@@ -378,6 +379,7 @@ class MainWindow(QMainWindow):
         self._scan_tab.banner_changed.connect(self._update_home_scan_banner)
         self._scan_tab.overview_changed.connect(self._on_overview_changed)
         self._scan_tab.new_runs_changed.connect(self._show_new_runs)
+        self._scan_tab.unread_changed.connect(self._show_unread_count)
         self._scan_tab.page_changed.connect(lambda _index: self._show_page_header())
         self._scan_tab.tree_requested.connect(self._open_tree_page)
         self._scan_tab.speed_saved.connect(self._on_speed_saved)
@@ -2107,6 +2109,13 @@ class MainWindow(QMainWindow):
         item = self.sidebar.scan_items[SCAN_TAB_RUNS]
         item.set_badge(i18n.t("shell.badge.new", count=count) if count else "", "change_up")
         item.setToolTip(i18n.t("shell.badge.new_runs_tip", count=count) if count else "")
+
+    def _show_unread_count(self, account: str, count: int) -> None:
+        """옆 메뉴 '못 읽은 곳 · 뺀 곳' 옆의 수 - 고른 계정에서 못 읽은 곳 (참고 · 뺀 곳은 세지 않는다)."""
+
+        item = self.sidebar.scan_items[SCAN_TAB_UNREAD]
+        item.set_badge("" if not count else f"{count:,}" if count < 1000 else "999+", "tier_warn")
+        item.setToolTip(i18n.t("shell.badge.unread_tip", account=account, count=f"{count:,}") if count else "")
 
     def _on_overview_changed(self, overview) -> None:
         self._overview = overview

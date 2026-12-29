@@ -30,6 +30,7 @@ phase 1의 `store.py`(15분 표본)와는 별도 파일(`detail_scan.db`)을 쓴
 - `results` - 기준선 결과와 큰 파일, 새로 생긴 과제 판정
 - `task_runs` - 과제 run 폴더마다 합계와 지난 스캔 대비
 - `snapshot_rows` - 계정 바로 아래 스냅샷 폴더의 옛 기록 걷어내기
+- `left_rows` - 합계에 들지 않은 곳 (못 읽은 폴더 · 뺀 폴더)
 - `server` - 서버 부하 표본과 사용 기록
 """
 
@@ -67,7 +68,7 @@ from .runs import (
     set_current_target,
     start_run,
 )
-from . import changes, run_accounts, runs
+from . import changes, left_rows, run_accounts, runs
 from .checkpoints import (
     AccountDiagnosis,
     AccountScanState,
@@ -186,6 +187,7 @@ __all__ = [
     "last_sign",
     "checkpoints_done_between",
     "changes",
+    "left_rows",
     "run_accounts",
     "runs",
     "get_meta",

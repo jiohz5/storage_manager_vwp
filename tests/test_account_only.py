@@ -10,8 +10,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from smvwp import i18n, partial_read, unread
+from smvwp import i18n, partial_read
 from tests.test_gui_smoke import _app
+from tests.test_unread import _places
 
 GB = 1024 * 1024
 
@@ -94,7 +95,7 @@ class MinorPlaceTests(unittest.TestCase):
                 ("/proj/cae/tiny", _denied("/proj/cae/tiny/locked"), 200 * 1024),
                 ("/proj/cae/big", _denied("/proj/cae/big/locked"), 50 * GB),
             ])
-        places = {place.path: place for place in unread.from_account(snap, "/proj/cae")}
+        places = {place.path: place for place in _places(snap, "/proj/cae")}
         self.assertFalse(places["/proj/cae/secret"].minor, "맨 위 폴더를 통째로 못 연 것은 알린다")
         self.assertTrue(places["/proj/cae/.cache"].minor, ". 으로 시작하는 숨김 폴더")
         self.assertTrue(places["/proj/cae/users/kim/.mozilla"].minor)
@@ -105,17 +106,10 @@ class MinorPlaceTests(unittest.TestCase):
     def test_old_two_part_details_still_read_and_the_entrance_is_never_minor(self):
         snap = _snapshot(unavailable_reason="unreadable", unavailable_detail="Permission denied",
                          partial_details=[("/proj/cae/run", _denied("/proj/cae/run/locked"))])
-        places = unread.from_account(snap, "/proj/cae")
+        places = _places(snap, "/proj/cae")
         self.assertFalse(places[0].minor)
         self.assertIsNone(places[1].folder_kb)
         self.assertFalse(places[1].minor)
-
-    def test_collect_keeps_to_the_accounts_asked_for(self):
-        snapshot = SimpleNamespace(accounts=[
-            _snapshot("a", failed_paths=[("/a/x", "Permission denied")]),
-            _snapshot("b", failed_paths=[("/b/y", "Permission denied")]),
-        ])
-        self.assertEqual([place.account for place in unread.collect(snapshot, {"id_a": "/a"})], ["a"])
 
 
 class DigestTests(unittest.TestCase):
@@ -136,59 +130,6 @@ class DigestTests(unittest.TestCase):
         partial = [item for item in scan_digest._findings([loud], None) if item.kind == scan_digest.FINDING_PARTIAL]
         self.assertTrue(partial[0].urgent)
         self.assertFalse(partial[0].minor)
-
-
-class SummaryButtonTests(unittest.TestCase):
-    def setUp(self):
-        _app()
-        i18n.set_language("ko")
-        from smvwp.gui.scan_pages import SummaryPage
-
-        self.page = SummaryPage()
-
-    def tearDown(self):
-        self.page.deleteLater()
-
-    def place(self, path, minor):
-        return unread.Place("id_a", "a", unread.STAGE_INNER, path, partial_read.DENIED, minor=minor)
-
-    def test_only_small_places_make_a_quiet_reference_button(self):
-        self.page.show_unread([self.place("/a/.cache", True), self.place("/a/.local", True)])
-        button = self.page.unread_button
-        self.assertTrue(button.isVisibleTo(self.page))
-        self.assertEqual(button.text(), i18n.t("unread.button_minor", count=2))
-        self.assertEqual(button.property("tone"), "quiet")
-
-    def test_real_misses_are_counted_and_the_small_ones_are_mentioned(self):
-        self.page.show_unread([self.place("/a/run/locked", False), self.place("/a/.cache", True)])
-        button = self.page.unread_button
-        self.assertEqual(button.text(), i18n.t("unread.button", count=1))
-        self.assertNotEqual(button.property("tone"), "quiet")
-        self.assertIn(i18n.t("unread.minor_count", count=1), button.toolTip())
-
-
-class DialogTests(unittest.TestCase):
-    def test_reference_rows_come_last_faint_and_marked(self):
-        _app()
-        i18n.set_language("ko")
-        from smvwp.gui import theme, widgets
-        from smvwp.gui.unread_dialog import COL_PATH, UnreadDialog
-
-        places = [unread.Place("id_a", "a", unread.STAGE_INNER, "/a/.cache", partial_read.DENIED, minor=True),
-                  unread.Place("id_a", "a", unread.STAGE_INNER, "/a/run/locked", partial_read.DENIED)]
-        dialog = UnreadDialog(places, inspect=lambda *args: None)
-        try:
-            table = dialog.table
-            self.assertEqual(table.item(0, COL_PATH).text(), "/a/run/locked")
-            last = table.item(1, COL_PATH)
-            self.assertEqual(last.data(widgets.CellDelegate.CHIP_ROLE)[0], i18n.t("unread.minor_chip"))
-            self.assertEqual(last.foreground().color().name(), theme.TEXT_FAINT.lower())
-            # 단계 알약은 알릴 것만, 참고는 따로
-            self.assertEqual(dialog.stage_chips[unread.STAGE_INNER].text(),
-                             i18n.t("unread.stage_count", stage=i18n.t("unread.stage.inner"), count=1))
-            self.assertEqual(dialog.stage_chips["minor"].text(), i18n.t("unread.minor_stage", count=1))
-        finally:
-            dialog.deleteLater()
 
 
 class StoreTests(unittest.TestCase):

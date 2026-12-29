@@ -61,7 +61,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Set
 
-from . import partial_read, workflow
+from . import left_out, partial_read, workflow
 from .search_index import line as name_line
 
 logger = logging.getLogger(__name__)
@@ -237,6 +237,11 @@ class WalkOutcome:
     # 루트가 끝났으면 루트 전체, 끊겼으면 끝난 바로 아래 폴더들의 합이다 (크기와 같은
     # 규칙 - 안 끝난 자식은 다시 재므로 두 번 세지 않는다). 폴더 자신의 블록은 뺀다.
     owners: dict = field(default_factory=dict)
+    # 합계에 들지 않은 곳 (`left_out.Row`) - 못 연 폴더 · 정보를 못 읽은 파일이 든 폴더 · 규칙으로 뺀 스냅샷 폴더.
+    left_out: List = field(default_factory=list)
+    # 걷던 폴더에 바로 든 파일 `(수, KB)` - 끊겨 아래 폴더로 나뉘면 이 파일들은 어느 폴더의 크기에도 안 든다. 그 폴더를
+    # 끝까지 못 읽었으면 None.
+    loose: Optional[tuple] = None
 
 
 class ParallelWalker:
@@ -353,6 +358,9 @@ class ParallelWalker:
         self._fail_reasons: dict = {}
         self._fail_samples: List[tuple] = []
         self._fail_kinds: dict = {}
+        # 위와 같은 것을 이름으로 (`left_out`) - 보기 다섯 곳으로는 "제외한 폴더가 무엇인가" 에 답하지 못한다.
+        self._left = left_out.Noted(self.root)
+        self._loose: Optional[tuple] = None
         self.hardlink_files = 0
         self.logical_bytes = 0
         # 지금까지 읽은 것 - 도는 동안 밖에서 들여다본다 (부하 시험의 '지금' 카드, `seen`).
@@ -554,6 +562,9 @@ class ParallelWalker:
         owners: dict = {}
         hardlinks: List[tuple] = []
         unreadable = 0
+        # 정보를 못 읽은 파일 - 사유마다 수와 처음 하나의 이름. 규칙으로 뺀 폴더의 경로.
+        failed_files: dict = {}
+        skipped: List[str] = []
         # 이 디렉터리에서 본 이름 - 끝까지 읽은 뒤에만 넘긴다 (반쯤 읽은 목록은 없다).
         names: Optional[List[str]] = [] if self._names is not None else None
         verify = self._verify
@@ -601,9 +612,10 @@ class ParallelWalker:
         file_names: Optional[List[str]] = [] if subdir_names is not None and names is not None else None
         if kept is not None:
             for name in kept.subdirs:
-                if name in self.exclude_names or (self.exclude is not None and self.exclude(name)):
-                    continue
                 child_path = os.path.join(node.path, name)
+                if name in self.exclude_names or (self.exclude is not None and self.exclude(name)):
+                    skipped.append(child_path)
+                    continue
                 if names is not None:
                     names.append(name_line(child_path, True))
                 children.append(_Node(
@@ -641,6 +653,7 @@ class ParallelWalker:
                                 subdir_names.append(entry.name)
                             if entry.name in self.exclude_names or (
                                     self.exclude is not None and self.exclude(entry.name)):
+                                skipped.append(entry.path)
                                 continue
                             if names is not None:
                                 names.append(name_line(entry.path, True))
@@ -659,7 +672,9 @@ class ParallelWalker:
                         continue
                     except OSError as exc:
                         unreadable += 1
-                        self._note_unreadable(entry.path, partial_read.reason_of(exc), partial_read.KIND_FILE)
+                        reason = partial_read.reason_of(exc)
+                        self._note_unreadable(entry.path, reason, partial_read.KIND_FILE)
+                        failed_files.setdefault(reason, [0, entry.name])[0] += 1
                         continue
                     if names is not None:
                         names.append(name_line(entry.path, False))
@@ -700,12 +715,22 @@ class ParallelWalker:
             if node.parent is None:
                 unreadable += 1
                 self._note_unreadable(node.path, partial_read.GONE, partial_read.KIND_DIR)
+                self._note_closed(node.path, partial_read.GONE, dir_info)
         except OSError as exc:
             unreadable += 1
             self._note_unreadable(node.path, partial_read.reason_of(exc), partial_read.KIND_DIR)
+            self._note_closed(node.path, partial_read.reason_of(exc), dir_info)
 
         if self._closed:
             raise _Abandoned(node.path)     # 우리를 두고 결과를 냈다 - 뒤늦은 답이다
+        for path in skipped:
+            self._left.add(left_out.Row(left_out.SNAPSHOT, path))
+        if failed_files:
+            # 폴더마다 한 줄 - 들어갈 권한(x)이 없는 폴더는 이름만 보이고 파일 정보는 하나도 안 나온다.
+            reason, (_count, name) = max(failed_files.items(), key=lambda item: item[1][0])
+            self._left.add(left_out.Row(
+                left_out.FILE, node.path, reason, count=sum(count for count, _name in failed_files.values()),
+                uid=getattr(dir_info, "st_uid", None), mode=getattr(dir_info, "st_mode", None), note=name))
         # 아래 셋은 덤이다 - 실패해도(NFS, 이상한 기억) 크기는 잰다.
         if memo is not None and subdir_names is not None and listed:
             from . import dir_memo
@@ -763,6 +788,8 @@ class ParallelWalker:
             if blocks - own_dir_blocks >= _MIN_DIR_BLOCKS:
                 self._offer_dir(((blocks - own_dir_blocks) * 512 // 1024, node.path, files))
 
+            if node.parent is None and listed:
+                self._loose = (files, (blocks - own_dir_blocks) * 512 // 1024)
             node.blocks += blocks
             node.own_blocks = blocks
             node.files += files
@@ -862,6 +889,12 @@ class ParallelWalker:
                         self._fail_samples[index] = sample
                         break
 
+    def _note_closed(self, path: str, reason: str, info) -> None:
+        """열지 못한 폴더 하나를 이름으로 (`left_out`) - 주인과 권한은 방금 한 stat 의 것 (그것도 못 했으면 모른다)."""
+
+        self._left.add(left_out.Row(left_out.DIR, path, reason, uid=getattr(info, "st_uid", None),
+                                    mode=getattr(info, "st_mode", None)))
+
     def _note_side(self, what: str, path: str) -> None:
         """덤 하나가 실패했다 - 걷기마다 처음 한 번만 까닭까지 (폴더마다면 로그가 넘친다)."""
 
@@ -876,6 +909,7 @@ class ParallelWalker:
 
         logger.warning("폴더 하나를 읽다 예상 못한 오류 (그 폴더만 빼고 잽니다): %s", node.path, exc_info=True)
         self._note_unreadable(node.path, partial_read.reason_of(exc), partial_read.KIND_DIR)
+        self._note_closed(node.path, partial_read.reason_of(exc), None)
         with self._tree_lock:
             if self._closed or node.complete:
                 return
@@ -1050,6 +1084,8 @@ class ParallelWalker:
             logical_bytes=self.logical_bytes,
             max_depth_seen=deepest,
             details=details,
+            left_out=self._left.rows(None if root.complete else [node.path for node in units]),
+            loose=self._loose,
         )
 
 

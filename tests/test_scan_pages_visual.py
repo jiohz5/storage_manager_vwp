@@ -216,7 +216,7 @@ class AccountsVisualTests(unittest.TestCase):
 
     def test_failures_and_pending_work_are_chips_on_the_band(self):
         chips = " ".join(self.page.band.chip_texts())
-        self.assertIn("2", chips)
+        self.assertIn("못 읽은 곳이 있는 계정 1", chips)
         self.assertIn("40", chips)
 
     def test_progress_and_measured_cells_carry_bars(self):

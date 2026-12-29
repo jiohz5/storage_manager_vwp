@@ -142,6 +142,19 @@ class Partial:
         return bool(self.reasons or self.samples)
 
 
+def du_lines(text: Optional[str]) -> List[Tuple[str, str, str]]:
+    """du 의 stderr 에서 못 읽은 것마다 `(경로, 사유, 종류)`. 'cannot read directory' 는 들어가지 못한 폴더, 나머지는
+    종류를 모른다 ("")."""
+
+    found = []
+    for line in (text or "").splitlines():
+        match = _DU_LINE.match(line.strip())
+        if match:
+            found.append((match.group("path"), reason_of_text(match.group("why")),
+                          KIND_DIR if any(needle in line.lower() for needle in _DU_DIR) else ""))
+    return found
+
+
 def describe(path: str, message: Optional[str]) -> Partial:
     """체크포인트의 `error_message` 를 풀어 `Partial` 로."""
 
@@ -169,22 +182,16 @@ def describe(path: str, message: Optional[str]) -> Partial:
                 sample_kinds.append(kind)
         return Partial(path, int(found.group(1)), _ranked(reasons), samples, sample_kinds, kinds)
 
-    # du 의 stderr - 줄마다 못 읽은 것 하나. 'cannot read directory' 는 들어가지 못한 폴더다.
     counted: Counter = Counter()
     kind_counted: Counter = Counter()
     samples = []
     sample_kinds = []
-    for line in lines:
-        match = _DU_LINE.match(line.strip())
-        if not match:
-            continue
-        reason = reason_of_text(match.group("why"))
-        kind = KIND_DIR if any(needle in line.lower() for needle in _DU_DIR) else ""
+    for sample, reason, kind in du_lines(message):
         counted[reason] += 1
         if kind:
             kind_counted[kind] += 1
         if len(samples) < SAMPLES:
-            samples.append((match.group("path"), reason))
+            samples.append((sample, reason))
             sample_kinds.append(kind)
     if counted:
         return Partial(path, sum(counted.values()), _ranked(dict(counted)), samples, sample_kinds,
@@ -199,16 +206,6 @@ def describe_all(details: Iterable[Tuple[str, Optional[str]]]) -> List[Partial]:
 
 def reason_name(key: str) -> str:
     return i18n.t(f"partial.reason.{key}") if key in REASONS else key
-
-
-def totals(parts: Iterable[Partial]) -> List[Tuple[str, int]]:
-    """경로들을 합친 사유별 수, 많은 것부터."""
-
-    counted: Counter = Counter()
-    for part in parts:
-        for key, count in part.reasons:
-            counted[key] += count
-    return _ranked(dict(counted))
 
 
 def reasons_text(reasons: Sequence[Tuple[str, int]], limit: int = 2) -> str:

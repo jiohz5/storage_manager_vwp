@@ -99,6 +99,26 @@ CREATE TABLE IF NOT EXISTS baseline_verify_files (
 CREATE INDEX IF NOT EXISTS idx_verify_files_gen
     ON baseline_verify_files(account_id, generation, mtime DESC);
 
+-- 합계에 들지 않은 곳 - 못 읽은 폴더 · 파일, 규칙으로 뺀 폴더 · 링크 · 담기는 위치 밖 · 낱개 파일
+-- (`smvwp.left_out`, 2026-12-29 사용자 "어디를 못 읽었는지 · 제외한 dir 이 무엇인지").
+--
+-- 예전에는 체크포인트의 글에 보기 다섯 곳뿐이었고, 나뉜 폴더의 것은 버렸다. 바퀴마다 남기고 바퀴와 함께 지운다.
+CREATE TABLE IF NOT EXISTS baseline_left_out (
+    account_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    reason TEXT,
+    count INTEGER,          -- 파일 수 · 이름을 안 남긴 수
+    size_kb INTEGER,        -- 낱개 파일의 크기
+    folder_kb INTEGER,      -- 이 자리가 든 폴더에서 읽은 양 (모르면 비움)
+    owner TEXT,
+    mode INTEGER,
+    note TEXT,              -- 링크가 가리키는 곳 · 못 읽은 파일 이름 하나
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, generation, path, kind)
+);
+
 CREATE TABLE IF NOT EXISTS baseline_results (
     account_id TEXT NOT NULL,
     generation INTEGER NOT NULL,

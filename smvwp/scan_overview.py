@@ -40,7 +40,7 @@ from datetime import datetime, timedelta
 from statistics import median
 from typing import Dict, List, Optional
 
-from . import formatting, i18n, night_plan, notable, pass_time, scan_digest, scan_order, scan_window, tiers
+from . import formatting, i18n, night_plan, notable, pass_time, scan_digest, scan_order, scan_window, tiers, unread
 
 DONE = "done"          # 이번 바퀴에 끝냈다
 DOING = "doing"        # 재다 말았다 (다음 밤에 이어서)
@@ -97,6 +97,8 @@ class AccountCoverage:
     drift_kb: Optional[int] = None
     unavailable_reason: Optional[str] = None
     no_roots: bool = False             # 담기는 위치가 없어 재지 않는 백업 계정 (`nightly_scan.scan_roots`) - 상태는 `UNSEEN`
+    # 이 계정 크기에 빠져 있는 곳의 수 (`unread.tally`) - 한 번도 재지 않았으면 None
+    missing: Optional[unread.Tally] = None
 
     @property
     def fraction(self) -> float:
@@ -311,6 +313,7 @@ def _coverage(entry, account, pass_start, sample, no_roots: bool = False) -> Acc
         current_kb=_current_kb(sample, account),
         unavailable_reason=entry.unavailable_reason,
         no_roots=no_roots,
+        missing=unread.tally(entry, account.path) if last is not None or in_progress else None,
     )
     if state == DONE:
         item.done_dirs = item.total_dirs = entry.current_dirs

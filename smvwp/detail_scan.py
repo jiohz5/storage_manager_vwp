@@ -35,7 +35,7 @@ import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
-from . import answers, lock_log, procio, raw_names, scan_store, snapshots, sqlite_db, walker
+from . import answers, left_out, lock_log, procio, raw_names, scan_store, snapshots, sqlite_db, walker
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +155,10 @@ class DuTreeOutcome:
     details: dict = None
     # 파일 주인별 `{uid: (KB, 파일 수)}` (`walker.WalkOutcome.owners`). `du` 엔진은 비운다.
     owners: dict = None
+    # 합계에 들지 않은 곳 (`left_out.Row`) 과 바로 든 파일 `(수, KB)` (`walker.WalkOutcome`). `du` 엔진은 못 읽은 것만,
+    # 바로 든 파일은 모른다.
+    left_out: List = None
+    loose: Optional["tuple"] = None
 
     def __post_init__(self):
         if self.entries is None:
@@ -169,6 +173,8 @@ class DuTreeOutcome:
             self.details = {}
         if self.owners is None:
             self.owners = {}
+        if self.left_out is None:
+            self.left_out = []
 
 
 def du_tree_command(path: str, max_depth: int) -> List[str]:
@@ -275,13 +281,17 @@ def run_du_tree(path: str, timeout_seconds: int, max_depth: int = 3) -> DuTreeOu
 
     # 루트 줄은 서브트리를 다 센 뒤에야 찍힌다 - 그게 있으면 완주한 것이다.
     root = _find_root_entry(entries, path)
+    completed = root is not None and not timed_out
+    folder = path.rstrip("/")
+    finished = None if completed else [entry for entry, _kb in entries if os.path.dirname(entry.rstrip("/")) == folder]
     return DuTreeOutcome(
         entries=entries,
         root_size_kb=root,
-        completed=root is not None and not timed_out,
+        completed=completed,
         timed_out=timed_out,
         partial=bool(returncode) and _is_permission_error(stderr or ""),
         error_message=(stderr or "").strip() or None,
+        left_out=left_out.from_du(folder, stderr, finished),
     )
 
 
@@ -362,6 +372,8 @@ def measure_tree(
             stuck=outcome.stuck,
             partial=outcome.partial,
             error_message=outcome.error_message,
+            left_out=outcome.left_out,
+            loose=outcome.loose,
         )
     return run_du_tree(path, timeout_seconds, max_depth=max_depth)
 
@@ -484,8 +496,12 @@ def process_one_checkpoint(
     verify=None,
     memo=None,
     hold=None,
+    budget=None,
 ) -> str:
     """체크포인트 하나(서브트리 하나)를 처리하고 상태 문자열을 반환한다.
+
+    합계에 들지 않은 곳 (`left_out`) 은 잰 것과 같은 트랜잭션에 이름으로 남긴다 - `budget` (`left_out.Budget`) 이 있으면
+    그 계정의 몫까지만.
 
     `stop` ('멈출까?' - 안전 중지 · 잠금 잃음) 이 걷는 중에 참이 되면 시간 초과와 같은 길로 접는다 -
     끝난 하위 폴더는 남기고 남은 자식만 다시 큐에. 끝난 것이 하나도 없으면 오류가 아니라 대기로
@@ -575,9 +591,10 @@ def process_one_checkpoint(
     save_started = time.monotonic()
     try:
         owner_names, subdirs = _save_inputs(path, outcome)
+        left = _left_rows(path, outcome, subdirs, budget)
         return _write_retrying(
             conn, path, lambda: _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds,
-                                              owner_names, subdirs), account_id=account_id)
+                                              owner_names, subdirs, left), account_id=account_id)
     finally:
         clock_add(account_id, save=time.monotonic() - save_started)
 
@@ -667,8 +684,9 @@ LISTING_SECONDS = 60.0
 def _save_inputs(path: str, outcome) -> "tuple[dict, Optional[List[str]]]":
     """잰 것을 넣기 전에 DB 밖에서 - `({uid: 이름}, 끊겼으면 바로 아래 폴더들 · 아니면 None)`."""
 
-    owners = getattr(outcome, "owners", None)
-    names = {uid: owner_name(uid) for uid in owners} if owners else {}
+    uids = set(getattr(outcome, "owners", None) or ())
+    uids.update(row.uid for row in getattr(outcome, "left_out", None) or () if row.uid is not None)
+    names = {uid: owner_name(uid) for uid in uids}
     if not outcome.timed_out or outcome.completed:
         return names, None
     if not getattr(outcome, "stuck", False):
@@ -681,6 +699,17 @@ def _save_inputs(path: str, outcome) -> "tuple[dict, Optional[List[str]]]":
     return names, subdirs
 
 
+def _left_rows(path: str, outcome, subdirs: Optional[List[str]], budget=None) -> list:
+    """이 폴더에서 합계에 들지 않은 곳들 (`left_out.Row`) - 못 읽은 곳, 규칙으로 뺀 폴더, 그리고 끊겨서 아래 폴더로 나눠
+    재는 폴더면 거기 바로 든 파일 (나뉜 조각 어디에도 안 든다)."""
+
+    rows = list(getattr(outcome, "left_out", None) or ())
+    count, size_kb = getattr(outcome, "loose", None) or (0, 0)
+    if count and outcome.timed_out and not outcome.completed and (outcome.entries or _unmeasured(outcome, subdirs)):
+        rows.append(left_out.Row(left_out.LOOSE, path, count=count, size_kb=size_kb))
+    return budget.fit(path, rows) if budget is not None else rows
+
+
 def _unmeasured(outcome, subdirs: Optional[List[str]]) -> List[str]:
     """끊긴 폴더의 바로 아래 가운데 아직 못 끝낸 것."""
 
@@ -689,7 +718,7 @@ def _unmeasured(outcome, subdirs: Optional[List[str]]) -> List[str]:
 
 
 def _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds, owner_names: dict,
-                  subdirs: Optional[List[str]]) -> str:
+                  subdirs: Optional[List[str]], left=()) -> str:
     """한 트랜잭션 안에서 넣기만 한다 - 네트워크로 묻는 것(`_save_inputs`)은 이미 끝났다."""
 
     account_id = checkpoint["account_id"]
@@ -720,6 +749,10 @@ def _save_outcome(conn, checkpoint, outcome, generation, timeout_seconds, owner_
     owners = getattr(outcome, "owners", None)
     if owners:
         scan_store.add_owners(conn, account_id, generation, owners, owner_names, commit=False)
+    # 합계에 들지 않은 곳. 이 폴더 아래 옛 줄은 위에서 걷었다 (`drop_rows_under`).
+    if left:
+        scan_store.left_rows.save(conn, account_id, generation, left, owner_names, folder=path,
+                                  folder_kb=outcome.root_size_kb if outcome.completed else None, commit=False)
 
     if outcome.completed:
         scan_store.mark_done(

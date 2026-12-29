@@ -719,8 +719,10 @@ class PathTable:
         return self.picker
 
     # -- 채우기 (표를 다 채운 뒤에 부른다) --
-    def start_owners(self) -> None:
-        """주인 칸을 아는 것은 바로, 모르는 것은 '…' 로 두고 작업 스레드에 맡긴다."""
+    def start_owners(self, seen: Optional[Dict[str, str]] = None) -> None:
+        """주인 칸을 아는 것은 바로, 모르는 것은 '…' 로 두고 작업 스레드에 맡긴다. `seen` 은 스캔이 본 주인
+        `{경로: 이름}` - 답이 올 때까지, 그리고 끝내 못 읽으면 (닫힌 폴더 안) 그 이름이다. 그래도 묻는다 - 지금은
+        없어진 자리일 수 있다."""
 
         table = self.table
         if self.owner_column is None:
@@ -734,7 +736,8 @@ class PathTable:
                 if not path:
                     continue
                 known = self.owners.known(path)
-                item = QTableWidgetItem(known if known is not None else widgets.OWNER_WAITING)
+                shown = known if known not in (None, "?") else (seen or {}).get(path) or known
+                item = QTableWidgetItem(shown if shown is not None else widgets.OWNER_WAITING)
                 item.setData(FULL_PATH_ROLE, path)
                 item.setData(widgets.CellDelegate.OWNER_ROLE, True)
                 if self.on_owner is not None:
@@ -792,7 +795,8 @@ class PathTable:
                 item = table.item(row, self.owner_column)
                 path = item.data(FULL_PATH_ROLE) if item is not None else None
                 if path in pending:
-                    item.setText(pending[path])
+                    if pending[path] != "?" or not widgets.is_person(item.text()):
+                        item.setText(pending[path])      # 못 읽었으면 스캔이 본 이름을 둔다 (`start_owners`)
                     if self.age_column is not None:
                         table.setItem(row, self.age_column,
                                       age_item(path, self.owners.mtime(path), True))

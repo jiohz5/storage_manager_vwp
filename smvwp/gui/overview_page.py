@@ -85,9 +85,9 @@ STATE_KEYS = {
 
 COLUMN_KEYS = (
     "overview.col.account", "overview.col.progress", "overview.col.period",
-    "overview.col.last", "overview.col.size", "overview.col.next",
+    "overview.col.last", "overview.col.size", "overview.col.unread", "overview.col.next",
 )
-(COL_ACCOUNT, COL_PROGRESS, COL_PERIOD, COL_LAST, COL_SIZE, COL_NEXT) = range(6)
+(COL_ACCOUNT, COL_PROGRESS, COL_PERIOD, COL_LAST, COL_SIZE, COL_UNREAD, COL_NEXT) = range(7)
 
 # '이 밤 계정마다' 표
 NIGHT_COLUMN_KEYS = ("overview.night.col.account", "overview.night.col.share", "overview.night.col.span",
@@ -313,6 +313,7 @@ class OverviewPage(QWidget):
 
     account_selected = pyqtSignal(str)
     account_opened = pyqtSignal(str)
+    unread_opened = pyqtSignal(str)     # 계정 표의 '못 읽은 곳' 칸을 눌렀다 (계정 id)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -595,6 +596,7 @@ class OverviewPage(QWidget):
         header.setSectionResizeMode(COL_NEXT, QHeaderView.Stretch)
         self.table.itemSelectionChanged.connect(self._on_selection)
         self.table.cellDoubleClicked.connect(self._on_double_click)
+        self.table.cellClicked.connect(self._on_click)
         section.addWidget(self.table)
         return card
 
@@ -1283,11 +1285,35 @@ class OverviewPage(QWidget):
             size = QTableWidgetItem(scan_overview.size_text(item))
             size.setToolTip("\n".join([i18n.t("overview.size.tip")] + scan_overview.pass_facts(item)))
             self.table.setItem(row, COL_SIZE, size)
+            self._show_missing(row, item.missing)
             self.table.setItem(row, COL_NEXT, QTableWidgetItem(scan_overview.next_text(item, overview)))
         self._fit_chips()
+        self._fit_widget_columns(self.table, (COL_UNREAD,))
         # 표가 스크롤 안에 있으므로 제 높이를 다 쓴다 (표 안에 스크롤을 또 두지 않는다).
         height = self.table.horizontalHeader().height() + 40 * len(items) + 6
         self.table.setFixedHeight(max(height, 80))
+
+    def _show_missing(self, row: int, tally) -> None:
+        """'못 읽은 곳' 칸 - 몇 곳인지 (없으면 '모두 읽음'), 옆에 일부러 뺀 곳 수. 누르면 그 계정의 목록."""
+
+        if tally is None:
+            self.table.removeCellWidget(row, COL_UNREAD)
+            self.table.setItem(row, COL_UNREAD, QTableWidgetItem(i18n.t("common.none")))
+            return
+        tip = [i18n.t("overview.unread.tip")]
+        if tally.minor:
+            tip.append(i18n.t("unread.minor_count", count=f"{tally.minor:,}"))
+        if not tally.whole:
+            tip.append(i18n.t("unread.note.old"))
+        text, kind = (i18n.t("overview.unread.count", count=f"{tally.unread:,}"), "tier_warn") if tally.unread \
+            else (i18n.t("unread.group.minor", count=f"{tally.minor:,}"), "soft") if tally.minor \
+            else (i18n.t("unread.band.none"), "tier_normal")
+        cell = _chip_cell(
+            text, kind,
+            note=i18n.t("overview.unread.skipped", count=f"{tally.skipped:,}") if tally.skipped else "", tip="\n".join(tip))
+        cell.setCursor(Qt.PointingHandCursor)
+        self.table.setItem(row, COL_UNREAD, QTableWidgetItem(""))
+        self.table.setCellWidget(row, COL_UNREAD, cell)
 
     def _fit_chips(self) -> None:
         """'마지막 완료' 칸 폭 = 가장 넓은 알약 + 칸 안쪽 좌우 여백.
@@ -1314,6 +1340,10 @@ class OverviewPage(QWidget):
         row = self.table.currentRow()
         if row >= 0:
             self.account_selected.emit(self._account_at(row))
+
+    def _on_click(self, row: int, column: int) -> None:
+        if column == COL_UNREAD and self.table.cellWidget(row, column) is not None:
+            self.unread_opened.emit(self._account_at(row))
 
     def _on_double_click(self, row: int, _column: int) -> None:
         self.account_opened.emit(self._account_at(row))

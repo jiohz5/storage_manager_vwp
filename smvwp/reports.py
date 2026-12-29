@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from . import atomic, config as config_module
-from . import formatting, i18n, large_files, loadreport, loadstat, scan_store, store, tiers, workflow
+from . import formatting, i18n, large_files, loadreport, loadstat, scan_store, store, tiers, unread, workflow
 from .scan_store import laps
 
 logger = logging.getLogger(__name__)
@@ -219,6 +219,8 @@ def build_daily_report(
 # 보고서에 적을 실패 경로 최대 개수. 전부 적으면 계정 하나가 보고서를 뒤덮는다
 # (수천 개가 나올 수 있다). 개수는 정확히 적고 목록만 자른다.
 FAILED_PATHS_IN_REPORT = 50
+# 재다가 못 읽은 곳 · 일부러 뺀 곳도 같다 - 전부는 화면 '못 읽은 곳 · 뺀 곳' 에 있다.
+UNREAD_IN_REPORT = 20
 
 
 def _append_failures(lines: List[str], failed: List[tuple], total: int) -> None:
@@ -236,6 +238,34 @@ def _append_failures(lines: List[str], failed: List[tuple], total: int) -> None:
         lines.append(f"        {first_line}")
     if total > len(failed):
         lines.append(f"      ... {total - len(failed)}")
+
+
+def _append_left_out(lines: List[str], listing: unread.Listing, failed: List[tuple]) -> None:
+    """재다가 못 읽은 곳과 일부러 뺀 곳 (`unread`) - 통째로 못 잰 폴더 `failed` 는 앞 절에 이미 있다."""
+
+    told = {path for path, _message in failed}
+    groups: Dict[str, List[unread.Place]] = {group: [] for group in unread.GROUPS}
+    for place in listing.places:
+        if place.stage != unread.STAGE_ACCOUNT and place.path not in told:
+            groups[unread.group_of(place)].append(place)
+    for group in (unread.UNREAD, unread.SKIPPED):
+        places = groups[group]
+        if not places:
+            continue
+        lines.append(f"    {i18n.t(f'reports.{group}_header', count=unread.number(places))}")
+        for place in places[:UNREAD_IN_REPORT]:
+            words = [unread.stage_name(place.stage), unread.about(place)]
+            if place.owner:
+                words.append(i18n.t("reports.unread_owner", owner=place.owner))
+            lines.append(f"      {place.path}")
+            lines.append(f"        {' · '.join(words)}")
+        left = unread.number(places[UNREAD_IN_REPORT:])
+        if left:
+            lines.append(f"      ... {left:,}")
+    if groups[unread.MINOR]:
+        lines.append(f"    {i18n.t('reports.unread_minor', count=unread.number(groups[unread.MINOR]))}")
+    if not listing.whole and (groups[unread.UNREAD] or groups[unread.MINOR]):
+        lines.append(f"    {i18n.t('reports.unread_samples')}")
 
 
 def _scan_label(completed_at, fallback_generation=None) -> str:
@@ -354,19 +384,22 @@ def build_weekly_report(
             current = state.last_completed_generation
 
             # 재지 못한 경로를 먼저 적는다. 이걸 빼면 "기준선 없음"만 남아서,
-            # 스캔이 돌긴 했는데 전부 실패했다는 사실이 보고서에서 사라진다.
+            # 스캔이 돌긴 했는데 전부 실패했다는 사실이 보고서에서 사라진다. 끝낸 바퀴와 재는 중인 바퀴를 함께 본다 -
+            # 재는 중인 것만 보면 바퀴가 끝나는 순간 사라진다 (2026-12-29).
             failed = scan_store.failed_paths(
-                conn, account.account_id, state.working_generation, limit=FAILED_PATHS_IN_REPORT
+                conn, account.account_id, current, state.working_generation, limit=FAILED_PATHS_IN_REPORT
             )
             failed_total = scan_store.failed_count(
-                conn, account.account_id, state.working_generation
+                conn, account.account_id, current, state.working_generation
             )
+            left_out = unread.read(conn, account)
 
             if not current:
                 # scan.no_baseline 문구가 이미 계정명으로 시작한다 - 앞에 또 붙이면
                 # "project_a: project_a: ..."가 된다.
                 lines.append(f"- {i18n.t('scan.no_baseline', account=account.name)}")
                 _append_failures(lines, failed, failed_total)
+                _append_left_out(lines, left_out, failed)
                 continue
             previous = current - 1 if current > 1 else None
             rows = (
@@ -386,6 +419,7 @@ def build_weekly_report(
                 f"- {i18n.t('reports.scan_heading', account=account.name, run=_scan_label(scan_at, current))}"
             )
             _append_failures(lines, failed, failed_total)
+            _append_left_out(lines, left_out, failed)
             if not rows:
                 lines.append("    -")
                 continue

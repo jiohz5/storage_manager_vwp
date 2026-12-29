@@ -23,6 +23,7 @@ from . import (
     scan_store,
     scan_window,
     sqlite_db,
+    unread,
 )
 
 logger = logging.getLogger(__name__)
@@ -153,13 +154,22 @@ def _summary_row(conn, account, state, settings, saved_key: Optional[str] = None
     fillable = _summary_key(account.account_id, current_gen, top_n, max_depth, SUMMARY_FILLABLE)
     parts = _stored_summary(conn, account.account_id, fillable)
     if parts is not None:
-        parts.update(_pass_facts(conn, account.account_id, current_gen, budget, parts.get("current_dirs") or 0))
+        _fill(conn, account, current_gen, budget, parts)
     else:
         parts = _settled_parts(conn, state, current_gen, current_gen - 1, top_n, max_depth,
                                focus=True, cold_min_kb=settings.cleanup_min_size_kb,
                                trend_days=settings.folder_history_days,
                                account_path=account.path, budget=budget)
     return account.account_id, key, json.dumps(_plain(parts), ensure_ascii=False), scan_store.utc_now_iso()
+
+
+def _fill(conn, account, generation: int, budget: float, parts: dict) -> None:
+    """옛 판이 남긴 요약에 없는 칸만 지금 센다 - 요약을 다시 만들면 결과 표를 통째로 읽는다."""
+
+    if "pass_seconds" not in parts:       # 판 .24.3 전
+        parts.update(_pass_facts(conn, account.account_id, generation, budget, parts.get("current_dirs") or 0))
+    if "left_out" not in parts:           # 판 .29.4 전
+        parts.update(_left_facts(conn, account.account_id, generation, account.path, parts["partial_details"]))
 
 
 def _stored_summary(conn, account_id: str, key) -> Optional[dict]:
@@ -221,9 +231,12 @@ class AccountScanSnapshot:
     # (`partial_read.describe`). 없으면(예전 요약) 화면은 수만 말한다.
     partial_details: List[tuple] = field(default_factory=list)
     # 아예 재지 못한 경로와 사유 `[(path, message), ...]`. 이것을 안 보여 주면
-    # 사용자에게는 "스캔이 그냥 실패했다"로만 보인다.
+    # 사용자에게는 "스캔이 그냥 실패했다"로만 보인다. 끝낸 바퀴와 재는 중인 바퀴의 것을 함께.
     failed_paths: List[tuple] = field(default_factory=list)
     failed_count: int = 0
+    # 끝낸 바퀴의 합계에 들지 않은 곳의 수 (`unread.counts`) - 못 읽은 곳 · 참고 · 규칙으로 뺀 곳. 통째로 못 잰 폴더
+    # (`failed_*`)는 따로다. 목록은 볼 때 읽는다 (`unread.load`) - 5초마다 읽는 여기에 싣기에는 길다.
+    left_out: dict = field(default_factory=dict)
     # 이 계정에서 가장 큰 파일들과 지난 세대 대비 변화
     # (`large_files.build` 에 그대로 넣을 수 있는 모양).
     large_files: List[tuple] = field(default_factory=list)
@@ -332,6 +345,7 @@ def _settled_parts(conn, state, current_gen, previous_gen, top_n, max_depth,
                 )
 
     facts = _generation_facts(conn, account_id, current_gen, budget)
+    details = scan_store.partial_details(conn, account_id, current_gen) if current_gen else []
     previous_total = (
         scan_store.measured_total_kb(conn, account_id, previous_gen) if previous_gen else None
     )
@@ -396,9 +410,8 @@ def _settled_parts(conn, state, current_gen, previous_gen, top_n, max_depth,
         "partial_paths": (
             scan_store.partial_paths(conn, account_id, current_gen) if current_gen else []
         ),
-        "partial_details": (
-            scan_store.partial_details(conn, account_id, current_gen) if current_gen else []
-        ),
+        "partial_details": details,
+        **_left_facts(conn, account_id, current_gen, account_path, details),
         # 과제 run 폴더마다 합계와 지난 스캔 대비. `_run_` 이 든 줄을 세대에서 훑으므로 요약을
         # 남길 때만 (`cold_folders` 와 같은 까닭).
         "runs": (
@@ -452,6 +465,14 @@ def _generation_facts(conn, account_id: str, generation, budget: float = pass_ti
         "current_measured_kb": scan_store.measured_total_kb(conn, account_id, generation),
         **_pass_facts(conn, account_id, generation, budget, dirs),
     }
+
+
+def _left_facts(conn, account_id: str, generation, account_path: str, details) -> dict:
+    """끝낸 바퀴의 합계에 들지 않은 곳의 수 (`AccountScanSnapshot.left_out`)."""
+
+    if not generation:
+        return {"left_out": {}}
+    return {"left_out": unread.met(conn, account_id, "", account_path, generation, details).counts()}
 
 
 def _pass_facts(conn, account_id: str, generation: int, budget: float, dirs: int) -> dict:
@@ -536,9 +557,11 @@ def get_status_snapshot(
                                    config.settings.growth_list_max_depth),
                 ) if current_gen else None
                 counted = settled is None and bool(current_gen)
-                if settled is None and remembered is not None:
+                if settled is not None:
+                    _fill(conn, account, current_gen, budget, settled)
+                elif remembered is not None:
                     settled = remembered[1]
-                elif settled is None:
+                else:
                     # 끝낸 세대가 있는데 요약이 없으면 결과 표를 직접 센다 - 계정 하나에 몇 초
                     # 걸릴 수 있어, 그동안은 읽기 묶음을 풀어 수집기 · 사용 기록이 쓸 틈을 준다
                     # (그 계정만 같은 시점을 포기한다). 세대가 없으면 셀 것도 없다.
@@ -546,11 +569,8 @@ def get_status_snapshot(
                         settled = _settled_parts(
                             conn, state, current_gen, previous_gen, top_n,
                             config.settings.growth_list_max_depth, budget=budget,
+                            account_path=account.path,
                         )
-                elif "pass_seconds" not in settled:
-                    # 판 .24.3 전에 남긴 요약 - 이 칸만 지금 센다 (다음 `prepare` · 스캔이 채워 남긴다)
-                    settled.update(_pass_facts(conn, account.account_id, current_gen, budget,
-                                               settled.get("current_dirs") or 0))
                 remembered = (key, settled, counted)
                 if cache is not None:
                     cache[account.account_id] = remembered
@@ -608,14 +628,16 @@ def get_status_snapshot(
                     partial_paths=settled["partial_paths"],
                     partial_details=[tuple(item) for item in
                                      settled.get("partial_details") or []],
-                    # 실패는 **작업 중인 세대** 기준으로 본다. 전부 실패하면
-                    # 완료 세대가 아예 생기지 않아, 완료 세대로 조회하면 정작
-                    # 사용자가 겪는 실패가 하나도 안 보인다.
+                    left_out=dict(settled.get("left_out") or {}),
+                    # 실패는 끝낸 세대와 **작업 중인 세대**를 함께 본다. 전부 실패하면
+                    # 완료 세대가 아예 생기지 않아, 완료 세대만 조회하면 정작
+                    # 사용자가 겪는 실패가 하나도 안 보인다. 작업 중인 세대만 보면 바퀴가
+                    # 끝나는 순간 사라진다 (2026-12-29 까지 그랬다).
                     failed_paths=scan_store.failed_paths(
-                        conn, account.account_id, state.working_generation
+                        conn, account.account_id, current_gen, state.working_generation
                     ),
                     failed_count=scan_store.failed_count(
-                        conn, account.account_id, state.working_generation
+                        conn, account.account_id, current_gen, state.working_generation
                     ),
                     # 진행 중인 세대로 본다. 완료 세대로 보면 스캔이 도는
                     # 동안에는 어제 값이 그대로 떠 있어 "지금 얼마나 찾았나"에

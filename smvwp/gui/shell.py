@@ -52,7 +52,7 @@ SCAN_PAGE_ICONS = {
     "scan.tab.overview": "gauge", "scan.tab.summary": "layers", "scan.tab.recent": "trend",
     "scan.tab.accounts": "users", "scan.tab.guide": "listcheck", "scan.tab.growth": "bars",
     "scan.tab.large": "file", "scan.tab.dirs": "folder", "scan.tab.runs": "play", "scan.tab.owners": "user",
-    "scan.tab.verify": "shield",
+    "scan.tab.verify": "shield", "scan.tab.unread": "noentry",
 }
 # 도구마다 칸 색 (`hue` 가 받는 이름 - 구역 · 등급 · 변화) - 오류 보고는 경보 색.
 TOOL_HUES = {
@@ -567,6 +567,7 @@ class SubItem(_Item):
     # 1080 화면(창 900px)에서 진단·오류 보고까지 굴리지 않고 보이게 줄인 높이 (2026-12-05).
     # 2026-12-06 '검색' 이 다시 보여 한 번 더 (28 -> 24, 도구 29 -> 27).
     # 2026-12-13 '검증별' 이 한 줄 늘어 도구 27 -> 26, 묶음 사이 8 -> 7.
+    # 2026-12-29 '못 읽은 곳 · 뺀 곳' 이 늘어 줄 사이 1 -> 0, 도구 26 -> 25, 묶음 사이 5 -> 4, 위 여백 12 -> 10.
     HEIGHT = 24
     # 그림 칸 - 줄기(`SubList`, x=21)가 칸 가운데를 지난다.
     NODE = QRectF(12.5, 3, 18, 18)
@@ -627,7 +628,7 @@ class SubItem(_Item):
 class ToolItem(_Item):
     """도구 - 창을 여는 것. 고른 상태가 없다. 아이콘은 도구마다 색 칸에 (`TOOL_HUES`, 2026-12-20)."""
 
-    HEIGHT = 26
+    HEIGHT = 25
 
     def __init__(self, icon: str, color="home", parent=None):
         super().__init__(color, parent)
@@ -667,7 +668,7 @@ class SubList(QWidget):
         self.setAttribute(Qt.WA_StyledBackground, False)
         self.box = QVBoxLayout(self)
         self.box.setContentsMargins(0, 0, 0, 0)
-        self.box.setSpacing(1)
+        self.box.setSpacing(0)
 
     @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
@@ -849,8 +850,8 @@ class Sidebar(QFrame):
         holder = QWidget()
         holder.setObjectName("sidebarBody")
         body = QVBoxLayout(holder)
-        body.setContentsMargins(12, 12, 12, 4)
-        body.setSpacing(5)
+        body.setContentsMargins(12, 10, 12, 4)
+        body.setSpacing(4)
         scroll.setWidget(holder)
         scroll.viewport().setAutoFillBackground(False)
         outer.addWidget(scroll, 1)
@@ -923,7 +924,7 @@ class Sidebar(QFrame):
         foot = QWidget()
         foot.setObjectName("sidebarFoot")
         foot_box = QVBoxLayout(foot)
-        foot_box.setContentsMargins(12, 6, 12, 10)
+        foot_box.setContentsMargins(12, 5, 12, 9)
         foot_box.setSpacing(6)
         self.status_card = ScanStatusCard()
         foot_box.addWidget(self.status_card)

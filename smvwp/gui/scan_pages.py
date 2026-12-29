@@ -43,7 +43,7 @@ from ..qt.QtWidgets import (
 )
 
 from .. import formatting, i18n, large_files, night_story, path_check, people, scan_digest, scan_store, tiers
-from .. import partial_read, pass_time, path_fit, run_history, workflow
+from .. import partial_read, pass_time, path_fit, run_history, unread, workflow
 from . import overview_widgets, path_actions, theme, visuals, widgets
 from .shell import Segmented
 
@@ -53,24 +53,24 @@ from .shell import Segmented
 # 계정 전부를 한 지침으로 냈다).
 # 검증별(`verify_page`, 2026-12-13)은 모든 계정을 가로지르는 쪽이라 맨 끝.
 # 최근 늘어난 곳(`recent_page`, 2026-12-16)도 모든 계정을 가로지르는 요약이라 요약 바로 다음.
+# 못 읽은 곳 · 뺀 곳(`unread_page`, 2026-12-29)은 맨 끝에 더했다.
 TAB_KEYS = ["scan.tab.overview", "scan.tab.summary", "scan.tab.recent", "scan.tab.accounts",
             "scan.tab.guide", "scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs",
-            "scan.tab.owners", "scan.tab.verify"]
+            "scan.tab.owners", "scan.tab.verify", "scan.tab.unread"]
 (TAB_OVERVIEW, TAB_SUMMARY, TAB_RECENT, TAB_ACCOUNTS, TAB_GUIDE, TAB_GROWTH, TAB_LARGE, TAB_DIRS,
- TAB_RUNS, TAB_OWNERS, TAB_VERIFY) = range(11)
+ TAB_RUNS, TAB_OWNERS, TAB_VERIFY, TAB_UNREAD) = range(12)
 
 OWNER_COLUMN_KEYS = ["owners.col.name", "owners.col.size", "owners.col.delta", "owners.col.files"]
 (OWNER_NAME, OWNER_SIZE, OWNER_DELTA, OWNER_FILES) = range(4)
 
-# 살펴볼 것 한 줄을 누르면 어느 탭으로 가나. 못 잰 것·덜 센 것은 증가 경로
-# 탭 설명에 사유가 나오므로 그쪽이다.
+# 살펴볼 것 한 줄을 누르면 어느 탭으로 가나.
 FINDING_TABS = {
     scan_digest.FINDING_LARGE_FILE: TAB_LARGE,
     scan_digest.FINDING_GROWTH: TAB_GROWTH,
     # 오래된 폴더는 용량 변화 탭에서 그 계정을 고른 채 '폴더 펼쳐 보기' 로 이어 본다.
     scan_digest.FINDING_COLD: TAB_GROWTH,
-    scan_digest.FINDING_FAILED: TAB_GROWTH,
-    scan_digest.FINDING_PARTIAL: TAB_GROWTH,
+    scan_digest.FINDING_FAILED: TAB_UNREAD,
+    scan_digest.FINDING_PARTIAL: TAB_UNREAD,
     # 계정을 통째로 건너뛴 것은 계정 탭에서 그 계정의 지난 결과와 함께 본다.
     scan_digest.FINDING_UNAVAILABLE: TAB_ACCOUNTS,
 }
@@ -475,30 +475,34 @@ def partial_parts(entry) -> list:
     return partial_read.describe_all(details)
 
 
-def partial_text(key: str, parts) -> str:
-    """`일부만 읽음 2곳 · 권한 없음 5` - 수 옆에 가장 많은 사유를 붙인다."""
+def missing_text(tally) -> str:
+    """'못 읽은 곳 1,234' - 작은 자리뿐이면 '참고 · 못 연 곳 3'."""
 
-    text = i18n.t(key, count=len(parts))
-    why = partial_read.reasons_text(partial_read.totals(parts), limit=1)
-    return f"{text} · {why}" if why else text
+    if tally.unread:
+        return i18n.t("unread.button", count=f"{tally.unread:,}")
+    return i18n.t("unread.button_minor", count=f"{tally.minor:,}")
 
 
-def scan_warning_chips(entry, account) -> list:
-    """덜 센 경로·못 잰 경로를 알약으로 `[(글, 종류, 툴팁)]` - 경로와 사유는 툴팁에."""
+def missing_chips(entry, account) -> list:
+    """이 계정 크기에 빠져 있는 못 읽은 곳을 알약 하나로 `[(글, 종류, 툴팁)]` - 없으면 `[]`.
 
-    chips = []
-    if entry.partial_paths:
-        parts = partial_parts(entry)
-        chips.append((
-            partial_text("scan.band.partial", parts), "stale",
-            partial_read.tooltip(parts, account.path),
-        ))
+    글은 '못 읽은 곳 25 · 권한 없음' (수와 가장 많은 까닭), 작은 자리뿐이면 조용한 '참고'. 수는 옆 메뉴 · 요약 · 현황 ·
+    '못 읽은 곳 · 뺀 곳' 쪽과 같은 셈이다 (`unread.tally`) - 예전에는 '일부만 읽음 3곳' 처럼 폴더 수라 서로 달랐다. 폴더마다의
+    보기는 툴팁에."""
+
+    tally = unread.tally(entry, account.path)
+    if not (tally.unread or tally.minor):
+        return []
+    text = missing_text(tally)
+    reason = unread.main_reason(entry, account.path)
+    tips = []
     if entry.failed_count:
-        chips.append((
-            i18n.t("scan.band.failed", count=entry.failed_count), "tier_alert",
-            scan_failure_text(entry, account.name),
-        ))
-    return chips
+        tips.append(scan_failure_text(entry))
+    if entry.partial_paths:
+        tips.append(partial_read.tooltip(partial_parts(entry), account.path))
+    tips.append(i18n.t("unread.where_all"))
+    return [(f"{text} · {unread.reason_name(reason)}" if reason else text,
+             "tier_warn" if tally.unread else "soft", "\n\n".join(tips))]
 
 
 def removed_item(path: str, size_kb) -> "widgets.NumericItem":
@@ -531,12 +535,10 @@ def _entry_for(snapshot, account_id):
     )
 
 
-def scan_failure_text(entry, account_name: str) -> str:
+def scan_failure_text(entry) -> str:
     """스캔에서 재지 못한 경로를 사유와 함께 몇 개 보여 준다.
 
-    개수만 알려 주면 "왜?"에 답하지 못해 사용자가 할 수 있는 일이 없다.
-    경로와 사유를 함께 보여 주면 권한 요청이든 대상 제외든 바로 판단할 수
-    있다."""
+    개수만 알려 주면 "왜?"에 답하지 못해 사용자가 할 수 있는 일이 없다."""
 
     lines = [i18n.t("scan.failed_warning", count=entry.failed_count)]
     for path, message in (getattr(entry, "failed_paths", None) or [])[:3]:
@@ -567,6 +569,8 @@ class SummaryPage(QWidget):
 
     # 살펴볼 것 한 줄을 눌렀다 (계정 id, 갈 탭).
     finding_chosen = pyqtSignal(str, int)
+    # '못 읽은 곳 N' · '뺀 곳 N' 을 눌렀다 (`unread.GROUPS` 의 어느 묶음).
+    unread_chosen = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -632,16 +636,14 @@ class SummaryPage(QWidget):
         caption_row = QHBoxLayout()
         caption_row.setSpacing(8)
         caption_row.addWidget(self.findings_caption)
-        # 못 읽은 곳 - 어디를 어느 단계에서 왜, 그래서 무엇을 못 얻었나 (`unread_dialog`, 2026-12-16)
-        self.unread_button = QPushButton()
-        self.unread_button.setObjectName("chipButton")
-        self.unread_button.setCursor(Qt.PointingHandCursor)
-        self.unread_button.clicked.connect(self.open_unread)
-        self.unread_button.setVisible(False)
-        caption_row.addWidget(self.unread_button)
+        # 이 계정 크기에 빠져 있는 곳 - 못 읽은 곳과 일부러 뺀 곳. 누르면 그 쪽 (`unread_page`).
+        self._unread_group = unread.UNREAD
+        self.unread_button = self._chip_button(lambda: self.unread_chosen.emit(self._unread_group))
+        self.skipped_button = self._chip_button(lambda: self.unread_chosen.emit(unread.SKIPPED))
+        for button in (self.unread_button, self.skipped_button):
+            caption_row.addWidget(button)
         caption_row.addStretch(1)
         left.addLayout(caption_row)
-        self._unread = []
         self.findings_hint = QLabel()
         self.findings_hint.setObjectName("caption")
         self.findings_hint.setWordWrap(True)
@@ -701,6 +703,16 @@ class SummaryPage(QWidget):
         right.addStretch(0)
         body.addLayout(right, 2)
         layout.addLayout(body, 1)
+
+    @staticmethod
+    def _chip_button(call) -> QPushButton:
+        button = QPushButton()
+        button.setObjectName("chipButton")
+        button.setProperty("flat", True)      # 고르는 메뉴가 아니다 - 오른쪽에 화살표 자리가 없다
+        button.setCursor(Qt.PointingHandCursor)
+        button.clicked.connect(lambda _checked=False: call())
+        button.setVisible(False)
+        return button
 
     def retranslate(self) -> None:
         self.findings_caption.setText(i18n.t("digest.findings_heading"))
@@ -884,42 +896,27 @@ class SummaryPage(QWidget):
         self.growth_empty.setVisible(not rows)
         self.growth_empty.setText(i18n.t("digest.no_compare"))
 
-    def show_unread(self, places) -> None:
-        """'못 읽은 곳 N' 알약 - 없으면 숨긴다. 툴팁에 단계별 수.
+    def show_unread(self, tally) -> None:
+        """'못 읽은 곳 N' · '뺀 곳 N' 알약 (`unread.Tally`) - 없는 것은 숨긴다.
 
-        작은 자리 (`unread.Place.minor` - 1GB 미만 폴더 안이거나 . 으로 시작하는 숨김)는 수에 넣지 않고
-        툴팁에 따로 - 그것뿐이면 흐린 '참고 · 못 연 곳 N' (2026-12-21 사용자 "1GB 미만이면 그냥 참고
-        차원으로 띄워 주고 상세 보기 하면 이런 게 있었다 정도면"). 창에는 다 있다 (맨 아래 흐리게)."""
+        작은 자리(1GB 미만 폴더 안이거나 . 으로 시작하는 숨김)는 수에 넣지 않고 툴팁에 따로 - 그것뿐이면 흐린
+        '참고 · 못 연 곳 N' (2026-12-21 사용자 "1GB 미만이면 그냥 참고 차원으로")."""
 
-        from .. import unread
-
-        self._unread = list(places or ())
-        self.unread_button.setVisible(bool(self._unread))
-        if not self._unread:
-            return
-        major = [place for place in self._unread if not place.minor]
-        minor = len(self._unread) - len(major)
-        counts = unread.stage_counts(major)
+        self._unread_group = unread.UNREAD if tally.unread else unread.MINOR
         lines = [i18n.t("unread.button_tip")]
-        lines += [i18n.t("unread.stage_count", stage=i18n.t(f"unread.stage.{stage}"), count=counts[stage])
-                  for stage in unread.STAGES if counts.get(stage)]
-        if minor:
-            lines.append(i18n.t("unread.minor_count", count=minor))
-        if major:
-            self.unread_button.setText(i18n.t("unread.button", count=len(major)))
-        else:
-            self.unread_button.setText(i18n.t("unread.button_minor", count=minor))
-        self.unread_button.setProperty("tone", "warn" if major else "quiet")
-        self.unread_button.style().unpolish(self.unread_button)
-        self.unread_button.style().polish(self.unread_button)
+        if tally.minor:
+            lines.append(i18n.t("unread.minor_count", count=f"{tally.minor:,}"))
+        self.unread_button.setVisible(bool(tally.unread or tally.minor))
+        self.unread_button.setText(missing_text(tally))
         self.unread_button.setToolTip("\n".join(lines))
-
-    def open_unread(self):
-        from .unread_dialog import UnreadDialog
-
-        dialog = UnreadDialog(self._unread, self)
-        dialog.show()
-        return dialog
+        self.unread_button.setProperty("tone", "warn" if tally.unread else "quiet")
+        self.skipped_button.setVisible(bool(tally.skipped))
+        self.skipped_button.setText(i18n.t("unread.button_skipped", count=f"{tally.skipped:,}"))
+        self.skipped_button.setToolTip(i18n.t("unread.button_skipped_tip"))
+        self.skipped_button.setProperty("tone", "plain")
+        for button in (self.unread_button, self.skipped_button):
+            button.style().unpolish(button)
+            button.style().polish(button)
 
     # 지난밤 칸이 한꺼번에 보이는 줄 수 - 넘으면 굴린다
     NIGHT_ROWS_SHOWN = 4
@@ -1201,6 +1198,7 @@ class AccountsPage(QWidget):
     # 곧장 파고들 수 있게.
     account_selected = pyqtSignal(str)
     account_opened = pyqtSignal(str)
+    unread_opened = pyqtSignal(str)     # 비고의 '못 읽은 곳' 을 눌렀다
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1224,6 +1222,7 @@ class AccountsPage(QWidget):
         for column in (SCAN_ACCT_KIND, SCAN_ACCT_PROGRESS, SCAN_ACCT_MEASURED, SCAN_ACCT_NOTE):
             table.setItemDelegateForColumn(column, self.cells)
         table.itemSelectionChanged.connect(self._on_row_selected)
+        table.cellClicked.connect(self._on_clicked)
         table.cellDoubleClicked.connect(self._on_row_opened)
         self.table = table
         layout.addWidget(table, 1)
@@ -1244,6 +1243,11 @@ class AccountsPage(QWidget):
         account_id = self._account_at(self.table.currentRow())
         if account_id:
             self.account_selected.emit(account_id)
+
+    def _on_clicked(self, row: int, column: int) -> None:
+        note = self.table.item(row, SCAN_ACCT_NOTE) if column == SCAN_ACCT_NOTE else None
+        if note is not None and note.data(widgets.CellDelegate.CHIP_ROLE):
+            self.unread_opened.emit(self._account_at(row))
 
     def _on_row_opened(self, row: int, _column: int) -> None:
         account_id = self._account_at(row)
@@ -1276,7 +1280,9 @@ class AccountsPage(QWidget):
         # 매번 비우고 다시 채운다.
         table.setRowCount(0)
         table.setRowCount(len(accounts))
-        hues = self._show_band(entries, accounts)
+        missing = {account.account_id: missing_chips(entries[account.account_id], account)
+                   for account in accounts if account.account_id in entries}
+        hues = self._show_band(entries, accounts, missing)
         largest = max((entries[account.account_id].measured_kb or 0
                        for account in accounts if account.account_id in entries), default=0)
 
@@ -1368,28 +1374,17 @@ class AccountsPage(QWidget):
             last_item.setTextAlignment(Qt.AlignCenter)
             table.setItem(row, SCAN_ACCT_LAST, last_item)
 
-            notes = []
-            tips = []
-            if entry.failed_count:
-                notes.append(i18n.t("scan.acct.note_failed", count=entry.failed_count))
-                tips.append(scan_failure_text(entry, account.name))
-            if entry.partial_paths:
-                # 몇 곳인지에 더해 가장 많은 사유를 칸에, 어디를 왜 못 읽었나는 툴팁에.
-                parts = partial_parts(entry)
-                notes.append(partial_text("scan.acct.note_partial", parts))
-                tips.append(partial_read.tooltip(parts, account.path))
-            note_item = QTableWidgetItem("  ·  ".join(notes) if notes else "")
-            note_item.setToolTip("\n\n".join(tips))
-            if entry.failed_count or entry.partial_paths:
-                note_item.setForeground(QColor(theme.tier_text(tiers.WARN)))
-                # 칸의 말 전부를 알약으로 - 실패는 경고, 덜 센 것만이면 자료 품질 (돌빛).
-                note_item.setData(widgets.CellDelegate.CHIP_ROLE, (
-                    note_item.text(), "tier_warn" if entry.failed_count else "stale"))
+            note_item = QTableWidgetItem("")
+            for text, kind, tip in missing[account.account_id]:
+                note_item.setText(text)
+                note_item.setToolTip(tip)
+                note_item.setData(widgets.CellDelegate.CHIP_ROLE, (text, kind))
             table.setItem(row, SCAN_ACCT_NOTE, note_item)
         fit_table(table)
 
-    def _show_band(self, entries, accounts) -> dict:
-        """표 위 요약 띠. 계정 id -> 막대 색 이름을 돌려준다 (표의 찾은 용량 막대가 같은 색)."""
+    def _show_band(self, entries, accounts, missing: Optional[dict] = None) -> dict:
+        """표 위 요약 띠. 계정 id -> 막대 색 이름을 돌려준다 (표의 찾은 용량 막대가 같은 색). `missing` 은 계정마다
+        `missing_chips`."""
 
         seen = [(account, entries[account.account_id]) for account in accounts
                 if account.account_id in entries]
@@ -1426,28 +1421,13 @@ class AccountsPage(QWidget):
                 total=f"{entry.baseline_total or 0:,}")))
         self.share.set_parts(parts, int(whole) or None)
         chips = []
-        failed = sum(entry.failed_count or 0 for _account, entry in seen)
-        partial = sum(len(entry.partial_paths or []) for _account, entry in seen)
-        # 계정마다 덜 센 곳과 사유 - 띠 알약의 툴팁 (어느 계정을 열어 볼지).
-        partial_lines = []
-        partial_all = []
-        for account, entry in seen:
-            if entry.partial_paths:
-                parts = partial_parts(entry)
-                partial_all += parts
-                why = partial_read.reasons_text(partial_read.totals(parts))
-                partial_lines.append(i18n.t(
-                    "partial.band.account", name=account.name, count=len(parts))
-                    + (f" ({why})" if why else ""))
+        # 못 읽은 곳이 있는 계정 (작은 자리뿐인 계정은 말고) - 어느 계정을 열어 볼지는 툴팁에. 수는 더하지 않는다.
+        lacking = [f"{account.name}: {text}" for account, _entry in seen
+                   for text, kind, _tip in (missing or {}).get(account.account_id, ()) if kind == "tier_warn"]
         pending = sum(entry.pending_baseline_count or 0 for _account, entry in seen)
-        if failed:
-            chips.append((i18n.t("scan.acct.note_failed", count=failed), "tier_warn",
-                          i18n.t("scan.acct.band.failed_tip")))
-        if partial:
-            why = partial_read.reasons_text(partial_read.totals(partial_all), limit=1)
-            text = i18n.t("scan.acct.note_partial", count=partial)
-            chips.append((f"{text} · {why}" if why else text, "stale",
-                          "\n".join([i18n.t("scan.acct.band.partial_tip")] + partial_lines)))
+        if lacking:
+            chips.append((i18n.t("scan.acct.band.missing", count=len(lacking)), "tier_warn",
+                          "\n".join([i18n.t("scan.acct.band.missing_tip")] + lacking)))
         if pending:
             chips.append((i18n.t("scan.acct.band.pending", count=f"{pending:,}"), "soft",
                           i18n.t("scan.acct.band.pending_tip")))
@@ -1539,7 +1519,7 @@ class GrowthPage(QWidget):
             # 실패했다"일 수 있다. 그 경우 실패 사유를 보여 주지 않으면 스캔이
             # 즉시 끝나 버린 것처럼만 보인다.
             if entry is not None and entry.failed_count:
-                self.caption.setText(scan_failure_text(entry, account.name))
+                self.caption.setText(scan_failure_text(entry))
             else:
                 self.caption.setText(i18n.t("scan.no_baseline", account=account.name))
             return
@@ -1550,7 +1530,7 @@ class GrowthPage(QWidget):
         # 문장으로 붙였다 - 이제 요약 띠의 알약으로 세우고 경로와 사유는 툴팁에 둔다.
         notice = "" if self._compact else _root_note(account.path)
         self.band.setVisible(True)
-        self._warning_chips = scan_warning_chips(entry, account)
+        self._warning_chips = missing_chips(entry, account)
 
         # 채우는 동안은 정렬을 끈다 (행마다 다시 정렬하면 칸이 엉뚱한 행에 꽂힌다).
         table.setSortingEnabled(False)

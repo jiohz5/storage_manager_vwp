@@ -10,7 +10,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 from .db import (
     BASELINE,
@@ -242,7 +242,7 @@ def reset_generation(conn: sqlite3.Connection, account_id: str, kind: str, gener
     conn.execute("DELETE FROM scan_checkpoints WHERE account_id = ? AND kind = ? AND generation = ?",
                  (account_id, kind, generation))
     for table in ("baseline_results", "baseline_large_files", "baseline_large_dirs",
-                  "baseline_verify_files", "baseline_owners"):
+                  "baseline_verify_files", "baseline_left_out", "baseline_owners"):
         conn.execute(f"DELETE FROM {table} WHERE account_id = ? AND generation = ?", (account_id, generation))
     conn.commit()
 
@@ -391,21 +391,32 @@ def last_processed(
 
 
 def failed_paths(
-    conn: sqlite3.Connection, account_id: str, generation: int, limit: int = 20
+    conn: sqlite3.Connection, account_id: str, *generations: Optional[int], limit: int = 20
 ) -> List[tuple]:
-    """이번 세대에서 아예 재지 못한 경로와 사유 `[(path, message), ...]`.
+    """그 세대들에서 아예 재지 못한 경로와 사유 `[(path, message), ...]` - 같은 경로는 뒤 세대의 것 하나.
 
     `partial_paths`(일부만 읽혀 값은 남은 경우)와 구분한다. 이쪽은 값이 아예
     없으므로, 왜 못 쟀는지 사용자에게 보여 주지 않으면 "스캔이 그냥 실패했다"로만
-    보인다."""
+    보인다.
 
+    화면과 보고서는 **끝낸 세대와 재는 중인 세대**를 함께 준다. 2026-12-29 까지는 재는 중인 세대만 봐서, 바퀴가 끝나는
+    순간 (재는 중인 세대가 다음 번호로 넘어가) 못 잰 폴더가 화면에서 사라졌다."""
+
+    marks, keys = _generation_keys(generations)
+    if not keys:
+        return []
     rows = conn.execute(
-        "SELECT path, error_message FROM scan_checkpoints WHERE account_id = ? "
-        "AND kind = 'baseline' AND generation = ? AND status = 'error' "
-        "ORDER BY path LIMIT ?",
-        (account_id, generation, limit),
+        "SELECT path, error_message, MAX(generation) FROM scan_checkpoints WHERE account_id = ? "
+        f"AND kind = 'baseline' AND generation IN ({marks}) AND status = 'error' "
+        "GROUP BY path ORDER BY path LIMIT ?",      # MAX 하나면 SQLite 가 나머지 칸도 그 줄에서 준다
+        (account_id, *keys, limit),
     ).fetchall()
     return [(row["path"], row["error_message"] or "") for row in rows]
+
+
+def _generation_keys(generations: Iterable[Optional[int]]) -> "tuple[str, list]":
+    keys = sorted({generation for generation in generations if generation})
+    return ",".join("?" for _ in keys), keys
 
 
 def has_progress(conn: sqlite3.Connection, account_id: str, kind: str, generation: int) -> bool:
@@ -421,11 +432,16 @@ def has_progress(conn: sqlite3.Connection, account_id: str, kind: str, generatio
     return row is not None
 
 
-def failed_count(conn: sqlite3.Connection, account_id: str, generation: int) -> int:
+def failed_count(conn: sqlite3.Connection, account_id: str, *generations: Optional[int]) -> int:
+    """`failed_paths` 와 같은 경로의 수."""
+
+    marks, keys = _generation_keys(generations)
+    if not keys:
+        return 0
     return conn.execute(
-        "SELECT COUNT(*) FROM scan_checkpoints WHERE account_id = ? AND kind = 'baseline' "
-        "AND generation = ? AND status = 'error'",
-        (account_id, generation),
+        "SELECT COUNT(DISTINCT path) FROM scan_checkpoints WHERE account_id = ? AND kind = 'baseline' "
+        f"AND generation IN ({marks}) AND status = 'error'",
+        (account_id, *keys),
     ).fetchone()[0]
 
 
