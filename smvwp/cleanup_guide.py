@@ -99,6 +99,8 @@ class Guide:
     cold_days: int = 180
     # 대조를 읽지 못했으면 False - 백업 두 단계가 비어 있어도 '없음' 이 아니라 '모름' 이다.
     health_known: bool = True
+    # 지난 바퀴의 대조인가 - 스캔이 도는 동안 (`health.HealthSummary.older`).
+    health_older: bool = False
     # 계정 하나만 보는 지침이면 그 계정 (`build(account_id=)`). None 이면 모든 계정.
     account_id: Optional[str] = None
     account_name: str = ""
@@ -243,7 +245,9 @@ def build(health_summary, snapshot, accounts, cold_days: int = 180,
         _finish(GuideStep(STEP_COLD), mine(cold)),
         _finish(GuideStep(STEP_LARGE), mine(large)),
     ]
+    older = getattr(health_summary, "older", frozenset())
     return Guide(steps=steps, cold_days=cold_days, health_known=health_summary is not None,
+                 health_older=bool(older) if account_id is None else account_id in older,
                  account_id=account_id,
                  account_name=names.get(account_id, account_id) if account_id is not None else "")
 

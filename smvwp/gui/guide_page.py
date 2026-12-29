@@ -364,6 +364,8 @@ class GuidePage(QWidget):
         chips = []
         if not guide.health_known:
             chips.append((i18n.t("guide.chip.no_health"), "stale", i18n.t("guide.chip.no_health_tip")))
+        if guide.health_older:
+            chips.append((i18n.t("guide.chip.older"), "stale", i18n.t("guide.chip.older_tip")))
         backed = guide.step(cleanup_guide.STEP_BACKED_UP)
         coarse = sum(1 for item in backed.items if item.coarse)
         if coarse:

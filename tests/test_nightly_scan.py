@@ -552,7 +552,7 @@ class NightlyScanOrchestratorTests(unittest.TestCase):
         with scan_store.session(self.data_dir) as conn:
             saved = [row[0] for row in conn.execute("SELECT account_id FROM health_results")]
         self.assertEqual(saved, [self.account.account_id])
-        with patch("smvwp.scan_store.tree_entries", side_effect=AssertionError("다시 대조했다")):
+        with patch("smvwp.scan_store.laps.every", side_effect=AssertionError("다시 대조했다")):
             health.check_all(self.data_dir, self.config)
 
     def two_generations(self, recorded_times=True):

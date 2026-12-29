@@ -249,7 +249,7 @@ class RememberedScanPartsTests(unittest.TestCase):
     def scan_reads(self, cache):
         from smvwp import nightly_scan, scan_store
 
-        with patch("smvwp.scan_store.tree_entries", wraps=scan_store.tree_entries) as trees, \
+        with patch("smvwp.scan_store.laps.every", wraps=scan_store.laps.every) as trees, \
                 patch("smvwp.scan_status._settled_parts", wraps=nightly_scan._settled_parts) as parts:
             dashboard.read_dashboard(self.data_dir, self.config, cache=cache)
         return trees.call_count + parts.call_count

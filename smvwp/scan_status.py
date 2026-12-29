@@ -101,11 +101,9 @@ def save_summaries(data_dir: Path, config: config_module.AppConfig) -> int:
     """계정마다 완료된 세대의 스캔 탭 요약을 남긴다 - 창이 열 때마다 읽지 않게.
 
     세대가 그대로인 계정은 건너뛴다 (이미 남겼다). 설정에서 빠진 계정의 줄은 지운다.
-    새로 남긴 계정 수를 준다. 야간 스캔이 끝날 때와 `smvwp_cli.py prepare` 가 부른다."""
+    새로 남긴 계정 수를 준다. 야간 스캔이 끝날 때와 `smvwp_cli.py prepare` 가 부른다. 스캔은 계정을 다 잰
+    자리에서도 하나씩 남긴다 (`save_summary`)."""
 
-    settings = config.settings
-    top_n, max_depth = settings.detail_scan_top_n, settings.growth_list_max_depth
-    budget = settings.detail_task_timeout_seconds
     with scan_store.session(data_dir) as conn:
         states = scan_store.account_states(conn)
         saved = {
@@ -114,24 +112,10 @@ def save_summaries(data_dir: Path, config: config_module.AppConfig) -> int:
         }
         rows = []
         for account in config.accounts:
-            state = states.get(account.account_id)
-            current_gen = state.last_completed_generation if state else None
-            if not current_gen:
-                continue
-            key = _summary_key(account.account_id, current_gen, top_n, max_depth)
-            if saved.get(account.account_id) == key:
-                continue
-            fillable = _summary_key(account.account_id, current_gen, top_n, max_depth, SUMMARY_FILLABLE)
-            parts = _stored_summary(conn, account.account_id, fillable)
-            if parts is not None:
-                parts.update(_pass_facts(conn, account.account_id, current_gen, budget, parts.get("current_dirs") or 0))
-            else:
-                parts = _settled_parts(conn, state, current_gen, current_gen - 1, top_n, max_depth,
-                                       focus=True, cold_min_kb=settings.cleanup_min_size_kb,
-                                       trend_days=settings.folder_history_days,
-                                       account_path=account.path, budget=budget)
-            rows.append((account.account_id, key, json.dumps(_plain(parts), ensure_ascii=False),
-                         scan_store.utc_now_iso()))
+            row = _summary_row(conn, account, states.get(account.account_id), config.settings,
+                               saved.get(account.account_id))
+            if row is not None:
+                rows.append(row)
         ids = [account.account_id for account in config.accounts]
         conn.execute(
             f"DELETE FROM scan_summaries WHERE account_id NOT IN ({','.join('?' * len(ids))})",
@@ -140,6 +124,42 @@ def save_summaries(data_dir: Path, config: config_module.AppConfig) -> int:
         conn.executemany("INSERT OR REPLACE INTO scan_summaries VALUES (?, ?, ?, ?)", rows)
         conn.commit()
     return len(rows)
+
+
+def save_summary(conn, account, settings) -> None:
+    """계정 하나의 요약을 남긴다 - 스캔이 그 계정을 다 잰 자리에서 (`nightly_scan.finish_generation`).
+
+    실행이 끝날 때 한꺼번에 남기면, 창이 스스로 세는 것에는 없는 run · 오래된 폴더가 다른 계정이 다 끝날 때까지
+    빈다. 프로젝트 뒤에 백업이 이어 도는 밤이면 아침까지, 주말이면 월요일까지다 (2026-12-29)."""
+
+    state = scan_store.account_states(conn).get(account.account_id)
+    row = _summary_row(conn, account, state, settings)
+    if row is not None:
+        conn.execute("INSERT OR REPLACE INTO scan_summaries VALUES (?, ?, ?, ?)", row)
+        conn.commit()
+
+
+def _summary_row(conn, account, state, settings, saved_key: Optional[str] = None) -> Optional[tuple]:
+    """그 계정이 끝낸 세대의 요약 한 줄 (`scan_summaries`). 끝낸 세대가 없거나 이미 남긴 것이면 None."""
+
+    top_n, max_depth = settings.detail_scan_top_n, settings.growth_list_max_depth
+    budget = settings.detail_task_timeout_seconds
+    current_gen = state.last_completed_generation if state else None
+    if not current_gen:
+        return None
+    key = _summary_key(account.account_id, current_gen, top_n, max_depth)
+    if saved_key == key:
+        return None
+    fillable = _summary_key(account.account_id, current_gen, top_n, max_depth, SUMMARY_FILLABLE)
+    parts = _stored_summary(conn, account.account_id, fillable)
+    if parts is not None:
+        parts.update(_pass_facts(conn, account.account_id, current_gen, budget, parts.get("current_dirs") or 0))
+    else:
+        parts = _settled_parts(conn, state, current_gen, current_gen - 1, top_n, max_depth,
+                               focus=True, cold_min_kb=settings.cleanup_min_size_kb,
+                               trend_days=settings.folder_history_days,
+                               account_path=account.path, budget=budget)
+    return account.account_id, key, json.dumps(_plain(parts), ensure_ascii=False), scan_store.utc_now_iso()
 
 
 def _stored_summary(conn, account_id: str, key) -> Optional[dict]:
@@ -288,9 +308,8 @@ def _settled_parts(conn, state, current_gen, previous_gen, top_n, max_depth,
                    budget: float = pass_time.DEFAULT_BUDGET) -> dict:
     """완료된 세대에만 매인 값들. 세대가 바뀌기 전에는 달라지지 않는다.
 
-    두 스캔의 날짜는 세대를 끝낼 때 남긴 시각을 먼저 쓴다. 결과 표에서 찾으면
-    (`generation_completed_at`) 세대의 행을 전부 읽는다 - 계정마다 두 번, 창을
-    열 때마다. 남긴 시각이 없는 예전 DB 에서만 결과 표로 간다.
+    두 스캔의 날짜는 세대를 끝낼 때 남긴 시각을 먼저 쓴다. 남긴 시각이 없는 예전 DB 에서만
+    결과 표에서 찾는다 (`generation_completed_at` - 재는 단위의 줄만 읽는다).
 
     증가 경로는 **증감의 크기 순**이다 - 증가 순으로 자르면 크게 정리한 곳이 목록에서
     빠진다. `focus` 면 줄마다 변화가 그 안의 어디에 몰렸는지(`scan_store.change_focus`)
@@ -505,7 +524,10 @@ def get_status_snapshot(
             previous_gen = current_gen - 1 if current_gen else None
             key = (current_gen, top_n, config.settings.growth_list_max_depth)
             remembered = cache.get(account.account_id) if cache is not None else None
-            if remembered is None or remembered[0] != key:
+            if remembered is not None and remembered[0] != key:
+                remembered = None
+            # 스스로 센 것(`counted`)에는 run · 오래된 폴더가 없다 - 그사이 스캔이 요약을 남겼으면 그것으로 바꾼다.
+            if remembered is None or remembered[2]:
                 # 기억이 없으면(창을 처음 열었거나 세대가 바뀌었으면) 야간 스캔이 남긴
                 # 요약부터 본다 - 결과 표를 줄마다 찾는 것보다 한 줄 읽기가 훨씬 싸다.
                 settled = _stored_summary(
@@ -513,7 +535,10 @@ def get_status_snapshot(
                     _readable_keys(account.account_id, current_gen, top_n,
                                    config.settings.growth_list_max_depth),
                 ) if current_gen else None
-                if settled is None:
+                counted = settled is None and bool(current_gen)
+                if settled is None and remembered is not None:
+                    settled = remembered[1]
+                elif settled is None:
                     # 끝낸 세대가 있는데 요약이 없으면 결과 표를 직접 센다 - 계정 하나에 몇 초
                     # 걸릴 수 있어, 그동안은 읽기 묶음을 풀어 수집기 · 사용 기록이 쓸 틈을 준다
                     # (그 계정만 같은 시점을 포기한다). 세대가 없으면 셀 것도 없다.
@@ -526,7 +551,7 @@ def get_status_snapshot(
                     # 판 .24.3 전에 남긴 요약 - 이 칸만 지금 센다 (다음 `prepare` · 스캔이 채워 남긴다)
                     settled.update(_pass_facts(conn, account.account_id, current_gen, budget,
                                                settled.get("current_dirs") or 0))
-                remembered = (key, settled)
+                remembered = (key, settled, counted)
                 if cache is not None:
                     cache[account.account_id] = remembered
             settled = remembered[1]

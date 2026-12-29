@@ -35,6 +35,7 @@ from typing import Dict, List, Optional, Tuple
 
 from . import atomic, config as config_module
 from . import formatting, i18n, large_files, loadreport, loadstat, scan_store, store, tiers, workflow
+from .scan_store import laps
 
 logger = logging.getLogger(__name__)
 
@@ -450,42 +451,27 @@ def build_cleanup_candidates(
             if not current:
                 continue
 
-            rows = conn.execute(
-                "SELECT generation, path, size_kb FROM baseline_results "
-                "WHERE account_id = ? ORDER BY generation",
-                (account.account_id,),
-            ).fetchall()
-
-            by_path: Dict[str, List[tuple]] = {}
-            for row in rows:
-                by_path.setdefault(row["path"], []).append((row["generation"], row["size_kb"]))
-
-            for path, history in by_path.items():
-                generations = [gen for gen, _ in history]
-                if current not in generations:
-                    # 최신 세대에 없다 = 이미 사라졌거나 이름이 바뀐 경로.
+            # 최신 세대의 큰 폴더만 본다 - 거기 없으면 이미 사라졌거나 이름이 바뀐 경로고, 크기가 그대로여야
+            # 후보라 다른 세대에서도 크다.
+            sizes = {row["path"]: row["size_kb"] for row in laps.big(
+                conn, account.account_id, current, settings.cleanup_min_size_kb, "path, size_kb")}
+            seen = {path: [current] for path in sizes}
+            for generation in laps.generations(conn, account.account_id):
+                if generation == current:
                     continue
-                if len(history) < 2:
-                    # 관찰 이력이 한 세대뿐이면 "변화 없음"을 주장할 수 없다.
-                    continue
-                sizes = [size for _, size in history]
-                latest_size = history[-1][1]
-                if latest_size is None or latest_size < settings.cleanup_min_size_kb:
-                    continue
-                if len(set(sizes)) != 1:
-                    continue  # 한 번이라도 크기가 변했으면 후보 아님
-                candidates.append(
-                    CleanupCandidate(
-                        account_name=account.name,
-                        path=path,
-                        size_kb=latest_size,
-                        first_seen_generation=generations[0],
-                        generations_observed=len(history),
-                        unchanged=True,
-                    )
-                )
+                for path, row in laps.at(conn, account.account_id, generation, seen, "path, size_kb").items():
+                    if row["size_kb"] == sizes[path]:
+                        seen[path].append(generation)
+                    else:
+                        del seen[path]      # 한 번이라도 크기가 변했으면 후보 아님
+            candidates += [
+                CleanupCandidate(account_name=account.name, path=path, size_kb=sizes[path],
+                                 first_seen_generation=min(found), generations_observed=len(found), unchanged=True)
+                for path, found in seen.items()
+                if len(found) > 1       # 한 세대뿐이면 "변화 없음"을 주장할 수 없다
+            ]
 
-    candidates.sort(key=lambda item: item.size_kb, reverse=True)
+    candidates.sort(key=lambda item: (-item.size_kb, item.account_name, item.path))
     return candidates
 
 
@@ -715,62 +701,6 @@ def prune_old_reports(
 # 이므로, 그 경우 개수는 정확히 적고 목록만 자른다 (실패 경로와 같은 규칙).
 NEW_TASKS_IN_REPORT = 30
 
-# `_run_`을 찾는 LIKE 패턴. `_`는 LIKE에서 한 글자 와일드카드라 이스케이프가
-# 필수다 - 안 하면 "아무 글자 + run + 아무 글자"가 되어 `arunb` 같은 것도 걸린다.
-_RUN_LIKE_PATTERN = "%\\_run\\_%"
-
-
-def _new_run_dirs_for(conn, account: config_module.Account) -> "tuple":
-    """이 계정에서 직전 세대 이후 새로 생긴 과제 실행 디렉터리.
-
-    `([(표시이름, 경로, 크기KB, 단계디렉터리목록), ...], 판단보류수)` 를 준다.
-    비교 대상 세대가 없으면(첫 스캔) 빈 목록 - `scan_store.new_paths`가 그렇게
-    판정한다.
-
-    **직전 스캔이 그 자리를 들여다본 경우만** 새것이라고 부른다. 스캔이 남기는
-    경로는 그 밤에 실제로 걸어 들어간 곳이고 그 범위는 밤마다 다르다 (쪼개짐·
-    권한·시간 초과). 단순 차집합으로 보면 옛날 과제가 새로 생긴 것으로 올라온다
-    - 실제로 그렇게 보였다. 판단을 보류한 수는 함께 돌려주어 섹션에 적는다.
-    """
-
-    state = scan_store.get_account_state(conn, account.account_id)
-    generation = state.last_completed_generation
-    if generation is None:
-        return [], 0
-
-    found = scan_store.new_paths(
-        conn,
-        account.account_id,
-        generation,
-        generation - 1,
-        like_pattern=_RUN_LIKE_PATTERN,
-    )
-    rows = found.confident
-    unverified = sum(1 for row in found.unverified if workflow.is_run_path(row["path"]))
-    if not rows:
-        return [], unverified
-
-    # LIKE는 경로 어디에든 `_run_`이 있으면 걸리므로, 실제로 **디렉터리 이름**이
-    # run 디렉터리인 것만 남긴다. 상위에 run 디렉터리가 있으면 그 아래 전부가
-    # 걸리는데, 그것은 과제 생성이 아니라 과제 안의 작업이다.
-    run_rows = [row for row in rows if workflow.is_run_path(row["path"])]
-    if not run_rows:
-        return [], unverified
-
-    all_paths = scan_store.generation_paths(conn, account.account_id, generation)
-    result = []
-    for row in run_rows:
-        path = row["path"]
-        result.append(
-            (
-                workflow.display_label(path, account.path),
-                path,
-                row["size_kb"],
-                workflow.stage_dirs_in(all_paths, path),
-            )
-        )
-    return result, unverified
-
 
 def _append_new_tasks_section(
     lines: List[str], data_dir: Path, config: config_module.AppConfig
@@ -800,14 +730,20 @@ def _append_new_tasks_section(
         total = 0
         unverified = 0
         for account in projects:
-            found, unknown = _new_run_dirs_for(conn, account)
+            generation = scan_store.get_account_state(conn, account.account_id).last_completed_generation
+            found, unknown = scan_store.new_runs(conn, account.account_id, generation, (generation or 0) - 1,
+                                                 account.path)
             unverified += unknown
             if not found:
                 continue
             total += len(found)
             body.append(f"- {account.name}")
-            for label, path, size_kb, stages in found[:NEW_TASKS_IN_REPORT]:
-                body.append(f"    {label}  ({_fmt_kb(size_kb)})")
+            for row in found[:NEW_TASKS_IN_REPORT]:
+                path = row["path"]
+                body.append(f"    {workflow.display_label(path, account.path)}  ({_fmt_kb(row['size_kb'])})")
+                stages = workflow.stage_dirs_in(
+                    laps.at(conn, account.account_id, generation,
+                            [f"{path}/{name}" for name in workflow.STAGE_DIR_NAMES], "path"), path)
                 if stages:
                     body.append(f"      {i18n.t('reports.new_task_stages', stages=', '.join(stages))}")
                 body.append(f"      {path}")

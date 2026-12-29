@@ -95,11 +95,13 @@ class _HealthWorker(ThreadWorker):
 
     야간 스캔이 남긴 결과가 입력과 같으면 그것을 읽을 뿐이지만, 어긋나면 두 계정의 기록을
     전부 읽는다 (NFS 에서 수 MB). 창이 굳지 않게 스레드에서, 다시 대조할 것이 있으면 그 대조는 자식
-    프로세스에서 (`apart` - 2026-12-14, 스레드여도 GIL 을 쥐어 화면이 멈췄다)."""
+    프로세스에서 (`apart` - 2026-12-14, 스레드여도 GIL 을 쥐어 화면이 멈췄다).
+
+    DB 가 바빠 못 읽으면 실패로 알린다 (`KEEP_LAST_ON_BUSY` 를 쓰지 않는다) - 지난 결과로 답하면 탭이 새 바퀴를
+    견준 것인 줄 알고 다시 보지 않는다. 지난 것은 탭이 들고 있다."""
 
     THREAD_NAME = "smvwp-health"
     COALESCE = True
-    KEEP_LAST_ON_BUSY = True
 
     def _work(self, data_dir, config, cache):
         from .. import health
@@ -938,15 +940,23 @@ class ScanTab(QFrame):
         self._health_worker.start(self._data_dir, config, self._health_cache)
 
     def _on_health_ready(self, summary) -> None:
+        self._health_retry_at = 0.0
+        if summary is not None and summary.older:
+            # 지난 바퀴의 대조다. 스캔이 끝나며 새것을 남겨도 세대는 더 안 바뀐다 - 1분마다 다시 본다 (그때는
+            # 남겨 둔 것의 열쇠만 읽는다).
+            self._health_key = None
+            self._health_retry_at = self._clock() + HEALTH_RETRY_SECONDS
+        if summary is self._health_summary and not self._health_failed:
+            return
         self._health_summary = summary
         self._health_failed = False
-        self._health_retry_at = 0.0
         self._health_version += 1
         self.runs_page.set_health(summary.items if summary is not None else ())
         self._draw_pages()
 
     def _on_health_failed(self, message: str) -> None:
-        logger.warning("백업 대조를 읽지 못했습니다 (정리 지침의 백업 단계가 빕니다): %s", message)
+        logger.warning("백업 대조를 읽지 못했습니다 (%s): %s", "정리 지침의 백업 단계가 빕니다"
+                       if self._health_summary is None else "지난 것을 보이고 1분 뒤 다시 봅니다", message)
         # 열쇠를 지워 다시 하게 한다 - 예전에는 시작할 때 열쇠를 적어 둬 입력이 바뀔 때까지(하루)
         # 다시 하지 않았다 (2026-12-13 검토). 곧바로 되풀이하지 않게 1분 쉰다.
         self._health_key = None

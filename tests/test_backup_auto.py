@@ -249,7 +249,7 @@ class WatchListTests(_Accounts):
         self.complete(proj, project_sizes(proj.path.replace("\\", "/")))
         self.complete(bak, {bak.path.replace("\\", "/"): 1})
         health.save_results(self.data_dir, self.config)
-        with patch("smvwp.scan_store.tree_entries", wraps=scan_store.tree_entries) as read:
+        with patch("smvwp.scan_store.laps.every", wraps=scan_store.laps.every) as read:
             health.save_results(self.data_dir, self.config)
         self.assertEqual(read.call_count, 0)
         with scan_store.session(self.data_dir) as conn:

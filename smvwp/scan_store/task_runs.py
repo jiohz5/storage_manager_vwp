@@ -19,8 +19,9 @@ run 이 나오는 깊이도, 과제명 자리도 계정마다 다르니 가정�
 
 `baseline_results` 의 줄은 "있는 것" 이 아니라 "그 세대가 걸어 들어간 곳" 이다. 그래서
 
-- 지난 세대에 없던 run 은 지난 세대가 그 자리를 **열어 봤을 때만** '새 run' 이다
-  (`is_confidently_new` 와 같은 규칙을 줄 단위 조회로). 아니면 '모름'.
+- 지난 세대에 없던 run 은 지난 세대가 그 자리를 **열어 봤을 때만** '새 run' 이다 (`surely_absent`).
+  아니면 '모름'. 걸어 들어간 곳은 밤마다 다르다 - 시간 초과로 쪼개지면 그 밤만 더 깊이 적힌다.
+  보고서의 '과제 생성' 도 같은 규칙이다 (`new_runs`).
 - 지난 세대에만 있던 run 은 이번 세대가 그 자리를 열어 봤을 때만 '지워짐' 이다.
 - 어느 쪽이든 그 세대가 못 잰 체크포인트(권한·오류) 아래면 말하지 않는다 - '지웠다' 를
   잘못 말하면 정리를 부탁한 사람이 헛걸음을 하고, '새로 생겼다' 를 잘못 말하면 엉뚱한
@@ -49,6 +50,7 @@ import sqlite3
 from typing import Dict, Iterable, List, Optional
 
 from .. import snapshots, workflow
+from . import laps
 from .results import unit_rows
 
 # 줄의 '견줌' 칸.
@@ -108,20 +110,18 @@ def _unit_of(path: str, units: Dict[str, Optional[str]], account_path: str) -> O
 
 def _run_rows(conn, account_id: str, generation: int, account_path: str,
               left_out: Optional[dict] = None) -> Dict[str, sqlite3.Row]:
-    """그 세대의 과제 run 줄 `{경로: 줄}`. `_` 는 LIKE 의 한 글자라 ESCAPE 와 함께.
+    """그 세대의 과제 run 줄 `{경로: 줄}`. 경로만 훑어 run 을 찾고 (인덱스만 읽는다) 그 줄만 가져온다.
 
     계정 합계에 안 드는 줄은 빼고 `left_out` 에 센다 - 감싼 단위가 없으면 `outside`, 감싼
     단위를 그 줄보다 나중에 다시 쟀으면(그때 없었다) `stale`."""
 
-    rows = conn.execute(
-        f"SELECT {_COLUMNS} FROM baseline_results "
-        "WHERE account_id = ? AND generation = ? AND path LIKE ? ESCAPE '\\'",
-        (account_id, generation, "%\\_run\\_%"),
-    ).fetchall()
-    found = {
-        row["path"].rstrip("/"): row for row in rows
-        if is_task_run(row["path"], account_path)
-    }
+    paths = []
+    inside = None        # 방금 찾은 run 의 안 - 거기에는 셀 것이 없다
+    for (path,) in laps.every(conn, account_id, generation, "path"):
+        if not (inside and path.startswith(inside)) and is_task_run(path, account_path):
+            paths.append(path)
+            inside = path + "/"
+    found = laps.at(conn, account_id, generation, paths, _COLUMNS)
     if not found:
         return found
     units = _units(conn, account_id, generation)
@@ -141,17 +141,6 @@ def _run_rows(conn, account_id: str, generation: int, account_path: str,
             left_out[why] += 1
             left_out[why + "_kb"] += row["size_kb"] or 0
     return kept
-
-
-def _opened(conn, account_id: str, generation: int, folder: str) -> bool:
-    """그 세대가 이 폴더 안의 줄을 하나라도 남겼나 = 안을 열어 봤나."""
-
-    prefix = folder.rstrip("/") + "/"
-    return conn.execute(
-        "SELECT 1 FROM baseline_results WHERE account_id = ? AND generation = ? "
-        "AND path > ? AND path < ? LIMIT 1",
-        (account_id, generation, prefix, prefix[:-1] + "0"),
-    ).fetchone() is not None
 
 
 def _recorded(conn, account_id: str, generation: int, path: str) -> bool:
@@ -183,7 +172,8 @@ def surely_absent(conn, account_id: str, generation: int, path: str,
 
     위로 올라가며 그 세대가 안을 열어 본 첫 폴더를 찾는다. 그 폴더 바로 아래의 (이 경로
     쪽) 자식이 기록에 없으면 없었던 것이 맞고, 있었으면(기록은 있지만 안은 안 열었다)
-    모른다. 계정 루트 위로는 가지 않는다."""
+    모른다. 나눠 잰 폴더는 자기 줄 없이 안만 적혀 있다 - 그것도 있었던 것이다. 계정 루트 위로는
+    가지 않는다."""
 
     if _under_any(path, unseen):
         return False
@@ -193,8 +183,9 @@ def surely_absent(conn, account_id: str, generation: int, path: str,
         parent = current.rsplit("/", 1)[0]
         if not parent or (root and parent != root and not parent.startswith(root + "/")):
             return False
-        if _opened(conn, account_id, generation, parent):
-            return not _recorded(conn, account_id, generation, current)
+        if laps.opened(conn, account_id, generation, parent):
+            return not (_recorded(conn, account_id, generation, current)
+                        or laps.opened(conn, account_id, generation, current))
         current = parent
     return False
 
@@ -216,6 +207,24 @@ def run_change(row: dict) -> Optional[int]:
     if row["prev"] is None:
         return None
     return row["kb"] - row["prev"]
+
+
+def new_runs(conn, account_id: str, generation: Optional[int], previous_generation: Optional[int],
+             account_path: str = "") -> "tuple[List[sqlite3.Row], int]":
+    """지난 세대에 없던 과제 run - `([줄, ...], 모르는 수)`. 보고서의 '과제 생성'.
+
+    견줄 세대가 없으면(첫 스캔) 빈 것이다 - 전부 '새 과제' 라 하면 보고서가 수천 줄로 덮인다. 모르는 수는
+    보고서가 밝힌다: 그것이 많으면 스캔 범위가 밤마다 흔들린다는 뜻이다."""
+
+    if not generation or not laps.exists(conn, account_id, previous_generation):
+        return [], 0
+    current = _run_rows(conn, account_id, generation, account_path)
+    known = laps.at(conn, account_id, previous_generation, current, "path")
+    unseen = _unseen_roots(conn, account_id, previous_generation)
+    rest = [path for path in current if path not in known]
+    found = [current[path] for path in rest
+             if surely_absent(conn, account_id, previous_generation, path, account_path, unseen)]
+    return found, len(rest) - len(found)
 
 
 def run_folders(conn, account_id: str, generation: Optional[int],
@@ -241,10 +250,7 @@ def run_folders(conn, account_id: str, generation: Optional[int],
     compared = False
     if previous_generation:
         previous = _run_rows(conn, account_id, previous_generation, account_path)
-        compared = bool(previous) or conn.execute(
-            "SELECT 1 FROM baseline_results WHERE account_id = ? AND generation = ? LIMIT 1",
-            (account_id, previous_generation),
-        ).fetchone() is not None
+        compared = bool(previous) or laps.exists(conn, account_id, previous_generation)
 
     rows: List[dict] = []
     unseen_before = _unseen_roots(conn, account_id, previous_generation) if compared else []

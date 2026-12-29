@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from . import laps
 from .results import generation_completed_at
 
 KIND_FOLDER = "folder"
@@ -177,14 +178,26 @@ def _since(conn: sqlite3.Connection, account_id: str, at: str, previous: int) ->
     return row[0] if row and row[0] else generation_completed_at(conn, account_id, previous)
 
 
-def _sizes(conn, account_id: str, generation: int) -> Dict[str, Tuple[int, int]]:
-    return {
-        row[0].rstrip("/"): (row[1] or 0, row[2] or 0)
-        for row in conn.execute(
-            "SELECT path, size_kb, depth FROM baseline_results WHERE account_id = ? AND generation = ?",
-            (account_id, generation),
-        )
-    }
+def _needed(conn, account_id: str, generations: Tuple[int, int], min_kb: int) -> List[Dict[str, Tuple[int, int]]]:
+    """`folder_changes` 의 답을 정하는 줄만 두 바퀴에서 - 바퀴를 통째로 읽지 않는다. 다 넣은 것과 같은 답이다.
+
+    말할 것은 어느 한쪽이 `min_kb` 이상인 폴더뿐이다. 그 폴더마다 두 바퀴의 줄과, 한쪽에 없으면 거기서 그 부모의
+    줄과 그 안에 적힌 줄 하나 (없었나, 나눠 쟀나). 그리고 그 바퀴에서 가장 깊은 줄 하나."""
+
+    def plain(rows) -> Dict[str, Tuple[int, int]]:
+        return {row["path"]: (row["size_kb"] or 0, row["depth"] or 0) for row in rows}
+
+    laps_read = [plain(laps.big(conn, account_id, generation, min_kb, "path, size_kb, depth"))
+                 for generation in generations]
+    wanted = set().union(*laps_read)
+    for generation, rows in zip(generations, laps_read):
+        missing = wanted - set(rows)
+        rows.update(plain(laps.at(conn, account_id, generation, missing | {_up(path) for path in missing},
+                                  "path, size_kb, depth").values()))
+        rows.update(plain(laps.deepest(conn, account_id, generation, "path, size_kb, depth")))
+        for path in missing - set(rows):
+            rows.update(plain(laps.inside(conn, account_id, generation, path, "path, size_kb, depth", _SEPS)))
+    return laps_read
 
 
 def _bad(conn, account_id: str, generation: int) -> List[str]:
@@ -232,7 +245,7 @@ def _pass_rows(conn, account_id: str, generation: int, at: str, account_path: st
         previous = previous_generation(conn, account_id, generation)
     if previous is None:
         return None, []
-    current_sizes, previous_sizes = _sizes(conn, account_id, generation), _sizes(conn, account_id, previous)
+    current_sizes, previous_sizes = _needed(conn, account_id, (generation, previous), min_kb)
     if not current_sizes or not previous_sizes:
         return None, []
     since = _since(conn, account_id, at, previous)

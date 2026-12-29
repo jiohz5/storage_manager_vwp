@@ -2751,6 +2751,8 @@ STRINGS = {
     "guide.empty": "Nothing to clean up shows in the current records. This fills in after a full scan.",
     "guide.chip.no_health": "backup check unread",
     "guide.chip.no_health_tip": "The backup check could not be read, so steps 1 and 2 are empty - unknown, not none.",
+    "guide.chip.older": "backup check of the last pass",
+    "guide.chip.older_tip": "While a scan runs this is the check kept from the last pass. It changes by itself to the new one when the scan ends.",
     "guide.chip.coarse": "run name only {count}",
     "guide.chip.coarse_tip": "Items under BACKUP were not recorded, so only the run folder name was matched - item-level from the next scan.",
     "guide.card.numbers": "{count} · {size}",

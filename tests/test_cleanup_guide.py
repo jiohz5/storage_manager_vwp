@@ -90,6 +90,13 @@ class StepTests(unittest.TestCase):
         self.assertEqual(step.items[0].missing, ["gds", "lvs"])
         self.assertEqual(guide.reclaimable_kb, 0)
 
+    def test_a_check_of_the_last_lap_is_told_for_the_account_on_screen_only(self):
+        summary = health.HealthSummary(items=[], older=frozenset({"a1"}))
+        for account_id, older in (("a1", True), ("b1", False), (None, True)):
+            guide = cleanup_guide.build(summary, SimpleNamespace(accounts=[]), ACCOUNTS, now=NOW, account_id=account_id)
+            self.assertEqual(guide.health_older, older, account_id)
+        self.assertFalse(build(summary=False).health_older)
+
     def test_backup_first_only_for_accounts_with_a_linked_backup(self):
         """2026-12-18 사용자 "정리 지침의 백업 먼저는 백업 계정이 연동된 경우만 해당". 연결이 없으면 대조가
         백업처럼 보이는 계정에서 저절로 찾는다 - 거기 없다는 것만으로 '백업 먼저' 라고 하지 않는다."""
@@ -367,6 +374,16 @@ class GuidePageTests(_Gui):
         self.assertFalse(any("연결 없이" in text for text in page.band.chip_texts()))
         self.assertEqual(page.table.rowCount(), 1)
         self.assertTrue(page.brief_btn.isVisibleTo(page))
+
+    def test_a_check_of_the_last_lap_wears_a_chip(self):
+        """2026-12-29 - 스캔이 도는 동안에는 지난 바퀴의 대조다. '백업 확인' 을 보고 정리하는 사람이 알아야 한다."""
+
+        page, guide = self.page(), self.guide()
+        page.show_guide(guide)
+        self.assertEqual(page.band.chip_texts(), [])
+        guide.health_older = True
+        page.show_guide(guide)
+        self.assertEqual(page.band.chip_texts(), ["지난 바퀴의 백업 대조"])
 
     def test_choosing_a_step_lists_its_rows_and_commands(self):
         page = self.page()

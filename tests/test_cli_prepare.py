@@ -92,7 +92,7 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("헬스체크", out)
         self.assertIn("스캔 탭 요약", out)
-        with patch("smvwp.scan_store.tree_entries", side_effect=AssertionError("대조를 다시 했다")), \
+        with patch("smvwp.scan_store.laps.every", side_effect=AssertionError("대조를 다시 했다")), \
                 patch("smvwp.scan_status._settled_parts", side_effect=AssertionError("결과 표를 읽었다")):
             health.check_all(self.data_dir, self.config)
             snapshot = nightly_scan.get_status_snapshot(self.data_dir, self.config)

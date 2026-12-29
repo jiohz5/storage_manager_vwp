@@ -65,6 +65,8 @@ class AccountDetail:
     scan: object = None                        # nightly_scan.AccountScanSnapshot
     large_files: List[object] = field(default_factory=list)
     health: List[health.RunHealth] = field(default_factory=list)
+    # 지난 바퀴의 대조인가 - 스캔이 도는 동안 (`health.HealthSummary.older`).
+    health_older: bool = False
     failures: List[str] = field(default_factory=list)
 
     # -- 몇 가지 파생값 ------------------------------------------------
@@ -225,6 +227,7 @@ def _read_health(detail, data_dir, config, account_id) -> None:
         detail.health = [
             item for item in summary.items if item.account_id == account_id
         ]
+        detail.health_older = account_id in summary.older
     except Exception:
         logger.exception("헬스체크 실패 (%s)", account_id)
         detail.failures.append(PART_HEALTH)

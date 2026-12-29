@@ -100,12 +100,13 @@ from .scan_status import (
     get_status_snapshot,
     outdated_summaries,
     save_summaries,
+    save_summary,
 )
 
 __reexported__ = (
     OWNERS_SHOWN, PASS_STARTED_KEY, SUMMARY_FORMAT, AccountScanSnapshot,
     StatusSnapshot, _settled_parts, _stored_summary, _summary_key, get_status_snapshot,
-    outdated_summaries, save_summaries,
+    outdated_summaries, save_summaries, save_summary,
 )
 
 logger = logging.getLogger(__name__)
@@ -1125,6 +1126,12 @@ def finish_generation(conn, data_dir: Path, account, generation: int, settings,
         except Exception:  # pragma: no cover - 방어적 처리
             sqlite_db.let_go(conn)
             logger.exception("잰 범위를 남기지 못했습니다: %s", account.name)
+    # 화면이 읽는 요약 - 실행이 끝날 때까지 기다리지 않는다. 못 남기면 그때 다시 한다 (`_save_summaries`).
+    try:
+        save_summary(conn, account, settings)
+    except Exception:
+        sqlite_db.let_go(conn)
+        logger.warning("요약을 남기지 못했습니다 (실행이 끝날 때 다시 합니다): %s", account.name, exc_info=True)
     # 정리가 실패해도 밖으로 내지 않는다. 예전에는 이 줄만 바깥이라, 여기서 DB 가 잠기면 '이어서 잽니다'
     # (`_process_account`) 가 **다음 세대를 처음부터** 한 번 더 쟀다 - 막 끝낸 계정을 통째로 (2026-12-26). 못 지운 것은
     # 다음 바퀴가 지운다.

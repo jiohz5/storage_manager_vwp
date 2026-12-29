@@ -516,6 +516,9 @@ class AccountDetailDialog(QDialog):
                     size=formatting.format_kb(detail.reclaimable_kb),
                 )
             )
+        if detail.health_older:
+            parts.append(i18n.t("guide.chip.older"))
+        self.health_label.setToolTip(i18n.t("guide.chip.older_tip") if detail.health_older else "")
         self.health_label.setText("\n".join(parts))
 
     def _show_trend(self, detail) -> None:

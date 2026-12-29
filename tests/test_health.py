@@ -465,7 +465,7 @@ class _ScannedPairCase(unittest.TestCase):
     def reads(self, cache):
         from unittest.mock import patch
 
-        with patch("smvwp.scan_store.tree_entries", wraps=self.scan_store.tree_entries) as read:
+        with patch("smvwp.scan_store.laps.every", wraps=self.scan_store.laps.every) as read:
             summary = health.check_all(self.data_dir, self.config, cache=cache)
         return summary, read.call_count
 
@@ -555,6 +555,92 @@ class StoredResultsTests(_ScannedPairCase):
         self.assertGreater(reads, 0)
 
 
+class WhileAScanRunsTests(_ScannedPairCase):
+    """2026-12-25 22:50 실기 - 홈이 621초, 그중 백업 대조가 603.7초. 스캔이 계정을 하나 끝낼 때마다 세대가 바뀌어 창이
+    수백만 줄을 스스로 다시 견줬다 - 그 스캔이 끝나며 어차피 남길 것을, 그 스캔이 쓰는 DB 에서."""
+
+    def setUp(self):
+        super().setUp()
+        self.complete(self.project.account_id, 1, project(**{"/proj/과제A/LAYOUT/01_run_0908/BACKUP": 700 * GB}))
+        health.save_results(self.data_dir, self.config)
+        self.complete(self.backup.account_id, 2, {"/bk/과제A/01_run_0908": 1 * GB})      # 백업이 줄었다
+        self.cache = {}
+
+    def scan(self):
+        from smvwp import scan_lock
+
+        run_id = scan_lock.acquire_lock(self.data_dir, "cron")
+        with self.scan_store.session(self.data_dir) as conn:
+            self.scan_store.start_run(conn, run_id, "cron")
+        return run_id
+
+    def end(self, run_id, minutes_ago=0):
+        from datetime import datetime, timedelta, timezone
+
+        from smvwp import scan_lock
+
+        at = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat()
+        with self.scan_store.session(self.data_dir) as conn:
+            self.scan_store.finish_run(conn, run_id, "completed")
+            conn.execute("UPDATE scan_runs SET ended_at = ?", (at,))
+            conn.commit()
+        scan_lock.release_lock(self.data_dir, run_id)
+
+    def window(self):
+        """창이 본 것 `(백업됐다는 run 수, 자식이 다시 대조했나)`. 지난 바퀴를 견준 계정은 `self.older`."""
+
+        from unittest.mock import patch
+
+        with patch.object(health, "_compare_apart", side_effect=lambda *_args: health.check_all(
+                self.data_dir, self.config)) as compared:
+            summary = health.check_all(self.data_dir, self.config, cache=self.cache, apart=True)
+        self.older = set(summary.older)
+        return summary.count(health.BACKED_UP), compared.called
+
+    def test_the_window_waits_for_what_the_scan_will_leave(self):
+        self.assertEqual(self.window(), (0, True), "스캔이 없으면 스스로 견준다")
+        self.assertEqual(self.older, set())
+        self.cache.clear()
+        run_id = self.scan()
+        self.assertEqual(self.window(), (1, False), "도는 동안은 남겨 둔 것을")
+        self.assertEqual(self.older, {self.project.account_id}, "지난 바퀴를 견준 것이라고 밝힌다")
+        self.end(run_id)
+        self.assertEqual(self.window(), (1, False), "막 끝났으면 지금 남기는 중이다")
+        health.save_results(self.data_dir, self.config)
+        self.assertEqual(self.window(), (0, False), "남기면 바로 그것을")
+        self.assertEqual(self.older, set())
+
+    def test_a_scan_that_ended_without_leaving_it_is_not_waited_for_long(self):
+        run_id = self.scan()
+        self.window()
+        self.end(run_id, minutes_ago=health.SAVING_MINUTES + 1)
+        self.assertEqual(self.window(), (0, True))
+
+    def test_what_the_window_compared_itself_is_not_given_up_for_an_older_one(self):
+        self.assertEqual(self.window(), (0, True))
+        run_id = self.scan()
+        self.assertEqual(self.window(), (0, False), "스스로 견준 것이 남겨 둔 것보다 새것이다")
+        self.assertEqual(self.older, set())
+        self.complete(self.backup.account_id, 3, {"/bk/과제A/01_run_0908": 700 * GB})
+        self.assertEqual(self.window(), (0, False), "도는 동안은 손에 든 것을")
+        self.assertEqual(self.older, {self.project.account_id})
+        self.end(run_id, minutes_ago=health.SAVING_MINUTES + 1)
+        self.assertEqual(self.window(), (1, True), "끝나고도 안 남겼으면 스스로")
+
+    def test_results_of_an_older_format_are_not_waited_with(self):
+        with self.scan_store.session(self.data_dir) as conn:
+            conn.execute("UPDATE health_results SET input_key = ?",
+                         ('[1, "%s", "layout_proj", "/proj", "x", 1, 1]' % self.project.account_id,))
+            conn.commit()
+        self.scan()
+        self.assertEqual(self.window(), (0, True))
+
+    def test_a_changed_setting_is_compared_even_while_a_scan_runs(self):
+        self.scan()
+        self.project.name = "renamed"
+        self.assertEqual(self.window(), (0, True))
+
+
 class SaveOnlyWhatChangedTests(_ScannedPairCase):
     """2026-12-11 실기 setup_cron - 준비의 '헬스체크 대조 남기기' 가 430초. `save_results` 는 남겨 둔
     결과를 보지 않고(`stored={}`) 프로젝트 · 백업 계정의 디렉터리를 늘 다 다시 읽었다 - 스캔이 끝날
@@ -566,7 +652,7 @@ class SaveOnlyWhatChangedTests(_ScannedPairCase):
     def save(self, now=None):
         from unittest.mock import patch
 
-        with patch("smvwp.scan_store.tree_entries", wraps=self.scan_store.tree_entries) as read, \
+        with patch("smvwp.scan_store.laps.every", wraps=self.scan_store.laps.every) as read, \
                 patch.object(self.scan_store, "utc_now_iso", return_value=now or self.LATER):
             result = health.save_results(self.data_dir, self.config)
         return result, read.call_count

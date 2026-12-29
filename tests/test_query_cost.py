@@ -8,12 +8,16 @@
 
 from __future__ import annotations
 
+import re
+import sqlite3
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from smvwp import scan_store
+from smvwp import config as config_module
+from smvwp import health, nightly_scan, reports, scan_status, scan_store, sqlite_db
 from smvwp.scan_store import changes, results
 from tests import support
 
@@ -72,9 +76,76 @@ class CostTests(unittest.TestCase):
             "계정 증감 (못 잰 폴더가 있을 때)": lambda conn: scan_store.comparable_change(conn, "a1", 2, 1),
             "끝낸 때": lambda conn: scan_store.generation_completed_at(conn, "a1", 2),
             "앞 바퀴를 끝낸 때": lambda conn: changes._since(conn, "a1", "2020", 1),
+            "오래된 큰 폴더": lambda conn: scan_store.cold_folders(conn, "a1", 2, 5000),
+            "크게 바뀐 곳": lambda conn: changes._pass_rows(conn, "a1", 2, "2026", "/acct", 1, 5000),
         }.items():
             with self.subTest(name):
                 self.same_cost(call)
+
+
+# 한 바퀴의 줄을 가진 표를 경로도 깊이도 없이 찾는 계획 - 그 바퀴를 다 읽는다. `TABLE` 은 옛 SQLite 의 말투다.
+WHOLE_LAP = re.compile(r"(SEARCH|SCAN)( TABLE)? baseline_results\b(?!.*(path|depth|rowid)[=<>])")
+# 다 읽지 않는 것 - 앞에서 몇 줄만 (`LIMIT`), 인덱스의 끝 하나만 (`MIN` · `MAX`)
+FEW_ROWS = re.compile(r"\bLIMIT\b|SELECT (MAX|MIN)\(")
+
+
+class EveryStatementTests(unittest.TestCase):
+    """스캔 사흘 · 창 · 대조 · 보고서가 실제로 내는 문장 가운데 한 바퀴를 한 번에 읽는 것이 없다.
+
+    그런 문장은 시험의 작은 나무에서는 티가 안 나고, 실기의 수백만 줄에서 남의 쓰기를 수십 초 세운다.
+    다 봐야 하면 `scan_store.laps.every` 로."""
+
+    def statements(self, root: Path) -> set:
+        data, seen = root / "data", set()
+        config = config_module.load_config(data)
+        config.settings.scan_engine = "python"
+        config.settings.scan_in_processes = False
+        config.settings.night_load_guard = False
+        for name, kind in (("proj", "project"), ("bk", "backup")):
+            for run in range(3):
+                folder = root / name / "in" / "task" / f"x_run_{run}" / "SIM"
+                folder.mkdir(parents=True)
+                (folder / "a.log").write_bytes(b"0" * 9000)
+            account = config_module.add_account(config, name, str(root / name), data_dir=data, kind=kind)
+            if kind == "backup":
+                account.backup_roots = [str(root / name / "in")]
+        config_module.save_config(data, config)
+        real = sqlite_db.TimedConnection.execute
+
+        def execute(conn, sql, *args, **kwargs):
+            if conn.db_label == scan_store.db_path(data).name:
+                seen.add(sql)
+            return real(conn, sql, *args, **kwargs)
+
+        with patch.object(sqlite_db.TimedConnection, "execute", execute):
+            for day in (21, 22, 23):
+                (root / "proj" / "in" / "task" / f"y_run_{day}").mkdir()
+                nightly_scan.run_nightly_scan(data, config, clock=lambda day=day: datetime(2026, 12, day, 23, 0),
+                                              triggered_by="cron", baseline_warmup_seconds=0.0)
+            scan_status.get_status_snapshot(data, config)
+            health.check_all(data, config)
+            reports.generate(data, config, kinds=[reports.DAILY, reports.WEEKLY, reports.CLEANUP])
+        self.database = scan_store.db_path(data)
+        return seen
+
+    def test_no_statement_reads_a_whole_lap_at_once(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            seen = self.statements(Path(tmp))
+            conn = sqlite3.connect(str(self.database))
+            self.addCleanup(conn.close)
+            whole = []
+            for sql in sorted(seen):
+                if ("baseline_results" not in sql or FEW_ROWS.search(sql)
+                        or not re.match(r"\s*(SELECT|INSERT|UPDATE|DELETE)", sql)):
+                    continue
+                names = set(re.findall(r":(\w+)", sql))
+                plan = [row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql,
+                                                       dict.fromkeys(names, 1) if names else (1,) * sql.count("?"))]
+                if any(WHOLE_LAP.search(step) for step in plan):
+                    whole.append((" ".join(sql.split()), plan))
+            conn.close()
+        self.assertGreater(sum("baseline_results" in sql for sql in seen), 15, "시험이 문장을 못 모았다")
+        self.assertEqual(whole, [])
 
 
 class PruneOrderTests(unittest.TestCase):

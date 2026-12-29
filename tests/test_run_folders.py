@@ -8,8 +8,10 @@
 """
 
 import json
+import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -265,6 +267,55 @@ class SummaryTests(_Case):
                 patch.object(scan_status, "_settled_parts", side_effect=counting):
             nightly_scan.get_status_snapshot(self.data_dir, self.config)
         self.assertEqual(seen, [False])
+
+
+class WhileOthersRunTests(_Case):
+    """다 잰 계정의 요약은 그 자리에서 남긴다. 실행이 끝날 때 한꺼번에 남기면, 프로젝트 뒤에 백업이 이어 도는 밤
+    (2026-12-29 부터 평일도)에는 23시에 다 잰 프로젝트의 run · 오래된 폴더가 아침까지 - 주말이면 월요일까지 - 비었다."""
+
+    def setUp(self):
+        super().setUp()
+        self.save(1, FIRST)
+        self.save(2, SECOND)
+
+    def shown(self, **options):
+        entry = nightly_scan.get_status_snapshot(self.data_dir, self.config, **options).accounts[0]
+        return entry.runs.get("count", 0)
+
+    def test_a_finished_account_shows_its_runs_at_once(self):
+        """세는 동안 쓰기 잠금을 쥐고 있지 않는다 - 다른 계정이 저장하는 중이다."""
+
+        held, real = [], scan_status._settled_parts
+
+        def counting(conn, *args, **kwargs):
+            held.append(conn.in_transaction)
+            return real(conn, *args, **kwargs)
+
+        with scan_store.session(self.data_dir) as conn, \
+                patch.object(scan_status, "_settled_parts", side_effect=counting):
+            nightly_scan.finish_generation(conn, self.data_dir, self.config.accounts[0], 2, self.config.settings,
+                                           datetime.now(timezone.utc))
+        self.assertEqual(held, [False])
+        self.assertEqual(self.shown(), 5)
+
+    def test_a_summary_that_cannot_be_left_does_not_undo_the_pass(self):
+        with scan_store.session(self.data_dir) as conn, \
+                patch.object(scan_status, "_settled_parts", side_effect=sqlite3.OperationalError("database is locked")):
+            nightly_scan.finish_generation(conn, self.data_dir, self.config.accounts[0], 2, self.config.settings,
+                                           datetime.now(timezone.utc))
+            self.assertFalse(conn.in_transaction)
+        nightly_scan.save_summaries(self.data_dir, self.config)      # 실행이 끝날 때 한 번 더
+        self.assertEqual(self.shown(), 5)
+
+    def test_what_a_screen_counted_itself_gives_way_to_the_stored_one(self):
+        """스스로 센 것에는 run 이 없다. 그것을 기억해 두고 세대가 바뀔 때까지 쓰면 남긴 요약이 영영 안 보인다."""
+
+        cache = {}
+        self.assertEqual(self.shown(cache=cache), 0)
+        with patch.object(scan_status, "_settled_parts", side_effect=AssertionError("또 셌다")):
+            self.assertEqual(self.shown(cache=cache), 0)
+        nightly_scan.save_summaries(self.data_dir, self.config)
+        self.assertEqual(self.shown(cache=cache), 5)
 
 
 class PageTests(_Case):

@@ -9,10 +9,10 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 from .. import sqlite_db
+from . import laps
 from .db import utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -170,11 +170,8 @@ def tree_entries(
 ) -> List[sqlite3.Row]:
     """트리 화면용 - 이 스캔이 남긴 모든 디렉터리 (경로순)."""
 
-    return conn.execute(
-        "SELECT path, size_kb, depth, file_count, newest_mtime, cold_kb, own_kb "
-        "FROM baseline_results WHERE account_id = ? AND generation = ? ORDER BY path",
-        (account_id, generation),
-    ).fetchall()
+    return list(laps.every(conn, account_id, generation,
+                           "path, size_kb, depth, file_count, newest_mtime, cold_kb, own_kb"))
 
 
 # 폴더의 이만큼이 오래 안 바뀌었으면 '거의 통째로 오래된' 폴더로 본다.
@@ -197,17 +194,14 @@ def cold_folders(
     큰 것부터 `limit` 개.
 
     오래된 양은 순회가 남긴다 (`save_tree_entries` 의 details). 없는 스캔(`du` 엔진,
-    예전 줄)에서는 빈 목록이다. 세대의 줄을 훑으므로 야간 스캔이 요약을 남길 때와
-    보고서가 부른다 - 창이 열 때마다 부르지 않는다."""
+    예전 줄)에서는 빈 목록이다. 오래된 양은 그 폴더의 크기를 넘지 않으니 큰 폴더의 줄만
+    본다 (`laps.big`)."""
 
-    rows = conn.execute(
-        "SELECT path, size_kb, cold_kb, newest_mtime FROM baseline_results "
-        "WHERE account_id = ? AND generation = ? AND cold_kb >= ?",
-        (account_id, generation, max(1, int(min_kb))),
-    ).fetchall()
+    least = max(1, int(min_kb))
     cold = {
-        row["path"]: row for row in rows
-        if row["size_kb"] and row["cold_kb"] >= row["size_kb"] * min_share
+        row["path"]: row
+        for row in laps.big(conn, account_id, generation, least, "path, size_kb, cold_kb, newest_mtime")
+        if (row["cold_kb"] or 0) >= max(least, row["size_kb"] * min_share)
     }
     top = []
     for path, row in cold.items():
@@ -248,7 +242,7 @@ def top_paths(
 # `growth_delta` 줄의 `previous_note` - 지난 스캔에 같은 경로의 줄이 없었던 까닭.
 #
 # 줄이 없다고 다 새로 생긴 것이 아니다. 결과 표의 경로는 "파일시스템에 있는 것" 이
-# 아니라 **그 밤에 잰 단위**라, 밤마다 다르게 나뉠 수 있다 (`is_confidently_new`
+# 아니라 **그 밤에 잰 단위**라, 밤마다 다르게 나뉠 수 있다 (`task_runs.surely_absent`
 # 와 같은 이야기). 예전에는 이것을 가리지 않아 지난밤 나눠 잰 폴더가 오늘 통째로
 # '새 경로'가 되고, 그 크기 전체가 증가로 잡혀 **경로 급증 알림**까지 갔다.
 PREVIOUS_PIECED = "pieced"          # 지난번에는 나눠 쟀다 - previous_kb 는 조각의 합
@@ -373,33 +367,23 @@ def subtree(conn: sqlite3.Connection, account_id: str, generation, path: str,
             min_kb: int = 0) -> List[sqlite3.Row]:
     """`path` 안(자신은 빼고)에 기록된 폴더 중 `min_kb` 이상, 경로순 - run 폴더 화면이 run 을 펼친다.
 
-    `path + "/"` 부터 `path + "0"` 앞까지가 정확히 그 아래다 ('0' 은 '/' 다음 글자).
-    `01_run_a` 를 물었는데 `01_run_ab` 가 섞이지 않는다."""
+    `01_run_a` 를 물었는데 `01_run_ab` 가 섞이지 않는다 (`laps.every`)."""
 
     if not generation:
         return []
-    return conn.execute(
-        "SELECT path, size_kb, depth, file_count, newest_mtime, cold_kb FROM baseline_results "
-        "WHERE account_id = ? AND generation = ? AND path > ? AND path < ? AND size_kb >= ? "
-        "ORDER BY path",
-        (account_id, generation, path + "/", path + "0", int(min_kb or 0)),
-    ).fetchall()
+    return [row for row in laps.every(conn, account_id, generation,
+                                      "path, size_kb, depth, file_count, newest_mtime, cold_kb", under=path)
+            if row["size_kb"] >= int(min_kb or 0)]
 
 
 def _rows_under(conn: sqlite3.Connection, account_id: str, generation, path: str) -> Dict[str, int]:
+    """`path` 자신과 그 안의 줄 `{경로: KB}`."""
+
     if not generation:
         return {}
-    rows = conn.execute(
-        "SELECT path, size_kb FROM baseline_results "
-        "WHERE account_id = ? AND generation = ? AND path >= ? AND path < ?",
-        (account_id, generation, path, path + "0"),
-    ).fetchall()
-    out = {}
-    for row in rows:
-        key = row["path"].rstrip("/")
-        if key == path or key.startswith(path + "/"):
-            out[key] = row["size_kb"]
-    return out
+    rows = {**laps.at(conn, account_id, generation, [path], "path, size_kb"),
+            **{row["path"]: row for row in laps.every(conn, account_id, generation, "path, size_kb", under=path)}}
+    return {key: row["size_kb"] for key, row in rows.items()}
 
 
 def change_focus(
@@ -706,7 +690,7 @@ def prune_old_generations(conn: sqlite3.Connection, account_id: str, keep_last: 
             )
             conn.commit()
 
-        completed = _result_generations(conn, account_id)
+        completed = laps.generations(conn, account_id)
         for generation in completed[keep_last:]:
             for table in _PRUNED_TABLES:
                 count = _delete_in_pieces(conn, table, account_id, generation)
@@ -735,20 +719,6 @@ PRUNE_HOLD_SECONDS = 1.0
 # 조각 사이에 잠금을 놓고 쉬는 시간 - 기다리던 쓰기는 길어야 0.1초마다 다시 본다.
 PRUNE_REST_SECONDS = 0.2
 _sleep = time.sleep
-
-
-def _result_generations(conn: sqlite3.Connection, account_id: str) -> List[int]:
-    """결과가 남은 세대들, 새것부터. `DISTINCT` 는 계정의 줄을 다 훑어 그동안 읽기 잠금을 쥔다
-    (DELETE 저널이면 남의 commit 이 기다린다) - 기본 키로 세대 수만큼만 묻는다."""
-
-    found: List[int] = []
-    row = conn.execute("SELECT MAX(generation) FROM baseline_results WHERE account_id = ?",
-                       (account_id,)).fetchone()
-    while row[0] is not None:
-        found.append(int(row[0]))
-        row = conn.execute("SELECT MAX(generation) FROM baseline_results "
-                           "WHERE account_id = ? AND generation < ?", (account_id, found[-1])).fetchone()
-    return found
 
 
 def _delete_in_pieces(conn: sqlite3.Connection, table: str, account_id: str, generation: int) -> int:
@@ -780,139 +750,6 @@ def _delete_in_pieces(conn: sqlite3.Connection, table: str, account_id: str, gen
         held = max(time.monotonic() - started, 0.001)
         limit = int(min(max(limit * min(2.0, PRUNE_HOLD_SECONDS / held), PRUNE_ROWS_MIN), PRUNE_ROWS_MAX))
         _sleep(PRUNE_REST_SECONDS)
-
-
-# -- 과제(run) 디렉터리 감지 ------------------------------------------------
-
-@dataclass
-class NewPaths:
-    """이번 세대에만 있는 경로를 **확신할 수 있는 것과 아닌 것**으로 가른다.
-
-    `confident` 만 "새로 생겼다" 고 말할 수 있다. `unverified` 는 직전 스캔이
-    그 자리를 아예 안 들여다본 것이라 새것인지 옛것인지 알 수 없다."""
-
-    confident: List[sqlite3.Row] = field(default_factory=list)
-    unverified: List[sqlite3.Row] = field(default_factory=list)
-
-
-def is_confidently_new(path: str, previous_paths, previous_parents) -> bool:
-    """직전 세대가 **그 자리를 열어 봤는데 없었나**.
-
-    ## 왜 단순 비교로는 안 되는가
-
-    `baseline_results` 에 남는 경로는 "파일시스템에 있는 것" 이 아니라 **그
-    밤에 스캔이 실제로 걸어 들어간 곳**이다. 그리고 그 범위는 밤마다 다르다:
-
-    - 시간 초과로 쪼개진 서브트리는 자기 루트에서 깊이를 다시 0 부터 세므로,
-      쪼개진 밤에만 더 깊은 곳까지 기록된다. 쪼개짐은 그날의 속도에 달렸다.
-    - 권한 오류나 시간 초과로 통째로 못 잰 서브트리는 그 밤 기록이 없다.
-
-    그래서 "이번엔 있고 지난번엔 없다" 만 보면 **옛날 과제가 새로 생긴 것으로
-    올라온다.** 실제로 그렇게 보였다.
-
-    ## 무엇을 근거로 삼는가
-
-    직전 세대가 어떤 디렉터리의 **자식을 하나라도 기록했다면**, 그 디렉터리의
-    내용을 열어 본 것이다. 그때 없었던 것은 그 뒤에 생긴 것이 맞다.
-
-    후보에서 위로 올라가며 직전 세대가 열어 본 부모를 처음 만나는 지점을
-    찾는다. 그 지점이 직전 세대에 없었으면 그 아래는 전부 새것이고, 있었으면
-    (또는 끝까지 근거를 못 찾으면) 모르는 것이다.
-    """
-
-    current = (path or "").rstrip("/")
-    while current:
-        parent = current.rsplit("/", 1)[0] if "/" in current else ""
-        if not parent or parent == current:
-            return False
-        if parent in previous_parents:
-            return current not in previous_paths
-        current = parent
-    return False
-
-
-def new_paths(
-    conn: sqlite3.Connection,
-    account_id: str,
-    generation: int,
-    previous_generation: int,
-    like_pattern: Optional[str] = None,
-) -> NewPaths:
-    """직전 세대에는 없고 이번 세대에만 있는 경로들.
-
-    **비교 대상 세대가 비어 있으면 빈 목록을 준다.** 첫 스캔이면 모든 경로가
-    "새로 생긴 것"이 되는데, 그것을 그대로 보고하면 첫 보고서가 수천 줄로
-    뒤덮이고 진짜 신규와 구분이 안 된다. 모를 때는 말하지 않는 쪽이 맞다.
-
-    같은 이유로 **직전 스캔이 들여다보지 않은 자리**는 `unverified` 로 따로
-    담는다 (`is_confidently_new` 참고). 조용히 버리지 않는 것은, 그 수가 많으면
-    스캔 범위 자체가 밤마다 흔들린다는 뜻이라 사람이 알아야 하기 때문이다.
-
-    `like_pattern`을 주면 SQL 단계에서 먼저 거른다. `_`는 LIKE에서 한 글자
-    와일드카드라 반드시 ESCAPE와 함께 써야 한다 - 안 그러면 `_run_`이
-    "아무 글자 + run + 아무 글자"가 되어 엉뚱한 디렉터리까지 걸린다.
-    """
-
-    if previous_generation < 0:
-        return NewPaths()
-    previous = [
-        row["path"]
-        for row in conn.execute(
-            "SELECT path FROM baseline_results WHERE account_id = ? AND generation = ?",
-            (account_id, previous_generation),
-        ).fetchall()
-    ]
-    if not previous:
-        return NewPaths()
-    previous_paths = {path.rstrip("/") for path in previous}
-    # 직전 세대가 **내용을 열어 본** 디렉터리들 = 기록된 경로들의 부모.
-    previous_parents = {
-        path.rsplit("/", 1)[0] for path in previous_paths if "/" in path
-    }
-
-    sql = (
-        "SELECT path, size_kb, depth FROM baseline_results "
-        "WHERE account_id = ? AND generation = ? "
-    )
-    params: List = [account_id, generation]
-    if like_pattern:
-        sql += "AND path LIKE ? ESCAPE '\\' "
-        params.append(like_pattern)
-    sql += (
-        "AND path NOT IN ("
-        "SELECT path FROM baseline_results WHERE account_id = ? AND generation = ?"
-        ") ORDER BY path"
-    )
-    params += [account_id, previous_generation]
-
-    found = NewPaths()
-    for row in conn.execute(sql, params).fetchall():
-        if is_confidently_new(row["path"], previous_paths, previous_parents):
-            found.confident.append(row)
-        else:
-            found.unverified.append(row)
-    return found
-
-
-def generation_paths(
-    conn: sqlite3.Connection, account_id: str, generation: int, under: Optional[str] = None
-) -> List[str]:
-    """이 세대가 남긴 경로 목록. `under`를 주면 그 아래만."""
-
-    if under:
-        prefix = under.rstrip("/") + "/"
-        rows = conn.execute(
-            "SELECT path FROM baseline_results "
-            "WHERE account_id = ? AND generation = ? AND path LIKE ? ORDER BY path",
-            (account_id, generation, prefix.replace("%", "") + "%"),
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT path FROM baseline_results "
-            "WHERE account_id = ? AND generation = ? ORDER BY path",
-            (account_id, generation),
-        ).fetchall()
-    return [row["path"] for row in rows]
 
 
 # -- 진행 현황용 집계 -------------------------------------------------------

@@ -91,6 +91,13 @@ class AccountDetailTests(unittest.TestCase):
         self.assertIsNotNone(detail.sample)
         self.assertEqual(detail.health, [])
 
+    def test_a_check_of_the_last_lap_says_so_for_this_account_only(self):
+        self._sample(pct=91.0)
+        for older in (True, False):
+            summary = health.HealthSummary(items=[], older=frozenset({self.account.account_id if older else "other"}))
+            with patch("smvwp.health.check_all", return_value=summary):
+                self.assertEqual(self.read().health_older, older)
+
     def test_a_broken_forecast_does_not_take_the_rest_down(self):
         self._sample()
         with patch(
@@ -228,8 +235,8 @@ class ReadsOnlyThisAccountTests(unittest.TestCase):
 
         # 창에서는 대조를 자식 프로세스에서 한다 (2026-12-14) - 무엇을 읽는지 보려고 여기서 하게 한다
         with patch("smvwp.store.trend_samples_since", wraps=store.trend_samples_since) as samples, \
-                patch("smvwp.scan_store.tree_entries", wraps=scan_store.tree_entries) as trees, \
-                patch.object(health, "_compare_apart", lambda data_dir, config: health._check_all(
+                patch("smvwp.scan_store.laps.every", wraps=scan_store.laps.every) as trees, \
+                patch.object(health, "_compare_apart", lambda data_dir, config, _waiting: health._check_all(
                     data_dir, config, None)):
             detail = account_detail.read(self.data_dir, self.config, self.accounts["proj"].account_id)
         self.assertEqual(detail.failures, [])

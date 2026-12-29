@@ -2759,6 +2759,8 @@ STRINGS = {
     "guide.empty": "지금 기록으로는 정리할 것이 보이지 않습니다. 스캔이 한 바퀴 돌면 채워집니다.",
     "guide.chip.no_health": "백업 대조 못 읽음",
     "guide.chip.no_health_tip": "대조 결과를 읽지 못해 1·2 단계가 비어 있습니다 - 없는 것이 아니라 모르는 것입니다.",
+    "guide.chip.older": "지난 바퀴의 백업 대조",
+    "guide.chip.older_tip": "스캔이 도는 동안에는 남겨 둔 대조를 보입니다. 스캔이 끝나면 새로 견준 것으로 저절로 바뀝니다.",
     "guide.chip.coarse": "run 이름만 {count}",
     "guide.chip.coarse_tip": "BACKUP 아래 항목이 기록에 없어 run 폴더 이름으로만 맞췄습니다 - 다음 스캔부터 항목 단위로 봅니다.",
     "guide.card.numbers": "{count}건 · {size}",

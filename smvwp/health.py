@@ -37,8 +37,8 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, field
-from typing import Dict, List, NamedTuple, Optional, Sequence, Set
+from dataclasses import dataclass, field, replace
+from typing import Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Set
 
 logger = logging.getLogger(__name__)
 
@@ -413,6 +413,10 @@ class HealthSummary:
     """여러 계정을 합친 요약."""
 
     items: List[RunHealth]
+    # 계정마다 무엇을 견준 것인가 (`_input_key`).
+    inputs: Dict[str, str] = field(default_factory=dict)
+    # 그 뒤로 새 바퀴를 끝낸 계정 - 스캔이 도는 동안에는 지난 바퀴의 대조를 보인다 (`check_all`).
+    older: FrozenSet[str] = frozenset()
 
     @property
     def risky(self) -> List[RunHealth]:
@@ -455,14 +459,11 @@ def summarize(per_account: Sequence[Sequence[RunHealth]]) -> HealthSummary:
 def _sizes_for(conn, account_id: str, generation) -> Optional[Dict[str, int]]:
     """이 계정의 그 세대 `{경로: KB}`. 완료된 스캔이 없으면 None."""
 
-    from . import scan_store
+    from .scan_store import laps
 
     if not generation:
         return None
-    return {
-        row["path"]: row["size_kb"]
-        for row in scan_store.tree_entries(conn, account_id, generation)
-    }
+    return {row["path"]: row["size_kb"] for row in laps.every(conn, account_id, generation, "path, size_kb")}
 
 
 # 남겨 둔 대조 결과의 형식. `RunHealth` 의 열이나 대조 규칙을 바꾸면 올린다 - 옛 것은
@@ -488,6 +489,10 @@ def check_all(data_dir, config, cache: Optional[dict] = None, apart: bool = Fals
     한다 (`_compare_apart`). 창의 작업 스레드에서 하면 경로 수백만을 묶는 동안 GIL 을 쥐어 화면이
     멈췄다 (2026-12-14 실기 V1214.1 - 백업 대조를 한 번으로 줄인 뒤에도 `_index_by_name` ·
     `tree_entries` 에서 멈춤). 남겨 둔 결과만 읽으면 되는 때는 그대로 이 프로세스에서.
+
+    창은 **스캔이 도는 동안에는 새로 끝난 계정을 스스로 견주지 않는다** (`_scan_will_save`) - 손에 든 것이나
+    남겨 둔 지난 바퀴의 대조를 보이고 (`HealthSummary.older`), 스캔이 끝나며 남기면 그것으로 바뀐다. 이름 ·
+    경로 · 연결을 바꾼 계정은 바로 견준다.
     """
 
     if cache is None:
@@ -498,42 +503,91 @@ def check_all(data_dir, config, cache: Optional[dict] = None, apart: bool = Fals
         return _check_all(data_dir, config, cache, apart)
 
 
-def _check_all(data_dir, config, cache: Optional[dict], apart: bool = False) -> HealthSummary:
+def _check_all(data_dir, config, cache: Optional[dict], apart: bool = False,
+               waiting: Optional[bool] = None) -> HealthSummary:
+    """`waiting` - 세대만 어긋난 남겨 둔 결과를 그대로 쓰나. None 이면 창(`apart`)에서 부를 때만 스스로 정한다."""
+
     from . import config as config_module
     from . import scan_store
 
     summary: Optional[HealthSummary] = None
     with scan_store.session(data_dir) as conn:
         generations = _generations(conn)
+        keys = {row["account_id"]: row["input_key"]
+                for row in conn.execute("SELECT account_id, input_key FROM health_results")}
+        if waiting is None:
+            waiting = apart and _needs_compare(config, generations, keys) and _scan_will_save(data_dir, conn)
         if cache is not None:
-            key = _cache_key(config_module.enabled_accounts(config), generations)
-            if cache.get("key") == key:
+            settings, laps = _cache_key(config_module.enabled_accounts(config), generations)
+            seen = (settings, tuple(sorted(keys.items())))
+            # 기다리는 동안은 손에 든 것을 그대로 - 스스로 견준 것이면 남겨 둔 것보다 새것이다
+            if cache.get("seen") == seen and (waiting or cache["laps"] == laps):
+                cache["summary"] = _dated(cache["summary"], config, generations)
                 return cache["summary"]
-        stored = {
-            row["account_id"]: row
-            for row in conn.execute("SELECT account_id, input_key, items FROM health_results")
-        }
-        if not (apart and _needs_compare(config, generations, stored)):
-            summary = summarize([items for _plan, items in _each_project(conn, config, generations, stored)])
+        if not (apart and _needs_compare(config, generations, keys, waiting)):
+            stored = {row["account_id"]: row
+                      for row in conn.execute("SELECT account_id, input_key, items FROM health_results")}
+            projects = list(_each_project(conn, config, generations, stored, waiting))
+            summary = summarize([items for _account_id, _key, items in projects])
+            summary.inputs = {account_id: key for account_id, key, _items in projects}
+            summary = _dated(summary, config, generations)
     if summary is None:
         # DB 는 닫고서 - 자식이 대조하는 동안 이 프로세스는 기다리기만 한다 (GIL 을 쥐지 않는다)
-        summary = _compare_apart(data_dir, config)
+        summary = _compare_apart(data_dir, config, waiting)
     if cache is not None:
-        cache["key"], cache["summary"] = key, summary
+        cache["seen"], cache["laps"], cache["summary"] = seen, None if waiting else laps, summary
     return summary
 
 
-def _needs_compare(config, generations, stored) -> bool:
-    """남겨 둔 결과의 입력이 지금과 다른 계정이 있나 - 있으면 디렉터리를 읽어 대조해야 한다."""
+def _dated(summary: HealthSummary, config, generations) -> HealthSummary:
+    """`older` 를 지금 세대에 맞춘 것. 달라진 것이 없으면 받은 것 그대로 (화면이 다시 그리지 않게)."""
 
-    for plan in link_plan(config):
-        row = stored.get(plan.account.account_id)
-        if row is None or row["input_key"] != _input_key(plan, generations):
-            return True
-    return False
+    older = frozenset(plan.account.account_id for plan in link_plan(config)
+                      if summary.inputs.get(plan.account.account_id) != _input_key(plan, generations))
+    return summary if older == summary.older else replace(summary, older=older)
 
 
-def _compare_apart(data_dir, config) -> HealthSummary:
+# 스캔은 끝난 뒤 이 안에 대조를 남긴다 - 그보다 지났으면 못 남긴 것이다.
+SAVING_MINUTES = 60
+
+
+def _scan_will_save(data_dir, conn) -> bool:
+    """도는 스캔(끝나며 남긴다)이나 막 끝난 스캔(지금 남기는 중)이 있나 (`nightly_scan._save_health`).
+
+    그때 창이 스스로 대조하면 같은 일을 두 번, 그것도 스캔이 쓰는 DB 에서 한다. 2026-12-25 실기 - 계정이 하나
+    끝날 때마다 세대가 바뀌어 홈이 대조에 603.7초."""
+
+    from datetime import datetime, timedelta, timezone
+
+    from . import scan_lock, scan_store
+
+    if scan_lock.is_locked(data_dir):
+        return True
+    run = scan_store.latest_run(conn)
+    since = datetime.now(timezone.utc) - timedelta(minutes=SAVING_MINUTES)
+    return bool(run and run["ended_at"] and run["ended_at"] >= since.isoformat())
+
+
+def _usable(kept: Optional[str], wanted: str, waiting: bool) -> bool:
+    """남겨 둔 결과의 입력(`kept`)이 지금 것(`wanted`)인가. `waiting` 이면 세대는 안 본다."""
+
+    if kept is None or kept == wanted or not waiting:
+        return kept == wanted
+    import json
+
+    old, new = json.loads(kept), json.loads(wanted)
+    # 앞의 것이 형식 · 설정이다. 형식이 다르면 뒤의 모양도 달라 보지 않는다.
+    return old[:-2] == new[:-2] and [pair[0] for pair in old[-1]] == [pair[0] for pair in new[-1]]
+
+
+def _needs_compare(config, generations, keys, waiting: bool = False) -> bool:
+    """남겨 둔 결과(`{계정: 입력}`)를 못 쓰는 계정이 있나 - 있으면 디렉터리를 읽어 대조해야 한다."""
+
+    return any(not _usable(keys.get(plan.account.account_id), _input_key(plan, generations), waiting)
+               for plan in link_plan(config))
+
+
+def _compare_apart(data_dir, config, waiting: bool = False) -> HealthSummary:
     """`_check_all` 을 자식 프로세스(spawn)에서 - 창 프로세스는 답을 받기만 한다.
 
     자식은 데몬이라 창을 닫으면 함께 끝난다. 자식을 못 띄우면(OSError) 예전처럼 이 프로세스에서.
@@ -544,14 +598,14 @@ def _compare_apart(data_dir, config) -> HealthSummary:
     context = multiprocessing.get_context("spawn")
     receiver, sender = context.Pipe(duplex=False)
     try:
-        child = context.Process(target=_check_all_entry, args=(str(data_dir), config, sender),
+        child = context.Process(target=_check_all_entry, args=(str(data_dir), config, sender, waiting),
                                 name="smvwp-health", daemon=True)
         child.start()
     except OSError as exc:
         receiver.close()
         sender.close()
         logger.warning("백업 대조를 자식 프로세스로 못 띄워 여기서 합니다: %s", exc)
-        return _check_all(data_dir, config, None)
+        return _check_all(data_dir, config, None, waiting=waiting)
     sender.close()
     try:
         kind, value = receiver.recv()
@@ -565,14 +619,14 @@ def _compare_apart(data_dir, config) -> HealthSummary:
     return value
 
 
-def _check_all_entry(data_dir: str, config, sender) -> None:
+def _check_all_entry(data_dir: str, config, sender, waiting: bool) -> None:
     """자식 프로세스에서 - 모듈 맨 위 함수여야 한다 (spawn 이 이름으로 찾는다)."""
 
     from pathlib import Path
 
     try:
         try:
-            answer = ("ok", _check_all(Path(data_dir), config, None))
+            answer = ("ok", _check_all(Path(data_dir), config, None, waiting=waiting))
         except Exception as exc:  # 창 쪽에서 다시 낸다
             answer = ("error", exc)
         try:
@@ -667,7 +721,7 @@ def _generations(conn) -> Dict[str, Optional[int]]:
 
 
 def _cache_key(accounts, generations) -> tuple:
-    """대조 결과를 바꾸는 것 전부 - 계정 설정과 완료 세대.
+    """대조 결과를 바꾸는 것 전부 - `(계정 설정, 완료 세대)`.
 
     연결이 없으면 백업 쪽 계정 전부에서 찾으므로 어느 계정의 세대든 답을 바꿀 수 있다 -
     세대는 통째로 넣는다."""
@@ -692,12 +746,12 @@ def _input_key(plan: LinkPlan, generations) -> str:
     ], ensure_ascii=False)
 
 
-def _stored_items(row, key) -> Optional[List[RunHealth]]:
-    """남겨 둔 결과가 지금 입력의 것이면 그 목록, 아니면 None (다시 대조한다)."""
+def _stored_items(row, key, waiting: bool = False) -> Optional[List[RunHealth]]:
+    """남겨 둔 결과가 지금 입력의 것이면(`_usable`) 그 목록, 아니면 None (다시 대조한다)."""
 
     import json
 
-    if row is None or row["input_key"] != key:
+    if row is None or not _usable(row["input_key"], key, waiting):
         return None
     try:
         return [RunHealth(**item) for item in json.loads(row["items"])]
@@ -733,16 +787,20 @@ def _read_sizes(conn, sized, generations, account_id: str):
     return sized[account_id]
 
 
-def _each_project(conn, config, generations, stored, sized=None):
-    """대조할 계정마다 `(LinkPlan, RunHealth 목록)` (`link_plan`).
+def _each_project(conn, config, generations, stored, waiting: bool = False):
+    """대조할 계정마다 `(계정, 무엇을 견준 것인가, RunHealth 목록)` (`link_plan` · `_input_key`).
 
-    남겨 둔 결과의 입력이 지금과 같으면 그것을, 아니면 디렉터리를 읽어 대조한다 (`_compare`)."""
+    남겨 둔 결과를 쓸 수 있으면(`_usable`) 그것을, 아니면 디렉터리를 읽어 대조한다 (`_compare`)."""
 
-    sized = {} if sized is None else sized
-
+    sized: dict = {}
     for plan in link_plan(config):
-        remembered = _stored_items(stored.get(plan.account.account_id), _input_key(plan, generations))
-        yield plan, (remembered if remembered is not None else _compare(conn, plan, generations, sized))
+        account_id, key = plan.account.account_id, _input_key(plan, generations)
+        row = stored.get(account_id)
+        remembered = _stored_items(row, key, waiting)
+        if remembered is not None:
+            yield account_id, row["input_key"], remembered
+        else:
+            yield account_id, key, _compare(conn, plan, generations, sized)
 
 
 class _BackupSide(NamedTuple):
