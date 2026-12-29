@@ -115,7 +115,7 @@ class Plan:
 
 def fill(opens: datetime, closes: Optional[datetime], works: Sequence[Work], volumes: Mapping[str, str],
          lanes: int, per_volume: int, then: Sequence[Work] = (), urgent: Collection[str] = ()) -> Plan:
-    """한 창을 채운다. `works` 는 도는 차례대로, `then` 은 그것이 **모두 끝난 뒤**에 여는 몫 (주말의 백업),
+    """한 창을 채운다. `works` 는 도는 차례대로, `then` 은 그것이 **모두 끝난 뒤**에 여는 몫 (백업),
     `urgent` 는 먼저 집을 계정들 (`scan_order.urgent`).
 
     `closes` 가 None 이면 다 끝날 때까지 (한 바퀴에 얼마나 걸리나를 낼 때)."""
@@ -125,7 +125,7 @@ def fill(opens: datetime, closes: Optional[datetime], works: Sequence[Work], vol
     left = _fill_share(plan, opens, works, volumes, per_volume, urgent)
     if then:
         if left or plan.carried:
-            left = left + list(then)      # 프로젝트가 안 끝났다 - 백업은 열리지 않는다
+            left = left + list(then)      # 프로젝트가 창이 닫힐 때까지 돈다 - 백업은 열리지 못한다
         else:
             left = _fill_share(plan, plan.ends_at, then, volumes, per_volume, urgent)
     plan.waiting = left

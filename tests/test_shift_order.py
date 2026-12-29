@@ -8,8 +8,8 @@
 볼륨의 갈래가 밤에 백업을 재 버렸다 - 순서만 바꿔서는 낮에 잴 백업이 남지 않는다. 그래서
 몫이 아닌 계정은 몫인 계정이 **다 끝난 뒤에** 따로 돈다.
 
-2026-12-18 (판 .18.3) 사용자 "평일 밤이건 주말이건 프로젝트 계정들 위주로" - 낮 스캔을 켜 두면 밤은 백업을
-아예 열지 않는다. 밤에 프로젝트 뒤 백업이 도는 짜임은 낮 스캔을 끈 때의 것이라 밤 시험은 낮 스캔을 끈다.
+2026-12-29 사용자 "평일 밤도 장비를 놀게 할 필요 없으니 프로젝트 계정 스캐닝이 끝났다면 백업 계정도" - 낮 스캔을
+켜 두었든 껐든 어느 밤이나 프로젝트 뒤 남은 시간에 백업이 돈다 (판 .18.3 ~ .26.2 는 켜 두면 밤에 열지 않았다).
 백업 계정은 계정 설정의 담기는 위치 아래만 재므로 (`nightly_scan.scan_roots`) 시험 계정마다 위치를 준다.
 """
 
@@ -114,21 +114,17 @@ class _KindHarness(_ScanHarness):
 
 
 class NightTests(_KindHarness, unittest.TestCase):
-    def setUp(self):
-        super().setUp()
-        # 밤에 백업이 도는 것은 낮 스캔을 끈 때뿐이다 (판 .18.3)
-        self.config.settings.daytime_scan = False
-
-    def test_with_the_daytime_scan_on_the_night_never_starts_a_backup(self):
-        """판 .18.1 은 프로젝트가 다 끝나면 남은 밤에 백업을 열었다."""
-
-        self.config.settings.daytime_scan = True
-        summary = self._run(now=self.WEEKDAY_NIGHT, parallel_accounts=3)
-        self.assertEqual(sorted(self.starts()), ["a", "b"], "백업 c 는 평일 낮에")
-        self.assertEqual(sorted(o.account_name for o in summary.accounts), ["a", "b"])
-
     def test_backups_start_only_after_every_project_is_done(self):
-        summary = self._run(now=self.WEEKDAY_NIGHT, parallel_accounts=3)
+        """낮 스캔을 켜 두었든 껐든 평일 밤에도 (2026-12-29) - 판 .18.3 ~ .26.2 는 켜 두면 밤에 백업이 없었다."""
+
+        for daytime in (False, True):
+            with self.subTest(daytime=daytime):
+                self.config.settings.daytime_scan = daytime
+                self.events.clear()
+                night = self.WEEKDAY_NIGHT + timedelta(days=int(daytime))
+                self.backups_follow(self._run(now=night, parallel_accounts=3))
+
+    def backups_follow(self, summary):
         self.assertEqual(summary.status, nightly_scan.STATUS_COMPLETED)
         self.assertEqual(sorted(o.account_name for o in summary.accounts), ["a", "b", "c"])
         backup_start = self.events.index(("start", "c"))
@@ -226,8 +222,8 @@ class PreviewTests(unittest.TestCase):
         entries = [entry("pd_backup"), entry("proj_old", last="2026-10-15T03:00:00"),
                    entry("proj", last="2026-10-17T03:00:00")]
         config = SimpleNamespace(
-            accounts=[SimpleNamespace(account_id=e.account_id, name=e.account_name, path=f"/u/{e.account_id}")
-                      for e in entries],
+            accounts=[SimpleNamespace(account_id=e.account_id, name=e.account_name, path=f"/u/{e.account_id}",
+                                      backup_roots=[f"/u/{e.account_id}/in"]) for e in entries],
             settings=NIGHT,
         )
         snapshot = SimpleNamespace(accounts=entries, is_running=False,
@@ -238,8 +234,8 @@ class PreviewTests(unittest.TestCase):
     def test_an_overdue_backup_also_waits_in_the_night_preview(self):
         entries = [entry("pd_backup", last="2026-08-01T03:00:00"), entry("proj", last="2026-10-17T03:00:00")]
         config = SimpleNamespace(
-            accounts=[SimpleNamespace(account_id=e.account_id, name=e.account_name, path=f"/u/{e.account_id}")
-                      for e in entries],
+            accounts=[SimpleNamespace(account_id=e.account_id, name=e.account_name, path=f"/u/{e.account_id}",
+                                      backup_roots=[f"/u/{e.account_id}/in"]) for e in entries],
             settings=NIGHT,
         )
         snapshot = SimpleNamespace(accounts=entries, is_running=False,

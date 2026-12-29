@@ -6,7 +6,7 @@
 
 - `night_plan` - 실제 스캔과 같은 줄로 한 창을 채운다.
 - `daily_pass` 의 계정마다 한 줄 (`Row`) - 다음 밤 · 평일 밤만 · 휴일 구간.
-- `scan_overview` 의 완료 일정 - 백업은 평일 밤에 없고, 갈래를 못 받는 계정을 말한다.
+- `scan_overview` 의 완료 일정 - 백업은 어느 밤이든 프로젝트 뒤에, 갈래를 못 받는 계정을 말한다.
 - 지난 이레에 건 세기로 돈 시간 (`loadguard.usage` · `night_story` · `error_report.strength_item`).
 - 화면 - 같은 계정은 어느 카드에서나 같은 색."""
 
@@ -252,20 +252,42 @@ class ScheduleTests(_Volumes):
                          [("a", 0, 22), ("b", 1, 22)])
         self.assertTrue(overview.nights[0].holiday)
 
-    def test_backups_are_not_put_in_weeknights(self):
+    def test_backups_follow_the_projects_on_any_night(self):
+        """2026-12-29 사용자 "평일 밤도 장비를 놀게 할 필요 없으니" - 판 .26.2 까지 평일 밤 예고에는 백업이 없었다."""
+
         spec = [("a", "v1", 2, ago(MONDAY, 9)), ("bk", "v2", 2, ago(MONDAY, 9), 0.0, True)]
-        overview, _config = self.overview(spec, MONDAY)
-        self.assertEqual([[slot.name for slot in night.slots] for night in overview.nights], [["a"]])
-        self.assertEqual(overview.finish_at, datetime(2026, 12, 29, 0, 0), "끝 예상은 밤에 도는 계정까지")
+        weeknight, _config = self.overview(spec, MONDAY)
         holiday, _config = self.overview([(name, volume, hours, ago(CHRISTMAS_EVE, 9), *rest)
                                           for name, volume, hours, _last, *rest in spec], CHRISTMAS_EVE)
-        self.assertEqual([(slot.name, slot.backup) for slot in holiday.nights[0].slots], [("a", False), ("bk", True)])
+        for overview in (weeknight, holiday):
+            self.assertEqual([[(slot.name, slot.backup) for slot in night.slots] for night in overview.nights],
+                             [[("a", False), ("bk", True)]])
+            first, then = overview.nights[0].slots
+            self.assertEqual(then.start, first.end, "빈 갈래가 있어도 프로젝트가 끝난 뒤에")
+        self.assertEqual(weeknight.finish_at, datetime(2026, 12, 29, 2, 0))
 
-    def test_only_backups_left_means_the_weekday_daytime(self):
+    def test_only_backups_left_go_in_the_next_night(self):
         overview, _config = self.overview([("a", "v1", 2, ago(MONDAY, 1)), ("bk", "v2", 2, ago(MONDAY, 9), 0.0, True)],
                                           MONDAY)
-        self.assertEqual((overview.nights, overview.beyond), ([], False))
-        self.assertEqual(scan_overview.finish_text(overview), "백업만 남음 · 평일 낮에")
+        self.assertEqual([[slot.name for slot in night.slots] for night in overview.nights], [["bk"]])
+        self.assertEqual(overview.finish_at, datetime(2026, 12, 29, 0, 0))
+
+    def test_a_backup_without_a_location_is_no_part_of_the_pass(self):
+        """담기는 위치가 없으면 재지 않는다 - 예고에 끼지 않고, 끝 예상을 붙잡지도 않고, 경로를 못 본 것이라 하지도 않는다."""
+
+        rootless = account("bk", "v2", backup=True)
+        rootless.backup_roots = []
+        entries = [entry("a", 2, ago(MONDAY, 9)), entry("bk", 2, ago(MONDAY, 400))]
+        snapshot = SimpleNamespace(accounts=entries, is_running=False, pass_started_at=None)
+        overview = scan_overview.build(
+            snapshot, config_module.AppConfig(settings(), [account("a", "v1"), rootless]), now=MONDAY)
+        self.assertEqual([[slot.name for slot in night.slots] for night in overview.nights], [["a"]])
+        self.assertEqual([item.name for item in overview.remaining], ["a"])
+        self.assertEqual(overview.pass_started_at, ago(MONDAY, 9), "바퀴 시작도 재는 계정으로만")
+        backup = next(item for item in overview.accounts if item.name == "bk")
+        self.assertEqual(scan_overview.progress_text(backup), "재지 않음")
+        self.assertEqual(scan_overview.next_text(backup, overview), "담기는 위치 없음")
+        self.assertEqual(scan_overview.home_chip(backup, overview), ("재지 않음", "unseen", "담기는 위치 없음"))
 
     def test_a_night_names_who_gets_no_lane(self):
         overview, _config = self.overview([(name, f"v{name}", 10, ago(MONDAY, 9)) for name in "abc"], MONDAY)

@@ -763,7 +763,7 @@ class AccountDialog(QDialog):
     def _make_roots_chip(self, account: config_module.Account) -> ChipButton:
         """백업 계정 - '담기는 위치' 알약. 누르면 위치를 적는 창 (`edit_roots`).
 
-        백업 계정은 계정 전체가 아니라 이 위치 아래만, 평일 낮에, 새로 쓰인 것만 잰다 (2026-12-18).
+        백업 계정은 계정 전체가 아니라 이 위치 아래만, 새로 쓰인 것만 잰다 (2026-12-18).
         위치가 없으면 재지 않는다 - 그래서 비어 있으면 점선 알약으로 눈에 띄게."""
 
         roots = list(account.backup_roots or [])

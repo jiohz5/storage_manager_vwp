@@ -713,25 +713,15 @@ def off_shift(daytime: bool) -> Callable[[config_module.Account], bool]:
     return health.looks_like_backup
 
 
-def night_projects_only(daytime: bool, settings, holiday: bool = False) -> bool:
-    """평일 밤은 프로젝트만 - 뒤 몫(백업)을 아예 열지 않나 (`strict_shift` 이고 주말 · 공휴일 구간이 아닐 때).
+def unfinished(accounts, outcomes) -> list:
+    """몫을 다 돌고도 바퀴를 못 끝낸 계정들 (오류 · 안 보이는 경로 · 죽은 갈래) - 뒤 몫의 맨 앞에서 다시 잰다.
 
-    2026-12-18 사용자 "백업 계정 스캐닝은 평일 주간에 새로 생긴 dir 기준으로만" · "평일 밤이건 주말이건
-    프로젝트 계정들 위주로", 2026-12-20 "금 22시부터 월 06시를 한 구간으로 잡고 프로젝트 계정이 스캐닝이
-    끝나면 백업 계정을 확인". 주말 · 공휴일 구간(`holiday`)은 프로젝트가 모두 바퀴를 끝낸 뒤에 백업을 연다
-    (`projects_unfinished`). 낮 스캔이 꺼져 있으면 백업이 돌 때가 밤뿐이라 평일 밤에도 프로젝트 뒤에 연다."""
+    2026-12-29 사용자 "평일 밤도 장비를 놀게 할 필요 없으니, 프로젝트 계정 스캐닝이 끝났다면 백업 계정도 훑어야 함".
+    판 .18.3 ~ .26.2 는 평일 밤에 백업을 아예 열지 않았고, 주말에도 못 끝낸 프로젝트가 하나 있으면 열지 않아 남은
+    밤(주말이면 이틀)을 놀렸다. 못 끝낸 것은 이미 몫 안에서 다시 쟀으니, 백업과 함께 한 번 더 재는 것이 더 낫다."""
 
-    return strict_shift(daytime, settings) and not holiday
-
-
-def projects_unfinished(outcomes) -> List[str]:
-    """앞 몫에서 바퀴를 못 끝낸 계정 이름 - 경로를 못 본 계정 · 이 구간에 이미 끝낸 계정은 빼고.
-
-    오류로 끝난 프로젝트는 '끝났다' 가 아니다 (판 .18.1 - 예전에는 오류로 끝나도 몫이 끝난 것으로 보여 백업이
-    돌았다). 경로를 못 본 계정은 돌아도 끝낼 수 없으니 백업을 막지 않는다."""
-
-    return [outcome.account_name for outcome in outcomes
-            if outcome.baseline_status not in (DRAIN_DONE, BASELINE_UNAVAILABLE, BASELINE_SKIPPED)]
+    done = {outcome.account_id for outcome in outcomes if outcome.baseline_status in (DRAIN_DONE, BASELINE_SKIPPED)}
+    return [account for account in accounts if account.account_id not in done]
 
 
 def working_hours(settings, clock: Callable[[], datetime]) -> Callable[[], bool]:
@@ -1691,6 +1681,7 @@ def _run_lanes(
     urgent: Collection[str] = (),
     abandon: Optional[Callable[[int, object], None]] = None,
     unseen_waits: Optional[Sequence[float]] = None,
+    hand_over: bool = False,
 ) -> str:
     """갈래들이 줄에서 계정을 집어 다 돌 때까지. 갈래를 띄우는 법(`launch(갈래, 차례, 계정)`)과 거두는 법
     (`settled(갈래, 계정, 예외 또는 None)`, 답이 없어 놓을 때는 `abandon(갈래, 계정)`)만 스레드와 프로세스가 다르다.
@@ -1703,7 +1694,9 @@ def _run_lanes(
     - 경로가 안 보였던 계정은 `unseen_waits` 만큼 쉬며 다시 본다 (안 주면 다른 계정을 다 건 뒤 한 번).
     - 멈춤 요청 · 시간창이 끝나면 새로 걸지 않고, 도는 갈래가 폴더 사이에서 스스로 물러나기를 기다린다 - 길어야
       `LANE_GRACE_SECONDS` · `STOP_GRACE_SECONDS`. 그래도 안 돌아오면 놓는다.
-    - 아무 갈래도 못 떴으면 예외다 - '다 돌았다' 가 아니다."""
+    - `hand_over` (뒤 몫이 기다린다) 면 쉬었다 다시 잴 것만 남았을 때 기다리지 않고 끝낸다 - 못 끝낸 계정은 뒤 몫의
+      맨 앞에서 다시 잰다 (`unfinished`). 안 보이는 경로 하나를 기다리느라 갈래를 한 시간 놀리지 않는다.
+    - 아무 갈래도 못 떴으면 예외다 - '다 돌았다' 가 아니다 (뒤 몫이 있으면 거기서 다시 띄워 본다)."""
 
     queue = lane_queue.LaneQueue(accounts, volumes_of(accounts), per_volume, urgent)
     idle = list(range(max(1, int(lanes))))
@@ -1845,7 +1838,7 @@ def _run_lanes(
             closing_at = time.monotonic()
         more = not ending and (len(queue) or later)
         if not pending:
-            if not more:
+            if not more or (hand_over and not len(queue)):
                 break
             _sleep(LANE_POLL_SECONDS if len(queue) else min(
                 LANE_POLL_SECONDS, max(0.0, min(item[0] for item in later) - time.monotonic())))
@@ -1860,11 +1853,12 @@ def _run_lanes(
             lane, account = pending.pop(future)
             finished(lane, account, future)
 
-    for account_id, outcome in kept.items():     # 다시 잴 때가 오기 전에 시간창이 끝났다 - 다음 실행이 잇는다
+    handed = hand_over and not closing()
+    for account_id, outcome in kept.items():     # 다시 잴 때가 오기 전에 시간창이 끝났다 - 다음 실행이 (또는 뒤 몫이) 잇는다
         outcomes.append(outcome)
-        if outcome.busy:
+        if outcome.busy and not handed:
             lock_log.write(data_dir, lock_log.LEFT, account=outcome.account_name, account_id=account_id)
-    if accounts and last_death is not None and not outcomes:
+    if accounts and last_death is not None and not outcomes and not handed:
         raise RuntimeError(f"갈래를 하나도 띄우지 못했습니다 - {type(last_death).__name__}: {last_death}") from last_death
     if interrupted or len(outcomes) < len(accounts):
         # 시작도 못 한 계정이 남았다면 완주가 아니다. 다음 실행이 이어받는다.
@@ -1889,6 +1883,7 @@ def _run_accounts_parallel(
     throttle: Optional["_Throttle"] = None,
     urgent: Collection[str] = (),
     unseen_waits: Optional[Sequence[float]] = None,
+    hand_over: bool = False,
 ) -> str:
     """갈래를 **스레드로** (`scan_in_processes` 를 끈 때 · 시험).
 
@@ -1931,7 +1926,7 @@ def _run_accounts_parallel(
         return _run_lanes(data_dir, accounts, lanes, per_volume,
                           lambda lane, turn, account: pool.submit(work, lane, turn, account),
                           should_stop, deadline_reached, outcomes, throttle, urgent=urgent,
-                          unseen_waits=unseen_waits)
+                          unseen_waits=unseen_waits, hand_over=hand_over)
     finally:
         pool.shutdown(wait=not any(outcome.stuck for outcome in outcomes))
 
@@ -2109,6 +2104,7 @@ def _run_accounts_in_processes(
     throttle: Optional[_Throttle] = None,
     urgent: Collection[str] = (),
     unseen_waits: Optional[Sequence[float]] = None,
+    hand_over: bool = False,
 ) -> str:
     """갈래를 **프로세스로** - 결과는 같은 DB 로.
 
@@ -2172,7 +2168,7 @@ def _run_accounts_in_processes(
     try:
         return _run_lanes(data_dir, accounts, lanes, per_volume, launch, should_stop,
                           lambda: deadline_at is not None and datetime.now() >= deadline_at,
-                          outcomes, throttle, settled, urgent, abandon, unseen_waits)
+                          outcomes, throttle, settled, urgent, abandon, unseen_waits, hand_over)
     finally:
         for lane in list(running):
             retire(lane, gently=False)
@@ -2197,10 +2193,12 @@ def _lane_died(data_dir: Path, run_id: str, account, exc: BaseException, process
     detail = f"exit {codes} · " if codes else ""
     detail += f"{type(exc).__name__}: {exc}"
     try:
+        note = run_accounts.note_text(run_accounts.NOTE_LANE_DIED, detail)
         with scan_store.session(data_dir) as conn:
-            run_accounts.set_note(conn, run_id, [account.account_id],
-                                  run_accounts.note_text(run_accounts.NOTE_LANE_DIED, detail),
-                                  only_status=run_accounts.RUNNING, ended_at=scan_store.utc_now_iso())
+            run_accounts.set_note(conn, run_id, [account.account_id], note, only_status=run_accounts.RUNNING,
+                                  ended_at=scan_store.utc_now_iso())
+            # 띄우지도 못한 것 (메모리 부족 등) - 까닭이 없으면 화면이 '시간이 끝나 못 왔다' 고 한다
+            run_accounts.set_note(conn, run_id, [account.account_id], note, only_status=run_accounts.PLANNED)
     except Exception:  # 기록을 못 해도 다른 갈래는 돈다
         logger.warning("갈래가 죽은 까닭을 밤 기록에 남기지 못했습니다", exc_info=True)
 
@@ -2760,10 +2758,6 @@ def _scan_under_lock(
         logger.info("담기는 위치가 없는 백업 계정 %d개는 재지 않습니다 (계정 설정에서 적으세요): %s",
                     len(rootless), ", ".join(account.name for account in rootless[:5]))
     phases = shift_phases(accounts, deferred_ids)
-    # 주말 · 공휴일 한 구간 (금 22시 ~ 월 아침, `scan_window.weekend_block`) - 백업은 프로젝트가 모두 끝난 뒤에.
-    holiday = bool(weekend_night) or scan_window.weekend_block(
-        local_now, settings.detail_scan_window_start_hour, settings.detail_scan_window_end_hour,
-        scan_window.weekend_through(settings)) is not None
     per_volume = night_per_volume(settings, bool(daytime), bool(weekend_night))
     lane_counts = [plan_lanes(phase, parallel_accounts, per_volume) for phase in phases]
     # 기록 · 세기는 두 몫 가운데 많이 동시에 도는 쪽으로 (몫마다 갈래 수가 다를 수 있다).
@@ -2802,6 +2796,7 @@ def _scan_under_lock(
     unseen_waits = UNSEEN_WAITS if triggered_by in ("cron", TRIGGER_DAYTIME) else UNSEEN_WAITS[:1]
     status = STATUS_COMPLETED
     failure = ""        # 실행째 예외면 그 글 (`scan_runs.end_note`)
+    early = False       # 시간이 남았는데 못 끝낸 계정을 두고 끝났나
     # 체크포인트 하나가 끝날 때마다 CPU 점유를 표본으로 모은다 (작은 파일
     # 두 개를 읽는 것이 전부라 재는 행위가 부하가 되지는 않는다).
     load = loadstat.Accumulator()
@@ -2809,7 +2804,7 @@ def _scan_under_lock(
     # 1분마다 터미널·로그에 부하 한 줄 (`loadwatch`), 5분마다 표본을 DB 로.
     total = len(accounts) + len(skipped)
     watch = loadwatch.Watch(
-        settings, progress=lambda: (active(), sum(len(part) for part in parts), total),
+        settings, progress=lambda: (active(), len({outcome.account_id for part in parts for outcome in part}), total),
         mode="낮" if daytime else "밤", night=not daytime,
         note=guard.note if guard is not None else None,
     )
@@ -2880,33 +2875,20 @@ def _scan_under_lock(
 
             for index, (phase, lanes) in enumerate(zip(phases, lane_counts)):
                 if index:
-                    # 앞 몫을 다 끝냈다 - 뒤 몫은 남은 시간에만.
+                    # 앞 몫을 다 돌았다 - 뒤 몫(밤이면 백업)은 남은 시간에. 평일 밤도 주말도 같다 (2026-12-29 사용자
+                    # "평일 밤도 장비를 놀게 할 필요 없으니"). 앞 몫에서 못 끝낸 계정은 그 맨 앞에서 다시 (`unfinished`).
                     if stop_now():
                         status = STATUS_STOPPED
                         break
                     if deadline_reached():
                         status = STATUS_PAUSED
                         break
-                # 평일 밤은 프로젝트만 - 백업은 평일 낮에 (2026-12-18). 뒤 몫이 첫 몫일 때도 - 같은 밤 두 번째
-                # 실행 (setup_cron 이 다시 띄움 등) 은 이 밤에 끝낸 프로젝트를 건너뛰어 백업만 남는다. 판 .18.3 은
-                # 이 문을 둘째 몫 앞에만 두어 그때 백업이 밤에 돌았다 (2026-12-19).
-                if phase[0].account_id in deferred_ids:
-                    held = [account.account_id for account in phase]
-                    if night_projects_only(daytime, settings, holiday):
-                        logger.info("평일 밤은 프로젝트만 - 백업 %d개는 평일 낮에 잽니다", len(phase))
-                        _journal_note(conn, run_id, held,
-                                      scan_store.run_accounts.note_text(scan_store.run_accounts.NOTE_BACKUP_DAY))
-                        break
-                    # 주말 · 공휴일 구간은 프로젝트가 모두 바퀴를 끝낸 뒤에 (2026-12-20). 이 구간에 이미 끝낸
-                    # 프로젝트는 건너뛴 것 (`parts[0]`) 이라 막지 않는다.
-                    unfinished = (projects_unfinished(parts[-1])
-                                  if holiday and strict_shift(daytime, settings) else [])
-                    if unfinished:
-                        logger.info("주말 · 공휴일 - 프로젝트 %d개가 바퀴를 못 끝내(%s) 백업 %d개는 열지 않습니다",
-                                    len(unfinished), ", ".join(unfinished[:5]), len(phase))
-                        _journal_note(conn, run_id, held, scan_store.run_accounts.note_text(
-                            scan_store.run_accounts.NOTE_PROJECTS_FIRST, ", ".join(unfinished)))
-                        break
+                    again = unfinished(phases[index - 1], parts[-1])
+                    if again:
+                        logger.warning("못 끝낸 %d계정을 다음 몫 맨 앞에서 다시 잽니다: %s", len(again),
+                                       ", ".join(account.name for account in again[:5]))
+                        phase = again + phase
+                        lanes = min(effective_parallel, plan_lanes(phase, parallel_accounts, per_volume))
                 outcomes: List[AccountOutcome] = []
                 parts.append(outcomes)
                 if lanes > 1 and in_processes:
@@ -2914,7 +2896,7 @@ def _scan_under_lock(
                         data_dir, phase, settings, run_id,
                         _deadline_at(settings, local_now, bypass_window), should_stop,
                         outcomes, active, lanes, per_volume, throttle=throttle, urgent=urgent,
-                        unseen_waits=unseen_waits,
+                        unseen_waits=unseen_waits, hand_over=index + 1 < len(phases),
                     )
                 elif lanes > 1:
                     status = _run_accounts_parallel(
@@ -2934,6 +2916,7 @@ def _scan_under_lock(
                         throttle=throttle,
                         urgent=urgent,
                         unseen_waits=unseen_waits,
+                        hand_over=index + 1 < len(phases),
                     )
                 else:
                     # 하나씩 돌 때도 안전장치는 듣는다 - 멈춤과 스레드 수 (1x8 -> 1x4 -> …).
@@ -2957,8 +2940,11 @@ def _scan_under_lock(
                         if volume_gate is not None:
                             volume_gate.release()
                 _reconcile_journal(conn, run_id, outcomes)
-                if status != STATUS_COMPLETED:
-                    break
+                # 한 계정에 결과 하나 - 다시 잰 것이 앞의 것을 대신한다
+                fresh = {outcome.account_id for outcome in outcomes}
+                for part in parts[:-1]:
+                    part[:] = [outcome for outcome in part if outcome.account_id not in fresh]
+            early = status == STATUS_PAUSED and not deadline_reached()
         except Exception as exc:  # 다음 실행이 체크포인트로 잇는다
             logger.exception("야간 상세 스캔 중 예외 발생")
             status = STATUS_ERROR
@@ -2980,7 +2966,7 @@ def _scan_under_lock(
             _close_journal(conn, run_id)
             _close_run(conn, run_id, status, load.summary(),
                        failure or _end_note(data_dir, run_id, status, not _within_window(settings, local_now),
-                                            lock_lost))
+                                            lock_lost, early))
             _save_run_load(conn, run_id, recorder, settings)
     return status, [outcome for part in parts for outcome in part], effective_parallel
 
@@ -3014,11 +3000,14 @@ def _within_window(settings, moment: datetime) -> bool:
                                         settings.detail_scan_window_end_hour, scan_window.weekend_through(settings))
 
 
-def _end_note(data_dir: Path, run_id: str, status: str, by_day: bool, lock_lost: Callable[[], bool]) -> Optional[str]:
+def _end_note(data_dir: Path, run_id: str, status: str, by_day: bool, lock_lost: Callable[[], bool],
+              early: bool = False) -> Optional[str]:
     """실행이 왜 끝났나 (`scan_runs.end_note`) - 다 돌았으면 None. 누가 멈췄는지는 중지 요청 파일이 안다. `by_day` 는
-    밤 시간창 밖에서 시작했나 (`--full` 로 밤 세기를 준 낮 실행도)."""
+    밤 시간창 밖에서 시작했나 (`--full` 로 밤 세기를 준 낮 실행도), `early` 는 시간이 남았는데 못 끝낸 계정을 두고 끝났나."""
 
     runs, text = scan_store.runs, scan_store.run_accounts.note_text
+    if status == STATUS_PAUSED and early:
+        return runs.END_LEFT
     if status == STATUS_PAUSED:
         return runs.END_NIGHT_OPENS if by_day else runs.END_WINDOW
     if status != STATUS_STOPPED:
@@ -3290,7 +3279,8 @@ def advance_pass(data_dir: Path, config: config_module.AppConfig, now: Optional[
 
     볼 수 있는 계정이 모두 이번 바퀴에 끝났으면 지금이 다음 바퀴의 시작이다. 아직
     남긴 적이 없으면 화면이 어림하던 값(가장 오래전 완료)을 남긴다. 경로를 못 본
-    계정은 기다리지 않는다 - 경로가 돌아오기 전에는 잴 수 없다."""
+    계정은 기다리지 않는다 - 경로가 돌아오기 전에는 잴 수 없다. 담기는 위치가 없어 재지 않는
+    백업 계정도 (`scan_roots`)."""
 
     def moment(stamp):
         return scan_window.local_time_of(stamp) if stamp else None
@@ -3300,7 +3290,7 @@ def advance_pass(data_dir: Path, config: config_module.AppConfig, now: Optional[
         states = scan_store.account_states(conn)
         visible = [
             states.get(account.account_id) or scan_store.AccountScanState(account_id=account.account_id)
-            for account in config_module.enabled_accounts(config)
+            for account in config_module.enabled_accounts(config) if scan_roots(account) != []
         ]
         visible = [state for state in visible if not state.unavailable_reason]
         finished = [moment(state.last_completed_at) for state in visible]

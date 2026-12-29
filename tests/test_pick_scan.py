@@ -81,10 +81,10 @@ class RunOnlyTests(unittest.TestCase):
     def test_at_night_the_picked_go_first_and_the_rest_follow(self):
         """밤을 고른 것만으로 끝내지 않는다 - 이 밤에 이미 끝낸 것은 다시 재지 않고."""
 
-        self.scan(["pb"], now=NIGHT)      # pb 를 먼저, 나머지도 - 모두 끝난다
+        self.scan(["pb"], now=NIGHT)      # pb 를 먼저, 나머지도 (백업은 그 뒤에) - 모두 끝난다
         summary = self.scan(["pc"], now=NIGHT + timedelta(minutes=30))
         self.assertEqual(self.names(summary)[-1], ("pc", "done"))
-        self.assertEqual({name for name, status in self.names(summary) if status == "skipped"}, {"pa", "pb"})
+        self.assertEqual({name for name, status in self.names(summary) if status == "skipped"}, {"pa", "pb", "bk"})
         with scan_store.session(self.data_dir) as conn:
             first = [row["account_name"] for row in journal.rows(conn, conn.execute(
                 "SELECT run_id FROM scan_runs ORDER BY started_at LIMIT 1").fetchone()[0])]

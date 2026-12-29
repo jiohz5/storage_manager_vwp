@@ -334,14 +334,30 @@ class NightTests(_Data):
         self.assertEqual(run_history.row_dirs(rows["c"]), "5 · 남은 7")
         self.assertEqual([row.name for row in self.nights()[0].rows()], ["c", "a", "b"], "못 끝낸 것부터, 그다음 시작한 차례")
 
-    def test_backups_waiting_for_the_day_are_not_called_unreached(self):
+    def test_backups_the_old_rule_did_not_open_are_not_called_unreached(self):
         self.add("n", at(23, 22), at(24, 6), "paused", [
             ("a", journal.INTERRUPTED, at(23, 22), at(24, 6), 1, 5), ("bk", journal.PLANNED, None, None, None, None,
                                                                        journal.NOTE_BACKUP_DAY)], backups=("bk",))
         night = self.nights()[0]
         chips = [text for text, _tip, _kind in run_history.result_chips(night.rows())]
-        self.assertEqual(chips, ["끝냄 0", "이어서 1", "백업 1 · 평일 낮에"])
+        self.assertEqual(chips, ["끝냄 0", "이어서 1", "백업 1 · 열지 않음"])
         self.assertNotIn("bk", self.told(night)[0][2])
+
+    def test_a_backup_without_a_location_is_not_called_done(self):
+        self.add("n", at(23, 22), at(24, 1), "completed", [
+            ("a", journal.DONE, at(23, 22), at(24, 1), 4, 0), ("bk", journal.SKIPPED, None, None, None, None,
+                                                               journal.NOTE_NO_ROOTS)], backups=("bk",))
+        chips = [text for text, _tip, _kind in run_history.result_chips(self.nights()[0].rows())]
+        self.assertEqual(chips, ["끝냄 1", "재지 않음 1"])
+
+    def test_ending_early_with_accounts_left_is_not_called_the_end_of_the_night(self):
+        """갈래가 거듭 죽어 새벽 한 시에 끝난 실행이 '밤 시간이 끝나 멈췄다' 였다."""
+
+        self.add("n", at(23, 22), at(24, 1), "paused", [("a", journal.INTERRUPTED, at(23, 22), at(24, 1), 9, 30)],
+                 note=runs.END_LEFT)
+        code, chip, text = self.told(self.nights()[0])[0]
+        self.assertEqual((code, chip), (runs.END_LEFT, "남기고 끝남"))
+        self.assertNotIn("밤 시간이 끝나", text)
 
     def test_accounts_that_never_started_share_a_line(self):
         self.add("n", at(23, 22), at(24, 6), "paused", [("a", journal.INTERRUPTED, at(23, 22), at(24, 6), 1, 5)]
@@ -370,7 +386,7 @@ class NightTests(_Data):
 
     def test_every_text_exists_in_both_languages(self):
         codes = (run_history.ALL_DONE, run_history.PARTLY, run_history.NOTHING, run_history.RUNNING, runs.END_WINDOW,
-                 runs.END_NIGHT_OPENS, runs.END_LOCK_LOST, runs.END_ERROR, runs.END_KILLED, run_history.STOP_UNKNOWN,
+                 runs.END_LEFT, runs.END_NIGHT_OPENS, runs.END_LOCK_LOST, runs.END_ERROR, runs.END_KILLED, run_history.STOP_UNKNOWN,
                  run_history.ERROR_UNKNOWN, run_history.MISSING, run_history.NOT_YET) + tuple(f"stop_{name}" for name in run_history._STOPS)
         for language in ("ko", "en"):
             i18n.set_language(language)
@@ -415,6 +431,16 @@ class RecordingTests(unittest.TestCase):
     def test_the_window_end(self):
         self.scan(later=datetime(2026, 12, 23, 6, 0))
         self.assertEqual(self.last()[:2], ("paused", "window"))
+
+    def test_leaving_an_account_behind_with_hours_to_go(self):
+        """갈래가 거듭 죽어 못 끝낸 계정이 남았다 - '밤 시간 끝' 이라고 했다. 새벽 두 시에."""
+
+        with patch.object(nightly_scan, "_run_accounts_parallel", return_value=nightly_scan.STATUS_PAUSED), \
+                patch.object(nightly_scan, "_run_accounts_serial", return_value=nightly_scan.STATUS_PAUSED):
+            self.scan()
+            self.assertEqual(self.last()[:2], ("paused", "left"))
+            self.scan(later=datetime(2026, 12, 23, 6, 0))
+            self.assertEqual(self.last()[:2], ("paused", "window"))
 
     def test_a_daytime_run_making_way_for_the_night(self):
         self.scan(now=datetime(2026, 12, 22, 21, 0), later=datetime(2026, 12, 22, 22, 0), triggered_by="gui",

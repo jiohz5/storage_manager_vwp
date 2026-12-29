@@ -733,6 +733,27 @@ class LaneTests(unittest.TestCase):
             self.run_lanes("a b", {"a": [short] * 9, "b": [short] * 9})
         self.assertIn("Cannot allocate memory", str(caught.exception))
 
+    def test_long_waits_are_handed_over_when_another_share_is_waiting(self):
+        """안 보이는 경로 하나를 15분 · 45분 뒤에 다시 보느라 갈래가 다 놀던 것 - 뒤 몫(백업)이 있으면 넘기고 끝낸다.
+        못 끝낸 계정은 그 맨 앞에서 다시 잰다 (2026-12-29 사용자 "장비를 놀게 할 필요 없으니")."""
+
+        unseen = self.outcome("a", nightly_scan.BASELINE_UNAVAILABLE)
+        busy = self.outcome("b", "error", busy=True)
+        with patch.object(nightly_scan, "LOCK_ROUND_WAITS", (60.0, 300.0)), \
+                patch.object(nightly_scan.lock_log, "write") as noted:
+            began = time.monotonic()
+            _status, ends = self.run_lanes("a b c", {"a": [unseen] * 9, "b": [busy] * 9}, unseen_waits=(0.0, 900.0),
+                                           hand_over=True)
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual(sorted(self.started), ["a", "a", "b", "c"], "기다릴 것이 없는 '한 번 더' 는 여기서")
+        self.assertEqual(ends, {"a": "unavailable", "b": "error", "c": "done"})
+        noted.assert_not_called()       # 아직 놓은 것이 아니다 - '빠진 채 남음' 으로 적지 않는다
+
+    def test_no_lane_started_is_left_to_the_next_share(self):
+        short = (OSError(errno.ENOMEM, "Cannot allocate memory"),)
+        with patch.object(nightly_scan, "DEATH_WAITS", (0.0, 600.0)):
+            self.assertEqual(self.run_lanes("a", {"a": [short] * 9}, hand_over=True), (nightly_scan.STATUS_PAUSED, {}))
+
     def test_a_lane_that_never_answers_does_not_hold_the_run_past_the_window(self):
         """파일서버 하나가 답이 없어 갈래가 안 돌아온다. 예전에는 시간창이 끝나도 끝없이 기다렸고, 잠금도 쥔 채라 다음
         밤도 그다음 밤도 시작하지 못했다."""

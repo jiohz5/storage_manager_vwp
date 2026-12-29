@@ -933,7 +933,7 @@ class SummaryPage(QWidget):
         (night_story.OUT_DONE, "tier_normal"), (night_story.OUT_CARRY, "doing"),
         (night_story.OUT_RUNNING, "doing"), (night_story.OUT_NOT_REACHED, "soft"),
         (night_story.OUT_UNAVAILABLE, "tier_alert"), (night_story.OUT_FAILED, "tier_emergency"),
-        (night_story.OUT_CUT, "tier_emergency"),
+        (night_story.OUT_CUT, "tier_emergency"), (night_story.RESULT_NOT_OPENED, "soft"),
     )
 
     def show_night(self, story, account_id: str = "", name: str = "") -> None:
@@ -995,7 +995,7 @@ class SummaryPage(QWidget):
         names = {}
         for block in story.blocks:
             names.setdefault(block.share, []).append(block.name)
-            names.setdefault(block.outcome, []).append(block.name)
+            names.setdefault(block.result, []).append(block.name)
         shares = story.shares()
         for share in ("project", "backup"):
             if shares.get(share):
@@ -1022,7 +1022,7 @@ class SummaryPage(QWidget):
         lines.append(i18n.t("night.tip.span", start=self._clock(block.started), end=self._clock(block.ended),
                             duration=self._duration_text(block.seconds)))
         lines.append(i18n.t("night.tip.why", reason=i18n.t(f"night.reason.{block.reason}")))
-        lines.append(i18n.t("night.tip.result", result=i18n.t(f"night.result.{block.outcome}")))
+        lines.append(i18n.t("night.tip.result", result=i18n.t(f"night.result.{block.result}")))
         if block.done_dirs is not None:
             lines.append(i18n.t("night.tip.dirs", done=block.done_dirs or 0, failed=block.failed_dirs or 0,
                                 partial=block.partial_dirs or 0, left=block.left_dirs or 0))

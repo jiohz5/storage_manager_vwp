@@ -51,6 +51,9 @@ OUT_FAILED = "failed"        # 오류로 끝
 OUT_SKIPPED = "skipped"      # 이 밤에 이미 끝냄
 OUT_CUT = "cut"              # 시작했는데 끝 기록이 없다 (실행은 끝났다)
 OUT_RUNNING = "running"      # 지금 도는 중
+# 화면에서만 가르는 결과 이름 (`Block.result`).
+RESULT_NOT_OPENED = "not_opened"
+RESULT_NO_ROOTS = "no_roots"
 OUTCOMES = (OUT_DONE, OUT_CARRY, OUT_RUNNING, OUT_NOT_REACHED, OUT_UNAVAILABLE, OUT_FAILED, OUT_CUT, OUT_SKIPPED)
 
 
@@ -125,6 +128,17 @@ class Block:
     @property
     def backup(self) -> bool:
         return self.share == journal.SHARE_BACKUP
+
+    @property
+    def result(self) -> str:
+        """화면의 결과 이름 (`night.result.<이름>`) - 규칙이 열지 않은 백업은 '차례 전에 끝남' 이 아니고, 담기는 위치가 없어
+        안 잰 것은 '이미 끝냄' 이 아니다 (2026-12-29 사용자 "차례 전에 끝났다고 하는데 막상 프로젝트는 다 돌고 난 뒤였음")."""
+
+        if self.outcome == OUT_NOT_REACHED and self.note in (journal.NOTE_BACKUP_DAY, journal.NOTE_PROJECTS_FIRST):
+            return RESULT_NOT_OPENED
+        if self.outcome == OUT_SKIPPED and self.note == journal.NOTE_NO_ROOTS:
+            return RESULT_NO_ROOTS
+        return self.outcome
 
     @property
     def seconds(self) -> Optional[float]:
@@ -247,7 +261,9 @@ class Story:
         return out
 
     def counts(self) -> Dict[str, int]:
-        return dict(Counter(block.outcome for block in self.blocks))
+        """결과마다 계정 수 - 화면의 이름으로 (`Block.result`)."""
+
+        return dict(Counter(block.result for block in self.blocks))
 
     def shares(self) -> Dict[str, int]:
         """몫마다 계정 수 (건너뛴 것은 빼고)."""
@@ -712,7 +728,7 @@ def _took(seconds: Optional[float]) -> str:
 
 # 결과의 까닭 열쇠 (`Block.why`) - 화면 글 `night.why.<열쇠>`
 WHY_WAITING = "waiting"            # 지금 도는 실행 - 아직 차례를 기다림
-WHY_PROJECTS_FIRST = "projects_first"  # 밤 - 프로젝트가 바퀴를 못 끝내 백업 차례를 열지 않음
+WHY_PROJECTS_FIRST = "projects_first"  # 옛 기록 - 못 끝낸 프로젝트가 있어 백업 차례를 열지 않음
 WHY_AFTER_PROJECTS = "after_projects"  # 밤 - 프로젝트 몫이 시간창 끝까지 감
 WHY_LANE_DIED = "lane_died"        # 같은 갈래의 앞 계정에서 프로세스가 죽음
 WHY_STOPPED = "stopped"            # 멈춤 요청 · 잠금 잃음으로 실행이 끝남
@@ -728,7 +744,7 @@ WHY_CARRY_STOP = "carry_stop"      # 시간이 남았는데 실행이 멈춤 (�
 WHY_JOINED = "joined"              # 끝냄 - 앞 실행에서 재던 것을 이어서 (바퀴 전체는 몇 번에 나눠 얼마)
 WHY_JOINED_LEAST = "joined_least"  # 위와 같은데 그 바퀴의 처음은 기록 밖 (`HISTORY_DAYS` 보다 전)
 WHY_JOINED_KINDS = (WHY_JOINED, WHY_JOINED_LEAST)
-WHY_BACKUP_DAY = "backup_day"      # 평일 밤 · 주말 - 백업 계정은 평일 낮에만 (2026-12-18)
+WHY_BACKUP_DAY = "backup_day"      # 옛 기록 - 평일 밤에는 백업을 열지 않던 규칙 (판 .18.3 ~ .26.2)
 WHY_NO_ROOTS = "no_roots"          # 백업 계정인데 담기는 위치가 없어 재지 않음
 WHY_RUN_KILLED = "run_killed"      # 실행째 끊겨 이 계정까지 오지 못함
 WHY_GUARD = "guard"                # 시간창 끝 - 안전장치가 세기를 낮춰 갈래가 거기까지 못 옴 (2026-12-24)
@@ -764,7 +780,8 @@ def explain(story: Story) -> None:
             else:
                 block.why = (WHY_ERROR_UNKNOWN, {})
         elif outcome == OUT_CARRY:
-            block.why = (WHY_CARRY if story.status == "paused" else WHY_CARRY_STOP,
+            block.why = (WHY_CARRY if story.status == "paused" and story.end_code != scan_store.runs.END_LEFT
+                         else WHY_CARRY_STOP,
                          {"end": _clock(block.ended or story.ended)})
         elif outcome == OUT_SKIPPED and block.note == journal.NOTE_NO_ROOTS:
             block.why = (WHY_NO_ROOTS, {})
@@ -788,8 +805,8 @@ def _why_not_reached(story: Story, block: Block, lane: List[Block], died: Option
         return WHY_STOPPED, {"end": end}
     if story.status == "error":
         return WHY_RUN_ERROR, {"end": end}
-    if block.phase > 0 and story.mode in NIGHT_MODES:
-        return WHY_AFTER_PROJECTS, {"end": end}
+    if block.phase > 0 and story.mode in NIGHT_MODES and story.later_from is None:
+        return WHY_AFTER_PROJECTS, {"end": end}      # 백업 차례가 열리지도 못했다
     if block.lane == journal.LANE_OPEN:
         # 판 .24.1 부터 - 빈 갈래가 집어 가니, 끝날 때까지 갈래를 쥐고 있던 계정들이 까닭이다
         ahead = [other for other in story.blocks if other.started is not None and other.phase == block.phase

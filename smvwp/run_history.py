@@ -43,18 +43,19 @@ NOT_YET = "not_yet"          # 밤이 막 열렸다 - 실행이 뜨기를 기다
 
 _TONES = {
     ALL_DONE: "tier_normal", PARTLY: "tier_alert", NOTHING: "soft", RUNNING: "doing", runs.END_WINDOW: "soft",
-    runs.END_NIGHT_OPENS: "soft", runs.END_ERROR: "tier_emergency", ERROR_UNKNOWN: "tier_emergency",
+    runs.END_NIGHT_OPENS: "soft", runs.END_LEFT: "tier_alert", runs.END_ERROR: "tier_emergency", ERROR_UNKNOWN: "tier_emergency",
     runs.END_KILLED: "tier_emergency", MISSING: "tier_emergency", runs.END_LOCK_LOST: "tier_warn", NOT_YET: "soft",
 }
 
 # 결과 이름 -> 알약 색. 앞에서부터 급한 차례 - 표의 줄도 이 차례다.
-BY_RULE = "by_rule"          # 이 밤의 몫이 아닌 계정 (평일 밤의 백업) - '차례 못 옴' 이 아니다
+BY_RULE = "by_rule"          # 옛 기록 (판 .26.2 까지) - 평일 밤에는 열지 않던 백업. '차례 못 옴' 이 아니다
+NO_ROOTS = "no_roots"        # 담기는 위치가 없어 재지 않는 백업 계정 - '이미 끝냄' 이 아니다
 QUEUED = "queued"            # 도는 실행에서 차례를 기다리는 계정
 RESULTS = (
     (OUT_FAILED, "tier_emergency"), (OUT_CUT, "tier_emergency"), (OUT_UNAVAILABLE, "tier_alert"),
     (OUT_RUNNING, "doing"), (QUEUED, "soft"), (OUT_CARRY, "tier_warn"), (OUT_NOT_REACHED, "tier_alert"),
     (OUT_DONE, "tier_normal"),
-    (OUT_SKIPPED, "soft"), (BY_RULE, "soft"),
+    (OUT_SKIPPED, "soft"), (BY_RULE, "soft"), (NO_ROOTS, "stale"),
 )
 RESULT_KINDS = dict(RESULTS)
 _ORDER = {name: index for index, (name, _kind) in enumerate(RESULTS)}
@@ -146,11 +147,13 @@ def _merge(merged: Dict[str, Row], block, story: Story) -> None:
     result = block.outcome
     if result == OUT_NOT_REACHED:
         result = BY_RULE if block.note == journal.NOTE_BACKUP_DAY else QUEUED if story.running else result
+    elif block.result == night_story.RESULT_NO_ROOTS:
+        result = NO_ROOTS
     row = merged.get(block.account_id)
     if row is None:
         row = merged[block.account_id] = Row(block.account_id, block.name, block.backup, result, why=block.why,
                                              position=block.position)
-    elif block.started is not None or (not row.spans and result != OUT_SKIPPED):
+    elif block.started is not None or (not row.spans and result not in (OUT_SKIPPED, NO_ROOTS)):
         # 뒤 실행이 실제로 잰 것이 그 밤의 결과다 - 이미 끝내 건너뛴 것 · 차례만 깔린 것이 앞의 결과를 덮지 않는다
         row.result, row.why = result, block.why
     if block.started is None:

@@ -4349,8 +4349,9 @@ class SmoothHomeTests(_GuiCase):
         # 그 칸 안도 비지 않는다 - 진행 막대가 남는 폭을 채운다.
         from smvwp.gui.overview_widgets import ProgressLine
 
-        cell = next(widget for widget in self.scan_cells() if widget is not None)
-        line = cell.findChild(ProgressLine)
+        lines = [cell.findChild(ProgressLine) for cell in self.scan_cells() if cell is not None]
+        # 담기는 위치가 없는 백업 계정은 재지 않는다 - 막대가 0 이다
+        line = next((line for line in lines if line is not None and line.fraction), None)
         self.assertIsNotNone(line)
         self.assertGreater(line.width(), 150)
         self.assertAlmostEqual(line.fraction, 0.9)

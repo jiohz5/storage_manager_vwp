@@ -117,7 +117,7 @@ NIGHT_RESULT_CHIPS = {
     night_story.OUT_DONE: "tier_normal", night_story.OUT_CARRY: "doing", night_story.OUT_RUNNING: "doing",
     night_story.OUT_NOT_REACHED: "soft", night_story.OUT_SKIPPED: "soft",
     night_story.OUT_UNAVAILABLE: "tier_alert", night_story.OUT_FAILED: "tier_emergency",
-    night_story.OUT_CUT: "tier_emergency",
+    night_story.OUT_CUT: "tier_emergency", night_story.RESULT_NO_ROOTS: "stale",
 }
 
 # 일정은 이만큼의 밤만 칸으로 보이고, 나머지는 "그 뒤 N밤 더" 로 줄인다.
@@ -925,7 +925,7 @@ class OverviewPage(QWidget):
         note = i18n.t(f"night.why_short.{key}", **values) if key else ""
         tip = i18n.t(f"night.why.{key}", **values) if key else ""
         self.night_table.setCellWidget(row, N_RESULT, _chip_cell(
-            i18n.t(f"night.result.{block.outcome}"), NIGHT_RESULT_CHIPS.get(block.outcome, "soft"),
+            i18n.t(f"night.result.{block.result}"), NIGHT_RESULT_CHIPS.get(block.result, "soft"),
             note=note, tip=tip))
 
     def _show_hours(self) -> None:
@@ -954,7 +954,7 @@ class OverviewPage(QWidget):
                 share = i18n.t("overview.hours.of_pass",
                                share=max(1, self._percent(min(1.0, block.tonight_dirs / item.total_dirs))))
             size = formatting.format_kb(block.tonight_kb)
-            tip = i18n.t("overview.hours.row_tip", name=block.name, result=i18n.t(f"night.result.{block.outcome}"),
+            tip = i18n.t("overview.hours.row_tip", name=block.name, result=i18n.t(f"night.result.{block.result}"),
                          dirs=f"{block.tonight_dirs:,}", size=size)
             rows.append(HourRow(block.account_id, block.name, palette[block.account_id], cells,
                                 i18n.t("overview.hours.dirs", dirs=f"{block.tonight_dirs:,}"),
@@ -1041,6 +1041,7 @@ class OverviewPage(QWidget):
         self._show_strength()
         hours = f"{daily.night_hours:g}"
         self.project_label.setText(i18n.t("daily.project.label"))
+        self.backup_label.setText(i18n.t("daily.backup.label"))
         if daily.projects:
             self.project_bar.set_parts(
                 [(daily.project_share, theme.SCAN_DONE)],
@@ -1052,19 +1053,12 @@ class OverviewPage(QWidget):
             self.project_bar.set_parts([], "")
             self.project_text.setText(i18n.t("daily.project.none"))
         self.project_text.setToolTip(self.project_bar.toolTip())
-        # 낮 스캔을 켜 두면 백업은 평일 낮만 (2026-12-18) - 남은 밤 몫은 없다.
-        self.backup_label.setText(i18n.t("daily.backup.label" if daily.backup_at_night else "daily.backup.label_day"))
         if daily.backups:
             night, day = daily.backup_night_share, daily.day_share
-            if daily.backup_at_night:
-                tip = i18n.t("daily.backup.tip", count=daily.backups,
-                             left=scan_plan.left_text(daily.left_night_seconds),
-                             night_need=scan_plan.left_text(daily.backup_seconds), night=daily_pass.percent(night),
-                             day_hours=f"{daily.day_hours:g}", day_need=scan_plan.left_text(daily.day_seconds),
-                             day=daily_pass.percent(day))
-            else:
-                tip = i18n.t("daily.backup.tip_day", count=daily.backups, day_hours=f"{daily.day_hours:g}",
-                             day_need=scan_plan.left_text(daily.day_seconds), day=daily_pass.percent(day))
+            tip = i18n.t("daily.backup.tip", count=daily.backups, left=scan_plan.left_text(daily.left_night_seconds),
+                         night_need=scan_plan.left_text(daily.backup_seconds), night=daily_pass.percent(night),
+                         day_hours=f"{daily.day_hours:g}", day_need=scan_plan.left_text(daily.day_seconds),
+                         day=daily_pass.percent(day))
             self.backup_bar.set_parts([(night, theme.SCAN_DONE), (day, theme.SCAN_DOING)], tip)
             self.backup_text.setText(i18n.t("daily.backup.text", percent=daily_pass.percent(daily.backup_share)))
         else:

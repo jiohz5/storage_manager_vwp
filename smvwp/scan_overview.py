@@ -28,8 +28,8 @@
 
 (2026-12-24 까지는 폴더 하나에 걸린 시간의 중앙값 x 폴더 수였다 - 여섯 시간짜리 계정이 몇 분으로 나왔다.)
 
-백업 계정은 평일 밤에 돌지 않는다 (`nightly_scan.night_projects_only`) - 주말 · 공휴일 구간에
-프로젝트가 모두 끝난 뒤, 아니면 평일 낮. 그래서 끝 예상은 밤에 도는 계정까지다.
+백업 계정은 어느 밤이든 프로젝트가 모두 끝난 뒤에 돈다 (`nightly_scan`, 2026-12-29 부터 평일 밤에도).
+평일 낮에도 돌아 이 어림보다 이르게 끝날 수 있다 - 여기서는 밤만 센다.
 """
 
 from __future__ import annotations
@@ -96,6 +96,7 @@ class AccountCoverage:
     reason: Optional[str] = None
     drift_kb: Optional[int] = None
     unavailable_reason: Optional[str] = None
+    no_roots: bool = False             # 담기는 위치가 없어 재지 않는 백업 계정 (`nightly_scan.scan_roots`) - 상태는 `UNSEEN`
 
     @property
     def fraction(self) -> float:
@@ -132,7 +133,7 @@ class Slot:
     resumes: bool = False         # 앞 밤에서 이어 온 것
     carries_over: bool = False    # 다음 밤으로 넘어가는 것
     lane: int = 0                 # 몇째 갈래에서 (0부터)
-    backup: bool = False          # 백업 계정 (주말 · 공휴일에 프로젝트가 다 끝난 뒤)
+    backup: bool = False          # 백업 계정 (프로젝트가 다 끝난 뒤)
 
 
 @dataclass
@@ -226,26 +227,28 @@ def build(
     settings = config.settings
     by_id = {account.account_id: account for account in config.accounts}
     entries = [entry for entry in snapshot.accounts if entry.account_id in by_id]
+    from . import health, nightly_scan
+
+    rootless = {account.account_id for account in config.accounts if nightly_scan.scan_roots(account) == []}
 
     stored = getattr(snapshot, "pass_started_at", None)
     stored_start = scan_window.local_time_of(stored) if stored else None
     completions = [
         scan_window.local_time_of(entry.last_completed_at)
         for entry in entries
-        if entry.last_completed_at and not entry.unavailable_reason
+        if entry.last_completed_at and not entry.unavailable_reason and entry.account_id not in rootless
     ]
     completions = [stamp for stamp in completions if stamp is not None]
     pass_start = stored_start or (min(completions) if completions else None)
 
     accounts = [
-        _coverage(entry, by_id[entry.account_id], pass_start, latest_samples.get(entry.account_id))
+        _coverage(entry, by_id[entry.account_id], pass_start, latest_samples.get(entry.account_id),
+                  entry.account_id in rootless)
         for entry in entries
     ]
     _fill_work(accounts, entries, settings)
 
     # 밤의 예고다 - 백업 계정은 프로젝트 몫이 다 끝난 뒤 (`scan_order` 의 '낮은 백업 위주').
-    from . import health
-
     later_ids = {account.account_id for account in config.accounts if health.looks_like_backup(account)}
     queue = _queue(accounts, entries, latest_samples, settings, now, later_ids)
     for position, item in enumerate(queue, start=1):
@@ -279,10 +282,10 @@ def build(
 
 # -- 계정마다 ---------------------------------------------------------------
 
-def _coverage(entry, account, pass_start, sample) -> AccountCoverage:
+def _coverage(entry, account, pass_start, sample, no_roots: bool = False) -> AccountCoverage:
     last = scan_window.local_time_of(entry.last_completed_at) if entry.last_completed_at else None
     in_progress = bool(entry.baseline_total) and entry.baseline_done < entry.baseline_total
-    if entry.unavailable_reason:
+    if entry.unavailable_reason or no_roots:
         state = UNSEEN
     elif in_progress:
         state = DOING
@@ -307,6 +310,7 @@ def _coverage(entry, account, pass_start, sample) -> AccountCoverage:
         change_excluded=len(getattr(entry, "delta_excluded", None) or []),
         current_kb=_current_kb(sample, account),
         unavailable_reason=entry.unavailable_reason,
+        no_roots=no_roots,
     )
     if state == DONE:
         item.done_dirs = item.total_dirs = entry.current_dirs
@@ -498,8 +502,7 @@ def window_lanes(settings, holiday: bool) -> "tuple[int, int]":
 def _schedule(queue, accounts, later_ids, now, settings, skip_current=False):
     """남은 계정을 밤 시간창에 채운다 (`night_plan` - 실제 스캔과 같은 줄). `(밤들, 넘쳤나)`.
 
-    백업은 평일 밤에 돌지 않는다 - 주말 · 공휴일 구간에 프로젝트가 모두 끝난 뒤에만. 평일 낮에 도는 백업이
-    남았다고 해서 밤을 더 채우지는 않는다."""
+    백업은 그 밤의 프로젝트가 모두 끝난 뒤에 연다 (`night_plan.fill(then=)`)."""
 
     from . import nightly_scan
 
@@ -513,14 +516,10 @@ def _schedule(queue, accounts, later_ids, now, settings, skip_current=False):
     if not works:
         return nights, False
     for opens, closes, holiday in next_windows(now, settings, skip_current):
-        by_day = nightly_scan.night_projects_only(False, settings, holiday)
-        tonight = [] if by_day else backups
-        if not projects and not tonight:
-            return nights, False       # 평일 낮에 도는 백업만 남았다
         if len(nights) >= MAX_NIGHTS:
             return nights, True
         lanes, per_volume = window_lanes(settings, holiday)
-        plan = night_plan.fill(opens, closes, projects, volumes, lanes, per_volume, tonight, urgent)
+        plan = night_plan.fill(opens, closes, projects, volumes, lanes, per_volume, backups, urgent)
         nights.append(Night(
             opens, closes, holiday=holiday, waiting=[work.name for work in plan.waiting],
             slots=[Slot(turn.account_id, turn.name, turn.start, turn.end, resumes=turn.resumes,
@@ -529,7 +528,7 @@ def _schedule(queue, accounts, later_ids, now, settings, skip_current=False):
         left = plan.left_works()
         urgent.update(work.account_id for work in left if work.resumes)
         projects = [work for work in left if not work.backup]
-        backups = [work for work in left if work.backup] + ([] if tonight is backups else backups)
+        backups = [work for work in left if work.backup]
         if not projects and not backups:
             return nights, False
     return nights, False  # pragma: no cover - 시간창은 끝없이 온다
@@ -675,9 +674,17 @@ def period_text(item: AccountCoverage) -> str:
     return span_text(item.period_start, item.period_end)
 
 
+def unseen_texts(item: AccountCoverage) -> "tuple[str, str]":
+    """`못 봄` 인 계정의 `(상태, 까닭)` - 경로를 못 봤나, 담기는 위치가 없어 재지 않나."""
+
+    if item.no_roots:
+        return i18n.t("night.result.no_roots"), i18n.t("night.why_short.no_roots")
+    return i18n.t("overview.progress.unseen"), i18n.t("overview.next.unseen")
+
+
 def progress_text(item: AccountCoverage) -> str:
     if item.state == UNSEEN:
-        return i18n.t("overview.progress.unseen")
+        return unseen_texts(item)[0]
     if item.state == WAITING and item.estimated_total:
         return i18n.t("overview.progress.estimated", total=item.total_dirs)
     return f"{item.done_dirs} / {item.total_dirs}"
@@ -709,7 +716,7 @@ def next_text(item: AccountCoverage, overview: "Overview") -> str:
     if item.state == DONE and item.order is None:
         return i18n.t("overview.next.done")
     if item.state == UNSEEN:
-        return i18n.t("overview.next.unseen")
+        return unseen_texts(item)[1]
     for night in overview.nights:
         if any(slot.account_id == item.account_id for slot in night.slots):
             return i18n.t("overview.next.order", night=night_name(night, overview.now), order=item.order)
@@ -734,8 +741,6 @@ def started_text(overview: "Overview") -> str:
 def finish_text(overview: "Overview") -> str:
     if not overview.remaining:
         return i18n.t("overview.finish.done")
-    if overview.finish_at is None and not overview.beyond:
-        return i18n.t("overview.finish.by_day")      # 밤에 돌 것은 없다 - 평일 낮의 백업만 남았다
     if overview.beyond or overview.finish_at is None:
         return i18n.t("overview.finish.beyond", nights=MAX_NIGHTS)
     return i18n.t("overview.finish.value", when=when_text(overview.finish_at), nights=len(overview.nights))
@@ -767,7 +772,8 @@ def home_chip(item: AccountCoverage, overview: "Overview") -> "tuple[str, str, s
     """홈 계정 표의 '상세 스캔' 칸 `(알약 글, 알약 종류, 옆 글)`."""
 
     if item.state == UNSEEN:
-        return i18n.t("overview.state.unseen"), "unseen", i18n.t("overview.next.unseen")
+        state, why = unseen_texts(item)
+        return state, "unseen", why
     if item.state == DOING:
         text = i18n.t("overview.chip.doing", done=item.done_dirs, total=item.total_dirs)
         return text, "doing", next_text(item, overview)

@@ -595,7 +595,7 @@ def _surge(guide: Guide, action, detail) -> None:
 
 
 def _no_roots(guide: Guide, action, detail) -> None:
-    """백업 계정에 담기는 위치가 없다 - 계정 설정에서 적으면 평일 낮에 그 아래 새로 쓰인 것만 잰다."""
+    """백업 계정에 담기는 위치가 없다 - 계정 설정에서 적으면 그 아래 새로 쓰인 것만 잰다."""
 
     guide.situation.append(i18n.t("guide.no_roots.situation", account=action.account))
     guide.why = i18n.t("guide.no_roots.why")

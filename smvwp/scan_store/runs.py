@@ -26,6 +26,7 @@ def start_run(conn: sqlite3.Connection, run_id: str, triggered_by: str) -> None:
 # 실행이 끝난 까닭 (`end_note` 열의 '|' 앞) - 화면이 제 말로 바꾼다 (`run_history`).
 END_WINDOW = "window"            # 밤 시간창이 끝남 (06시) - 재던 계정은 다음 밤이 잇는다
 END_NIGHT_OPENS = "night_opens"  # 낮 실행 - 22시가 되어 밤 실행에 자리를 넘김
+END_LEFT = "left"                # 시간이 남았는데 못 끝낸 계정을 두고 끝남 (갈래가 거듭 죽음 등) - `revive` 가 다시 띄운다
 END_STOP = "stop"                # 안전 중지 - 세부는 누가 (`<어디서> <사용자>@<장비>`, `STOP_*`)
 END_LOCK_LOST = "lock_lost"      # 다른 실행 · 장비가 잠금을 가져가 스스로 물러남
 END_ERROR = "error"              # 실행째 예외 - 세부는 코드 · 자리 · 예외 글

@@ -7,7 +7,7 @@
 
 - 계정 하나의 예외가 갈래(볼륨 묶음)를 끝내지 않는다 - 뒤 계정은 돈다 (예전: 모두 '차례 전에 끝남').
 - 갈래 프로세스가 죽으면 그 갈래만 멈추고 남은 계정은 새 프로세스로 잇는다 (예전: 풀 하나라 모든 갈래가 같이).
-- 밤은 프로젝트가 모두 바퀴를 끝내야 백업 (예전: 프로젝트가 오류로 끝나도 백업이 돌기 시작).
+- 밤은 프로젝트를 다 돈 뒤 백업 - 못 끝낸 프로젝트가 있으면 그것부터 다시 (2026-12-29 부터 평일 밤에도).
 - 밤 기록이 까닭(`note`)과 시간을 어디에 썼나(걷기 · DB 넣기 · 잠김 쉼 · 이름 목록)를 남긴다.
 - 현황에 계정 색 · '이 밤 +%' · '한 바퀴 N밤' · '걷기 %' · 까닭 · 시간대별 칸.
 """
@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import errno
 import os
 import tempfile
 import unittest
@@ -172,27 +173,22 @@ class NightErrorTests(_Night):
         config_module.save_config(self.data_dir, self.config)
         return str(landing).replace("\\", "/")
 
-    def test_at_night_a_backup_never_runs_even_when_projects_are_done(self):
-        """사용자 "평일 밤이건 주말이건 프로젝트 계정들 위주로" · "백업은 평일 주간에". 판 .18.1 은 프로젝트가
-        모두 끝나면 남은 밤에 백업을 열었다."""
+    def test_on_a_weeknight_the_backup_follows_once_every_project_finished(self):
+        """2026-12-29 사용자 "평일 밤도 장비를 놀게 할 필요 없으니, 이미 프로젝트 계정 스캐닝이 끝났다면 백업 계정도
+        훑어야 함". 판 .18.3 ~ .26.2 는 평일 밤에 백업을 열지 않아, 프로젝트가 새벽 한 시에 끝나도 아침까지 쉬었다."""
 
         self.give_backup_a_location()
         self.run_night()
         rows = self.rows()
-        self.assertEqual(rows["project_a"]["status"], journal.DONE)
-        self.assertEqual(rows["project_b"]["status"], journal.DONE)
+        self.assertEqual({name: row["status"] for name, row in rows.items()},
+                         {name: journal.DONE for name in self.names})
         self.assertEqual(rows["pd_backup"]["phase"], 1)
-        self.assertEqual(rows["pd_backup"]["status"], journal.PLANNED, "백업은 밤에 시작하지 않는다")
-        self.assertEqual(journal.split_note(rows["pd_backup"]["note"])[0], journal.NOTE_BACKUP_DAY)
-        story = night_story.load(self.data_dir, guard_events=[])
-        backup = {block.name: block for block in story.blocks}["pd_backup"]
-        self.assertEqual(backup.outcome, night_story.OUT_NOT_REACHED)
-        self.assertEqual(backup.why, (night_story.WHY_BACKUP_DAY, {}))
+        for name in ("project_a", "project_b"):
+            self.assertLessEqual(rows[name]["ended_at"], rows["pd_backup"]["started_at"], "프로젝트가 다 끝난 뒤에")
+        self.assertIsNone(rows["pd_backup"]["note"])
 
-    def test_when_the_projects_are_already_done_tonight_the_backup_still_waits(self):
-        """평일 밤 두 번째 실행 (setup_cron 이 다시 띄운 것 · 창의 자동 스캔) 은 이 밤에 끝낸 프로젝트를
-        건너뛰어 백업만 남는다. 판 .18.3 은 문을 '둘째 몫 앞' 에만 두어 백업이 첫 몫이 되면 밤에 돌았다
-        (2026-12-19 사용자 "왜 아직 백업 계정을 밤에 돌고 있었지")."""
+    def test_a_second_run_that_night_goes_on_with_the_backup(self):
+        """평일 밤 두 번째 실행 (setup_cron 이 다시 띄운 것 · 끊긴 밤을 되살린 것) - 프로젝트는 이 밤에 이미 끝냈다."""
 
         self.give_backup_a_location()
         done = datetime(2026, 12, 15, 22, 30).astimezone(timezone.utc).isoformat()
@@ -201,12 +197,52 @@ class NightErrorTests(_Night):
                 scan_store.mark_generation_completed(conn, self.accounts[name].account_id, 1, completed_at=done)
         self.run_night()
         rows = self.rows()
-        self.assertEqual(rows["project_a"]["status"], journal.SKIPPED)
-        self.assertEqual(rows["pd_backup"]["status"], journal.PLANNED, "백업만 남아도 밤에는 시작하지 않는다")
-        self.assertEqual(journal.split_note(rows["pd_backup"]["note"])[0], journal.NOTE_BACKUP_DAY)
-        with scan_store.session(self.data_dir) as conn:
-            state = scan_store.get_account_state(conn, self.accounts["pd_backup"].account_id)
-        self.assertIsNone(state.last_completed_generation, "백업은 재지 않았다")
+        self.assertEqual({name: row["status"] for name, row in rows.items()},
+                         {"project_a": journal.SKIPPED, "project_b": journal.SKIPPED, "pd_backup": journal.DONE})
+
+    def once_failing(self, bad: str, times: int):
+        """`bad` 를 재다 처음 `times` 번 오류. 잰 차례를 `self.order` 에."""
+
+        real, self.order = nightly_scan._process_baseline, []
+
+        def baseline(conn, data_dir, account, *args):
+            self.order.append(account.name)
+            if account.name == bad and self.order.count(bad) <= times:
+                raise RuntimeError("디스크가 사라짐")
+            return real(conn, data_dir, account, *args)
+
+        return patch.object(nightly_scan, "_process_baseline", side_effect=baseline)
+
+    def test_a_project_that_failed_goes_first_again_and_the_backup_is_not_held(self):
+        """못 끝낸 프로젝트 하나가 남은 밤을 통째로 놀리지 않는다 - 그 프로젝트를 맨 앞에서 다시 재고, 백업도 돈다.
+        (프로젝트 몫 안에서 이미 한 번 더 쟀다 - `_again_after_error`)."""
+
+        for at in (None, self.SATURDAY_NIGHT):
+            with self.subTest(at=at):
+                self.tearDown()
+                self.doCleanups()
+                self.setUp()
+                self.weekend()
+                with self.once_failing("project_a", 2):
+                    summary = self.run_night(at=at)
+                # 프로젝트 몫 (그 안에서 한 번 더), 그다음 못 끝낸 것과 백업 - 갈래가 여럿이면 함께 시작한다
+                self.assertEqual((sorted(self.order[:3]), sorted(self.order[3:])),
+                                 (["project_a", "project_a", "project_b"], ["pd_backup", "project_a"]))
+                self.assertEqual({name: row["status"] for name, row in self.rows().items()},
+                                 {name: journal.DONE for name in self.names})
+                self.assertEqual(sorted((o.account_name, o.baseline_status) for o in summary.accounts),
+                                 sorted((name, "done") for name in self.names), "한 계정에 결과 하나")
+                self.assertEqual(summary.status, nightly_scan.STATUS_COMPLETED)
+
+    def test_a_project_that_never_works_is_told_and_the_backup_still_runs(self):
+        self.give_backup_a_location()
+        with self.once_failing("project_a", 99):
+            summary = self.run_night()
+        rows = self.rows()
+        self.assertEqual({name: row["status"] for name, row in rows.items()},
+                         {"project_a": journal.FAILED, "project_b": journal.DONE, "pd_backup": journal.DONE})
+        self.assertEqual(sorted((o.account_name, o.baseline_status) for o in summary.accounts),
+                         [("pd_backup", "done"), ("project_a", "error"), ("project_b", "done")])
 
     # 주말 · 공휴일 한 구간 (금 22시 ~ 월 아침) - 토요일 밤에 돈다.
     SATURDAY_NIGHT = datetime(2026, 12, 19, 23, 0)
@@ -226,21 +262,6 @@ class NightErrorTests(_Night):
                          {name: journal.DONE for name in self.names})
         self.assertEqual(rows["pd_backup"]["phase"], 1, "프로젝트 뒤에")
 
-    def test_on_a_weekend_a_project_left_unfinished_holds_the_backup(self):
-        """오류로 끝난 프로젝트는 '끝났다' 가 아니다 - 백업을 열지 않고 못 끝낸 프로젝트를 남긴다."""
-
-        self.weekend()
-        with self.failing("project_a"):
-            self.run_night(at=self.SATURDAY_NIGHT)
-        rows = self.rows()
-        self.assertEqual(rows["project_b"]["status"], journal.DONE)
-        self.assertEqual(rows["pd_backup"]["status"], journal.PLANNED)
-        code, detail = journal.split_note(rows["pd_backup"]["note"])
-        self.assertEqual((code, detail), (journal.NOTE_PROJECTS_FIRST, "project_a"))
-        story = night_story.load(self.data_dir, guard_events=[])
-        backup = {block.name: block for block in story.blocks}["pd_backup"]
-        self.assertEqual(backup.why, (night_story.WHY_PROJECTS_FIRST, {"names": "project_a"}))
-
     def test_on_a_weekend_a_later_run_opens_the_backup_once_the_projects_are_done(self):
         """같은 구간 뒤 실행 (토요일 22시 cron · setup_cron 이 다시 띄움) - 프로젝트는 이 구간에 이미 끝냈다."""
 
@@ -254,16 +275,8 @@ class NightErrorTests(_Night):
         self.assertEqual(rows["project_a"]["status"], journal.SKIPPED)
         self.assertEqual(rows["pd_backup"]["status"], journal.DONE)
 
-    def test_without_the_gate_the_backup_would_have_run(self):
-        """막는 것은 문 (`night_projects_only`) 이다 - 갈래가 오류 뒤에도 이어 도니 문이 없으면 백업이 돈다."""
-
-        self.give_backup_a_location()
-        with self.failing("project_a"), patch.object(nightly_scan, "night_projects_only", return_value=False):
-            self.run_night()
-        self.assertEqual(self.rows()["pd_backup"]["status"], journal.DONE)
-
     def test_with_the_daytime_scan_off_backups_run_after_the_projects(self):
-        """낮 스캔을 끄면 백업이 돌 때가 밤뿐이다 - 예전처럼 프로젝트 뒤에."""
+        """낮 스캔을 꺼도 같다 - 프로젝트 뒤에."""
 
         self.give_backup_a_location()
         self.config.settings.daytime_scan = False
@@ -368,10 +381,10 @@ class LaneDiedTests(unittest.TestCase):
                 for position, account in enumerate(self.by_name[name] for name in ("a1", "a2", "b1"))])
         _Pool.made, _Pool.data_dir = [], self.data_dir
 
-    def run_lanes(self, bad: str, deaths: int = 1):
+    def run_lanes(self, bad: str, deaths: int = 1, pool=_Pool):
         _Pool.bad, _Pool.deaths = bad, deaths
         outcomes = []
-        with patch.object(concurrent.futures, "ProcessPoolExecutor", _Pool), \
+        with patch.object(concurrent.futures, "ProcessPoolExecutor", pool), \
                 patch.object(nightly_scan, "_child_logging"), \
                 patch.object(nightly_scan.os, "getppid", side_effect=nightly_scan.os.getpid), \
                 patch.object(nightly_scan.scan_lock, "read_lock",
@@ -414,6 +427,21 @@ class LaneDiedTests(unittest.TestCase):
         dead = {block.name: block for block in story.blocks}["a1"]
         self.assertEqual(dead.why[0], night_story.WHY_DIED_HERE)
 
+    def test_an_account_whose_process_could_not_even_start_says_why(self):
+        """메모리가 모자라 띄우지도 못했다 - 줄이 '아직' 인 채라 화면이 '시간이 끝나 못 왔다' 고 했다."""
+
+        class Refusing(_Pool):
+            def submit(self, fn, job):
+                if job.account.name == "a1":
+                    raise OSError(errno.ENOMEM, "Cannot allocate memory")
+                return super().submit(fn, job)
+
+        _status, outcomes, rows = self.run_lanes(bad="", pool=Refusing)
+        self.assertEqual(sorted(outcome.account_name for outcome in outcomes), ["a2", "b1"])
+        code, detail = journal.split_note(rows["a1"]["note"])
+        self.assertEqual((rows["a1"]["status"], code), (journal.PLANNED, journal.NOTE_LANE_DIED))
+        self.assertIn("Cannot allocate memory", detail)
+
 
 class StoryReasonTests(unittest.TestCase):
     """까닭 · 시간대별 · 빠르기 · 한 바퀴 어림 (화면 없이)."""
@@ -445,6 +473,27 @@ class StoryReasonTests(unittest.TestCase):
 
     def blocks(self):
         return {block.name: block for block in night_story.load(self.data_dir, guard_events=[]).blocks}
+
+    def test_a_backup_that_waited_behind_other_backups_is_not_blamed_on_the_projects(self):
+        """백업 차례가 열렸는데 갈래를 못 받은 것 - 프로젝트가 밤을 다 쓴 것이 아니다."""
+
+        def told(first_backup_started):
+            story = night_story.Story(run_id="r", mode="night", status="paused", started=datetime(2026, 12, 29, 22, 0),
+                                      ended=datetime(2026, 12, 30, 6, 0), parallel=1)
+            for name, phase, start, end, status in (
+                    ("p", 0, datetime(2026, 12, 29, 22, 0), datetime(2026, 12, 29, 23, 0), night_story.OUT_DONE),
+                    ("b1", 1, first_backup_started, datetime(2026, 12, 30, 6, 0), night_story.OUT_CARRY),
+                    ("b2", 1, None, None, night_story.OUT_NOT_REACHED)):
+                story.blocks.append(night_story.Block(
+                    account_id=name, name=name, share="project" if phase == 0 else "backup", reason=scan_order.REASON_AGE,
+                    deferred=phase == 1, phase=phase, lane=journal.LANE_OPEN, volume="v", status="", started=start,
+                    ended=end if start else None, outcome=status if start or name == "b2" else night_story.OUT_NOT_REACHED))
+            night_story.explain(story)
+            return story.blocks[-1].why
+
+        self.assertEqual(told(datetime(2026, 12, 29, 23, 0)),
+                         (night_story.WHY_WINDOW, {"end": "06:00", "ahead": "b1 7h00m"}))
+        self.assertEqual(told(None), (night_story.WHY_AFTER_PROJECTS, {"end": "06:00"}))
 
     def test_not_reached_says_who_used_the_window(self):
         self.add_run(rows=[("p1", 0, 0, 5, journal.DONE, None), ("p2", 0, 5, 9, journal.INTERRUPTED, None),
@@ -542,10 +591,10 @@ class OverviewHoursTests(unittest.TestCase):
         start = datetime(2026, 12, 2, 22, 0)
         hour = timedelta(hours=1)
 
-        def block(account_id, outcome, started, ended, hours, why=("", {})):
+        def block(account_id, outcome, started, ended, hours, why=("", {}), note=""):
             made = night_story.Block(account_id=account_id, name=f"acct{account_id[1:]}", share="project",
                                      reason="age", deferred=False, phase=0, lane=0, volume="v", status="",
-                                     started=started, ended=ended, outcome=outcome, why=why)
+                                     started=started, ended=ended, outcome=outcome, why=why, note=note)
             made.hours = hours
             made.done_dirs = made.tonight_dirs if hours else None
             return made
@@ -557,7 +606,7 @@ class OverviewHoursTests(unittest.TestCase):
         # 한 시간 가운데 걷기 20분 · DB 넣기 15분 (그 가운데 잠김 쉼 10분) · 이름 목록 0 · 그 밖 25분
         a5.items, a5.walk_seconds, a5.save_seconds, a5.wait_seconds, a5.index_seconds = 3600, 1200.0, 900.0, 600.0, 0
         a7 = block("a7", night_story.OUT_NOT_REACHED, None, None, [],
-                   why=(night_story.WHY_PROJECTS_FIRST, {"names": "acct5"}))
+                   note=journal.NOTE_PROJECTS_FIRST, why=(night_story.WHY_PROJECTS_FIRST, {"names": "acct5"}))
         return night_story.Story(run_id="r1", mode=night_story.MODE_NIGHT, status="running", started=start,
                                  ended=None, parallel=1, now=start + 2 * hour + timedelta(minutes=30),
                                  blocks=[a4, a5, a7])
@@ -599,7 +648,9 @@ class OverviewHoursTests(unittest.TestCase):
         self.assertNotIn("이름 목록", tip.split("\n")[1], "쓰지 않은 것은 빼고")
         self.assertEqual(self.texts(1, module.N_RESULT), ["E-ABCDE-FGHJK-OE", "오류"])
         self.assertIn("OperationalError: locked", table.cellWidget(1, module.N_RESULT).toolTip())
-        self.assertEqual(self.texts(2, module.N_RESULT), ["프로젝트 먼저", "차례 전에 끝남"])
+        # 옛 판의 밤 - 규칙이 열지 않은 백업은 시간이 모자란 것이 아니다 (2026-12-29 사용자 "차례 전에 끝났다고 하는데
+        # 막상 프로젝트 계정들은 이미 다 돌고 난 뒤였음")
+        self.assertEqual(self.texts(2, module.N_RESULT), ["옛 규칙 · 프로젝트 먼저", "이 밤엔 열지 않음"])
         self.assertIn("acct5", table.cellWidget(2, module.N_RESULT).toolTip())
         self.assertEqual(self.texts(2, module.N_NIGHTS), ["-"])
 

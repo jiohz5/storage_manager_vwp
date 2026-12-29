@@ -501,7 +501,8 @@ class DiagnosisCodeTests(_Case):
 
         backup = self.root / "pd_backup"
         backup.mkdir()
-        config_module.add_account(self.config, "pd_backup", str(backup), data_dir=self.data_dir)
+        account = config_module.add_account(self.config, "pd_backup", str(backup), data_dir=self.data_dir)
+        account.backup_roots = [str(backup / "in")]      # 담기는 위치가 없으면 재지 않는다 - 남은 것이 아니다
         config_module.save_config(self.data_dir, self.config)
         self.fill()
         fields = self.fields()

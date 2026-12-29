@@ -393,6 +393,17 @@ class AdvancePassTests(unittest.TestCase):
         self.assertEqual(nightly_scan.advance_pass(self.data_dir, self.config), "2026-10-18T03:00:00")
         self.assertEqual(self.stored(), "2026-10-18T03:00:00")
 
+    def test_a_backup_without_a_location_does_not_hold_the_pass(self):
+        """재지 않는 계정을 기다리면 한 바퀴가 영영 끝나지 않는다 (판 .18.3 부터)."""
+
+        self.config.accounts[2].kind = config_module.ACCOUNT_KIND_BACKUP
+        self.finish(0, "2026-10-20T03:00:00")
+        self.finish(1, "2026-10-18T03:00:00")
+        nightly_scan.advance_pass(self.data_dir, self.config)
+        self.finish(1, "2026-10-21T03:00:00", generation=2)
+        started = nightly_scan.advance_pass(self.data_dir, self.config, now=datetime(2026, 10, 21, 6, 0))
+        self.assertNotEqual(started, "2026-10-18T03:00:00", "잴 수 있는 둘이 다 끝났다")
+
     def test_when_every_account_has_finished_the_next_pass_starts(self):
         for index, day in enumerate((20, 18, 19)):
             self.finish(index, f"2026-10-{day}T03:00:00")

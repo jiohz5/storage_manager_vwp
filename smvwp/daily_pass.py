@@ -25,11 +25,9 @@
   안전장치가 쉬게도 하니 넉넉히 잡지 않는다. 1 이 넘으면 하루에 백업 한 바퀴.
 - 스레드는 16 까지만 권한다 (`USEFUL_THREADS`) - 그 위는 빨라지지 않고 서버 CPU 만 더 쓴다.
 
-2026-12-18 사용자 "백업 계정 스캐닝은 평일 주간에 새로 생긴 dir 기준으로만" · "평일 밤이건 주말이건
-프로젝트 계정들 위주로". 낮 스캔을 켜 두면 백업은 **평일 낮만** 센다 - 남은 밤은 백업에 쓰지 않는다
-(`nightly_scan.night_projects_only`). 백업 계정은 계정 설정의 담기는 위치 아래만 재므로
-(`nightly_scan.scan_roots`), 위치가 없어 재지 않는 백업 계정은 세지 않는다. 낮 스캔이 꺼져 있으면 예전처럼
-프로젝트 뒤 남은 밤에.
+백업 계정은 계정 설정의 담기는 위치 아래만 재므로 (`nightly_scan.scan_roots`), 위치가 없어 재지 않는 백업 계정은
+세지 않는다. 판 .18.3 ~ .26.2 는 평일 밤에 백업을 열지 않아 평일 낮만 셌다 - 2026-12-29 사용자 "평일 밤도 장비를 놀게
+할 필요 없으니" 로 다시 프로젝트 뒤 남은 밤도 센다.
 
 2026-12-24 사용자 "하루 한 바퀴 되나 부분은 지금 밤 휴일에 걸어 놓은 프로젝트 계정 전부가 어떻게 도느냐가 보여 줘야 함".
 판정만으로는 어느 계정이 언제 어느 갈래에서 도는지 몰랐다. 그래서 프로젝트 계정마다 한 줄 (`Row`):
@@ -136,7 +134,6 @@ class DailyPass:
     day_lanes: int = 1
     day_seconds: float = 0.0       # 낮 짜임으로 백업 몫 (낮은 백업을 맡는다)
     day_slower: float = 1.0        # 낮이 밤보다 몇 배 느린가 (스레드 비)
-    backup_at_night: bool = True   # 밤에 백업도 도나 - 낮 스캔이 꺼져 있을 때만 (켜 두면 백업은 평일 낮만)
     longest: Optional[Lane] = None         # 프로젝트 몫에서 가장 늦게 끝나는 갈래 (프로젝트가 없으면 None)
     levers: List[Tuple[str, str, str]] = field(default_factory=list)   # (열쇠, 글, 툴팁)
     # 프로젝트 계정마다 한 줄 - 다음 창에서 도는 차례대로, 못 도는 것은 아래 (2026-12-24)
@@ -181,7 +178,7 @@ class DailyPass:
 
     @property
     def backup_night_share(self) -> float:
-        if self.backup_seconds <= 0 or not self.backup_at_night:
+        if self.backup_seconds <= 0:
             return 0.0
         return self.left_night_seconds / self.backup_seconds
 
@@ -221,7 +218,7 @@ class DailyPass:
     def verdict(self) -> str:
         if not self.accounts:
             return VERDICT_NONE
-        if self.night_share >= 1 and (self.backup_at_night or self.backup_seconds <= 0):
+        if self.night_share >= 1:
             return VERDICT_NIGHT
         if not self.short_of:
             return VERDICT_DAY
@@ -294,7 +291,6 @@ def build(overview: scan_overview.Overview, config, cron=None) -> DailyPass:
     result.night_hours = float((end_hour - start_hour) % 24 or 24)
     result.per_volume = per_volume
     result.volumes = len(nightly_scan.group_accounts_by_volume(accounts))
-    result.backup_at_night = not nightly_scan.night_projects_only(False, settings)
 
     for share, members in ((SHARE_PROJECT, projects), (SHARE_BACKUP, backups)):
         if not members:
@@ -304,9 +300,7 @@ def build(overview: scan_overview.Overview, config, cron=None) -> DailyPass:
         result.night_lanes = max(result.night_lanes, plan.lanes_used)
         if share == SHARE_PROJECT:
             result.longest = _longest(plan)
-        # 밤이 맡는 몫만 - 낮 스캔을 켜 두면 백업은 밤에 돌지 않는다.
-        if share == SHARE_PROJECT or result.backup_at_night:
-            result.night_seconds += plan.span
+        result.night_seconds += plan.span
 
     result.day_hours = _day_hours(settings, cron)
     if result.day_hours and backups:
@@ -361,11 +355,10 @@ def _follow_projects(result: DailyPass, overview: scan_overview.Overview, items,
             continue
         works.append(night_plan.Work(account.account_id, account.name, max(60.0, item.work_seconds),
                                      resumes=item.state == scan_overview.DOING))
-    # 주말 · 공휴일이면 프로젝트가 모두 끝난 뒤 백업이 이어 돈다 - 그 자리도 갈래 그림에 놓는다.
-    then = [] if nightly_scan.night_projects_only(False, settings, holiday) else [
-        work for work in _works(backups, seconds)
-        if items[work.account_id].last_completed_at is None
-        or _cycle(items[work.account_id].last_completed_at, settings) != cycle]
+    # 프로젝트가 모두 끝난 뒤 백업이 이어 돈다 - 그 자리도 갈래 그림에 놓는다.
+    then = [work for work in _works(backups, seconds)
+            if items[work.account_id].last_completed_at is None
+            or _cycle(items[work.account_id].last_completed_at, settings) != cycle]
     urgent = {account.account_id for account in runnable if items[account.account_id].urgent}
     result.next = WindowPlan(opens, closes, holiday, lanes, per_volume,
                              night_plan.fill(opens, closes, works, volumes, lanes, per_volume, then, urgent),
