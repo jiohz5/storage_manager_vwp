@@ -26,7 +26,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from smvwp import config as config_module
-from smvwp import detail_scan, feedback, night_story, nightly_scan, scan_order, scan_store
+from smvwp import detail_scan, feedback, lane_queue, night_story, nightly_scan, scan_order, scan_store
 from smvwp.scan_store import run_accounts as journal
 from tests.test_nightly_scan import FakeCommandRunner
 
@@ -177,14 +177,24 @@ class NightErrorTests(_Night):
         """2026-12-29 사용자 "평일 밤도 장비를 놀게 할 필요 없으니, 이미 프로젝트 계정 스캐닝이 끝났다면 백업 계정도
         훑어야 함". 판 .18.3 ~ .26.2 는 평일 밤에 백업을 열지 않아, 프로젝트가 새벽 한 시에 끝나도 아침까지 쉬었다."""
 
+        # 갈래가 받은 차례로 본다 - 시작 시각은 갈래마다 제 스레드에서 적어, 함께 뜬 갈래끼리는 0.2 ms 로 뒤바뀐다
+        # (CI, 2026-12-30).
+        real, taken = lane_queue.LaneQueue.take, []
+
+        def take(queue, *args, **kwargs):
+            account = real(queue, *args, **kwargs)
+            if account is not None:
+                taken.append(account.name)
+            return account
+
         self.give_backup_a_location()
-        self.run_night()
+        with patch.object(lane_queue.LaneQueue, "take", take):
+            self.run_night()
         rows = self.rows()
         self.assertEqual({name: row["status"] for name, row in rows.items()},
                          {name: journal.DONE for name in self.names})
         self.assertEqual(rows["pd_backup"]["phase"], 1)
-        for name in ("project_a", "project_b"):
-            self.assertLessEqual(rows[name]["started_at"], rows["pd_backup"]["started_at"], "갈래는 프로젝트부터")
+        self.assertEqual(taken, list(self.names), "갈래는 프로젝트부터")
         self.assertIsNone(rows["pd_backup"]["note"])
 
     def test_a_second_run_that_night_goes_on_with_the_backup(self):

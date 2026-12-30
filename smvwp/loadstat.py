@@ -47,6 +47,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, List, Optional
 
+from . import procstat
+
 logger = logging.getLogger(__name__)
 
 PROC_STAT = Path("/proc/stat")
@@ -78,8 +80,28 @@ def _system_jiffies() -> Optional[int]:
 def _self_jiffies() -> Optional[int]:
     """자기 자신 + 거둬들인 자식들의 CPU 시간 (jiffies)."""
 
+    return _jiffies_in(PROC_SELF_STAT)
+
+
+def _jiffies_of(pid: int) -> Optional[int]:
+    """그 프로세스 + 그것이 거둬들인 자식들의 CPU 시간 (jiffies). 끝났으면 None."""
+
+    return _jiffies_in(PROC_STAT.parent / str(pid) / "stat")
+
+
+def _group_jiffies() -> Optional[int]:
+    """우리 프로세스 그룹이 지금까지 쓴 CPU 시간 - 살아 있는 프로세스마다 제 몫과 거둬들인 자식의 몫.
+
+    갈래가 프로세스면 (`scan_in_processes`) 부모의 `cutime` 에는 **끝난** 갈래만 든다. 한 계정을 몇 시간 잰 갈래가 끝나는
+    순간 그 몇 시간이 30초 한 구간에 몰려, 실행 요약의 '최고' 는 터무니없이 크고 그 앞은 0 에 가까웠다 (2026-12-30 점검)."""
+
+    values = [value for value in map(_jiffies_of, procstat.our_pids()) if value is not None]
+    return sum(values) if values else None
+
+
+def _jiffies_in(path: Path) -> Optional[int]:
     try:
-        raw = PROC_SELF_STAT.read_text(encoding="utf-8")
+        raw = path.read_text(encoding="utf-8")
     except OSError:
         return None
     # comm 필드에 공백/괄호가 들어갈 수 있어 마지막 ')' 뒤부터 자른다.
@@ -114,23 +136,25 @@ class Sampler:
 
     `take()`를 부를 때마다 **직전 호출 이후 구간**의 점유율을 돌려준다.
     구간이 너무 짧으면(jiffies가 안 움직임) None을 돌려준다 - 0으로 채우면
-    "부하가 없었다"로 잘못 읽히기 때문이다.
+    "부하가 없었다"로 잘못 읽히기 때문이다. `group` 이면 우리 프로세스 그룹 전부 (`_group_jiffies`).
     """
 
-    def __init__(self):
+    def __init__(self, group: bool = False):
+        self._read = _group_jiffies if group else _self_jiffies
         self._cpu_count = os.cpu_count() or 1
         self._prev_self: Optional[int] = None
         self._prev_total: Optional[int] = None
         self._prev_time: Optional[float] = None
+        self._odd = False         # 앞 구간이 말이 안 됐나 (`take`)
         self.reset()
 
     def reset(self) -> None:
-        self._prev_self = _self_jiffies()
+        self._prev_self = self._read()
         self._prev_total = _system_jiffies()
         self._prev_time = time.monotonic()
 
     def take(self) -> Usage:
-        now_self = _self_jiffies()
+        now_self = self._read()
         now_total = _system_jiffies()
         now_time = time.monotonic()
         seconds = max(0.0, now_time - (self._prev_time or now_time))
@@ -145,9 +169,16 @@ class Sampler:
 
         delta_self = now_self - self._prev_self
         delta_total = now_total - self._prev_total
+        # 갈래가 끝나는 순간에 읽으면 그 갈래가 한 번 빠지거나 두 번 세어진다. 그 값을 기준으로 삼으면 다음 구간에 갈래가
+        # 평생 쓴 CPU 가 한꺼번에 들어오므로, 한 번은 기준을 두고 다음에 다시 견준다. 두 번 이어지면 (갈래를 그룹 밖에서
+        # 거뒀다) 거기서 다시 잰다.
+        odd = delta_self < 0 or delta_self > delta_total
+        if odd and not self._odd:
+            self._odd = True
+            return Usage(None, None, seconds, _load_avg())
+        self._odd = False
         self._prev_self, self._prev_total, self._prev_time = now_self, now_total, now_time
-
-        if delta_total <= 0:
+        if odd or delta_total <= 0:
             return Usage(None, None, seconds, _load_avg())
 
         share = delta_self / delta_total
@@ -244,11 +275,12 @@ class Accumulator:
     """스캔이 도는 동안 표본을 모아 요약을 만든다.
 
     체크포인트 하나가 끝날 때마다 부르는 것을 전제로 한다 - 작은 파일 두 개를
-    읽는 것이 전부라, 재는 행위 자체가 부하가 되지는 않는다.
+    읽는 것이 전부라, 재는 행위 자체가 부하가 되지는 않는다. 갈래가 프로세스인 실행의 부모는 `group` 으로 -
+    일은 자식들이 하고, 부모는 30초마다만 부른다 (`Recorder`).
     """
 
-    def __init__(self):
-        self._sampler = Sampler() if available() else None
+    def __init__(self, group: bool = False):
+        self._sampler = Sampler(group) if available() else None
         self._system: list = []
         self._top: list = []
         self._last_load: Optional[float] = None

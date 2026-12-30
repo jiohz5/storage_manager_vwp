@@ -48,6 +48,9 @@ HEARTBEAT_SECONDS = 30.0
 # 이보다 오래 안 고쳐진 파일은 죽은 프로세스의 것으로 보고 버린다.
 STALE_SECONDS = 120.0
 
+# 파일 하나를 못 읽었을 때 다시 볼 때까지 (초) - 갈아 끼우는 순간은 1/1000 초쯤이다.
+READ_WAITS = (0.02, 0.05, 0.1)
+
 ROLE_RUN = "run"
 ROLE_GROUP = "group"
 
@@ -341,6 +344,8 @@ class Board:
             atomic.write_json(path, doc)
         except OSError:
             logger.debug("지금 상태를 적지 못했습니다: %s", path, exc_info=True)
+            with self._lock:
+                self._dirty = True   # 다음 번에 다시 - 심장 박동(30초)까지 옛 판을 보이지 않는다
 
     def _loop(self) -> None:
         stop = self._stop
@@ -434,6 +439,27 @@ def _parse(text) -> Optional[datetime]:
     return moment
 
 
+def _read_body(path: Path) -> Optional[dict]:
+    """파일 하나의 내용. 없어졌거나 끝내 못 읽으면 None.
+
+    쓰는 쪽이 갈아 끼우는 순간에 열면 한 번 실패한다 (윈도우는 '권한 없음', 다른 장비가 쓰는 NFS 는 'Stale file
+    handle'). 그 한 번을 '도는 스캔 없음' 으로 답하면 창의 '도는 중' 이 깜박인다 - 조금 뒤 다시 읽는다 (2026-12-30)."""
+
+    for wait in READ_WAITS + (None,):
+        try:
+            body = json.loads(path.read_text(encoding="utf-8"))
+            return body if isinstance(body, dict) else None
+        except FileNotFoundError:
+            return None
+        except ValueError:
+            return None          # 통째로 갈아 끼우므로 반쯤 쓴 것은 없다 - 깨진 파일이다
+        except OSError:
+            if wait is None:
+                return None
+            time.sleep(wait)
+    return None
+
+
 def read(data_dir: Path, now: Optional[datetime] = None) -> Optional[Now]:
     """지금 도는 스캔. 아무것도 안 돌면(또는 파일이 다 낡았으면) None."""
 
@@ -447,9 +473,8 @@ def read(data_dir: Path, now: Optional[datetime] = None) -> Optional[Now]:
     for name in names:
         if not name.endswith(".json"):
             continue
-        try:
-            body = json.loads((folder / name).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        body = _read_body(folder / name)
+        if body is None:
             continue
         written = _parse(body.get("written_at"))
         if written is None or (now - written).total_seconds() > STALE_SECONDS:

@@ -188,6 +188,13 @@ def server_sample_overview(conn: sqlite3.Connection) -> Tuple[int, Optional[str]
     return int(row[0] or 0), row[1]
 
 
+def newest_cpu_count(conn: sqlite3.Connection) -> Optional[int]:
+    """그 장비의 CPU 수 - 마지막 표본이 적은 것. '장비 전체의 30%' 를 '코어 9.6개' 로 풀어 적을 때."""
+
+    row = conn.execute("SELECT cpu_count FROM server_samples ORDER BY sampled_at DESC LIMIT 1").fetchone()
+    return int(row[0]) if row is not None and row[0] else None
+
+
 BUSIEST_BY_CPU = "cpu"
 BUSIEST_BY_MEMORY = "mem"
 

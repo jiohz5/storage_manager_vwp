@@ -122,7 +122,7 @@ def bar_parts(ours, others, cpus) -> list:
     mine = ours / cpus
     idle = max(0.0, 100.0 - mine - others)
     tip = i18n.t("loadtest.bar.tip", ours=f"{mine:.0f}", others=f"{others:.0f}", idle=f"{idle:.0f}")
-    return [(int(round(mine * 10)), "accent", tip), (int(round(others * 10)), "neutral", tip)]
+    return [(int(round(mine * 10)), "ours", tip), (int(round(others * 10)), "others", tip)]
 
 
 def value_chips(values: dict, baseline_rtt=None) -> List[tuple]:

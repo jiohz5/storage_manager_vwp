@@ -11,7 +11,7 @@ from typing import List, Optional, Sequence, Tuple
 
 from ..qt.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
 from ..qt.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPixmap
-from ..qt.QtWidgets import QLabel, QSizePolicy, QToolTip, QWidget
+from ..qt.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolTip, QWidget
 
 from .. import formatting, tiers
 from . import theme
@@ -836,6 +836,27 @@ class Swatch(QWidget):
         paint_fill(painter, QRectF(0, 0, self.width(), self.height()),
                    self._color() if callable(self._color) else self._color, 2)
         painter.end()
+
+
+class SwatchChip(QFrame):
+    """범례 알약 - 색 견본과 글. `color` 는 `Swatch` 와 같다. 면은 앱 QSS (`QFrame#legendChip`)."""
+
+    def __init__(self, color, text: str = "", parent=None):
+        super().__init__(parent)
+        self.setObjectName("legendChip")
+        box = QHBoxLayout(self)
+        box.setContentsMargins(9, 3, 11, 3)
+        box.setSpacing(6)
+        box.addWidget(Swatch(color), 0, Qt.AlignVCenter)
+        self.label = QLabel(text)
+        self.label.setObjectName("caption")
+        box.addWidget(self.label, 0, Qt.AlignVCenter)
+
+    def set_text(self, text: str) -> None:
+        self.label.setText(text)
+
+    def text(self) -> str:
+        return self.label.text()
 
 
 class FitBar(QWidget):

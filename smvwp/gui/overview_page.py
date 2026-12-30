@@ -53,7 +53,8 @@ from .. import (
 )
 from . import theme, widgets
 from .overview_widgets import (
-    Chip, FitBar, HourGrid, HourRow, LaneChart, LaneSpan, MiniBar, PassBar, SegmentBar, Swatch, WeekPlan, swatch_mark,
+    Chip, FitBar, HourGrid, HourRow, LaneChart, LaneSpan, MiniBar, PassBar, SegmentBar, Swatch, SwatchChip, WeekPlan,
+    swatch_mark,
 )
 from .run_history import HistoryList, LiveCard
 from .shell import IconTile, InfoTip
@@ -185,26 +186,12 @@ def _head(icon: str, title: QLabel, tip: Optional[InfoTip] = None) -> QHBoxLayou
     return head
 
 
-class LegendChip(QFrame):
-    """범례 알약 - 막대 색 견본과 `끝남 4` 같은 글. 면은 앱 QSS (`QFrame#legendChip`)."""
+class LegendChip(SwatchChip):
+    """범례 알약 - 막대 색 견본과 `끝남 4` 같은 글."""
 
     def __init__(self, state: str, parent=None):
-        super().__init__(parent)
-        self.setObjectName("legendChip")
+        super().__init__(lambda: state_colors(state)[0], parent=parent)
         self.state = state
-        box = QHBoxLayout(self)
-        box.setContentsMargins(9, 3, 11, 3)
-        box.setSpacing(6)
-        box.addWidget(Swatch(lambda: state_colors(state)[0]), 0, Qt.AlignVCenter)
-        self.label = QLabel()
-        self.label.setObjectName("caption")
-        box.addWidget(self.label, 0, Qt.AlignVCenter)
-
-    def set_text(self, text: str) -> None:
-        self.label.setText(text)
-
-    def text(self) -> str:
-        return self.label.text()
 
 
 def plan_color(kind: str) -> str:
@@ -218,26 +205,12 @@ def plan_color(kind: str) -> str:
     return theme.TIER_FILL[tiers.WARN]
 
 
-class PlanChip(QFrame):
-    """일정 범례 알약 - 칸 색 견본과 `밤 세게 · 볼륨 8 × 8스레드`. 면은 `LegendChip` 과 같다."""
+class PlanChip(SwatchChip):
+    """일정 범례 알약 - 칸 색 견본과 `밤 세게 · 볼륨 8 × 8스레드`."""
 
     def __init__(self, kind: str, parent=None):
-        super().__init__(parent)
-        self.setObjectName("legendChip")
+        super().__init__(lambda: plan_color(kind), parent=parent)
         self.kind = kind
-        box = QHBoxLayout(self)
-        box.setContentsMargins(9, 3, 11, 3)
-        box.setSpacing(6)
-        box.addWidget(Swatch(lambda: plan_color(kind)), 0, Qt.AlignVCenter)
-        self.label = QLabel()
-        self.label.setObjectName("caption")
-        box.addWidget(self.label, 0, Qt.AlignVCenter)
-
-    def set_text(self, text: str) -> None:
-        self.label.setText(text)
-
-    def text(self) -> str:
-        return self.label.text()
 
 
 class _NightBox(QFrame):

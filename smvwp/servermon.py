@@ -11,7 +11,8 @@
 
 ## 두 가지 주기로 쓴다
 
-- **상시(15분)** - 수집기가 어차피 도는 김에 한 벌씩. 스캔이 없는 낮에도
+- **상시(15분)** - 수집기가 어차피 도는 김에 한 벌씩. 그때 이 장비에서 상세 스캔이 돌고 있으면
+  (`scan` - 스캔 잠금) 그 스캔도 우리 몫으로 세고 실행 번호를 남긴다. 스캔이 없는 낮에도
   계속 쌓이므로 "평소 이 서버는 어떤 모습인가"의 바탕이 된다. 낮에 상세
   스캔을 돌려도 되는지 같은 판단은 이 바탕이 없으면 감으로 하는 수밖에 없다.
 - **스캔 중(30초)** - 촘촘히. 밤새 어디서 튀었는지는 시계열이 아니면 못 본다.
@@ -30,7 +31,7 @@ import logging
 import time
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence
 
 from . import nfsstat, procstat
 
@@ -78,11 +79,15 @@ class ServerSample:
     swap_used_kb: Optional[int] = None
 
     # 우리 몫. `top` 기준(코어 하나 = 100%)이라 사용자가 top 을 같이 띄워
-    # 놓고 대조할 수 있다.
+    # 놓고 대조할 수 있다. 수집기의 표본이면 수집기 자신 + 그때 돌던 스캔이다 - 남의 몫에서
+    # 둘 다 빼려고.
     scan_cpu_percent: Optional[float] = None
     # 우리 프로세스들의 RSS 합. 공유 페이지를 여러 번 세므로 **상한**이다.
     scan_rss_kb: Optional[int] = None
+    # 상세 스캔의 프로세스 수. 스캔이 없으면 0 이다 - 수집기 자신은 세지 않는다.
     scan_process_count: int = 0
+    # 수집기가 뜰 때 이 장비에서 돌던 스캔의 실행 번호 (스캔이 스스로 뜬 표본은 저장할 때 붙인다)
+    run_id: Optional[str] = None
 
     processes: List[procstat.ProcessLoad] = field(default_factory=list)
     mounts: List[nfsstat.MountDelta] = field(default_factory=list)
@@ -127,11 +132,15 @@ class ServerMonitor:
         with_nfs: bool = True,
         top_processes: int = procstat.TOP_PROCESSES_KEPT,
         account_paths: Optional[Sequence[str]] = None,
+        scan: Optional[Callable[[], object]] = None,
     ):
         self.with_processes = with_processes
         self.with_cmdline = with_cmdline
         self.with_nfs = with_nfs
         self.top_processes = top_processes
+        # 스캔 밖에서 재면 (수집기) 이 장비에서 도는 스캔의 잠금을 묻는 함수 (`scan_lock.running_here`) - 안 주면 우리
+        # 프로세스 그룹이 곧 스캔이다. 판 2026.12.30.1 까지 수집기도 안 줘서, 15분마다 제 0.4% 를 '우리 스캔' 이라 적었다.
+        self.scan = scan
         # 주면 이 계정들이 올라탄 마운트만 싣는다 (`paths.account_mount_points`, 1분마다 다시 고름)
         self.account_paths = list(account_paths) if account_paths is not None else None
         self._keep: Optional[set] = None
@@ -156,7 +165,7 @@ class ServerMonitor:
         self._our_pids = procstat.our_pids()
         self._primed_at = time.monotonic()
 
-    def sample(self, run_id: Optional[str] = None) -> ServerSample:
+    def sample(self) -> ServerSample:
         """기준점 이후 구간의 표본 한 벌. 다음 구간의 기준점도 여기서 잡는다."""
 
         if self._primed_at is None:
@@ -203,7 +212,10 @@ class ServerMonitor:
     # -- 프로세스 -------------------------------------------------------
     def _fill_processes(self, sample: ServerSample, seconds: float) -> None:
         after = procstat.snapshot()
-        our_pids = procstat.our_pids()
+        our_pids = scan_pids = procstat.our_pids()
+        if self.scan is not None:
+            sample.run_id, scan_pids = self._running_scan()
+            our_pids = sorted({*our_pids, *scan_pids})
         loads = procstat.diff(self._procs_before, after, seconds, our_pids=our_pids)
         self._procs_before = after
         self._our_pids = our_pids
@@ -211,7 +223,8 @@ class ServerMonitor:
             return
 
         ours = [item for item in loads if item.is_ours]
-        sample.scan_process_count = len(ours)
+        in_scan = set(scan_pids)
+        sample.scan_process_count = sum(1 for item in loads if item.pid in in_scan)
         sample.scan_cpu_percent = sum(item.cpu_percent for item in ours)
         sample.scan_rss_kb = sum(item.rss_kb for item in ours)
         # D 상태 = 디스크/네트워크 대기. 우리 것과 남의 것을 갈라 세지 않으면
@@ -226,6 +239,17 @@ class ServerMonitor:
         picked = procstat.merge_top(loads, limit=self.top_processes)
         procstat.enrich(picked, with_cmdline=self.with_cmdline)
         sample.processes = picked
+
+    def _running_scan(self) -> tuple:
+        """`(실행 번호, 그 스캔의 pid 들)` - 이 장비에서 도는 스캔이 없으면 `(None, [])`."""
+
+        try:
+            info = self.scan()
+            pids = procstat.group_pids(info.pid) if info is not None else []
+        except Exception:  # 못 물어봐도 표본은 남긴다
+            logger.debug("도는 스캔을 확인하지 못했습니다", exc_info=True)
+            return None, []
+        return (info.run_id, pids) if pids else (None, [])
 
     # -- NFS ------------------------------------------------------------
     def _fill_mounts(self, sample: ServerSample, seconds: float) -> None:
@@ -287,18 +311,19 @@ def take_one(
     minimum_seconds: float = MIN_INTERVAL_SECONDS,
     with_cmdline: bool = True,
     account_paths: Optional[Sequence[str]] = None,
+    scan: Optional[Callable[[], object]] = None,
 ) -> Optional[ServerSample]:
     """한 벌만 뜬다 (수집기처럼 잠깐 떴다 사라지는 프로세스용).
 
     `work` 를 주면 기준점과 표본 사이에 그것을 실행한다. 수집기는 어차피 df 를
     읽느라 몇 초를 쓰므로, 그 시간을 측정 구간으로 삼으면 **표본을 위해 따로
     기다리지 않아도 된다.** 그 구간에는 우리 수집 작업도 들어가는데, 그것 역시
-    이 도구가 서버에 주는 부하의 일부라 빼는 것이 오히려 사실과 멀다.
+    이 도구가 서버에 주는 부하의 일부라 빼는 것이 오히려 사실과 멀다. `scan` 은 `ServerMonitor` 에.
 
     `/proc` 이 없는 환경(개발 PC)에서는 None. 잴 수 없는 값을 위해 일을
     늦추지는 않는다."""
 
-    monitor = ServerMonitor(with_cmdline=with_cmdline, account_paths=account_paths)
+    monitor = ServerMonitor(with_cmdline=with_cmdline, account_paths=account_paths, scan=scan)
     if not monitor.available():
         if work is not None:
             work()

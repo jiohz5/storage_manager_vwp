@@ -313,35 +313,25 @@ class LoadDialogTests(unittest.TestCase):
         dialog = self.dialog()
         self.assertEqual(dialog.hours_table.rowCount(), 3)
 
-    def test_an_hour_we_were_scanning_is_marked(self):
-        """이 표시가 없으면 그 한가함 안에 우리가 들어 있다는 걸 모른다."""
+    def test_an_hour_we_were_scanning_shows_what_we_took(self):
+        """그 시간에 우리가 있었는지가 안 보이면 한가함 안에 우리가 들어 있다는 걸 모른다 - 우리 칸이 말한다.
+        (예전의 '(우리 스캔 섞임)' 은 주말 이어 돌기면 모든 줄에 붙어 아무것도 가르지 못했다, 2026-12-30.)"""
 
-        from smvwp import i18n
+        from smvwp.gui.load_dialog import HOUR_OURS
 
         self.save(sample(hours_ago=1, busy=8.0, scanning=True), scanning=True)
-        dialog = self.dialog()
-        self.assertIn(
-            i18n.t("load.mixed_suffix").strip(),
-            " ".join(self.column(dialog.hours_table, 0)),
-        )
+        self.assertEqual(self.column(self.dialog().hours_table, HOUR_OURS), ["0.8%"])
 
-    def test_a_quiet_hour_carries_no_mark(self):
-        from smvwp import i18n
+    def test_a_quiet_hour_has_nothing_of_ours(self):
+        from smvwp.gui.load_dialog import HOUR_OURS
 
         self.save(sample(hours_ago=1, busy=8.0))
-        dialog = self.dialog()
-        self.assertNotIn(
-            i18n.t("load.mixed_suffix").strip(),
-            " ".join(self.column(dialog.hours_table, 0)),
-        )
+        self.assertEqual(self.column(self.dialog().hours_table, HOUR_OURS), ["-"])
 
-    def test_the_summary_separates_our_time_from_theirs(self):
+    def test_the_summary_does_not_leak_keys(self):
         self.save(sample(hours_ago=1, busy=10.0))
         self.save(sample(hours_ago=2, busy=60.0, scanning=True), scanning=True)
-        dialog = self.dialog()
-        text = dialog.summary.text()
-        self.assertIn("%", text)
-        self.assertNotIn("load.", text)   # 키가 새어 나오지 않는다
+        self.assertNotIn("load.", self.dialog().summary.text())
 
     def test_the_busy_share_is_a_bar_not_just_a_number(self):
         """시간대 표가 숫자 넷뿐이라 어느 시간이 바빴는지 읽어야 알았다 - 다른 작업의 CPU 를
@@ -371,6 +361,18 @@ class LoadDialogTests(unittest.TestCase):
             CellDelegate.BAR_ROLE)[0] for row in range(dialog.jobs_table.rowCount())}
         self.assertAlmostEqual(bars["virtuoso"], 1.0)
         self.assertAlmostEqual(bars["calibre"], 0.25)
+
+    def test_our_job_wears_our_colour(self):
+        """날짜별 그림에서 우리 스캔이던 색이 작업 표에서도 우리 스캔이다."""
+
+        from smvwp.gui.widgets import CellDelegate
+
+        self.save(sample(processes=[process(1, "virtuoso", "alice", 180.0),
+                                    process(2, "python3", "me", 45.0, ours=True)]))
+        table = self.dialog(everything=True).jobs_table
+        kinds = {table.item(row, 0).text(): table.item(row, 2).data(CellDelegate.BAR_ROLE)[1]
+                 for row in range(table.rowCount())}
+        self.assertEqual(kinds, {"alice": "others", "me": "ours"})
 
     # -- 작업 -----------------------------------------------------------
     def test_jobs_are_listed_with_their_owner(self):
@@ -569,15 +571,26 @@ class LoadDialogTests(unittest.TestCase):
         dialog = self.dialog()
         self.assertEqual(dialog.mounts_table.item(0, 3).toolTip(), "")
 
+    def test_an_empty_mount_page_says_why(self):
+        """표만 비어 있으면 NFS 가 놀았는지, 등록한 계정과 상관없는 마운트뿐인지 모른다."""
+
+        from smvwp import i18n
+
+        self.on_accounts("/mnt/a/u1")
+        self.save(sample(mounts=[mount("/mnt/else", ops=500)]))
+        dialog = self.dialog()
+        self.assertEqual(dialog.mounts_table.rowCount(), 0)
+        self.assertEqual(dialog.mounts_note.text(), i18n.t("load.mounts_none"))
+
     # -- 기간 -----------------------------------------------------------
     def test_the_range_narrows_what_is_read(self):
         self.save(sample(hours_ago=24 * 20))     # 20일 전
         self.save(sample(hours_ago=1))
-        dialog = self.dialog()                   # 기본 30일
-        self.assertEqual(dialog.hours_table.rowCount(), 2)
-
-        dialog.range_combo.setCurrentIndex(0)    # 7일
+        dialog = self.dialog()                   # 기본 7일
         self.assertEqual(dialog.hours_table.rowCount(), 1)
+
+        dialog.range_combo.setCurrentIndex(1)    # 30일
+        self.assertEqual(dialog.hours_table.rowCount(), 2)
 
     # -- 언어 -----------------------------------------------------------
     def test_english_does_not_leak_keys(self):

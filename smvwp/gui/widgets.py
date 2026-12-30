@@ -457,6 +457,11 @@ def bar_color(kind: str) -> str:
         return theme.GOOD_TEXT
     if kind == "neutral":
         return theme.TEXT_FAINT
+    if kind == "ours":
+        # 서버 부하 - 우리 스캔과 다른 작업은 어느 그림에서나 같은 색 (`load_days` · 지금 도는 스캔 띠 · 부하 시험)
+        return theme.SCAN_DONE
+    if kind == "others":
+        return theme.OTHER_LOAD
     if kind == "attention":
         return theme.tier_color(tiers.ALERT)
     if kind in theme.HUES:

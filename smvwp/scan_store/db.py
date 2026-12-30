@@ -338,6 +338,8 @@ CREATE TABLE IF NOT EXISTS server_daily_hours (
     blocked_ours_sum REAL,
     blocked_ours_n INTEGER,
     blocked_ours_peak REAL,
+    rule INTEGER,          -- 어느 규칙으로 묶었나 (`server_days.HOURS_RULE`) - 옛 규칙의 날은 다시 묶는다
+    scan_seconds REAL,     -- 스캔이 스스로 뜬 표본들이 잰 시간의 합
     PRIMARY KEY (day, hour, source, scanning)
 );
 
@@ -502,6 +504,11 @@ _COLUMNS_ADDED = {
     # 읽지 않고 백업 쪽 '깊어도 남길 이름' 을 모은다 (`health.save_results`, 2026-12-11).
     "health_results": {
         "watch_names": "TEXT",
+    },
+    # 2026-12-30 - '스캔 중' 을 가르는 규칙이 바뀌었다 (`loadreport.scan_was_running`). 표시가 없는 날은 다시 묶는다.
+    "server_daily_hours": {
+        "rule": "INTEGER",
+        "scan_seconds": "REAL",
     },
     "scan_runs": {
         "cpu_system_percent_avg": "REAL",

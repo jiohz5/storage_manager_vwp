@@ -13,6 +13,12 @@
 2. **그때 누가 서버를 썼나** - 우리 것과 남의 것을 갈라서.
 3. **NFS 쪽은 어땠나** - 느렸다면 파일서버 탓인가 우리 슬롯 탓인가.
 
+## 날짜마다 따로 (2026-12-30)
+
+"최근 며칠을 고르면 시간대만 한 번 나옴 - 차라리 선이나 막대로, 날짜 단위로 각각". 첫 쪽이 날짜마다 한 줄 · 시간마다
+막대다 (`load_days.DayChart`). 숫자는 '시간대별' 쪽의 표 - 기간 평균이나 고른 하루 (그림의 날을 누르면 그날).
+표 넷이 한 화면에 쌓여 저마다 서너 줄만 보이던 것을 쪽으로 나눴다 - 날짜별 · 시간대별 · 작업 · NFS.
+
 ## 우리 스캔이 얹은 것을 먼저 (2026-12-08)
 
 "부하 모니터링에도 우리 스토리지 작업이 주는 영향을 보고 싶다 - 다른 작업은 기본으로
@@ -31,7 +37,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
@@ -46,6 +52,7 @@ from ..qt.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -57,7 +64,9 @@ from .. import cycle, feedback, formatting, freshness, i18n, loadreport, nightly
 from .. import usage_log
 from ..scheduler import ThreadWorker
 from . import icons, now_strip, theme, widgets
-from .overview_widgets import Chip
+from .load_days import DayChart, DayScroll, full_strength
+from .overview_widgets import Chip, SwatchChip, blend
+from .shell import Segmented
 
 HOUR_COLUMNS = (
     "load.col.hour",
@@ -92,6 +101,8 @@ NOW_REFRESH_MS = 5000
 
 # 고를 수 있는 기간. 90일은 상시 표본의 보존 기간과 맞춘다.
 RANGE_DAYS = (7, 30, 90)
+# 쪽 - 날짜별이 먼저.
+PAGES = ("days", "hours", "jobs", "mounts")
 
 # 비었을 때 까닭마다 한 줄 (`loadreport.why_empty`).
 WHY_KEYS = {
@@ -153,7 +164,7 @@ class _LoadReader(ThreadWorker):
         return self.start(days, by)
 
     def _work(self, days: int, by: str):
-        since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        since = loadreport.range_start(days)
         started = time.monotonic()
         accounts, nested = self._account_mounts()
         days_of = scan_store.server_days
@@ -186,6 +197,9 @@ class _LoadReader(ThreadWorker):
                     "samples": profile.samples,
                     "split": profile.split,
                     "hours": profile.hours,
+                    "days": profile.days,
+                    "idle_hours": profile.idle_hours,
+                    "cpu_count": scan_store.newest_cpu_count(conn),
                     "jobs": jobs,
                     "jobs_ours": jobs_ours,
                     "mounts": mounts,
@@ -206,7 +220,7 @@ def _sites(function) -> list:
     return [(code.co_filename, code.co_firstlineno)] if code is not None else []
 
 
-def _table(column_keys, height: int, bar_columns=()) -> QTableWidget:
+def _table(column_keys, height: int, bar_columns=(), bar_width: int = 150) -> QTableWidget:
     table = widgets.read_only_table(headers=[i18n.t(key) for key in column_keys])
     table.setMinimumHeight(height)
     # 막대가 들어가는 칸 - 숫자 넷이 나란히 있으면 어느 줄이 큰지 읽어야 알았다.
@@ -215,7 +229,7 @@ def _table(column_keys, height: int, bar_columns=()) -> QTableWidget:
         for column in bar_columns:
             table.setItemDelegateForColumn(column, cells)
             table.horizontalHeader().setSectionResizeMode(column, QHeaderView.Interactive)
-            table.setColumnWidth(column, 150)
+            table.setColumnWidth(column, bar_width)
     return table
 
 
@@ -276,30 +290,6 @@ class LoadDialog(QDialog):
         self.now_card.setVisible(False)
         root.addWidget(self.now_card)
 
-        top = QHBoxLayout()
-        top.setSpacing(8)
-        top.addWidget(QLabel(i18n.t("load.range_label")))
-        self.range_combo = QComboBox()
-        for days in RANGE_DAYS:
-            self.range_combo.addItem(i18n.t("load.range_days", days=days), days)
-        self.range_combo.setCurrentIndex(1)
-        self.range_combo.currentIndexChanged.connect(self._reload)
-        top.addWidget(self.range_combo)
-
-        top.addWidget(QLabel(i18n.t("load.sort_label")))
-        self.sort_combo = QComboBox()
-        self.sort_combo.addItem(i18n.t("load.sort.cpu"), scan_store.BUSIEST_BY_CPU)
-        self.sort_combo.addItem(i18n.t("load.sort.mem"), scan_store.BUSIEST_BY_MEMORY)
-        self.sort_combo.currentIndexChanged.connect(self._reload)
-        top.addWidget(self.sort_combo)
-
-        refresh = QPushButton(i18n.t("load.btn.refresh"))
-        refresh.setProperty("role", "run")
-        refresh.clicked.connect(self._reload)
-        top.addWidget(refresh)
-        top.addStretch(1)
-        root.addLayout(top)
-
         # 지금 세기 - 부하를 보고 그 자리에서 정하게 (2026-12-05 "8 16 32 메뉴를 못 찾겠다").
         speed = QHBoxLayout()
         speed.setSpacing(6)
@@ -322,6 +312,24 @@ class LoadDialog(QDialog):
         speed.addWidget(self.loadtest_btn)
         root.addLayout(speed)
         self._show_speed()
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self.pages = Segmented([(key, i18n.t(f"load.page.{key}")) for key in PAGES])
+        self.pages.chosen.connect(self.show_page)
+        top.addWidget(self.pages)
+        top.addStretch(1)
+        top.addWidget(QLabel(i18n.t("load.range_label")))
+        self.range_combo = QComboBox()
+        for days in RANGE_DAYS:
+            self.range_combo.addItem(i18n.t("load.range_days", days=days), days)
+        self.range_combo.currentIndexChanged.connect(self._reload)
+        top.addWidget(self.range_combo)
+        refresh = QPushButton(i18n.t("load.btn.refresh"))
+        refresh.setProperty("role", "run")
+        refresh.clicked.connect(self._reload)
+        top.addWidget(refresh)
+        root.addLayout(top)
 
         self.summary = QLabel()
         self.summary.setWordWrap(True)
@@ -355,12 +363,87 @@ class LoadDialog(QDialog):
         self.why_row.setVisible(False)
         root.addWidget(self.why_row)
 
+        self.stack = QStackedWidget()
+        for build in (self._days_page, self._hours_page, self._jobs_page, self._mounts_page):
+            self.stack.addWidget(build())
+        root.addWidget(self.stack, 1)
+
+        bottom = QHBoxLayout()
+        bottom.addStretch(1)
+        close_btn = QPushButton(i18n.t("common.close"))
+        close_btn.setProperty("role", "quiet")
+        close_btn.clicked.connect(self.accept)
+        bottom.addWidget(close_btn)
+        root.addLayout(bottom)
+
+    def show_page(self, key: str) -> None:
+        self.pages.set_current(key)
+        self.stack.setCurrentIndex(PAGES.index(key))
+
+    @staticmethod
+    def _page() -> tuple:
+        page = QWidget()
+        box = QVBoxLayout(page)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(6)
+        return page, box
+
+    def _days_page(self) -> QWidget:
+        """날짜마다 한 줄, 시간마다 막대 (`load_days`)."""
+
+        page, box = self._page()
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        self.measure_choice = Segmented([(key, i18n.t(f"load.days.measure.{key}")) for key in loadreport.MEASURES])
+        for key, button in self.measure_choice.buttons.items():
+            button.setToolTip(i18n.t(f"load.days.measure_tip.{key}"))
+        self.measure_choice.chosen.connect(self._show_measure)
+        head.addWidget(self.measure_choice)
+        head.addStretch(1)
+        self.day_legend = [SwatchChip(lambda: widgets.bar_color("ours")),
+                           SwatchChip(lambda: widgets.bar_color("others"))]
+        window = SwatchChip(lambda: blend(theme.SCAN_DONE, 0.30, theme.BG), i18n.t("load.days.legend.window"))
+        window.setToolTip(i18n.t("load.days.legend.window_tip"))
+        for chip in self.day_legend + [window]:
+            head.addWidget(chip)
+        box.addLayout(head)
+
+        self.day_chart = DayChart()
+        self.day_chart.day_clicked.connect(self._open_day)
+        box.addWidget(self.day_chart.axis())
+        box.addWidget(DayScroll(self.day_chart), 1)
+        self._show_measure(loadreport.MEASURE_CPU)
+        return page
+
+    def _show_measure(self, measure: str) -> None:
+        self.measure_choice.set_current(measure)
+        self.day_chart.set_measure(measure)
+        keys = ("during", "idle") if measure == loadreport.MEASURE_NFS else ("ours", "others")
+        for chip, key in zip(self.day_legend, keys):
+            chip.set_text(i18n.t(f"load.days.legend.{key}"))
+
+    def _hours_page(self) -> QWidget:
+        """그 숫자들 - 기간 평균이나 고른 하루의 시간대 표."""
+
+        page, box = self._page()
+        head = QHBoxLayout()
+        head.setSpacing(8)
         self.hours_caption = QLabel(i18n.t("load.hours_heading"))
         self.hours_caption.setObjectName("muted")
-        root.addWidget(self.hours_caption)
-        self.hours_table = _table(HOUR_COLUMNS, 130, bar_columns=(HOUR_OURS, HOUR_OTHERS))
-        root.addWidget(self.hours_table)
+        head.addWidget(self.hours_caption)
+        head.addStretch(1)
+        head.addWidget(QLabel(i18n.t("load.hours.day_label")))
+        self.day_combo = QComboBox()
+        self.day_combo.addItem(i18n.t("load.hours.all_days"), "")
+        self.day_combo.currentIndexChanged.connect(lambda _index: self._fill_hours_shown())
+        head.addWidget(self.day_combo)
+        box.addLayout(head)
+        self.hours_table = _table(HOUR_COLUMNS, 130, bar_columns=(HOUR_OURS, HOUR_OTHERS), bar_width=250)
+        box.addWidget(self.hours_table, 1)
+        return page
 
+    def _jobs_page(self) -> QWidget:
+        page, box = self._page()
         jobs_head = QHBoxLayout()
         jobs_head.setSpacing(8)
         self.jobs_caption = QLabel(i18n.t("load.jobs_heading_ours"))
@@ -372,31 +455,30 @@ class LoadDialog(QDialog):
         self.others_check.setToolTip(i18n.t("load.show_others_tip"))
         self.others_check.toggled.connect(lambda _on: self._fill_jobs_shown())
         jobs_head.addWidget(self.others_check)
-        root.addLayout(jobs_head)
+        jobs_head.addWidget(QLabel(i18n.t("load.sort_label")))
+        self.sort_combo = QComboBox()
+        self.sort_combo.addItem(i18n.t("load.sort.cpu"), scan_store.BUSIEST_BY_CPU)
+        self.sort_combo.addItem(i18n.t("load.sort.mem"), scan_store.BUSIEST_BY_MEMORY)
+        self.sort_combo.currentIndexChanged.connect(self._reload)
+        jobs_head.addWidget(self.sort_combo)
+        box.addLayout(jobs_head)
         self.jobs_table = _table(JOB_COLUMNS, 120, bar_columns=(2,))
-        root.addWidget(self.jobs_table)
+        box.addWidget(self.jobs_table, 1)
         self.jobs_note = QLabel(i18n.t("load.jobs_note"))
         self.jobs_note.setObjectName("caption")
         self.jobs_note.setWordWrap(True)
-        root.addWidget(self.jobs_note)
+        box.addWidget(self.jobs_note)
+        return page
 
-        self.mounts_caption = QLabel(i18n.t("load.mounts_heading"))
-        self.mounts_caption.setObjectName("muted")
-        root.addWidget(self.mounts_caption)
+    def _mounts_page(self) -> QWidget:
+        page, box = self._page()
         self.mounts_table = _table(MOUNT_COLUMNS, 110, bar_columns=(1,))
-        root.addWidget(self.mounts_table)
+        box.addWidget(self.mounts_table, 1)
         self.mounts_note = QLabel(i18n.t("load.mounts_note"))
         self.mounts_note.setObjectName("caption")
         self.mounts_note.setWordWrap(True)
-        root.addWidget(self.mounts_note)
-
-        bottom = QHBoxLayout()
-        bottom.addStretch(1)
-        close_btn = QPushButton(i18n.t("common.close"))
-        close_btn.setProperty("role", "quiet")
-        close_btn.clicked.connect(self.accept)
-        bottom.addWidget(close_btn)
-        root.addLayout(bottom)
+        box.addWidget(self.mounts_note)
+        return page
 
     def _show_speed(self, clock=None) -> None:
         """세기 알약 셋 - 도는 스캔이 쓰는 것(없으면 지금 실행하면 쓸 것)을 칠한다."""
@@ -461,6 +543,8 @@ class LoadDialog(QDialog):
             self.impact_row.setVisible(False)
             for table in (self.hours_table, self.jobs_table, self.mounts_table):
                 table.setRowCount(0)
+            self._fill_days({"days": []})
+            self.stack.setVisible(False)     # 빈 그림은 '한가하다' 로 읽힌다
             return
 
         self.empty_reason = None
@@ -468,7 +552,9 @@ class LoadDialog(QDialog):
         self.why_row.setVisible(False)
         self._fill_summary(payload)
         self._fill_impact(payload["split"])
-        self._fill_hours(payload["hours"])
+        self.stack.setVisible(True)
+        self._fill_days(payload)
+        self._fill_hours_shown()
         self._fill_jobs_shown()
         self._fill_mounts(payload["mounts"])
 
@@ -519,25 +605,17 @@ class LoadDialog(QDialog):
         self.why_row.setVisible(True)
 
     def _fill_summary(self, payload) -> None:
-        split = payload["split"]
-        quiet = loadreport.quietest_hours(payload["hours"], limit=1)
-        best = i18n.t("common.none")
-        if quiet:
-            verdict = loadreport.daytime_verdict(quiet[0])
-            best = i18n.t(
-                "load.best_hour",
-                hour=verdict.label,
-                verdict=i18n.t("load.has_room" if verdict.room else "load.no_room"),
-            )
-        self.summary.setText(
-            i18n.t(
-                "load.summary",
-                samples=f"{payload['samples']:,}",
-                idle=_pct(split["without_scan"].others_cpu.average),
-                busy=_pct(split["with_scan"].others_cpu.average),
-                best=best,
-            )
-        )
+        """가장 한가한 때와 표본 수 - 우리 몫과 남의 몫은 바로 아래 알약에 있다."""
+
+        samples = f"{payload['samples']:,}"
+        quiet = loadreport.quietest_hours(payload["idle_hours"], limit=1)
+        if not quiet:
+            self.summary.setText(i18n.t("load.summary", samples=samples))
+            return
+        verdict = loadreport.daytime_verdict(quiet[0])
+        self.summary.setText(i18n.t(
+            "load.summary_best", hour=verdict.label, samples=samples,
+            verdict=i18n.t("load.has_room" if verdict.room else "load.no_room")))
 
     def _fill_impact(self, split) -> None:
         """우리 스캔이 얹은 것 - 우리 CPU, 그리고 서버 바쁨 · 다른 작업 · I/O 대기를 스캔 중과
@@ -570,20 +648,51 @@ class LoadDialog(QDialog):
         for chip in (busy, others, waiting):
             chip.setVisible(True)
 
+    def _fill_days(self, payload) -> None:
+        """날짜별 그림과 '시간대별' 쪽의 날짜 고르개 - 고르던 날은 다시 읽어도 그대로."""
+
+        days = payload["days"]
+        self.day_chart.set_days(days, now=datetime.now(), in_window=full_strength(self._config.settings),
+                                cpu_count=payload.get("cpu_count"))
+        chosen = self.day_combo.currentData()
+        self.day_combo.blockSignals(True)
+        while self.day_combo.count() > 1:
+            self.day_combo.removeItem(1)
+        for item in reversed(days):
+            if item.hours:
+                self.day_combo.addItem(formatting.day_text(item.day), item.day.isoformat())
+        self.day_combo.setCurrentIndex(max(0, self.day_combo.findData(chosen)))
+        self.day_combo.blockSignals(False)
+
+    def _open_day(self, day: str) -> None:
+        """그림에서 누른 날의 시간대 표."""
+
+        index = self.day_combo.findData(day)
+        if index > 0:
+            self.day_combo.setCurrentIndex(index)
+            self.show_page("hours")
+
+    def _fill_hours_shown(self) -> None:
+        """기간 평균, 또는 고른 하루."""
+
+        payload = self._payload or {}
+        chosen = self.day_combo.currentData()
+        if chosen:
+            day = date.fromisoformat(chosen)
+            buckets = next((item.buckets() for item in payload.get("days") or [] if item.day == day), [])
+        else:
+            buckets = payload.get("hours") or []
+        self._fill_hours(buckets)
+
     def _fill_hours(self, buckets) -> None:
         table = self.hours_table
         table.setRowCount(len(buckets))
         for row, bucket in enumerate(buckets):
-            label = bucket.label
-            if not bucket.scan_free:
-                # 이 표시가 없으면 "새벽은 한가하다"를 그대로 믿게 되는데,
-                # 사실 그 한가함 안에 우리 스캔이 들어 있다.
-                label += i18n.t("load.mixed_suffix")
-            table.setItem(row, 0, QTableWidgetItem(label))
+            table.setItem(row, 0, QTableWidgetItem(bucket.label))
             # 우리 스캔 CPU - 스캔이 돌던 표본만의 평균. 안 돈 시간대는 '-'.
             ours = _num(bucket.ours_cpu.average, "%")
             if bucket.ours_cpu.average is not None:
-                ours.setData(widgets.CellDelegate.BAR_ROLE, (min(1.0, bucket.ours_cpu.average / 100), "accent"))
+                ours.setData(widgets.CellDelegate.BAR_ROLE, (min(1.0, bucket.ours_cpu.average / 100), "ours"))
                 ours.setToolTip(i18n.t("load.ours_cell_tip", samples=bucket.scan_samples,
                                        peak=_pct(bucket.ours_cpu.peak)))
             table.setItem(row, HOUR_OURS, ours)
@@ -591,7 +700,7 @@ class LoadDialog(QDialog):
             if bucket.others_cpu.average is not None:
                 busy.setData(widgets.CellDelegate.BAR_ROLE, (
                     min(1.0, bucket.others_cpu.average / 100),
-                    "attention" if bucket.crowded else "accent",
+                    "attention" if bucket.crowded else "others",
                 ))
             table.setItem(row, HOUR_OTHERS, busy)
             table.setItem(row, HOUR_LOAD, _num(bucket.load_avg.average))
@@ -602,11 +711,6 @@ class LoadDialog(QDialog):
                     item = table.item(row, column)
                     if item is not None:
                         item.setForeground(QColor(theme.tier_text(tiers.WARN)))
-            elif not bucket.scan_free:
-                for column in range(table.columnCount()):
-                    item = table.item(row, column)
-                    if item is not None:
-                        item.setForeground(QColor(theme.TEXT_MUTED))
 
     def _fill_jobs_shown(self) -> None:
         """우리 스캔 작업만(기본), 또는 '다른 작업도 보기' 면 그 시간에 서버를 쓴 작업 전부."""
@@ -638,7 +742,8 @@ class LoadDialog(QDialog):
             table.setItem(row, 1, job_item)
             peak = _num(entry["cpu_peak"], "%", digits=0)
             if entry["cpu_peak"] is not None:
-                peak.setData(widgets.CellDelegate.BAR_ROLE, (entry["cpu_peak"] / busiest, "accent"))
+                peak.setData(widgets.CellDelegate.BAR_ROLE,
+                             (entry["cpu_peak"] / busiest, "ours" if entry["is_ours"] else "others"))
             table.setItem(row, 2, peak)
             table.setItem(row, 3, _num(entry["cpu_avg"], "%", digits=0))
             table.setItem(
@@ -652,6 +757,7 @@ class LoadDialog(QDialog):
     def _fill_mounts(self, rows) -> None:
         table = self.mounts_table
         table.setRowCount(len(rows))
+        self.mounts_note.setText(i18n.t("load.mounts_note" if rows else "load.mounts_none"))
         most = max((entry["total_ops"] or 0 for entry in rows), default=0) or 1
         for row, entry in enumerate(rows):
             table.setItem(row, 0, QTableWidgetItem(str(entry["mount_point"])))

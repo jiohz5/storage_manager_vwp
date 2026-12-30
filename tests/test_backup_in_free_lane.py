@@ -65,18 +65,14 @@ class LaneTests(RunLanesTests):
     def run_night(self, spec, after, lanes=2, jobs=None, **kwargs):
         items, outcomes = accounts(spec), []
 
-        def work(_lane, _turn, item):
-            with self.lock:
-                self.started.append(item.name)
-            try:
-                return (jobs or {}).get(item.name, self.outcome)(item)
-            finally:
-                with self.lock:
-                    self.finished.append(item.name)
-
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            def launch(_lane, _turn, item):
+                # 갈래에 건 차례 - 갈래 안에서 적으면 함께 뜬 둘의 차례가 뒤바뀔 수 있다
+                self.started.append(item.name)
+                return pool.submit((jobs or {}).get(item.name, self.outcome), item)
+
             status = nightly_scan._run_lanes(
-                self.data_dir, items, lanes, 1, lambda lane, turn, item: pool.submit(work, lane, turn, item),
+                self.data_dir, items, lanes, 1, launch,
                 lambda: False, lambda: False, outcomes, after=set(after.split()), **kwargs)
         return status, {outcome.account_name: outcome.baseline_status for outcome in outcomes}
 

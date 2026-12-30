@@ -109,11 +109,12 @@ def _save_server_samples(data_dir: Path, settings, server_sample, watch: "_Stopw
                 if scan_store.has_server_sample(scan_conn, item.sampled_at, scan_store.SOURCE_COLLECTOR):
                     continue
                 scan_store.save_server_sample(scan_conn, item, source=scan_store.SOURCE_COLLECTOR,
-                                              commit=False)
+                                              run_id=item.run_id, commit=False)
             sample_id = None
             if server_sample is not None:
                 sample_id = scan_store.save_server_sample(
-                    scan_conn, server_sample, source=scan_store.SOURCE_COLLECTOR, commit=False)
+                    scan_conn, server_sample, source=scan_store.SOURCE_COLLECTOR, run_id=server_sample.run_id,
+                    commit=False)
             scan_conn.commit()
             committed = True
             if pending:
@@ -298,6 +299,7 @@ def run_collection_cycle(data_dir: Path, config: config_module.AppConfig,
             server_sample = servermon.take_one(
                 work=collect, with_cmdline=settings.record_process_cmdline,
                 account_paths=[account.path for account in accounts],
+                scan=lambda: scan_lock.running_here(data_dir),
             )
             if server_sample is None:
                 watch.server_sample = "잴 수 없음 (/proc 없음)"

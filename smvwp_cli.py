@@ -820,12 +820,11 @@ def _num(value, digits=1, suffix="") -> str:
 
 
 def command_load(args) -> int:
-    from smvwp import loadreport, scan_store
+    from smvwp import formatting, loadreport, scan_store
     from smvwp.reports import pad
-    from datetime import datetime, timedelta, timezone
 
     data_dir = _resolve_or_fail(args.data_dir)
-    since = (datetime.now(timezone.utc) - timedelta(days=args.days)).isoformat()
+    since = loadreport.range_start(args.days)
 
     with scan_store.session(data_dir) as conn:
         # 창과 같은 길 - 지난 날은 날마다 묶어 둔 것에서 (`server_days`).
@@ -863,18 +862,33 @@ def command_load(args) -> int:
             )
         print()
 
+        # -- 날짜별 (창의 첫 쪽과 같은 셈) -------------------------------------
+        print("[날짜별]  장비 전체 CPU 가운데 (코어 전부 = 100%)")
+        for day in reversed(profile.days):
+            if not day.hours:
+                print("  " + pad(formatting.day_text(day.day), 12) + "표본 없음")
+                continue
+            scan = (f"우리 스캔 {day.scan_seconds / 3600:.1f}시간 · 도는 동안 {_num(day.scan_cpu(), 1, '%')}"
+                    if day.scan_seconds else "우리 스캔 안 돎")
+            average, hour, peak = day.others()
+            others = ("다른 작업 못 잼" if average is None else
+                      f"다른 작업 평균 {_num(average, 1, '%')} · 가장 바쁜 때 {hour:02d}시 {_num(peak, 1, '%')}")
+            print("  " + pad(formatting.day_text(day.day), 12) + pad(scan, 38) + others)
+        print()
+
         # -- 시간대별 --------------------------------------------------------
         buckets = profile.hours
-        print("[시간대별]  다른 작업이 쓰는 CPU (우리 제외)")
+        # 우리 몫을 함께 적지 않으면 "새벽은 한가하다"를 그대로 믿게 되는데, 사실은
+        # 그 한가함 안에 우리가 들어 있다.
+        print("[시간대별]  장비 전체 CPU 가운데 - 날마다 같은 무게로 평균, 우리 스캔은 도는 동안")
+        print("  " + pad("", 28) + pad("다른 작업", 10, ">") + pad("우리 스캔", 11, ">") + pad("표본", 8, ">"))
         for bucket in buckets:
-            # 우리 스캔이 섞인 칸을 표시하지 않으면 "새벽은 한가하다"를
-            # 그대로 믿게 되는데, 사실은 그 한가함 안에 우리가 들어 있다.
-            mark = "" if bucket.scan_free else "  <- 우리 스캔 섞임"
             print(
                 "  " + pad(bucket.label, 6)
                 + _bar(bucket.others_cpu.average) + "  "
-                + pad(_num(bucket.others_cpu.average, 1, "%"), 8, ">")
-                + "  표본 " + pad(f"{bucket.samples:,}", 5, ">") + mark
+                + pad(_num(bucket.others_cpu.average, 1, "%"), 10, ">")
+                + pad(_num(bucket.ours_cpu.average, 1, "%"), 11, ">")
+                + pad(f"{bucket.samples:,}", 8, ">")
             )
         print()
 
@@ -884,7 +898,7 @@ def command_load(args) -> int:
         # 제목을 "여유가 있는 시간대"라고 달지 않는다. 가장 한가한 축에 든
         # 시간대라도 여유가 없을 수 있는데, 그러면 제목이 약속한 것과 아래
         # 줄들이 서로 어긋난다. 순위는 순위대로 보여 주고 판단은 줄마다 붙인다.
-        quiet = loadreport.quietest_hours(buckets, limit=3)
+        quiet = loadreport.quietest_hours(profile.idle_hours, limit=3)
         print("[다른 작업이 가장 적었던 시간대]  (우리 스캔이 없던 때만)")
         if not quiet:
             print("  아직 판단할 만큼 쌓이지 않았습니다.")

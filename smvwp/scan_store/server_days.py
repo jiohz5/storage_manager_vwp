@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import posixpath
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -40,6 +40,11 @@ from .db import utc_now_iso
 
 # 늦게 들어온 표본을 찾아 다시 묶는 최근 날 수.
 RECHECK_DAYS = 7
+# 시간대 묶음의 규칙 번호 - '스캔 중' 을 가르는 법이 바뀌면 올린다. 다른 번호(와 없는 것)로 묶은 날은 원래 표에서 읽고,
+# 수집기 · `prepare` 가 다시 묶는다. 2: 수집기 자신은 스캔이 아니다 (2026-12-30, `loadreport.scan_was_running`).
+HOURS_RULE = 2
+# 이만큼 (장비 전체의 %) 쓴 스캔이면, 스캔인지 남의 작업인지 모르는 옛 줄을 버린다 - 그 아래면 남의 작업으로 둬도 값이 거의 맞다.
+HEAVY_RUN_PERCENT = 3.0
 
 _JOB_SUMS = (
     "COUNT(*), SUM(p.cpu_percent), COUNT(p.cpu_percent), MAX(p.cpu_percent), "
@@ -78,7 +83,7 @@ def _count(conn, day: str) -> int:
 
 # 시간대 묶음이 읽는 표본 칸 - 시각 · 출처와 `loadreport.SUM_METRICS` 가 꺼내는 것.
 _HOUR_SAMPLE_COLUMNS = (
-    "sampled_at", "source", "run_id", "cpu_count", "cpu_busy_percent", "cpu_iowait_percent",
+    "sampled_at", "source", "run_id", "interval_seconds", "cpu_count", "cpu_busy_percent", "cpu_iowait_percent",
     "load_avg_1m", "procs_blocked", "blocked_ours", "blocked_others", "memory_used_percent",
     "scan_cpu_percent", "scan_process_count", "nfs_ops_per_second",
 )
@@ -108,11 +113,19 @@ def _hour_rows(conn, where: str, params) -> list:
     ).fetchall()
 
 
-def _hour_sums(rows) -> Dict[Tuple[str, int, str, int], "loadreport.Sums"]:
+def _heavy_runs(conn, since: str, until: Optional[str]) -> List[Tuple[str, str]]:
+    """그 구간에 걸친, 장비 CPU 를 `HEAVY_RUN_PERCENT` 넘게 쓴 스캔 실행들의 (시작, 끝) - `loadreport.usable` 에."""
+
+    return [(row[0], row[1]) for row in conn.execute(
+        "SELECT started_at, ended_at FROM scan_runs WHERE cpu_system_percent_avg >= ? AND ended_at >= ?"
+        + (" AND started_at < ?" if until else ""), (HEAVY_RUN_PERCENT, since) + ((until,) if until else ()))]
+
+
+def _hour_sums(rows, runs=()) -> Dict[Tuple[str, int, str, int], "loadreport.Sums"]:
     """표본 줄들을 (UTC 날, UTC 시, 출처, 스캔 중) 마다 합으로."""
 
     groups: Dict[Tuple[str, int, str, int], loadreport.Sums] = {}
-    for row in rows:
+    for row in loadreport.usable(rows, runs):
         day, hour = _utc_hour(row["sampled_at"])
         key = (day, hour, row["source"], int(loadreport.scan_was_running(row)))
         sums = groups.get(key)
@@ -144,10 +157,11 @@ def _roll(conn, day: str, samples: int, hours_only: bool = False) -> None:
     # 시간대 - 이 날로 고른 표본을 이 날 줄로 (시각의 앞 10자가 UTC 날이 아닌 이상한 줄도).
     hours: Dict[Tuple[int, str, int], loadreport.Sums] = {}
     for (_day_of, hour, source, scanning), sums in _hour_sums(
-            _hour_rows(conn, "s.sampled_at >= ? AND s.sampled_at < ?", [day, end])).items():
+            _hour_rows(conn, "s.sampled_at >= ? AND s.sampled_at < ?", [day, end]),
+            _heavy_runs(conn, day, end)).items():
         hours.setdefault((hour, source, scanning), loadreport.Sums()).merge(sums)
-    hour_cols = ("day", "hour", "source", "scanning", "samples") + _hour_fields()
-    hour_rows = [(day, hour, source, scanning, sums.samples) + _hour_values(sums)
+    hour_cols = ("day", "hour", "source", "scanning", "samples", "rule", "scan_seconds") + _hour_fields()
+    hour_rows = [(day, hour, source, scanning, sums.samples, HOURS_RULE, sums.scan_seconds) + _hour_values(sums)
                  for (hour, source, scanning), sums in hours.items()]
     hour_sql = (f"INSERT INTO server_daily_hours ({', '.join(hour_cols)}) "
                 f"VALUES ({', '.join('?' * len(hour_cols))})")
@@ -202,8 +216,9 @@ def roll_days(conn: sqlite3.Connection, now: Optional[datetime] = None,
     today = _today(now)
     done = {row["day"]: row["samples"] for row in conn.execute(
         "SELECT day, samples FROM server_daily_done")}
-    # 시간대 묶음이 없는 날 - .11.3 까지 묶은 날은 작업 · 마운트만 있다. 다시 묶는다.
-    hours_done = {row[0] for row in conn.execute("SELECT DISTINCT day FROM server_daily_hours")}
+    # 시간대 묶음이 없는 날 (.11.3 까지 묶은 날은 작업 · 마운트만 있다) 과 옛 규칙으로 묶은 날은 다시 묶는다.
+    hours_done = {row[0] for row in conn.execute(
+        "SELECT DISTINCT day FROM server_daily_hours WHERE rule = ?", (HOURS_RULE,))}
     days = [row[0] for row in conn.execute(
         "SELECT DISTINCT substr(sampled_at, 1, 10) FROM server_samples WHERE sampled_at < ? "
         "ORDER BY 1 DESC", (today,))]
@@ -242,15 +257,16 @@ def prune(conn: sqlite3.Connection, cutoff_iso: str, source: Optional[str] = Non
 # ---------------------------------------------------------------------------
 
 def _plan(conn, since: str, now: Optional[datetime],
-          table: str = "server_daily_done") -> Tuple[List[str], List[Tuple[str, Optional[str]]]]:
+          hours: bool = False) -> Tuple[List[str], List[Tuple[str, Optional[str]]]]:
     """(묶음에서 읽을 날들, 원래 표에서 읽을 [시작, 끝) 구간들). 끝이 None 이면 지금까지.
 
-    묶은 날은 `table` 에 줄이 있는 날 - 시간대는 따로 (.11.3 까지 묶은 날에는 없다)."""
+    `hours` 면 시간대 묶음이 **지금 규칙으로** 있는 날 (`HOURS_RULE`), 아니면 작업 · 마운트를 묶은 날."""
 
     today = _today(now)
     first = _day(since)
+    table, rule = ("server_daily_hours", f" AND rule = {HOURS_RULE}") if hours else ("server_daily_done", "")
     done = {row[0] for row in conn.execute(
-        f"SELECT DISTINCT day FROM {table} WHERE day > ? AND day < ?", (first, today))}
+        f"SELECT DISTINCT day FROM {table} WHERE day > ? AND day < ?" + rule, (first, today))}
     rolled = sorted(done)
     spans: List[Tuple[str, Optional[str]]] = []
     start = since
@@ -274,37 +290,58 @@ def _merge(groups: Dict[tuple, dict], key: tuple, values: Iterable, fields) -> N
     if current is None:
         groups[key] = dict(zip(fields, values))
         return
-    for field, value in zip(fields, values):
+    for name, value in zip(fields, values):
         if value is None:
             continue
-        old = current.get(field)
+        old = current.get(name)
         if old is None:
-            current[field] = value
-        elif field in _PEAKS:
-            current[field] = max(old, value)
+            current[name] = value
+        elif name in _PEAKS:
+            current[name] = max(old, value)
         else:
-            current[field] = old + value
+            current[name] = old + value
 
 
 @dataclass
 class Profile:
     """서버 부하 창의 '스캔 중 · 없음' (`split`) 과 '시간대별' (`hours`) - 표본을 다 읽어
-    `loadreport.split_by_scan` · `hourly_profile` 로 셈한 것과 같은 답. `samples` 는 표본 수."""
+    `loadreport.split_by_scan` · `hourly_profile` 로 셈한 것과 같은 답. `samples` 는 표본 수.
+
+    `idle_hours` 는 스캔이 없던 표본만의 시간대별 - '가장 한가한 때' 는 여기서 고른다 (`loadreport.quietest_hours`). 주말
+    이어 돌기면 이레 안에 모든 시간대에 스캔이 한 번은 돌아, 스캔이 전혀 없던 시간대를 찾으면 늘 비었다 (2026-12-30).
+
+    `days` 는 날짜마다 따로 (2026-12-30 사용자 "최근 며칠을 고르면 시간대만 한 번 나옴 - 날짜 단위로 각각 보여야") -
+    표본이 있는 첫날부터 오늘까지, 표본이 없던 날도 빈 채로 든다."""
 
     samples: int
     split: Dict[str, "loadreport.Bucket"]
     hours: List["loadreport.Bucket"]
+    days: List["loadreport.DayLoad"] = field(default_factory=list)
+    idle_hours: List["loadreport.Bucket"] = field(default_factory=list)
 
 
-def _local_hour(day: str, hour: int, tz) -> Optional[int]:
-    if hour < 0:
-        return None
-    moment = to_local(f"{day}T{hour:02d}:00:00+00:00", tz)
-    return None if moment is None else moment.hour
+def _local_moment(day: str, hour: int, tz) -> Optional[datetime]:
+    return None if hour < 0 else to_local(f"{day}T{hour:02d}:00:00+00:00", tz)
 
 
-def _sums_from(scanning: int, samples: int, values: Sequence) -> "loadreport.Sums":
-    sums = loadreport.Sums(samples=samples or 0, scan_samples=(samples or 0) if scanning else 0)
+def _day_list(by_day: Dict[Tuple[date, int], "loadreport.HourLoad"], now: datetime) -> List["loadreport.DayLoad"]:
+    """날짜 차례로, 빈 날도 채워. `now` 는 지역시간 - 지금 시간은 지난 만큼만 한 시간으로 친다."""
+
+    if not by_day:
+        return []
+    current = by_day.get((now.date(), now.hour))
+    if current is not None:
+        current.whole = max(60.0, now.minute * 60.0 + now.second)
+    first, last = min(day for day, _hour in by_day), max(max(day for day, _hour in by_day), now.date())
+    days = [loadreport.DayLoad(first + timedelta(days=index)) for index in range((last - first).days + 1)]
+    for (day, hour), load in by_day.items():
+        days[(day - first).days].hours[hour] = load
+    return days
+
+
+def _sums_from(scanning: int, samples: int, scan_seconds: Optional[float], values: Sequence) -> "loadreport.Sums":
+    sums = loadreport.Sums(samples=samples or 0, scan_samples=(samples or 0) if scanning else 0,
+                           scan_seconds=scan_seconds or 0.0)
     for index, (name, _read, _only) in enumerate(loadreport.SUM_METRICS):
         total, count, peak = values[3 * index:3 * index + 3]
         if count:
@@ -314,37 +351,47 @@ def _sums_from(scanning: int, samples: int, values: Sequence) -> "loadreport.Sum
 
 def profile(conn: sqlite3.Connection, since: str, now: Optional[datetime] = None,
             tz=None) -> Profile:
-    """그 기간의 '스캔 중 · 없음' 과 지역시간 '시간대별' - 묶은 날은 묶음에서, 오늘 · 범위 첫날
+    """그 기간의 '스캔 중 · 없음' 과 지역시간 '시간대별' · '날짜별' - 묶은 날은 묶음에서, 오늘 · 범위 첫날
     (일부만) · 아직 안 묶은 날만 원래 표에서. `tz` 는 시험용 (평소에는 이 장비의 시간대)."""
 
-    rolled, spans = _plan(conn, since, now, table="server_daily_hours")
+    rolled, spans = _plan(conn, since, now, hours=True)
     with_scan, without = loadreport.Sums(), loadreport.Sums()
-    by_hour: Dict[int, loadreport.Sums] = {}
+    by_day: Dict[Tuple[date, int], loadreport.HourLoad] = {}
 
     def put(day: str, hour: int, scanning: int, sums: "loadreport.Sums") -> None:
         (with_scan if scanning else without).merge(sums)
-        local = _local_hour(day, hour, tz)
+        local = _local_moment(day, hour, tz)
         if local is not None:
-            by_hour.setdefault(local, loadreport.Sums()).merge(sums)
+            load = by_day.setdefault((local.date(), local.hour), loadreport.HourLoad())
+            (load.with_scan if scanning else load.without).merge(sums)
 
     if rolled:
         marks = ", ".join("?" for _ in rolled)
         sums_sql = ", ".join(f"MAX({name})" if name.endswith("_peak") else f"SUM({name})"
                              for name in _hour_fields())
         for row in conn.execute(
-                "SELECT day, hour, scanning, SUM(samples), " + sums_sql + " "
+                "SELECT day, hour, scanning, SUM(samples), SUM(scan_seconds), " + sums_sql + " "
                 "FROM server_daily_hours WHERE day IN (" + marks + ") "
                 "GROUP BY day, hour, scanning", rolled):
-            put(row[0], row[1], row[2], _sums_from(row[2], row[3], tuple(row)[4:]))
+            put(row[0], row[1], row[2], _sums_from(row[2], row[3], row[4], tuple(row)[5:]))
     for span in spans:
         where, params = _where(span)
-        for (day, hour, _source, scanning), sums in _hour_sums(_hour_rows(conn, where, params)).items():
+        for (day, hour, _source, scanning), sums in _hour_sums(
+                _hour_rows(conn, where, params), _heavy_runs(conn, *span)).items():
             put(day, hour, scanning, sums)
+    days = _day_list(by_day, (now or datetime.now(timezone.utc)).astimezone(tz))
+    by_hour: Dict[int, List[loadreport.HourLoad]] = {}
+    for (_day_of, hour), load in sorted(by_day.items()):
+        by_hour.setdefault(hour, []).append(load)
+    idle = {hour: [loadreport.HourLoad(without=load.without, whole=load.whole) for load in loads if load.without.samples]
+            for hour, loads in by_hour.items()}
     return Profile(
         samples=with_scan.samples + without.samples,
         split={"with_scan": with_scan.bucket(loadreport.WITH_SCAN_LABEL),
                "without_scan": without.bucket(loadreport.WITHOUT_SCAN_LABEL)},
-        hours=[by_hour[hour].bucket(loadreport.hour_label(hour)) for hour in sorted(by_hour)],
+        hours=[loadreport.mean_hour(by_hour[hour], loadreport.hour_label(hour)) for hour in sorted(by_hour)],
+        days=days,
+        idle_hours=[loadreport.mean_hour(idle[hour], loadreport.hour_label(hour)) for hour in sorted(idle) if idle[hour]],
     )
 
 

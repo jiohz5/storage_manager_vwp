@@ -29,10 +29,12 @@
 
 from __future__ import annotations
 
+import bisect
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Sequence
+from datetime import date, datetime, timedelta, timezone
+from typing import Dict, List, Optional, Sequence, Tuple
 
+from . import i18n
 from .formatting import to_local
 
 # 이 값들은 '남의 부하'가 이미 높다고 볼 기준이다.
@@ -43,6 +45,24 @@ BUSY_CROWDED_PERCENT = 50.0
 # 막힌 프로세스가 이만큼 있으면 I/O 가 이미 밀리는 중이다. CPU 와 달리 이쪽은
 # 작은 수부터 뜻이 있다 - 하나라도 있으면 누군가는 기다리고 있는 것이다.
 BLOCKED_CROWDED = 2.0
+
+
+# 표본을 뜬 쪽 - `scan_store.SOURCE_COLLECTOR` · `SOURCE_SCAN` 과 같은 글자 (그쪽이 이 모듈을 부르므로 여기서는 안 부른다).
+COLLECTOR = "collector"
+SCAN = "scan"
+# 스캔은 1분마다 (예전에는 2분마다) 표본을 뜬다 - 이만큼 안에 그런 표본이 있으면 그때 스캔이 돌고 있었다 (`usable`).
+NEAR_SCAN_SECONDS = 150.0
+
+
+def _text(row, name: str) -> str:
+    """글자 칸 하나 - 없으면 빈 글."""
+
+    if hasattr(row, "keys"):
+        try:
+            return str(row[name] or "")
+        except (IndexError, KeyError):
+            return ""
+    return str(getattr(row, name, None) or "")
 
 
 def _value(row, name: str) -> Optional[float]:
@@ -84,16 +104,51 @@ def ours_cpu_percent(row) -> Optional[float]:
 
 
 def scan_was_running(row) -> bool:
-    """이 표본을 뜰 때 우리 스캔이 돌고 있었나."""
+    """이 표본을 뜰 때 우리 스캔이 돌고 있었나.
 
-    if _value(row, "scan_process_count"):
+    수집기의 표본은 실행 번호가 붙은 것만이다. 판 2026.12.30.1 까지의 수집기는 **제 프로세스를 '우리 스캔' 으로 세어**
+    스캔이 없던 새벽도 늘 '스캔 중' 이었다 - 부하 창의 '스캔 없을 때' 와 '가장 한가한 때' 가 실기에서 한 번도 안 나왔고,
+    사용자는 수집기의 0.4% 를 스캔의 부하로 읽었다 (2026-12-30 "우리 부하가 너무 느슨한가")."""
+
+    if _text(row, "run_id"):
         return True
-    if hasattr(row, "keys"):
-        try:
-            return bool(row["run_id"])
-        except (IndexError, KeyError):
-            return False
-    return bool(getattr(row, "run_id", None))
+    if _text(row, "source") == COLLECTOR:
+        return False
+    return bool(_value(row, "scan_process_count"))
+
+
+def _from_old_collector(row) -> bool:
+    """그 옛 수집기의 줄인가 - '우리 프로세스가 있었다' 면서 실행 번호가 없다 (이제 스캔이 없으면 0 이다)."""
+
+    return (_text(row, "source") == COLLECTOR and not _text(row, "run_id")
+            and bool(_value(row, "scan_process_count")))
+
+
+def usable(rows: Sequence, runs: Sequence[Tuple[str, str]] = ()) -> Sequence:
+    """옛 수집기가 **스캔이 도는 동안** 뜬 줄을 뺀 표본들 - 그 줄은 우리 스캔의 CPU 를 남의 작업으로 셌다.
+
+    그때는 스캔이 스스로 1분마다 뜬 표본이 있으니 열여섯 벌에 하나를 빼도 잃는 것이 없다. 스캔이 없던 때의 옛 줄은
+    맞는 값이라 둔다 ('스캔 없음' 으로 읽는다). 스캔의 표본은 30일 뒤에 지워지므로 그 앞은 `runs` - CPU 를 눈에 띄게 쓴
+    실행들의 (시작, 끝) 으로 가린다."""
+
+    old = [row for row in rows if _from_old_collector(row)]
+    stamps = sorted(_text(row, "sampled_at") for row in rows if _text(row, "source") == SCAN) if old else []
+    if not old or not (stamps or runs):
+        return rows
+    near = timedelta(seconds=NEAR_SCAN_SECONDS)
+    beside = set()
+    for row in old:
+        moment = _parse(_text(row, "sampled_at"))
+        if moment is None:
+            continue
+        # 시각은 모두 UTC 의 ISO 글이라 글자로 견준 차례가 시간 차례다
+        moment = moment.astimezone(timezone.utc)
+        index = bisect.bisect_left(stamps, (moment - near).isoformat())
+        if index < len(stamps) and stamps[index] <= (moment + near).isoformat():
+            beside.add(id(row))
+        elif any(start <= moment.isoformat() <= end for start, end in runs):
+            beside.add(id(row))
+    return [row for row in rows if id(row) not in beside] if beside else rows
 
 
 @dataclass
@@ -176,7 +231,7 @@ WITHOUT_SCAN_LABEL = "스캔 없음"
 
 
 def hour_label(hour: int) -> str:
-    return f"{hour:02d}시"
+    return i18n.t("load.days.hour", hour=f"{hour:02d}")
 
 
 @dataclass
@@ -188,11 +243,15 @@ class Sums:
     samples: int = 0
     scan_samples: int = 0
     values: Dict[str, List[float]] = field(default_factory=dict)
+    # 스캔이 스스로 뜬 표본들이 잰 시간의 합 (초) - 그 한 시간 가운데 얼마 동안 돌았나 (`HourLoad.share`)
+    scan_seconds: float = 0.0
 
     def add_row(self, row) -> None:
         scanning = scan_was_running(row)
         self.samples += 1
         self.scan_samples += int(scanning)
+        if _text(row, "source") == SCAN:
+            self.scan_seconds += _value(row, "interval_seconds") or 0.0
         for name, read, scanning_only in SUM_METRICS:
             if scanning_only and not scanning:
                 continue
@@ -214,14 +273,177 @@ class Sums:
     def merge(self, other: "Sums") -> None:
         self.samples += other.samples
         self.scan_samples += other.scan_samples
+        self.scan_seconds += other.scan_seconds
         for name, (total, count, peak) in other.values.items():
             self.add(name, total, count, peak)
+
+    def mean(self, name: str) -> Optional[float]:
+        """그 지표의 평균 - 표본이 없으면 None."""
+
+        total, count, _peak = self.values.get(name) or (0.0, 0, None)
+        return total / count if count else None
 
     def bucket(self, label: str = "") -> Bucket:
         bucket = Bucket(label=label, samples=self.samples, scan_samples=self.scan_samples)
         for name, (total, count, peak) in self.values.items():
             setattr(bucket, name, Stat(average=total / count, peak=peak, samples=count))
         return bucket
+
+
+HOUR_SECONDS = 3600.0
+# 날짜별 막대로 보는 것 (`HourLoad.stack`)
+MEASURE_CPU = "cpu"
+MEASURE_NFS = "nfs"
+MEASURE_WAIT = "wait"
+MEASURES = (MEASURE_CPU, MEASURE_NFS, MEASURE_WAIT)
+
+
+def round_scale(value: float) -> float:
+    """막대 눈금의 끝 - 가장 큰 값을 담는 가장 작은 둥근 수 (1 · 2 · 3 · 4 · 5 · 6 · 8 · 10 의 10배수들)."""
+
+    unit = 1.0
+    while value > 10 * unit:
+        unit *= 10
+    return next(step * unit for step in (1, 2, 3, 4, 5, 6, 8, 10) if value <= step * unit)
+
+
+@dataclass
+class HourLoad:
+    """어느 날의 한 시간 - 값은 **그 한 시간 전체의 평균**이다 (부하 창의 날짜별 막대).
+
+    스캔은 1분마다, 수집기는 15분마다 표본을 뜬다. 표본 수대로 평균하면 스캔이 24분 돌고 끝난 시간이 거의 내내 돈 것처럼
+    나온다 - 스캔이 돈 때와 안 돈 때를 **시간으로** 섞는다 (`share`)."""
+
+    with_scan: Sums = field(default_factory=Sums)
+    without: Sums = field(default_factory=Sums)
+    whole: float = HOUR_SECONDS        # 그 시간이 지금까지 지난 만큼 (초) - 지금 시간은 아직 덜 지났다
+
+    @property
+    def samples(self) -> int:
+        return self.with_scan.samples + self.without.samples
+
+    @property
+    def share(self) -> float:
+        """그 시간 가운데 스캔이 돈 몫 (0~1)."""
+
+        if not self.with_scan.samples:
+            return 0.0
+        if not self.without.samples:
+            return 1.0
+        if self.with_scan.scan_seconds:
+            return min(1.0, self.with_scan.scan_seconds / self.whole)
+        return self.with_scan.samples / self.samples
+
+    def parts(self, name: str) -> Tuple[Optional[float], Optional[float]]:
+        """`(스캔이 돈 동안의 몫, 안 돈 동안의 몫)` - 더하면 그 한 시간의 평균. 못 쟀으면 둘 다 None."""
+
+        scanning, idle = self.with_scan.mean(name), self.without.mean(name)
+        if scanning is None and idle is None:
+            return None, None
+        share = 1.0 if idle is None else (0.0 if scanning is None else self.share)
+        return share * (scanning or 0.0), (1.0 - share) * (idle or 0.0)
+
+    def cpu(self) -> Tuple[Optional[float], Optional[float]]:
+        """`(우리 스캔, 다른 작업)` 이 쓴 CPU - 장비 전체 대비 %, 그 한 시간의 평균."""
+
+        others = self.parts("others_cpu")
+        if others[0] is None:
+            return None, None
+        return self.share * (self.with_scan.mean("ours_cpu") or 0.0), sum(others)
+
+    def stack(self, measure: str) -> Tuple[Optional[float], Optional[float]]:
+        """막대 하나의 두 몫 (아래, 위) - 더하면 그 한 시간의 평균. 못 쟀으면 둘 다 None.
+
+        CPU · I/O 대기는 `(우리 스캔, 다른 작업)`. NFS 요청은 누가 보냈는지 커널이 안 가르므로
+        `(스캔이 도는 동안의 몫, 안 도는 동안의 몫)` 이다."""
+
+        if measure == MEASURE_CPU:
+            return self.cpu()
+        if measure == MEASURE_NFS:
+            return self.parts("nfs_ops")
+        others = self.parts("blocked_others")
+        if others[0] is None:
+            return None, None
+        return self.share * (self.with_scan.mean("blocked_ours") or 0.0), sum(others)
+
+    def bucket(self, label: str = "") -> Bucket:
+        """시간대 표의 한 줄."""
+
+        return mean_hour([self], label)
+
+
+def mean_hour(loads: Sequence[HourLoad], label: str = "") -> Bucket:
+    """같은 시간대의 여러 날을 한 줄로 - **날마다 같은 무게**. 우리 스캔의 것은 도는 동안의 평균.
+
+    표본 수로 평균하면 스캔이 1분마다 뜬 조용한 토요일(한 시간 60벌)이 15분마다 뜬 바쁜 평일(4벌)을 열다섯 배로 눌러,
+    평일 14시의 20% 가 5% 로 보였다 (2026-12-30). 최고 · 표본 수는 모은 그대로."""
+
+    sums = Sums()
+    for load in loads:
+        sums.merge(load.with_scan)
+        sums.merge(load.without)
+    bucket = sums.bucket(label)
+    for name, _read, scanning_only in SUM_METRICS:
+        total = weights = 0.0
+        for load in loads:
+            if scanning_only:
+                weight, value = load.share * load.whole, load.with_scan.mean(name)
+            else:
+                first, second = load.parts(name)
+                weight, value = load.whole, None if first is None else first + second
+            if value is not None:
+                total += weight * value
+                weights += weight
+        if weights:
+            getattr(bucket, name).average = total / weights
+    return bucket
+
+
+@dataclass
+class DayLoad:
+    """어느 날(지역시간) 하루 - 시간마다 `HourLoad`. 표본이 없던 시간은 없다."""
+
+    day: date
+    hours: Dict[int, HourLoad] = field(default_factory=dict)
+
+    @property
+    def samples(self) -> int:
+        return sum(hour.samples for hour in self.hours.values())
+
+    @property
+    def scan_seconds(self) -> float:
+        """그날 이 장비에서 스캔이 돈 시간 (초)."""
+
+        return sum(hour.share * hour.whole for hour in self.hours.values())
+
+    def scan_cpu(self) -> Optional[float]:
+        """그날 스캔이 **도는 동안** 우리가 쓴 CPU (장비 전체 대비 %). 안 돌았으면 None."""
+
+        sums = Sums()
+        for hour in self.hours.values():
+            sums.merge(hour.with_scan)
+        return sums.mean("ours_cpu")
+
+    def others(self) -> Tuple[Optional[float], Optional[int], Optional[float]]:
+        """`(다른 작업의 하루 평균, 가장 바빴던 시, 그 시의 값)` - 시간마다 같은 무게로."""
+
+        values = {hour: load.cpu()[1] for hour, load in self.hours.items()}
+        values = {hour: value for hour, value in values.items() if value is not None}
+        if not values:
+            return None, None, None
+        top = max(values, key=lambda hour: values[hour])
+        return sum(values.values()) / len(values), top, values[top]
+
+    def buckets(self) -> List[Bucket]:
+        return [self.hours[hour].bucket(hour_label(hour)) for hour in sorted(self.hours)]
+
+
+def range_start(days: int, now: Optional[datetime] = None, tz=None) -> str:
+    """'최근 N일' 의 시작 - 오늘을 넣어 N일, 첫날 0시(지역시간)부터. 날짜마다 한 줄이라 첫날도 온전하게."""
+
+    moment = (now or datetime.now(timezone.utc)).astimezone(tz)
+    first = moment.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=max(1, days) - 1)
+    return first.astimezone(timezone.utc).isoformat()
 
 
 def summarize(rows: Sequence, label: str = "") -> Bucket:
@@ -234,22 +456,20 @@ def summarize(rows: Sequence, label: str = "") -> Bucket:
 
 
 def hourly_profile(rows: Sequence, tz=None) -> List[Bucket]:
-    """지역시간 기준 시간대별 요약 (표본이 있는 시간대만, 0시부터).
+    """지역시간 기준 시간대별 요약 (표본이 있는 시간대만, 0시부터) - 여러 날은 날마다 같은 무게로 (`mean_hour`).
 
     하루 평균이 아니라 시간대별로 보는 이유: 낮 두 시와 새벽 세 시가 같은
     서버일 리 없는데 평균은 그 둘을 섞는다. 판단은 "내가 돌리려는 그 시간대"에
     대해서만 뜻이 있다."""
 
-    by_hour: Dict[int, List] = {}
-    for row in rows:
+    hours: Dict[int, Dict[date, HourLoad]] = {}
+    for row in usable(rows):
         moment = to_local(_stamp(row), tz)
         if moment is None:
             continue
-        by_hour.setdefault(moment.hour, []).append(row)
-    return [
-        summarize(by_hour[hour], label=hour_label(hour))
-        for hour in sorted(by_hour)
-    ]
+        load = hours.setdefault(moment.hour, {}).setdefault(moment.date(), HourLoad())
+        (load.with_scan if scan_was_running(row) else load.without).add_row(row)
+    return [mean_hour(list(hours[hour].values()), hour_label(hour)) for hour in sorted(hours)]
 
 
 def _stamp(row):
@@ -268,7 +488,7 @@ def split_by_scan(rows: Sequence) -> Dict[str, Bucket]:
     두 상태를 나란히 놓는 것."""
 
     with_scan, without = [], []
-    for row in rows:
+    for row in usable(rows):
         (with_scan if scan_was_running(row) else without).append(row)
     return {
         "with_scan": summarize(with_scan, label=WITH_SCAN_LABEL),

@@ -190,8 +190,8 @@ def share_parts(now: Optional["scan_now.Now"]) -> List[Tuple[int, str, str]]:
     mine = ours / cpus
     idle = max(0.0, 100.0 - mine - others)
     return [
-        (int(round(mine * 10)), "accent", i18n.t("now.bar.ours", pct=f"{mine:.0f}")),
-        (int(round(others * 10)), "neutral", i18n.t("now.bar.others", pct=f"{others:.0f}",
+        (int(round(mine * 10)), "ours", i18n.t("now.bar.ours", pct=f"{mine:.0f}")),
+        (int(round(others * 10)), "others", i18n.t("now.bar.others", pct=f"{others:.0f}",
                                                      idle=f"{idle:.0f}")),
     ]
 

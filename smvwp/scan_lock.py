@@ -211,6 +211,18 @@ def is_locked(data_dir: Path) -> bool:
     return _holder_alive(data_dir, info)
 
 
+def running_here(data_dir: Path) -> Optional[LockInfo]:
+    """**이 장비에서** 지금 도는 스캔의 잠금. 없거나, 죽었거나, 다른 장비의 스캔이면 None.
+
+    수집기가 그 스캔의 CPU 를 '우리' 로 세려고 묻는다 (`servermon.ServerMonitor`) - 다른 장비의 스캔은 이 장비의 CPU 를
+    쓰지 않는다."""
+
+    info = read_lock(data_dir)
+    if info is None or not info.on_this_host or not _holder_alive(data_dir, info):
+        return None
+    return info
+
+
 def touch(data_dir: Path, run_id: str) -> bool:
     """이 run_id 가 쥔 잠금이면 시각을 갱신하고 True. 잃었으면 False.
 

@@ -144,6 +144,9 @@ SCAN_DONE = ACCENT
 SCAN_DOING = "#7da2ff"
 SCAN_WAITING = "#d5dde6"
 SCAN_UNSEEN = "#ef6c00"
+# 서버 부하의 '다른 작업' - '우리 스캔' 은 `SCAN_DONE`. 색만으로도 갈리게 잰 짝이다 (밝음 ΔE 24.7 · 어두움 21.5, 색각
+# 이상 9 이상 - `test_load_days`). 앞서 쓰던 강조색과 흐린 글자색은 어두운 화면에서 거의 같아 보였다 (11.9).
+OTHER_LOAD = "#6f8296"
 # 계정마다 한 색 - 현황의 '이 밤 계정마다' 와 '시간대별' 이 같은 계정을 같은 색으로 (2026-12-18 사용자
 # "계정별로 색상 구분해서"). 색약에도 이웃끼리 갈리게 검증된 순서 그대로 (파랑 · 주황 · 청록 · 노랑 ·
 # 분홍 · 초록 · 보라 · 빨강) - 순서를 바꾸거나 색을 지어 늘리지 않는다. 아홉째부터는 `ACCOUNT_OTHER`
@@ -246,7 +249,7 @@ TOKEN_NAMES = (
     "DANGER", "DANGER_SOFT", "DANGER_BORDER", "TOOLTIP_BG", "TOOLTIP_TEXT",
     "GOOD_TEXT", "GOOD_SOFT", "WARN_SOFT",
     "CHANGE_UP", "CHANGE_UP_FILL", "CHANGE_DOWN", "CHANGE_DOWN_FILL",
-    "SCAN_DONE", "SCAN_DOING", "SCAN_WAITING", "SCAN_UNSEEN", "ACCOUNT_COLORS", "ACCOUNT_OTHER",
+    "SCAN_DONE", "SCAN_DOING", "SCAN_WAITING", "SCAN_UNSEEN", "OTHER_LOAD", "ACCOUNT_COLORS", "ACCOUNT_OTHER",
     "CHIPS", "TIER_FILL", "TIER_TEXT", "ROW_TINTS", "TREEMAP", "SHARE_HEAT",
     "SURFACE_RAISED", "EDGE_LIGHT", "EDGE_DARK", "RAISED_TOP", "RAISED_BOTTOM", "INPUT_BG",
     "ACCENT_FILL_TOP", "ACCENT_FILL_BOTTOM", "ACCENT_EDGE",
@@ -302,6 +305,7 @@ DARK_TOKENS = {
     "SCAN_DOING": "#c4b0ff",
     "SCAN_WAITING": "#1a2438",
     "SCAN_UNSEEN": "#fb923c",
+    "OTHER_LOAD": "#94a3bb",
     "ACCOUNT_COLORS": ("#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"),
     "ACCOUNT_OTHER": "#5b6b85",
     "CHIPS": {
@@ -1256,8 +1260,12 @@ def qpalette():
 
 
 def restyle(app) -> None:
-    """지금 화면 색으로 앱 팔레트와 QSS 를 다시 입힌다."""
+    """지금 화면 색으로 앱 팔레트와 QSS 를 다시 입힌다.
 
+    비웠다가 입힌다 - 입힌 채 갈아 끼우면 색과 글꼴이 바뀌었다는 알림이 겹겹의 자식에게 되풀이해 내려가, 밝게 ·
+    어둡게를 누를 때 창이 두 배 반 오래 멈췄다. 두 길의 그림은 같다."""
+
+    app.setStyleSheet("")
     app.setPalette(qpalette())
     app.setStyleSheet(stylesheet(arrow_images()))
 

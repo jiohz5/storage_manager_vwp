@@ -139,7 +139,7 @@ class ChipTests(_Gui):
         bar = dialog.now_strip.share_bar
         self.assertFalse(bar.isHidden())
         parts = bar.parts()
-        self.assertEqual([part[:2] for part in parts], [(100, "accent"), (300, "neutral")],
+        self.assertEqual([part[:2] for part in parts], [(100, "ours"), (300, "others")],
                          "서버 32코어 중 우리 10% · 다른 작업 30% (1000 = 100%)")
 
     def test_the_scan_tab_line_stays_one_row(self):

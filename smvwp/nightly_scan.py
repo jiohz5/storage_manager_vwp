@@ -2885,8 +2885,8 @@ def _scan_under_lock(
     failure = ""        # 실행째 예외면 그 글 (`scan_runs.end_note`)
     early = False       # 시간이 남았는데 못 끝낸 계정을 두고 끝났나
     # 체크포인트 하나가 끝날 때마다 CPU 점유를 표본으로 모은다 (작은 파일
-    # 두 개를 읽는 것이 전부라 재는 행위가 부하가 되지는 않는다).
-    load = loadstat.Accumulator()
+    # 두 개를 읽는 것이 전부라 재는 행위가 부하가 되지는 않는다). 갈래가 프로세스면 그들까지.
+    load = loadstat.Accumulator(group=any_parallel and in_processes)
     active = _ActiveCounter()
     # 1분마다 터미널·로그에 부하 한 줄 (`loadwatch`), 5분마다 표본을 DB 로.
     total = len(accounts) + len(skipped)

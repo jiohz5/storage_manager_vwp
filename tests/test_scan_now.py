@@ -185,6 +185,46 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(scan_now.read(self.data_dir).info["volumes"], 1)
 
 
+class SwappedFileTests(_Board):
+    """쓰는 쪽이 파일을 갈아 끼우는 순간 - 윈도우는 '권한 없음', NFS 는 'Stale file handle' 로 한 번 실패한다.
+
+    2026-12-30: 그 한 번을 '도는 스캔 없음' 으로 답했다. '바쁠 때만 떨어지는 시험' 으로 알던 것이 이것이었다."""
+
+    def read(self, failures):
+        real, calls = Path.read_text, []
+
+        def swapped(path, *args, **kwargs):
+            calls.append(path)
+            if len(calls) <= failures:
+                raise PermissionError(13, "swapped")
+            return real(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", swapped):
+            return scan_now.read(self.data_dir)
+
+    def test_it_is_read_again(self):
+        self.board.begin(self.data_dir, "run-1", triggered_by="cron")
+        now = self.read(failures=1)
+        self.assertIsNotNone(now, "한 번 못 읽었다고 아무것도 안 돈다고 했다")
+        self.assertEqual(now.run_id, "run-1")
+
+    def test_a_file_that_never_opens_does_not_hold_the_window(self):
+        self.board.begin(self.data_dir, "run-1", triggered_by="cron")
+        started = time.monotonic()
+        self.assertIsNone(self.read(failures=99))
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    def test_a_failed_write_is_tried_again(self):
+        """못 적은 판은 다음 번(5초 뒤)에 다시 - 30초 뒤의 심장 박동까지 옛 판을 보이지 않는다."""
+
+        self.board.begin(self.data_dir, "run-1", triggered_by="cron")
+        self.board.working("a1", "proj", "/p/t/01_run")
+        with patch.object(scan_now.atomic, "write_json", side_effect=PermissionError(13, "open elsewhere")):
+            self.board.flush(force=False)
+        self.board.flush(force=False)
+        self.assertEqual([item.path for item in scan_now.read(self.data_dir).working], ["/p/t/01_run"])
+
+
 class LiveTests(unittest.TestCase):
     def test_others_is_the_busy_share_minus_ours(self):
         """우리 몫은 top 기준(코어 하나 = 100) - 코어 수로 나눠 서버 전체 바쁨에서 뺀다."""

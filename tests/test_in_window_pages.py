@@ -9,7 +9,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 from smvwp.qt import sip
-from smvwp.qt.QtCore import QEvent, Qt
+from smvwp.qt.QtCore import QEvent, QObject, Qt
 from smvwp.qt.QtWidgets import QApplication, QDialog
 
 from smvwp import i18n
@@ -205,6 +205,44 @@ class LeavingTests(_PagesCase):
             self.assertNotEqual(self.window.back_btn.icon().cacheKey(), before)
         finally:
             self.window._set_dark(start == theme.DARK)
+
+
+    def test_changing_the_colours_does_not_tell_every_widget_over_and_over(self):
+        """밝게 · 어둡게를 누르면 실기에서 1초 넘게 창이 멈췄다 (진단 코드 W-GTKZQ, 2026-12-30). 스타일을 입힌 채 갈아
+        끼우면 색과 글꼴이 바뀌었다는 알림이 겹겹의 자식에게 되풀이해 내려간다 - 위젯 869개에 38,000번(0.37초), 비웠다
+        입히면 9,700번(0.15초)."""
+
+        from smvwp.gui import theme
+
+        class Count(QObject):
+            told = 0
+
+            def eventFilter(self, _watched, event):
+                self.told += event.type() in (QEvent.PaletteChange, QEvent.FontChange)
+                return False
+
+        app = _app()
+
+        def straight():
+            app.setPalette(theme.qpalette())
+            app.setStyleSheet(theme.stylesheet(theme.arrow_images()))
+
+        def told(name, change):
+            theme.use(name)
+            count = Count()
+            app.installEventFilter(count)
+            try:
+                change()
+            finally:
+                app.removeEventFilter(count)
+            return count.told
+
+        start = theme.mode()
+        self.addCleanup(theme.apply, app, start)
+        app.processEvents()
+        before = told(theme.DARK, straight)
+        self.assertGreater(before, 1000)
+        self.assertLess(told(theme.LIGHT, lambda: theme.restyle(app)), before / 2)
 
 
 class StandaloneTests(_PagesCase):

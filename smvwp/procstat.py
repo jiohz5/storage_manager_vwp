@@ -504,25 +504,27 @@ def our_pids() -> List[int]:
     `du` 를 자식으로 띄우므로 자기 pid 하나만 보면 정작 일하는 쪽을 놓친다.
     같은 프로세스 그룹으로 묶여 있으니 그것으로 찾는다."""
 
+    return group_pids(0) or [os.getpid()]
+
+
+def group_pids(pid: int) -> List[int]:
+    """그 프로세스와 같은 그룹의 pid 들 (0 이면 우리) - 갈래와 `du` 자식까지. 끝난 프로세스면 빈 목록."""
+
     try:
-        my_group = os.getpgid(0)
-    except (OSError, AttributeError):  # Windows
-        return [os.getpid()]
-    found = []
-    try:
+        group = os.getpgid(pid)
         names = os.listdir(str(PROC))
-    except OSError:
-        return [os.getpid()]
+    except (OSError, AttributeError, OverflowError):  # 끝났거나, Windows
+        return []
+    found = []
     for name in names:
         if not name.isdigit():
             continue
-        pid = int(name)
         try:
-            if os.getpgid(pid) == my_group:
-                found.append(pid)
+            if os.getpgid(int(name)) == group:
+                found.append(int(name))
         except OSError:
             continue
-    return found or [os.getpid()]
+    return found
 
 
 # ===========================================================================
