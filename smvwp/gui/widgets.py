@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import functools
 import re
-from typing import Optional
+from typing import List, Optional
 
 from ..qt import sip
 from ..qt.QtCore import QEasingCurve, QEvent, QObject, QRectF, QSize, Qt, QVariantAnimation, pyqtSignal
@@ -506,17 +506,29 @@ def paint_chip(painter, left: float, middle: float, text: str, kind: str,
 # 크기 단위 알약 - `3.2 TB` 의 단위를 색 알약으로 (2026-12-18 사용자 "표현에서 항상 단위 GB · TB · MB 별
 # 컬러 알약 아이콘을 적용해 눈에 띄게"). `1.2 TB` 와 `1.2 GB` 는 글자로는 한 자 차이라 훑을 때 같아 보였다.
 # 색은 단위마다 다른 색조 (`theme.CHIPS` 의 unit_*).
-UNIT_TEXT = re.compile(r"^(.*\d)\s(KB|MB|GB|TB|PB)$")
+UNIT_LED = re.compile(r"^[+-]?\d[\d,.]*\s(?:KB|MB|GB|TB|PB)\b")
+UNIT_LAST = re.compile(r"\d\s(?:KB|MB|GB|TB|PB)$")
+UNIT_INSIDE = re.compile(r"(?<=\d)\s(KB|MB|GB|TB|PB)\b")
 UNIT_KINDS = {"KB": "unit_kb", "MB": "unit_mb", "GB": "unit_gb", "TB": "unit_tb", "PB": "unit_pb"}
 UNIT_HEIGHT = 15
 UNIT_GAP = 4
 
 
-def unit_split(text) -> Optional[tuple]:
-    """`'3.2 TB'` -> `('3.2', 'TB')`, 크기 글이 아니면 None (`'+1.0 GB'` 도 된다)."""
+def unit_pieces(text) -> Optional[List[tuple]]:
+    """크기 글을 `[(글, 단위), ...]` 로 - 단위마다 알약이 된다. 크기 글이 아니면 None.
 
-    match = UNIT_TEXT.match(text) if isinstance(text, str) else None
-    return (match.group(1), match.group(2)) if match else None
+    크기로 시작하거나 크기로 끝나는 글이다. 뒤에 말이 붙은 칸(`'22.0 TB · 그 뒤 +40.0 GB · df 16.1 TB'`)은 전에 마지막
+    단위만 알약이 되어 앞의 큰 값이 묻혔고, 말로 끝나면(`'900 GB · 그 뒤 변화 없음'`) 알약이 없었다 (2026-12-30)."""
+
+    if not isinstance(text, str) or not (UNIT_LED.match(text) or UNIT_LAST.search(text)):
+        return None
+    pieces, start = [], 0
+    for match in UNIT_INSIDE.finditer(text):
+        pieces.append((text[start:match.start()], match.group(1)))
+        start = match.end()
+    if start < len(text):
+        pieces.append((text[start:], ""))
+    return pieces
 
 
 def _unit_font(font) -> QFont:
@@ -532,27 +544,36 @@ def unit_width(unit: str, font) -> float:
     return QFontMetrics(_unit_font(font)).horizontalAdvance(unit) + 12
 
 
+def sized_width(pieces, font) -> float:
+    """`unit_pieces` 를 그린 폭."""
+
+    metrics = QFontMetrics(QFont(font))
+    return sum(metrics.horizontalAdvance(words) + (UNIT_GAP + unit_width(unit, font) if unit else 0)
+               for words, unit in pieces)
+
+
 def draw_sized_text(painter, rect: QRectF, text: str, right: bool, ink) -> bool:
     """크기 글이면 숫자와 단위 알약을 그리고 True, 아니면 아무것도 안 하고 False. 칸이 좁으면 False
     (부르는 쪽이 글을 줄여 그린다)."""
 
-    split = unit_split(text)
-    if split is None:
+    pieces = unit_pieces(text)
+    if pieces is None:
         return False
-    number, unit = split
     font = QFont(painter.font())
     metrics = QFontMetrics(font)
-    pill = unit_width(unit, font)
-    number_width = metrics.horizontalAdvance(number)
-    total = number_width + UNIT_GAP + pill
+    total = sized_width(pieces, font)
     if total > rect.width() + 1:
         return False
     left = rect.right() - total if right else rect.left()
-    painter.setPen(ink)
-    painter.drawText(QRectF(left, rect.top(), number_width + 2, rect.height()),
-                     Qt.AlignLeft | Qt.AlignVCenter, number)
-    paint_chip(painter, left + number_width + UNIT_GAP, rect.center().y(), unit, UNIT_KINDS[unit], UNIT_HEIGHT)
-    painter.setFont(font)
+    for words, unit in pieces:
+        width = metrics.horizontalAdvance(words)
+        painter.setPen(ink)
+        painter.drawText(QRectF(left, rect.top(), width + 2, rect.height()), Qt.AlignLeft | Qt.AlignVCenter, words)
+        left += width
+        if unit:
+            left += UNIT_GAP
+            left += paint_chip(painter, left, rect.center().y(), unit, UNIT_KINDS[unit], UNIT_HEIGHT)
+            painter.setFont(font)
     return True
 
 
@@ -615,11 +636,11 @@ class CellDelegate(QStyledItemDelegate):
         if index.data(self.OWNER_ROLE):
             # 알약의 안쪽 여백 · 점 · 틈, 그리고 칸 여백(`PAD`) 양쪽 - Qt 의 글 폭에는 없는 몫
             extra += OWNER_PAD * 2 + OWNER_DOT + OWNER_GAP + self.PAD
-        split = unit_split(index.data(Qt.DisplayRole))
-        if split is not None:
+        pieces = unit_pieces(index.data(Qt.DisplayRole))
+        if pieces is not None:
             # 글자 ' TB' 대신 틈 + 알약
-            extra += max(0, int(UNIT_GAP + unit_width(split[1], option.font)
-                                - QFontMetrics(QFont(option.font)).horizontalAdvance(" " + split[1])) + 2)
+            plain = QFontMetrics(QFont(option.font)).horizontalAdvance(index.data(Qt.DisplayRole))
+            extra += max(0, int(sized_width(pieces, option.font) - plain) + 2)
         return QSize(size.width() + extra, size.height())
 
     def paint(self, painter, option, index) -> None:
@@ -680,9 +701,8 @@ class CellDelegate(QStyledItemDelegate):
         bar = index.data(self.BAR_ROLE)
         if bar and text:
             fraction, kind = bar
-            split = unit_split(text)
-            text_width = metrics.horizontalAdvance(text) if split is None else (
-                metrics.horizontalAdvance(split[0]) + UNIT_GAP + unit_width(split[1], opt.font))
+            pieces = unit_pieces(text)
+            text_width = metrics.horizontalAdvance(text) if pieces is None else sized_width(pieces, opt.font)
             track = QRectF(rect.left(), middle - self.BAR_HEIGHT / 2,
                            max(0.0, rect.width() - text_width - 10), self.BAR_HEIGHT)
             if track.width() >= 12:
@@ -850,7 +870,7 @@ class UnitDelegate(CellDelegate):
     def _ours(self, index) -> bool:
         if index.data(Qt.DecorationRole) is not None or index.data(Qt.CheckStateRole) is not None:
             return False
-        return unit_split(index.data(Qt.DisplayRole)) is not None or any(
+        return unit_pieces(index.data(Qt.DisplayRole)) is not None or any(
             index.data(role) for role in self._ROLES)
 
     def paint(self, painter, option, index) -> None:

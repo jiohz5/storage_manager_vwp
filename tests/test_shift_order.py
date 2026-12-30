@@ -6,7 +6,8 @@
 
 예전 순서는 계정 종류를 보지 않았다. 그리고 밤에는 볼륨 갈래마다 따로 돌아, 백업만 있는
 볼륨의 갈래가 밤에 백업을 재 버렸다 - 순서만 바꿔서는 낮에 잴 백업이 남지 않는다. 그래서
-몫이 아닌 계정은 몫인 계정이 **다 끝난 뒤에** 따로 돈다.
+몫이 아닌 계정은 몫인 계정 뒤에 선다 - 낮은 몫이 다 끝난 뒤에, 밤은 걸 프로젝트가 없는 빈 갈래에서
+(2026-12-30 부터, `test_backup_in_free_lane`).
 
 2026-12-29 사용자 "평일 밤도 장비를 놀게 할 필요 없으니 프로젝트 계정 스캐닝이 끝났다면 백업 계정도" - 낮 스캔을
 켜 두었든 껐든 어느 밤이나 프로젝트 뒤 남은 시간에 백업이 돈다 (판 .18.3 ~ .26.2 는 켜 두면 밤에 열지 않았다).
@@ -114,24 +115,26 @@ class _KindHarness(_ScanHarness):
 
 
 class NightTests(_KindHarness, unittest.TestCase):
-    def test_backups_start_only_after_every_project_is_done(self):
-        """낮 스캔을 켜 두었든 껐든 평일 밤에도 (2026-12-29) - 판 .18.3 ~ .26.2 는 켜 두면 밤에 백업이 없었다."""
+    def test_backups_start_only_when_no_project_waits_for_a_lane(self):
+        """낮 스캔을 켜 두었든 껐든 평일 밤에도 (2026-12-29) - 판 .18.3 ~ .26.2 는 켜 두면 밤에 백업이 없었다. 프로젝트가
+        모두 끝나기를 기다리던 것은 판 .29.5 까지다 (2026-12-30)."""
 
         for daytime in (False, True):
             with self.subTest(daytime=daytime):
                 self.config.settings.daytime_scan = daytime
                 self.events.clear()
                 night = self.WEEKDAY_NIGHT + timedelta(days=int(daytime))
-                self.backups_follow(self._run(now=night, parallel_accounts=3))
+                self.backups_follow(self._run(now=night, parallel_accounts=2))
 
     def backups_follow(self, summary):
         self.assertEqual(summary.status, nightly_scan.STATUS_COMPLETED)
         self.assertEqual(sorted(o.account_name for o in summary.accounts), ["a", "b", "c"])
         backup_start = self.events.index(("start", "c"))
         for name in ("a", "b"):
-            self.assertLess(self.events.index(("end", name)), backup_start,
-                            f"백업 c 가 프로젝트 {name} 이 끝나기 전에 시작했다: {self.events}")
-        self.assertEqual(summary.parallel_accounts, 2, "기록은 실제로 동시에 돈 수 (프로젝트 몫 둘)")
+            self.assertLess(self.events.index(("start", name)), backup_start,
+                            f"백업 c 가 프로젝트 {name} 보다 먼저 갈래를 받았다: {self.events}")
+        self.assertTrue([event for event in self.events[:backup_start] if event[0] == "end"], "빈 갈래가 난 뒤에")
+        self.assertEqual(summary.parallel_accounts, 2, "기록은 실제로 동시에 돈 수")
 
     def test_when_the_night_runs_out_after_the_projects_the_backups_wait(self):
         # 이번에는 백업이 설정의 맨 앞 - 예전 순서(설정 순)면 백업부터 돌았다.

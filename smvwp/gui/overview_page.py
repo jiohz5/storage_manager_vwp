@@ -1283,7 +1283,8 @@ class OverviewPage(QWidget):
             age, kind = scan_overview.age_level(item.last_completed_at, overview.now)
             self.table.setCellWidget(row, COL_LAST, _chip_cell(age, kind))
             size = QTableWidgetItem(scan_overview.size_text(item))
-            size.setToolTip("\n".join([i18n.t("overview.size.tip")] + scan_overview.pass_facts(item)))
+            size.setToolTip("\n".join(scan_overview.size_gap(item) + [i18n.t("overview.size.tip")]
+                                      + scan_overview.pass_facts(item)))
             self.table.setItem(row, COL_SIZE, size)
             self._show_missing(row, item.missing)
             self.table.setItem(row, COL_NEXT, QTableWidgetItem(scan_overview.next_text(item, overview)))

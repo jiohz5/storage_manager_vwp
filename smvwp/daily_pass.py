@@ -16,10 +16,11 @@
   (`guessed`). 실제로 돈 밤의 것이라, 한 볼륨에서 둘이 같이 돌아 서로 느려졌으면
   다음 날 어림이 그만큼 늘어난다 - 저절로 맞아진다. (2026-12-24 까지는 디렉터리 하나에 든 시간의
   중앙값 x 디렉터리 수라 몇 시간짜리가 몇 분이었다.)
-- 밤은 야간 스캔과 **같은 줄**로 돌려 본다 (`night_plan` - `lane_queue.LaneQueue`): 프로젝트 몫 다음에 백업 몫,
-  갈래마다 계정 하나, 빈 갈래가 다음 계정을 집는다. 몫 시간 = 마지막 계정이 끝날 때까지.
+- 밤은 야간 스캔과 **같은 줄**로 돌려 본다 (`night_plan` - `lane_queue.LaneQueue`): 갈래마다 계정 하나, 빈 갈래가
+  다음 계정을 집는다. 걸 프로젝트가 없으면 백업을 (2026-12-30 부터 - 그 전에는 프로젝트가 다 끝난 뒤에야).
+  몫 시간 = 마지막 계정이 끝날 때까지.
 - **프로젝트**: 밤 시간 / 프로젝트 몫 - 1 이 넘으면 밤마다 프로젝트 한 바퀴.
-- **백업**: 프로젝트가 끝나고 남은 밤 / 밤의 백업 몫 + 낮 시간 / 낮의 백업 몫. 낮은 백업만 센다
+- **백업**: 백업이 첫 갈래를 받은 때부터 남은 밤 / 밤의 백업 몫 + 낮 시간 / 낮의 백업 몫. 낮은 백업만 센다
   (낮 스캔은 백업 몫이 먼저 - `nightly_scan.off_shift`), 볼륨마다 하나, `daytime_parallel_volumes`
   갈래, 스레드가 밤보다 적은 만큼 느리게 (`daytime_walk_workers / checkpoint_workers`) - 낮은 부하
   안전장치가 쉬게도 하니 넉넉히 잡지 않는다. 1 이 넘으면 하루에 백업 한 바퀴.
@@ -102,7 +103,7 @@ class Row:
     volume: str
     full_seconds: float                          # 한 바퀴 (처음부터)
     guessed: bool = False
-    borrowed: bool = False                       # 다른 계정들의 가운데 값이다
+    borrowed: bool = False                       # 다른 계정들의 빠르기로 낸 값이다
     fraction: float = 0.0                        # 이번 바퀴에 잰 몫 (시간으로)
     measured_kb: Optional[int] = None            # 지난 바퀴에 잰 크기 · 센 파일 · 잰 때 · 몇 번에 나눠
     files: Optional[int] = None
@@ -128,8 +129,10 @@ class DailyPass:
     night_lanes: int = 1
     per_volume: int = 1
     volumes: int = 0
-    night_seconds: float = 0.0     # 밤 짜임으로 프로젝트 몫 + 백업 몫
-    phase_seconds: List[Tuple[str, float]] = field(default_factory=list)   # (몫, 초)
+    night_seconds: float = 0.0     # 밤 짜임으로 프로젝트와 백업이 모두 끝날 때까지
+    # (몫, 초) - 프로젝트는 밤이 열려 마지막 것이 끝날 때까지, 백업은 첫 갈래를 받아(`backup_from`) 마지막 것이 끝날 때까지
+    phase_seconds: List[Tuple[str, float]] = field(default_factory=list)
+    backup_from: float = 0.0       # 밤이 열리고 몇 초 뒤에 백업이 첫 갈래를 받나
     day_hours: float = 0.0         # 0 이면 낮 스캔 안 함
     day_lanes: int = 1
     day_seconds: float = 0.0       # 낮 짜임으로 백업 몫 (낮은 백업을 맡는다)
@@ -172,9 +175,9 @@ class DailyPass:
 
     @property
     def left_night_seconds(self) -> float:
-        """프로젝트 몫이 끝나고 남은 밤."""
+        """백업이 첫 갈래를 받은 때부터 밤이 닫힐 때까지."""
 
-        return max(0.0, self.night_window - self.project_seconds)
+        return max(0.0, self.night_window - self.backup_from)
 
     @property
     def backup_night_share(self) -> float:
@@ -292,15 +295,18 @@ def build(overview: scan_overview.Overview, config, cron=None) -> DailyPass:
     result.per_volume = per_volume
     result.volumes = len(nightly_scan.group_accounts_by_volume(accounts))
 
-    for share, members in ((SHARE_PROJECT, projects), (SHARE_BACKUP, backups)):
-        if not members:
-            continue
-        plan = night_plan.fill(_EPOCH, None, _works(members, seconds), volumes, parallel, per_volume)
-        result.phase_seconds.append((share, plan.span))
-        result.night_lanes = max(result.night_lanes, plan.lanes_used)
-        if share == SHARE_PROJECT:
-            result.longest = _longest(plan)
-        result.night_seconds += plan.span
+    if projects:
+        alone = night_plan.fill(_EPOCH, None, _works(projects, seconds), volumes, parallel, per_volume)
+        result.phase_seconds.append((SHARE_PROJECT, alone.span))
+        result.longest = _longest(alone)
+    plan = night_plan.fill(_EPOCH, None, _works(projects, seconds), volumes, parallel, per_volume,
+                           _works(backups, seconds))
+    result.night_lanes, result.night_seconds = plan.lanes_used, plan.span
+    turns = [turn for turn in plan.turns if turn.backup]
+    if turns:
+        opens = min(turn.start for turn in turns)
+        result.backup_from = (opens - _EPOCH).total_seconds()
+        result.phase_seconds.append((SHARE_BACKUP, (max(turn.end for turn in turns) - opens).total_seconds()))
 
     result.day_hours = _day_hours(settings, cron)
     if result.day_hours and backups:
@@ -355,7 +361,7 @@ def _follow_projects(result: DailyPass, overview: scan_overview.Overview, items,
             continue
         works.append(night_plan.Work(account.account_id, account.name, max(60.0, item.work_seconds),
                                      resumes=item.state == scan_overview.DOING))
-    # 프로젝트가 모두 끝난 뒤 백업이 이어 돈다 - 그 자리도 갈래 그림에 놓는다.
+    # 프로젝트가 비운 갈래에서 백업이 이어 돈다 - 그 자리도 갈래 그림에 놓는다.
     then = [work for work in _works(backups, seconds)
             if items[work.account_id].last_completed_at is None
             or _cycle(items[work.account_id].last_completed_at, settings) != cycle]

@@ -28,7 +28,8 @@
 
 (2026-12-24 까지는 폴더 하나에 걸린 시간의 중앙값 x 폴더 수였다 - 여섯 시간짜리 계정이 몇 분으로 나왔다.)
 
-백업 계정은 어느 밤이든 프로젝트가 모두 끝난 뒤에 돈다 (`nightly_scan`, 2026-12-29 부터 평일 밤에도).
+백업 계정은 어느 밤이든 걸 프로젝트가 없는 빈 갈래에서 돈다 (`lane_queue`, 2026-12-30 부터 - 그 전에는 프로젝트가 모두
+끝난 뒤에야).
 평일 낮에도 돌아 이 어림보다 이르게 끝날 수 있다 - 여기서는 밤만 센다.
 """
 
@@ -40,7 +41,9 @@ from datetime import datetime, timedelta
 from statistics import median
 from typing import Dict, List, Optional
 
-from . import formatting, i18n, night_plan, notable, pass_time, scan_digest, scan_order, scan_window, tiers, unread
+from . import (
+    first_pass, formatting, i18n, night_plan, notable, pass_time, paths, scan_digest, scan_order, scan_window, tiers, unread,
+)
 
 DONE = "done"          # 이번 바퀴에 끝냈다
 DOING = "doing"        # 재다 말았다 (다음 밤에 이어서)
@@ -55,6 +58,10 @@ FALLBACK_DIRS = 40
 
 # 일정은 이 밤 수까지만 채운다. 그보다 길면 "몇 밤 넘게" 로만 말한다.
 MAX_NIGHTS = 14
+# 파일을 더한 값과 df 가 이만큼 넘게 다르면 따로 말한다 (`AccountCoverage.gap_kb`).
+GAP_SHARE = 0.05
+GAP_MIN_KB = 10 * 1024 * 1024
+GAP_NAMES = 4          # 아래에 따로 걸린 볼륨의 이름은 이만큼만
 
 
 @dataclass
@@ -75,13 +82,18 @@ class AccountCoverage:
     change_kb: Optional[int] = None
     previous_kb: Optional[int] = None
     change_excluded: int = 0
-    current_kb: Optional[int] = None   # 지금 쓰는 양 - 그 계정만의 값을 알 때만 (아래)
+    # 저장소가 말하는 쓰는 양 (df · quota) - 지금과, 스캔을 끝낸 때. 그 계정만의 값을 알 때만 (`_current_kb`).
+    current_kb: Optional[int] = None
+    then_kb: Optional[int] = None
+    ruler: str = "df"                  # 그 값을 말한 것 ("df" · "quota")
+    own_files: Optional[int] = None    # df 가 아는 이 계정의 파일 수 (`first_pass.own_files`) - 끝낸 바퀴가 없을 때 쓴다
+    path: str = ""
     work_seconds: float = 0.0          # 다음에 잴 때 걸릴 일 어림 (하는 중이면 남은 일)
     # 한 바퀴를 처음부터 다 잴 때 걸릴 일 (`daily_pass` - 하루 한 바퀴 되나) - 지난 바퀴에 실제로 든 시간. 그 값이 없어
     # 다른 계정에서 빌렸거나 하는 중인 첫 바퀴에서 어림했으면 `guessed`.
     full_seconds: float = 0.0
     guessed: bool = False
-    borrowed: bool = False             # 다른 계정들의 가운데 값이다 (이 계정에서 잰 것이 없다)
+    borrowed: bool = False             # 다른 계정들의 빠르기로 낸 값이다 (이 계정에서 잰 것이 없다)
     # 하는 중인 바퀴를 시간으로 얼마나 왔나 (0 ~ 1). 모르면 None - 폴더 수로 말한다.
     time_share: Optional[float] = None
     files: Optional[int] = None        # 지난 바퀴에 센 파일 수 - 걸리는 시간은 용량이 아니라 이것으로 정해진다
@@ -112,11 +124,24 @@ class AccountCoverage:
 
     @property
     def changed_kb(self) -> Optional[int]:
-        """잰 뒤로 바뀐 양 (지금 - 잰 합계). 둘 중 하나라도 모르면 None."""
+        """스캔을 끝낸 뒤로 바뀐 양 - 저장소가 말한 값끼리, 그때와 지금. 모르면 None.
 
-        if self.current_kb is None or self.measured_kb is None:
+        판 .29.5 까지는 `지금 df - 잰 합계` 였다. 두 자는 스캔을 끝낸 순간에도 달라서 (`gap_kb`), 아무것도 안 지운 계정이
+        '-5.8 TB' 로 나왔다 (2026-12-30 실기)."""
+
+        if self.current_kb is None or self.then_kb is None:
             return None
-        return self.current_kb - self.measured_kb
+        return self.current_kb - self.then_kb
+
+    @property
+    def gap_kb(self) -> Optional[int]:
+        """파일을 더한 값과 저장소가 말한 값의 차이 (스캔을 끝낸 때) - 눈에 띄게 다를 때만, 아니면 None."""
+
+        said = self.then_kb if self.then_kb is not None else self.current_kb
+        if said is None or self.measured_kb is None:
+            return None
+        gap = self.measured_kb - said
+        return gap if abs(gap) > max(GAP_MIN_KB, GAP_SHARE * max(said, self.measured_kb)) else None
 
     def age_days(self, now: datetime) -> Optional[int]:
         if self.last_completed_at is None:
@@ -135,7 +160,7 @@ class Slot:
     resumes: bool = False         # 앞 밤에서 이어 온 것
     carries_over: bool = False    # 다음 밤으로 넘어가는 것
     lane: int = 0                 # 몇째 갈래에서 (0부터)
-    backup: bool = False          # 백업 계정 (프로젝트가 다 끝난 뒤)
+    backup: bool = False          # 백업 계정 (프로젝트가 비운 갈래에서)
 
 
 @dataclass
@@ -250,7 +275,7 @@ def build(
     ]
     _fill_work(accounts, entries, settings)
 
-    # 밤의 예고다 - 백업 계정은 프로젝트 몫이 다 끝난 뒤 (`scan_order` 의 '낮은 백업 위주').
+    # 밤의 예고다 - 백업 계정은 걸 프로젝트가 없을 때 (`scan_order` 의 '낮은 백업 위주').
     later_ids = {account.account_id for account in config.accounts if health.looks_like_backup(account)}
     queue = _queue(accounts, entries, latest_samples, settings, now, later_ids)
     for position, item in enumerate(queue, start=1):
@@ -296,6 +321,7 @@ def _coverage(entry, account, pass_start, sample, no_roots: bool = False) -> Acc
     else:
         state = WAITING
 
+    current = _current_kb(sample, account)
     item = AccountCoverage(
         account_id=entry.account_id,
         name=entry.account_name,
@@ -310,7 +336,11 @@ def _coverage(entry, account, pass_start, sample, no_roots: bool = False) -> Acc
         change_kb=scan_digest.account_change(entry),
         previous_kb=getattr(entry, "previous_measured_kb", None),
         change_excluded=len(getattr(entry, "delta_excluded", None) or []),
-        current_kb=_current_kb(sample, account),
+        current_kb=current,
+        then_kb=getattr(entry, "used_kb_at_scan", None) if current is not None else None,
+        ruler="quota" if getattr(sample, "quota_used_kb", None) is not None else "df",
+        path=account.path or "",
+        own_files=None if getattr(account, "backup_roots", None) else first_pass.own_files(sample, account.path),
         unavailable_reason=entry.unavailable_reason,
         no_roots=no_roots,
         missing=unread.tally(entry, account.path) if last is not None or in_progress else None,
@@ -330,9 +360,10 @@ def _current_kb(sample, account) -> Optional[int]:
 
     df 의 사용량은 **파일시스템 전체**의 값이라(README 의 df 안내), 계정 경로가 그
     파일시스템의 마운트 지점일 때만 계정의 값이다. quota 를 쓰면 그것이 계정의 값이다.
-    잰 합계와 견줄 수 없는 값을 견주면 "그 뒤 10TB 늘었다" 같은 거짓이 나온다."""
+    잰 합계와 견줄 수 없는 값을 견주면 "그 뒤 10TB 늘었다" 같은 거짓이 나온다. 담기는 위치 아래만 재는 백업 계정도
+    견주지 않는다 - 잰 것은 계정의 한 부분이다."""
 
-    if sample is None or not getattr(sample, "ok", False):
+    if sample is None or not getattr(sample, "ok", False) or getattr(account, "backup_roots", None):
         return None
     if getattr(sample, "quota_used_kb", None) is not None:
         return sample.quota_used_kb
@@ -359,7 +390,7 @@ def _spanned_seconds(start: datetime, end: datetime, settings) -> float:
 
 def _fill_work(accounts: List[AccountCoverage], entries, settings) -> None:
     """한 바퀴에 걸릴 시간과 남은 일 (초) - 지난 바퀴에 실제로 든 시간으로 (`pass_time`). 끝낸 바퀴가 없는 계정은
-    다른 계정들의 가운데 값을 빌린다.
+    다른 계정들이 파일 하나에 쓴 시간 x 이 계정의 파일 수로, 파일 수를 모르면 다른 계정들의 가운데 값을 빌린다.
 
     판을 바꾼 직후에는 옛 판이 남긴 결과 파일이라 그 시간이 없다 - 새 판이 다시 쓸 때까지 (`setup_cron.csh` 의 준비 ·
     다음 수집) 잰 기간으로 어림한다."""
@@ -376,6 +407,8 @@ def _fill_work(accounts: List[AccountCoverage], entries, settings) -> None:
     measured = [whole for whole, _spent, _left in clocks.values() if whole]
     dirs = [entry.current_dirs for entry in entries if entry.current_dirs]
     borrowed = median(measured) if measured else FALLBACK_SECONDS
+    paces = [clocks[entry.account_id][0] / entry.current_files for entry in entries
+             if clocks[entry.account_id][0] and getattr(entry, "current_files", None)]
     for item in accounts:
         entry = by_id[item.account_id]
         whole, spent, left = clocks[item.account_id]
@@ -388,7 +421,7 @@ def _fill_work(accounts: List[AccountCoverage], entries, settings) -> None:
             item.time_share = spent / (spent + left)
             whole = whole or spent + left        # 첫 바퀴 - 지금까지의 빠르기로
         item.borrowed = not whole
-        item.full_seconds = whole or borrowed
+        item.full_seconds = whole or (median(paces) * item.own_files if paces and item.own_files else borrowed)
         # 이번 바퀴에 끝낸 계정도 그 뒤로 많이 변했으면 다시 잰다 (`_queue`) - 그때도 지난번만큼
         item.work_seconds = item.full_seconds
         if item.state == DOING:
@@ -505,7 +538,7 @@ def window_lanes(settings, holiday: bool) -> "tuple[int, int]":
 def _schedule(queue, accounts, later_ids, now, settings, skip_current=False):
     """남은 계정을 밤 시간창에 채운다 (`night_plan` - 실제 스캔과 같은 줄). `(밤들, 넘쳤나)`.
 
-    백업은 그 밤의 프로젝트가 모두 끝난 뒤에 연다 (`night_plan.fill(then=)`)."""
+    백업은 프로젝트가 비운 갈래에서 (`night_plan.fill(then=)`)."""
 
     from . import nightly_scan
 
@@ -694,16 +727,40 @@ def progress_text(item: AccountCoverage) -> str:
 
 
 def size_text(item: AccountCoverage) -> str:
-    """잰 합계, 그 계정만의 지금 쓰는 양을 알면 함께 (그 뒤 바뀐 양)."""
+    """잰 합계, 스캔을 끝낸 뒤 바뀐 양을 알면 함께. 저장소가 말하는 값이 눈에 띄게 다르면 그 값도 따로 -
+    까닭은 `size_gap` 이 툴팁에."""
 
     if item.measured_kb is None:
         return i18n.t("common.none")
-    measured = formatting.format_kb(item.measured_kb)
-    if item.current_kb is None:
-        return measured
-    return i18n.t("overview.size.with_now", measured=measured,
-                  current=formatting.format_kb(item.current_kb),
-                  delta=formatting.format_kb_delta(item.changed_kb))
+    text = formatting.format_kb(item.measured_kb)
+    if item.changed_kb is not None:
+        text = i18n.t("overview.size.since", measured=text, delta=formatting.format_kb_delta(item.changed_kb))
+    if item.gap_kb is not None:
+        text = i18n.t("overview.size.with_df", size=text, ruler=item.ruler,
+                      current=formatting.format_kb(item.current_kb))
+    return text
+
+
+def size_gap(item: AccountCoverage) -> List[str]:
+    """파일을 더한 값과 저장소가 말한 값이 왜 다른가 - 크기 칸의 툴팁. 비슷하면 빈 것."""
+
+    gap = item.gap_kb
+    if gap is None:
+        return []
+    said = item.then_kb if item.then_kb is not None else item.current_kb
+    words = dict(gap=formatting.format_kb(abs(gap)), ruler=item.ruler, said=formatting.format_kb(said),
+                 measured=formatting.format_kb(item.measured_kb))
+    if gap < 0:
+        return [i18n.t("overview.size.gap_less", **words), i18n.t("overview.size.why_less")]
+    lines = [i18n.t("overview.size.gap_more", **words)]
+    mounts = paths.mounts_under(item.path)
+    if mounts:
+        names = [mount[len(item.path.rstrip("/")) + 1:] for mount in mounts[:GAP_NAMES]]
+        more = len(mounts) - len(names)
+        lines.append(i18n.t("overview.size.why_mounts", count=len(mounts), ruler=item.ruler,
+                            names=", ".join(names) + (f" +{more}" if more else "")))
+    lines.append(i18n.t("overview.size.why_more"))
+    return lines
 
 
 def pass_facts(item: AccountCoverage) -> List[str]:

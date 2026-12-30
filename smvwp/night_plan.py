@@ -115,28 +115,16 @@ class Plan:
 
 def fill(opens: datetime, closes: Optional[datetime], works: Sequence[Work], volumes: Mapping[str, str],
          lanes: int, per_volume: int, then: Sequence[Work] = (), urgent: Collection[str] = ()) -> Plan:
-    """한 창을 채운다. `works` 는 도는 차례대로, `then` 은 그것이 **모두 끝난 뒤**에 여는 몫 (백업),
-    `urgent` 는 먼저 집을 계정들 (`scan_order.urgent`).
+    """한 창을 채운다. `works` 는 도는 차례대로, `then` 은 지금 걸 수 있는 `works` 가 없을 때 빈 갈래가 집는 몫 (백업 -
+    `lane_queue` 의 `after`), `urgent` 는 먼저 집을 계정들 (`scan_order.urgent`).
 
     `closes` 가 None 이면 다 끝날 때까지 (한 바퀴에 얼마나 걸리나를 낼 때)."""
 
     lanes = max(1, int(lanes))
     plan = Plan(opens, closes, lanes)
-    left = _fill_share(plan, opens, works, volumes, per_volume, urgent)
-    if then:
-        if left or plan.carried:
-            left = left + list(then)      # 프로젝트가 창이 닫힐 때까지 돈다 - 백업은 열리지 못한다
-        else:
-            left = _fill_share(plan, plan.ends_at, then, volumes, per_volume, urgent)
-    plan.waiting = left
-    return plan
-
-
-def _fill_share(plan: Plan, now: datetime, works: Sequence[Work], volumes: Mapping[str, str],
-                per_volume: int, urgent: Collection[str]) -> List[Work]:
-    """몫 하나를 갈래에 - 갈래를 못 받은 일들을 돌려준다."""
-
-    queue = lane_queue.LaneQueue(works, volumes, per_volume, urgent)
+    now = opens
+    queue = lane_queue.LaneQueue([*works, *then], volumes, per_volume, urgent,
+                                 after={work.account_id for work in then})
     idle = list(range(plan.lanes))
     running: List[tuple] = []     # (끝나는 때, 갈래, 차례, 일)
     count = 0
@@ -162,7 +150,8 @@ def _fill_share(plan: Plan, now: datetime, works: Sequence[Work], volumes: Mappi
         now = end
         queue.done(work)
         heapq.heappush(idle, lane)
-    return queue.waiting()
+    plan.waiting = queue.waiting()
+    return plan
 
 
 def pass_seconds(works: Sequence[Work], volumes: Mapping[str, str], lanes: int, per_volume: int) -> float:

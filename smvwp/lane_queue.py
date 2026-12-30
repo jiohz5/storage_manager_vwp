@@ -10,6 +10,8 @@
   끝낸 것부터). 어제 끝낸 계정이 빈 볼륨에 있다고 해서 여드레째 못 끝낸 계정 앞에 서지 않는다.
 - 나머지(어제 끝낸 것)끼리는 지금 도는 계정이 **가장 적은 볼륨**의 계정부터, 같으면 줄 앞의 것. 서로 다른
   볼륨을 함께 돌 때 처리량이 갈래만큼 벌어진다 (`nightly_scan.group_accounts_by_volume` 의 실측).
+- **뒤 몫** (`after` - 밤의 백업) 은 지금 걸 수 있는 앞 몫이 하나도 없을 때만. 프로젝트가 비운 갈래를 백업이 바로
+  받는다 (2026-12-30 사용자 "프로젝트 계정 한 라인 끝나면 바로 시작하면 되지 왜 다 끝날 때까지 기다리는가").
 - 한 볼륨에는 `per_volume` 개까지 (설정 `night_volume_accounts` - 2026-12-16 사용자 "같은 볼륨 계정 2~3개씩
   함께 돌려도 좋음"). 같은 볼륨에 갈래를 더 걸어도 빨라지기는 한다 (부하 시험 T1214.1, 볼륨 일곱: 14갈래
   161 · 21갈래 187 · 28갈래 223천/초).
@@ -22,17 +24,23 @@ from __future__ import annotations
 import threading
 from typing import Collection, Dict, List, Mapping, Optional, Sequence
 
+# 뒤 몫의 차례는 여기부터 - 맨 뒤로 다시 세운 앞 몫(`put_back`)도 뒤 몫보다 앞이다.
+AFTER_TURN = 100_000
+
 
 class LaneQueue:
     """차례대로 선 계정들과, 지금 볼륨마다 몇이 도는지. 갈래들이 스레드여도 된다."""
 
     def __init__(self, accounts: Sequence[object], volumes: Mapping[str, str], per_volume: int = 1,
-                 urgent: Collection[str] = ()):
+                 urgent: Collection[str] = (), after: Collection[str] = ()):
         self._volumes = dict(volumes)          # 계정 -> 볼륨 (모르는 계정은 저마다 다른 볼륨으로 본다)
         self._per_volume = max(1, int(per_volume))
         self._urgent = set(urgent)
-        self._turns: Dict[str, int] = {account.account_id: turn for turn, account in enumerate(accounts, 1)}
-        self._waiting: List[object] = list(accounts)
+        self._after = set(after)               # 뒤 몫의 계정
+        self._turns: Dict[str, int] = {
+            account.account_id: turn + (AFTER_TURN if account.account_id in self._after else 0)
+            for turn, account in enumerate(accounts, 1)}
+        self._waiting: List[object] = sorted(accounts, key=lambda account: self._turns[account.account_id])
         self._running: Dict[str, int] = {}     # 볼륨 -> 지금 도는 계정 수
         self._lock = threading.Lock()
 
@@ -55,16 +63,19 @@ class LaneQueue:
         with self._lock:
             return self._turns.get(account.account_id, len(self._turns) + 1)
 
-    def take(self) -> Optional[object]:
-        """빈 갈래가 지금 돌 계정 하나. 없으면 None (다 나갔거나, 남은 계정의 볼륨이 모두 찼다)."""
+    def take(self, first_only: bool = False) -> Optional[object]:
+        """빈 갈래가 지금 돌 계정 하나. 없으면 None (다 나갔거나, 남은 계정의 볼륨이 모두 찼다).
+
+        `first_only` 면 뒤 몫은 주지 않는다 - 곧 다시 잴 앞 몫의 갈래를 남겨 둘 때."""
 
         with self._lock:
             best = None
             for index, account in enumerate(self._waiting):
                 busy = self._running.get(self.volume_of(account), 0)
-                if busy >= self._per_volume:
+                later = account.account_id in self._after
+                if busy >= self._per_volume or (later and first_only):
                     continue
-                key = (0, 0, index) if account.account_id in self._urgent else (1, busy, index)
+                key = (later, 0, 0, index) if account.account_id in self._urgent else (later, 1, busy, index)
                 if best is None or key < best:
                     best = key
             if best is None:
@@ -86,12 +97,15 @@ class LaneQueue:
                 self._running.pop(volume, None)
 
     def put_back(self, account, last: bool = False) -> None:
-        """다시 줄에 세운다 - 제 차례 자리에, `last` 면 맨 뒤에 (급하지 않은 것으로)."""
+        """다시 줄에 세운다 - 제 차례 자리에, `last` 면 제 몫의 맨 뒤에 (급하지 않은 것으로)."""
 
         with self._lock:
             if last:
                 self._urgent.discard(account.account_id)
             if last or account.account_id not in self._turns:
-                self._turns[account.account_id] = max(self._turns.values(), default=0) + 1
+                later = account.account_id in self._after
+                self._turns[account.account_id] = 1 + max(
+                    (turn for name, turn in self._turns.items() if (name in self._after) == later),
+                    default=AFTER_TURN if later else 0)
             self._waiting.append(account)
             self._waiting.sort(key=lambda item: self._turns.get(item.account_id, 0))

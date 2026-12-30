@@ -534,6 +534,7 @@ class Live:
     started: Optional[datetime] = None
     ended: Optional[datetime] = None
     left_seconds: Optional[float] = None       # 지난 바퀴에 남은 폴더들에 든 시간으로 (모르면 None)
+    first: bool = False                        # 첫 바퀴라 그 시간이 어림이다 (`first_pass`)
 
 
 def live_rows(story: Story, overview, slower: float = 1.0) -> List[Live]:
@@ -564,7 +565,7 @@ def live_rows(story: Story, overview, slower: float = 1.0) -> List[Live]:
             row.run_fraction = min(row.fraction, row.run_dirs / row.total_dirs) if row.total_dirs else 0.0
             if block.pass_left is not None:
                 whole = block.pass_spent + block.pass_left
-                row.left_seconds = block.pass_left * max(1.0, slower)
+                row.left_seconds, row.first = block.pass_left * max(1.0, slower), block.pass_first
                 if whole > 0:
                     row.fraction = block.pass_spent / whole
                     row.run_fraction = min(row.fraction, (now - block.started).total_seconds() / whole)

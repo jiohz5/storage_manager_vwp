@@ -32,7 +32,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from . import pass_time, scan_order, scan_store, scan_window
+from . import first_pass, pass_time, scan_order, scan_store, scan_window
 from .scan_store import run_accounts as journal
 
 MODE_DAY = "day"
@@ -93,6 +93,7 @@ class Block:
     pass_dirs: Optional[Tuple[int, int]] = None
     pass_spent: float = 0.0
     pass_left: Optional[float] = None
+    pass_first: bool = False           # 첫 바퀴다 - 남은 시간은 어림이다 (`first_pass`)
 
     @property
     def tonight_dirs(self) -> int:
@@ -281,7 +282,7 @@ class Story:
 
     @property
     def later_from(self) -> Optional[datetime]:
-        """뒤 몫(밤이면 백업)이 처음 시작한 때 - 첫 몫이 그때 끝났다."""
+        """뒤 몫(밤이면 백업)이 처음 시작한 때 - 첫 몫에서 갈래가 하나 빈 때다 (판 .29.5 까지는 첫 몫이 다 끝난 때)."""
 
         times = [block.started for block in self.blocks if block.phase == 1 and block.started is not None]
         return min(times) if times else None
@@ -501,9 +502,13 @@ def _add_left(conn, data_dir: Path, block: Block, state, budget: float) -> None:
     so_far = pass_time.measure(
         scan_store.finish_times(conn, block.account_id, scan_store.BASELINE, state.working_generation), budget)
     block.pass_spent = so_far.seconds
-    block.pass_left = pass_time.left_seconds(
-        _PASSES[key][1] if last else None,
-        scan_store.pending_paths(conn, block.account_id, scan_store.BASELINE, state.working_generation), so_far)
+    pending = scan_store.pending_paths(conn, block.account_id, scan_store.BASELINE, state.working_generation)
+    block.pass_first = not last
+    if last:
+        block.pass_left = pass_time.left_seconds(_PASSES[key][1], pending, so_far)
+    else:
+        block.pass_left = first_pass.left_seconds(
+            conn, data_dir, block.account_id, state.working_generation, pending, so_far)
 
 
 def join_passes(stories: Sequence[Story]) -> None:
@@ -808,8 +813,9 @@ def _why_not_reached(story: Story, block: Block, lane: List[Block], died: Option
     if block.phase > 0 and story.mode in NIGHT_MODES and story.later_from is None:
         return WHY_AFTER_PROJECTS, {"end": end}      # 백업 차례가 열리지도 못했다
     if block.lane == journal.LANE_OPEN:
-        # 판 .24.1 부터 - 빈 갈래가 집어 가니, 끝날 때까지 갈래를 쥐고 있던 계정들이 까닭이다
-        ahead = [other for other in story.blocks if other.started is not None and other.phase == block.phase
+        # 판 .24.1 부터 - 빈 갈래가 집어 가니, 끝날 때까지 갈래를 쥐고 있던 계정들이 까닭이다. 뒤 몫(백업)이면 앞
+        # 몫도 - 두 몫이 함께 돈다 (판 .30.1 부터)
+        ahead = [other for other in story.blocks if other.started is not None and other.phase <= block.phase
                  and other.outcome in (OUT_CARRY, OUT_CUT)]
     else:
         ahead = [other for other in lane if other.position < block.position and other.started is not None]

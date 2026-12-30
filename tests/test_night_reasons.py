@@ -173,7 +173,7 @@ class NightErrorTests(_Night):
         config_module.save_config(self.data_dir, self.config)
         return str(landing).replace("\\", "/")
 
-    def test_on_a_weeknight_the_backup_follows_once_every_project_finished(self):
+    def test_on_a_weeknight_the_backup_follows_the_projects(self):
         """2026-12-29 사용자 "평일 밤도 장비를 놀게 할 필요 없으니, 이미 프로젝트 계정 스캐닝이 끝났다면 백업 계정도
         훑어야 함". 판 .18.3 ~ .26.2 는 평일 밤에 백업을 열지 않아, 프로젝트가 새벽 한 시에 끝나도 아침까지 쉬었다."""
 
@@ -184,7 +184,7 @@ class NightErrorTests(_Night):
                          {name: journal.DONE for name in self.names})
         self.assertEqual(rows["pd_backup"]["phase"], 1)
         for name in ("project_a", "project_b"):
-            self.assertLessEqual(rows[name]["ended_at"], rows["pd_backup"]["started_at"], "프로젝트가 다 끝난 뒤에")
+            self.assertLessEqual(rows[name]["started_at"], rows["pd_backup"]["started_at"], "갈래는 프로젝트부터")
         self.assertIsNone(rows["pd_backup"]["note"])
 
     def test_a_second_run_that_night_goes_on_with_the_backup(self):
@@ -214,8 +214,8 @@ class NightErrorTests(_Night):
         return patch.object(nightly_scan, "_process_baseline", side_effect=baseline)
 
     def test_a_project_that_failed_goes_first_again_and_the_backup_is_not_held(self):
-        """못 끝낸 프로젝트 하나가 남은 밤을 통째로 놀리지 않는다 - 그 프로젝트를 맨 앞에서 다시 재고, 백업도 돈다.
-        (프로젝트 몫 안에서 이미 한 번 더 쟀다 - `_again_after_error`)."""
+        """못 끝낸 프로젝트 하나가 남은 밤을 통째로 놀리지 않는다 - 그 프로젝트를 다시 재고, 백업도 돈다. 한 번 더 잰 것도
+        안 되면 프로젝트가 다 끝난 뒤 또 한 번 (`_run_lanes` 의 `last_chance`)."""
 
         for at in (None, self.SATURDAY_NIGHT):
             with self.subTest(at=at):
@@ -225,9 +225,7 @@ class NightErrorTests(_Night):
                 self.weekend()
                 with self.once_failing("project_a", 2):
                     summary = self.run_night(at=at)
-                # 프로젝트 몫 (그 안에서 한 번 더), 그다음 못 끝낸 것과 백업 - 갈래가 여럿이면 함께 시작한다
-                self.assertEqual((sorted(self.order[:3]), sorted(self.order[3:])),
-                                 (["project_a", "project_a", "project_b"], ["pd_backup", "project_a"]))
+                self.assertEqual(sorted(self.order), ["pd_backup"] + ["project_a"] * 3 + ["project_b"])
                 self.assertEqual({name: row["status"] for name, row in self.rows().items()},
                                  {name: journal.DONE for name in self.names})
                 self.assertEqual(sorted((o.account_name, o.baseline_status) for o in summary.accounts),

@@ -77,7 +77,7 @@ class PlanRow:
     account_id: str
     account_name: str
     position: int
-    phase: int            # 0 = 이 시간대의 몫, 1 = 뒤 몫 (몫이 다 끝나고 시간이 남으면)
+    phase: int            # 0 = 이 시간대의 몫, 1 = 뒤 몫 (밤은 몫이 비운 갈래에서, 낮은 몫이 다 끝난 뒤)
     lane: int             # 갈래 번호 - 빈 갈래가 집어 가므로 깔 때는 `LANE_OPEN` (시작할 때 적는다)
     volume: str           # 그 계정이 올라탄 볼륨 (`paths.volume_key`)
     share: str            # SHARE_PROJECT | SHARE_BACKUP

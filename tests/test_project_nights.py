@@ -123,10 +123,13 @@ class PlanTests(unittest.TestCase):
         plan = self.fill("a:v1:2 b:v1:2 c:v1:2", 8, lanes=3, per_volume=2)
         self.assertEqual([turn.start.hour for turn in plan.turns], [22, 22, 0])
 
-    def test_backups_wait_for_every_project(self):
+    def test_a_backup_takes_the_lane_a_project_left(self):
+        """판 .29.5 까지는 p 가 끝나는 01시까지 기다렸고, p 가 아침까지 가면 백업은 없었다 (2026-12-30)."""
+
         plan = self.fill("p:v1:3 q:v2:1", 80, then="bk:v2:5")
-        self.assertEqual(plan.turn_of("bk").start.hour, 1, "q 의 갈래가 23시에 비어도 p 가 끝나는 01시부터")
-        self.assertIsNone(self.fill("p:v1:9 q:v2:1", 8, then="bk:v2:5").turn_of("bk"))
+        self.assertEqual(plan.turn_of("bk").start.hour, 23, "q 의 갈래가 비는 23시부터")
+        self.assertEqual(self.fill("p:v1:9 q:v2:1", 8, then="bk:v2:5").turn_of("bk").start.hour, 23)
+        self.assertIsNone(self.fill("p:v1:9 q:v2:9", 8, then="bk:v2:5").turn_of("bk"), "빈 갈래가 없다")
 
     def test_the_plan_and_the_real_lanes_hand_out_accounts_in_the_same_order(self):
         """화면의 예고와 실제가 같은 줄(`lane_queue`)을 쓰는가 - 같은 계정들을 실제 갈래로 돌려 견준다."""
@@ -185,8 +188,8 @@ class RowTests(_Volumes):
         self.assertEqual((rows["half"].turn.lane, rows["old"].turn.lane, rows["fresh"].turn.lane), (0, 1, 1))
         self.assertTrue(rows["gone"].unseen)
         self.assertEqual(daily_pass.result_chip(rows["gone"], daily.next)[1], "unseen")
-        # 연휴 구간이라 프로젝트가 다 끝난 뒤 백업이 이어 돈다 - 갈래 그림에는 있다
-        self.assertEqual(daily.next.plan.turn_of("bk").start, datetime(2026, 12, 25, 4, 0))
+        # 걸 프로젝트가 없는 빈 갈래에서 백업이 이어 돈다 (half 가 끝난 03시) - 갈래 그림에는 있다
+        self.assertEqual(daily.next.plan.turn_of("bk").start, datetime(2026, 12, 25, 3, 0))
 
     def test_tonight_is_the_eighty_hour_holiday_stretch_and_the_weeknight_is_next_to_it(self):
         daily = self.daily([("a", "v1", 12, ago(CHRISTMAS_EVE, 8)), ("b", "v2", 3, ago(CHRISTMAS_EVE, 8)),
@@ -241,7 +244,7 @@ class RowTests(_Volumes):
 
 
 class ScheduleTests(_Volumes):
-    """완료 일정 - 실제 스캔과 같은 줄, 평일 밤에는 백업이 없다."""
+    """완료 일정 - 실제 스캔과 같은 줄, 백업은 걸 프로젝트가 없는 빈 갈래에서."""
 
     def test_same_volume_accounts_run_together_on_a_holiday_too(self):
         """판 .23.3 까지 휴일은 한 볼륨에 하나씩이었다."""
@@ -255,16 +258,17 @@ class ScheduleTests(_Volumes):
     def test_backups_follow_the_projects_on_any_night(self):
         """2026-12-29 사용자 "평일 밤도 장비를 놀게 할 필요 없으니" - 판 .26.2 까지 평일 밤 예고에는 백업이 없었다."""
 
-        spec = [("a", "v1", 2, ago(MONDAY, 9)), ("bk", "v2", 2, ago(MONDAY, 9), 0.0, True)]
+        spec = [("a", "v1", 3, ago(MONDAY, 9)), ("b", "v3", 1, ago(MONDAY, 9)),
+                ("bk", "v2", 2, ago(MONDAY, 9), 0.0, True)]
         weeknight, _config = self.overview(spec, MONDAY)
         holiday, _config = self.overview([(name, volume, hours, ago(CHRISTMAS_EVE, 9), *rest)
                                           for name, volume, hours, _last, *rest in spec], CHRISTMAS_EVE)
         for overview in (weeknight, holiday):
             self.assertEqual([[(slot.name, slot.backup) for slot in night.slots] for night in overview.nights],
-                             [[("a", False), ("bk", True)]])
-            first, then = overview.nights[0].slots
-            self.assertEqual(then.start, first.end, "빈 갈래가 있어도 프로젝트가 끝난 뒤에")
-        self.assertEqual(weeknight.finish_at, datetime(2026, 12, 29, 2, 0))
+                             [[("a", False), ("b", False), ("bk", True)]])
+            _big, small, then = overview.nights[0].slots
+            self.assertEqual((then.start, then.lane), (small.end, small.lane), "먼저 끝난 프로젝트의 갈래에서")
+        self.assertEqual(weeknight.finish_at, datetime(2026, 12, 29, 1, 0))
 
     def test_only_backups_left_go_in_the_next_night(self):
         overview, _config = self.overview([("a", "v1", 2, ago(MONDAY, 1)), ("bk", "v2", 2, ago(MONDAY, 9), 0.0, True)],

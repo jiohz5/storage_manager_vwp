@@ -341,7 +341,8 @@ class LiveCard(QFrame):
             bar = (PassBar(row.fraction - row.run_fraction, row.run_fraction, color, text)
                    if row.result == OUT_RUNNING else _label("muted", text))
             if row.result == OUT_RUNNING:
-                left = (i18n.t("live.left", left=run_history.length_text(row.left_seconds),
+                left = (i18n.t("live.left_first" if row.first else "live.left",
+                               left=run_history.length_text(row.left_seconds),
                                at=run_history.clock(now + timedelta(seconds=row.left_seconds), now))
                         if row.left_seconds is not None else i18n.t("live.left_unknown"))
             else:

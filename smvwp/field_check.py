@@ -748,7 +748,7 @@ def _logs(report: Report, data_dir: Path, lines: List[str]) -> None:
     _shift_order(report, files, lines)
 
 
-# `nightly_scan.SHIFT_LOG` 줄 - "프로젝트 몫 5개 먼저, 그다음 백업 3개".
+# `nightly_scan.SHIFT_LOG` 줄 - "프로젝트 몫 5개 먼저, 그다음 백업 3개 (빈 갈래가 나면 바로)".
 _SHIFT = re.compile(r"(프로젝트|백업) 몫 (\d+)개 먼저, 그다음 (?:백업|프로젝트) (\d+)개")
 
 

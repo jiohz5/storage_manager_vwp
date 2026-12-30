@@ -444,14 +444,15 @@ class DiagnosisCodeTests(_Case):
         self.assertEqual(self.fields()["O"], "x")
         line = "2026-12-{} INFO smvwp.nightly_scan [MainThread] " + nightly_scan.SHIFT_LOG + "\n"
         (self.data_dir / "logs" / "scan_cron.log").write_text(
-            line.format("11 22:00:02,001") % ("프로젝트", 4, "백업", 2)
-            + line.format("12 22:00:02,001") % ("프로젝트", 5, "백업", 3)
-            + line.format("12 11:00:01,500") % ("백업", 2, "프로젝트", 6), encoding="utf-8")
+            line.format("11 22:00:02,001") % ("프로젝트", 4, "백업", 2, "빈 갈래가 나면 바로")
+            + line.format("12 22:00:02,001") % ("프로젝트", 5, "백업", 3, "빈 갈래가 나면 바로")
+            + line.format("12 11:00:01,500") % ("백업", 2, "프로젝트", 6, "남은 시간이 있으면"),
+            encoding="utf-8")
         text = self.build()
         self.assertEqual(self.fields(text)["O"], "5-3-2-6")
         self.assertIn("밤: 2026-12-12 22:00:02,001 - 프로젝트 5개 먼저, 그다음 백업 3개", text)
         (self.data_dir / "logs" / "scan_cron.log").write_text(
-            line.format("12 22:00:02,001") % ("프로젝트", 5, "백업", 3), encoding="utf-8")
+            line.format("12 22:00:02,001") % ("프로젝트", 5, "백업", 3, "빈 갈래가 나면 바로"), encoding="utf-8")
         self.assertEqual(self.fields()["O"], "5-3-x-x")
 
     def test_folder_memory_says_how_much_of_the_last_pass_was_not_read_again(self):

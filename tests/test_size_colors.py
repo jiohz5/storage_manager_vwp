@@ -61,14 +61,28 @@ class UnitSplitTests(unittest.TestCase):
                                ("+1,024.0 GB", ("+1,024.0", "GB")), ("-307.2 MB", ("-307.2", "MB")),
                                ("2.0 PB", ("2.0", "PB"))):
             with self.subTest(text=text):
-                self.assertEqual(widgets.unit_split(text), expected)
+                self.assertEqual(widgets.unit_pieces(text), [expected])
 
     def test_other_texts_are_left_alone(self):
         from smvwp.gui import widgets
 
         for text in ("TB", "proj", "60%", "BACKUP 있음 100.0 GB · 백업 쪽 60.0 GB (60%)", "", None, 12):
             with self.subTest(text=text):
-                self.assertIsNone(widgets.unit_split(text))
+                self.assertIsNone(widgets.unit_pieces(text))
+
+    def test_a_size_with_words_after_it_gives_every_unit(self):
+        """현황의 잰 합계 칸 (2026-12-30) - 알약이 마지막 값(df)에만 붙어 정작 잰 합계가 묻혔다."""
+
+        from smvwp.gui import widgets
+
+        for text, expected in (
+                ("22.0 TB · 그 뒤 +40.0 GB · df 16.1 TB",
+                 [("22.0", "TB"), (" · 그 뒤 +40.0", "GB"), (" · df 16.1", "TB")]),
+                ("900.0 GB · 그 뒤 변화 없음", [("900.0", "GB"), (" · 그 뒤 변화 없음", "")]),
+                ("3.2 TB", [("3.2", "TB")]), ("지난번 +1.0 GB", [("지난번 +1.0", "GB")]),
+                ("BACKUP 있음 100.0 GB · 백업 쪽 60.0 GB (60%)", None), ("proj", None), ("", None), (None, None)):
+            with self.subTest(text=text):
+                self.assertEqual(widgets.unit_pieces(text), expected)
 
     def test_every_unit_has_a_clearly_different_colour(self):
         """2026-12-29 사용자 "TB GB 등 단위가 색상이 비슷해서 좀 명확히 다른 색상으로" - 남보라 한 색조의 진하기로만 갈려
@@ -136,6 +150,15 @@ class UnitPillPaintTests(unittest.TestCase):
         self.assertNotIn(theme.CHIPS["unit_tb"][0], self.colours_in(other))
         self.assertIn(theme.CHIPS["unit_gb"][0], self.colours_in(other))
 
+    def test_words_after_a_size_do_not_take_its_pill_away(self):
+        from smvwp.gui import theme
+
+        tera, giga = theme.CHIPS["unit_tb"][0], theme.CHIPS["unit_gb"][0]
+        self.assertIn(tera, self.colours_in(self.table("3.2 TB · 그 뒤 변화 없음")))
+        both = self.colours_in(self.table("3.2 TB · 그 뒤 +40.0 GB"))
+        self.assertIn(tera, both)
+        self.assertIn(giga, both)
+
     def test_plain_text_is_drawn_by_qt_as_before(self):
         from unittest.mock import patch
 
@@ -158,6 +181,9 @@ class UnitPillPaintTests(unittest.TestCase):
         hint = table.itemDelegate().sizeHint(option, index).width()
         plain = QFontMetrics(QFont(table.font())).horizontalAdvance("1,023.9")
         self.assertGreaterEqual(hint, plain + widgets.UNIT_GAP + widgets.unit_width("TB", table.font()))
+        text = "22.0 TB · 그 뒤 +40.0 GB · df 16.1 TB"
+        hint = table.itemDelegate().sizeHint(option, self.table(text).model().index(0, 0)).width()
+        self.assertGreaterEqual(hint, widgets.sized_width(widgets.unit_pieces(text), table.font()))
 
 
 @unittest.skipUnless(HAVE_QT, "Qt 없음")

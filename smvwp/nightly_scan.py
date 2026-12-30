@@ -568,7 +568,7 @@ BUSY_GIVE_UPS = 3
 
 
 # 두 몫을 차례로 돌 때 남기는 줄 - `diagnose` 가 진단 코드 O 칸으로 모은다 (`field_check._shift_order`).
-SHIFT_LOG = "%s 몫 %d개 먼저, 그다음 %s %d개 (남은 시간이 있으면)"
+SHIFT_LOG = "%s 몫 %d개 먼저, 그다음 %s %d개 (%s)"
 
 DRAIN_DONE = "done"
 DRAIN_INTERRUPTED = "interrupted"
@@ -635,7 +635,7 @@ def _fair_order(data_dir: Path, accounts, settings=None, now: Optional[datetime]
     변한 계정을 앞세워도 상한이 그보다 먼저라 굶는 계정은 없다. 사용량을 모르면
     (표본이 없거나 이 규칙 전에 끝낸 스캔) 예전처럼 오래된 순이다. `now` 는 현지 시각.
 
-    `later(계정)` 이 참인 계정은 이 시간대의 몫이 아니다 - 몫인 계정이 다 끝난 뒤로
+    `later(계정)` 이 참인 계정은 이 시간대의 몫이 아니다 - 몫인 계정 뒤에 선다
     (`scan_order.deferred`, 상한을 넘긴 것은 예외)."""
 
     return [account for account, _later in _fair_ranked(data_dir, accounts, settings, now, later)]
@@ -717,7 +717,8 @@ def off_shift(daytime: bool) -> Callable[[config_module.Account], bool]:
 
 
 def unfinished(accounts, outcomes) -> list:
-    """몫을 다 돌고도 바퀴를 못 끝낸 계정들 (오류 · 안 보이는 경로 · 죽은 갈래) - 뒤 몫의 맨 앞에서 다시 잰다.
+    """몫을 다 돌고도 바퀴를 못 끝낸 계정들 (오류 · 안 보이는 경로 · 죽은 갈래) - 한 번 더 잰다 (낮이나 갈래가 하나인
+    밤은 뒤 몫의 맨 앞에서, 여러 갈래인 밤은 프로젝트가 다 끝난 뒤 `_run_lanes` 의 `last_chance`).
 
     2026-12-29 사용자 "평일 밤도 장비를 놀게 할 필요 없으니, 프로젝트 계정 스캐닝이 끝났다면 백업 계정도 훑어야 함".
     판 .18.3 ~ .26.2 는 평일 밤에 백업을 아예 열지 않았고, 주말에도 못 끝낸 프로젝트가 하나 있으면 열지 않아 남은
@@ -1617,6 +1618,10 @@ UNSEEN_WAITS = (0.0, 900.0, 2700.0)
 # 쥐고 있어 다음 밤도 그다음 밤도 시작하지 못했다 (2026-12-26 점검).
 LANE_GRACE_SECONDS = 40 * 60.0
 STOP_GRACE_SECONDS = 10 * 60.0
+# 쉬었다 다시 잴 까닭 (`_run_lanes`) - 스캔 DB 잠김 · 갈래가 죽음 · 경로가 안 보임.
+AGAIN_LOCK = "lock"
+AGAIN_DEATH = "death"
+AGAIN_UNSEEN = "unseen"
 # 계정을 끝낸 자식 프로세스가 나가기를 기다리는 한도 (초).
 RETIRE_SECONDS = 10.0
 
@@ -1715,6 +1720,7 @@ def _run_lanes(
     abandon: Optional[Callable[[int, object], None]] = None,
     unseen_waits: Optional[Sequence[float]] = None,
     hand_over: bool = False,
+    after: Collection[str] = (),
 ) -> str:
     """갈래들이 줄에서 계정을 집어 다 돌 때까지. 갈래를 띄우는 법(`launch(갈래, 차례, 계정)`)과 거두는 법
     (`settled(갈래, 계정, 예외 또는 None)`, 답이 없어 놓을 때는 `abandon(갈래, 계정)`)만 스레드와 프로세스가 다르다.
@@ -1729,12 +1735,18 @@ def _run_lanes(
       `LANE_GRACE_SECONDS` · `STOP_GRACE_SECONDS`. 그래도 안 돌아오면 놓는다.
     - `hand_over` (뒤 몫이 기다린다) 면 쉬었다 다시 잴 것만 남았을 때 기다리지 않고 끝낸다 - 못 끝낸 계정은 뒤 몫의
       맨 앞에서 다시 잰다 (`unfinished`). 안 보이는 경로 하나를 기다리느라 갈래를 한 시간 놀리지 않는다.
+    - `after` 는 뒤 몫의 계정들 (밤의 백업) - 지금 걸 앞 몫이 없을 때만 빈 갈래가 집는다. 곧 다시 잴 앞 몫(잠김 ·
+      죽은 갈래)이 있으면 갈래 하나는 남겨 둔다 - 백업 하나는 아침까지 돌 수 있어, 그 갈래를 넘기면 그 밤에는 못
+      잰다. 끝내 못 끝낸 앞 몫은 앞 몫이 다 끝난 뒤 처음처럼 한 번 더 (`last_chance`).
     - 아무 갈래도 못 떴으면 예외다 - '다 돌았다' 가 아니다 (뒤 몫이 있으면 거기서 다시 띄워 본다)."""
 
-    queue = lane_queue.LaneQueue(accounts, volumes_of(accounts), per_volume, urgent)
+    after = set(after)
+    queue = lane_queue.LaneQueue(accounts, volumes_of(accounts), per_volume, urgent, after)
     idle = list(range(max(1, int(lanes))))
     pending: Dict[concurrent.futures.Future, tuple] = {}
-    later: List[tuple] = []                      # (다시 잴 때, 계정, 잠겨서인가) - 쉬었다 다시 잴 것
+    later: List[tuple] = []                      # (다시 잴 때, 계정, 까닭 `AGAIN_*`) - 쉬었다 다시 잴 것
+    last_chance: List[object] = []               # 끝내 못 끝낸 앞 몫 - 앞 몫이 다 끝나면 한 번 더
+    had_chance: Set[str] = set()
     kept: Dict[str, AccountOutcome] = {}         # 다시 재기로 한 계정의 앞 결과 - 다시 못 재면 이것이 끝이다
     rounds: Dict[str, int] = {}                  # 잠겨 다시 재기로 한 수
     looks: Dict[str, int] = {}                   # 경로가 안 보여 다시 보기로 한 수
@@ -1748,21 +1760,46 @@ def _run_lanes(
     def closing() -> bool:
         return should_stop() or past_deadline()
 
-    def room() -> bool:
-        return throttle is None or len(pending) < int(throttle.allowed.value)
+    def free() -> int:
+        """지금 새 계정을 걸 수 있는 갈래 수 (안전장치가 줄였으면 그만큼 적다)."""
+
+        return len(idle) if throttle is None else min(len(idle), int(throttle.allowed.value) - len(pending))
+
+    def first(account) -> bool:
+        return account.account_id not in after
+
+    def again(account) -> bool:
+        """앞 몫을 끝내 못 끝냈다 - 앞 몫이 다 끝난 뒤 처음처럼 한 번 더 잰다 (뒤 몫이 함께 돌 때만)."""
+
+        if not after or not first(account) or account.account_id in had_chance or closing():
+            return False
+        had_chance.add(account.account_id)
+        last_chance.append(account)
+        logger.warning("%s 를 못 끝냈습니다 - 다른 프로젝트가 다 끝나면 한 번 더 잽니다", account.name)
+        return True
 
     def start_ready() -> None:
+        if last_chance and not any(first(account) for account in (
+                *queue.waiting(), *(item[1] for item in later), *(item[1] for item in pending.values()))):
+            for account in last_chance:
+                for counts in (rounds, looks, deaths):
+                    counts.pop(account.account_id, None)
+                second.discard(account.account_id)
+                queue.put_back(account)
+            last_chance.clear()
         now = time.monotonic()
         for item in [item for item in later if item[0] <= now]:
             later.remove(item)
-            _when, account, after_lock = item
-            if after_lock:
+            _when, account, why = item
+            if why == AGAIN_LOCK:
                 number = rounds[account.account_id]
                 lock_log.write(data_dir, lock_log.AGAIN, account=account.name,
                                seconds=LOCK_ROUND_WAITS[number - 1], round=number)
             queue.put_back(account)
-        while idle and room():
-            account = queue.take()
+        while free() > 0:
+            # 안 보이는 경로를 다시 볼 것이면 남겨 두지 않는다 - 돌아온다는 보장이 없다
+            soon = any(why != AGAIN_UNSEEN and first(account) for _when, account, why in later)
+            account = queue.take(first_only=soon and free() == 1)
             if account is None:
                 return
             lane = idle.pop(0)
@@ -1785,9 +1822,9 @@ def _run_lanes(
         queue.put_back(account, last=True)
         return True
 
-    def after(wait: float, account) -> None:
+    def rest(wait: float, account, why: str) -> None:
         if wait:
-            later.append((time.monotonic() + wait, account, False))
+            later.append((time.monotonic() + wait, account, why))
         else:
             queue.put_back(account, last=True)
 
@@ -1810,7 +1847,9 @@ def _run_lanes(
                 wait = DEATH_WAITS[count - 1]
                 logger.warning("%s 는 %s 새 갈래로 다시 잽니다 (%d/%d)", account.name,
                                f"{wait / 60:.0f}분 뒤" if wait else "다른 계정을 다 건 뒤", count, len(DEATH_WAITS))
-                after(wait, account)
+                rest(wait, account, AGAIN_DEATH)
+            else:
+                again(account)
             return
         if settled is not None:
             settled(lane, account, None)
@@ -1824,7 +1863,7 @@ def _run_lanes(
             wait = LOCK_ROUND_WAITS[number]
             rounds[account.account_id] = number + 1
             kept[account.account_id] = outcome
-            later.append((time.monotonic() + wait, account, True))
+            later.append((time.monotonic() + wait, account, AGAIN_LOCK))
             logger.warning("스캔 DB 가 잠겨 못 끝낸 %s 를 %.0f초 뒤 다시 잽니다 (%d/%d)", account.name, wait,
                            number + 1, len(LOCK_ROUND_WAITS))
             return
@@ -1837,7 +1876,10 @@ def _run_lanes(
             logger.warning("%s 의 경로가 안 보입니다 - %s 다시 봅니다 (%d/%d)", account.name,
                            f"{unseen_waits[look] / 60:.0f}분 뒤" if unseen_waits[look] else "다른 계정을 다 건 뒤",
                            look + 1, len(unseen_waits))
-            after(unseen_waits[look], account)
+            rest(unseen_waits[look], account, AGAIN_UNSEEN)
+            return
+        if unfinished([account], [outcome]) and again(account):
+            kept[account.account_id] = outcome
             return
         kept.pop(account.account_id, None)      # 결과가 나왔다 - 앞의 것은 버린다
         outcomes.append(outcome)
@@ -1869,7 +1911,7 @@ def _run_lanes(
             start_ready()
         elif closing_at is None:
             closing_at = time.monotonic()
-        more = not ending and (len(queue) or later)
+        more = not ending and (len(queue) or later or last_chance)
         if not pending:
             if not more or (hand_over and not len(queue)):
                 break
@@ -1917,6 +1959,7 @@ def _run_accounts_parallel(
     urgent: Collection[str] = (),
     unseen_waits: Optional[Sequence[float]] = None,
     hand_over: bool = False,
+    after: Collection[str] = (),
 ) -> str:
     """갈래를 **스레드로** (`scan_in_processes` 를 끈 때 · 시험).
 
@@ -1959,7 +2002,7 @@ def _run_accounts_parallel(
         return _run_lanes(data_dir, accounts, lanes, per_volume,
                           lambda lane, turn, account: pool.submit(work, lane, turn, account),
                           should_stop, deadline_reached, outcomes, throttle, urgent=urgent,
-                          unseen_waits=unseen_waits, hand_over=hand_over)
+                          unseen_waits=unseen_waits, hand_over=hand_over, after=after)
     finally:
         pool.shutdown(wait=not any(outcome.stuck for outcome in outcomes))
 
@@ -2138,6 +2181,7 @@ def _run_accounts_in_processes(
     urgent: Collection[str] = (),
     unseen_waits: Optional[Sequence[float]] = None,
     hand_over: bool = False,
+    after: Collection[str] = (),
 ) -> str:
     """갈래를 **프로세스로** - 결과는 같은 DB 로.
 
@@ -2201,7 +2245,7 @@ def _run_accounts_in_processes(
     try:
         return _run_lanes(data_dir, accounts, lanes, per_volume, launch, should_stop,
                           lambda: deadline_at is not None and datetime.now() >= deadline_at,
-                          outcomes, throttle, settled, urgent, abandon, unseen_waits, hand_over)
+                          outcomes, throttle, settled, urgent, abandon, unseen_waits, hand_over, after)
     finally:
         for lane in list(running):
             retire(lane, gently=False)
@@ -2757,8 +2801,8 @@ def _scan_under_lock(
         logger.exception("최근 늘어난 곳을 지난 기록으로 채우지 못했습니다 (바퀴 끝마다는 그대로 남깁니다)")
     # 예전 규칙으로 잰 스냅샷 폴더 - 깔린 체크포인트까지 걷어내야 이 밤에 다시 안 잰다.
     _drop_snapshot_records(data_dir, config)
-    # 낮은 백업 위주, 밤은 프로젝트 위주 (2026-12-13) - 몫이 아닌 계정은 몫이 다 끝난 뒤에
-    # 따로 돈다 (`scan_order` 의 '낮은 백업 위주').
+    # 낮은 백업 위주, 밤은 프로젝트 위주 (2026-12-13) - 몫이 아닌 계정은 뒤 몫이다
+    # (`scan_order` 의 '낮은 백업 위주').
     urgent: set = set()
     ranked = sqlite_db.patiently(lambda: _fair_plan(
         data_dir, config_module.enabled_accounts(config), settings, local_now,
@@ -2793,12 +2837,22 @@ def _scan_under_lock(
     phases = shift_phases(accounts, deferred_ids)
     per_volume = night_per_volume(settings, bool(daytime), bool(weekend_night))
     lane_counts = [plan_lanes(phase, parallel_accounts, per_volume) for phase in phases]
+    # 밤 - 두 몫이 한 줄에 선다. 프로젝트가 비운 갈래를 백업이 바로 받는다 (2026-12-30 사용자 "프로젝트 계정 한 라인
+    # 끝나면 바로 시작하면 되지 왜 다 끝날 때까지 기다리는가"). 갈래가 하나면 저절로 프로젝트 다음에 백업이다.
+    # 낮은 그대로 백업이 다 끝나야 프로젝트 - 사람이 일하는 볼륨이라 갈래가 비었다고 더 걸지 않는다.
+    after: Set[str] = set()
+    turns = [list(phase) for phase in phases]
+    if len(phases) > 1 and not daytime and plan_lanes(accounts, parallel_accounts, per_volume) > 1:
+        after = {account.account_id for account in phases[1]}
+        turns = [phases[0] + phases[1]]
+        lane_counts = [plan_lanes(turns[0], parallel_accounts, per_volume)]
     # 기록 · 세기는 두 몫 가운데 많이 동시에 도는 쪽으로 (몫마다 갈래 수가 다를 수 있다).
     effective_parallel = max(lane_counts or [1])
     any_parallel = effective_parallel > 1
     if len(phases) > 1:
         logger.info(SHIFT_LOG, "백업" if daytime else "프로젝트", len(phases[0]),
-                    "프로젝트" if daytime else "백업", len(phases[1]))
+                    "프로젝트" if daytime else "백업", len(phases[1]),
+                    "빈 갈래가 나면 바로" if after else "남은 시간이 있으면")
 
     # 부하 안전장치 (2026-12-16) - 10초마다 부하 시험과 같은 기준으로 재고, 걸리면 바로 멈춰 1분 지켜본 뒤
     # 한 단계 낮춰 다시 건다 (`loadguard`). 낮은 늘, 밤 · 주말은 설정 `night_load_guard` 로.
@@ -2869,7 +2923,7 @@ def _scan_under_lock(
             # 요약 '지난밤' - 어느 계정을 어느 몫 · 갈래로 왜 그 차례에 (`scan_store.run_accounts`). 이 연결은 갈래들이
             # 도는 밤 내내 쉰다 - 못 썼으면 반드시 놓는다 (`sqlite_db.let_go`, 2026-12-26).
             try:
-                plan_rows = _plan_rows(ranked, phases, lane_counts, skipped)
+                plan_rows = _plan_rows(ranked, phases, lane_counts * len(phases) if after else lane_counts, skipped)
                 sqlite_db.retry_busy(conn, lambda: scan_store.run_accounts.plan(conn, run_id, plan_rows),
                                      waits=JOURNAL_RETRY_WAITS)
             except Exception:  # 기록 실패가 스캔을 막지 않는다
@@ -2906,17 +2960,17 @@ def _scan_under_lock(
             stop_now = lambda: lock_lost() or scan_lock.is_stop_requested(data_dir, run_id)  # noqa: E731
             should_stop = stop_now
 
-            for index, (phase, lanes) in enumerate(zip(phases, lane_counts)):
+            for index, (phase, lanes) in enumerate(zip(turns, lane_counts)):
                 if index:
-                    # 앞 몫을 다 돌았다 - 뒤 몫(밤이면 백업)은 남은 시간에. 평일 밤도 주말도 같다 (2026-12-29 사용자
-                    # "평일 밤도 장비를 놀게 할 필요 없으니"). 앞 몫에서 못 끝낸 계정은 그 맨 앞에서 다시 (`unfinished`).
+                    # 앞 몫을 다 돌았다 (낮, 또는 갈래 하나인 밤) - 뒤 몫은 남은 시간에. 평일 밤도 주말도 같다 (2026-12-29
+                    # 사용자 "평일 밤도 장비를 놀게 할 필요 없으니"). 앞 몫에서 못 끝낸 계정은 그 맨 앞에서 (`unfinished`).
                     if stop_now():
                         status = STATUS_STOPPED
                         break
                     if deadline_reached():
                         status = STATUS_PAUSED
                         break
-                    again = unfinished(phases[index - 1], parts[-1])
+                    again = unfinished(turns[index - 1], parts[-1])
                     if again:
                         logger.warning("못 끝낸 %d계정을 다음 몫 맨 앞에서 다시 잽니다: %s", len(again),
                                        ", ".join(account.name for account in again[:5]))
@@ -2929,7 +2983,7 @@ def _scan_under_lock(
                         data_dir, phase, settings, run_id,
                         _deadline_at(settings, local_now, bypass_window), should_stop,
                         outcomes, active, lanes, per_volume, throttle=throttle, urgent=urgent,
-                        unseen_waits=unseen_waits, hand_over=index + 1 < len(phases),
+                        unseen_waits=unseen_waits, hand_over=index + 1 < len(turns), after=after,
                     )
                 elif lanes > 1:
                     status = _run_accounts_parallel(
@@ -2949,7 +3003,8 @@ def _scan_under_lock(
                         throttle=throttle,
                         urgent=urgent,
                         unseen_waits=unseen_waits,
-                        hand_over=index + 1 < len(phases),
+                        hand_over=index + 1 < len(turns),
+                        after=after,
                     )
                 else:
                     # 하나씩 돌 때도 안전장치는 듣는다 - 멈춤과 스레드 수 (1x8 -> 1x4 -> …).

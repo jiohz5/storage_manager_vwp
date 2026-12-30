@@ -544,6 +544,20 @@ def account_mount_points(account_paths: Iterable, source: Optional[Path] = None)
     return chosen
 
 
+def mounts_under(path: str, source: Optional[Path] = None) -> List[str]:
+    """이 경로 **아래**에 따로 걸린 마운트 지점들 (스냅샷은 빼고). 스캔은 그 안도 걷지만 이 경로의 `df` 에는 안 들어간다
+    - 잰 합계와 df 가 다른 까닭의 하나다 (`scan_overview.size_gap`). 표의 글자만 견주고 저장소에는 묻지 않는다."""
+
+    from . import snapshots
+
+    top = str(path or "").replace("\\", "/").rstrip("/")
+    if not top:
+        return []
+    return sorted({mount_point for _origin, mount_point, _type in _mount_entries(source)
+                   if mount_point.rstrip("/") != top and _holds(top, mount_point)
+                   and not snapshots.in_snapshot(mount_point[len(top):])})
+
+
 def group_by_volume(paths_by_key, source: Optional[Path] = None) -> "dict":
     """`{키: 경로}` 를 볼륨별로 묶는다 -> `{볼륨: [키, ...]}`.
 

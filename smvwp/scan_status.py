@@ -18,6 +18,7 @@ from typing import Callable, List, Optional, Tuple
 
 from . import (
     config as config_module,
+    first_pass,
     pass_time,
     scan_lock,
     scan_store,
@@ -131,7 +132,7 @@ def save_summary(conn, account, settings) -> None:
     """계정 하나의 요약을 남긴다 - 스캔이 그 계정을 다 잰 자리에서 (`nightly_scan.finish_generation`).
 
     실행이 끝날 때 한꺼번에 남기면, 창이 스스로 세는 것에는 없는 run · 오래된 폴더가 다른 계정이 다 끝날 때까지
-    빈다. 프로젝트 뒤에 백업이 이어 도는 밤이면 아침까지, 주말이면 월요일까지다 (2026-12-29)."""
+    빈다. 백업까지 도는 밤이면 아침까지, 주말이면 월요일까지다 (2026-12-29)."""
 
     state = scan_store.account_states(conn).get(account.account_id)
     row = _summary_row(conn, account, state, settings)
@@ -607,10 +608,14 @@ def get_status_snapshot(
                     last_pass = _last_pass(conn, account.account_id, current_gen, budget, cache)
                 so_far = pass_time.measure(scan_store.finish_times(
                     conn, account.account_id, scan_store.BASELINE, state.working_generation), budget)
-                left = pass_time.left_seconds(
-                    last_pass,
-                    scan_store.pending_paths(conn, account.account_id, scan_store.BASELINE, state.working_generation),
-                    so_far)
+                pending = scan_store.pending_paths(
+                    conn, account.account_id, scan_store.BASELINE, state.working_generation)
+                if current_gen:
+                    left = pass_time.left_seconds(last_pass, pending, so_far)
+                else:                         # 첫 바퀴 - 표본 DB 도 읽으므로 읽기 묶음 밖에서
+                    with sqlite_db.paused(conn):
+                        left = first_pass.left_seconds(
+                            conn, data_dir, account.account_id, state.working_generation, pending, so_far)
             accounts_snapshot.append(
                 AccountScanSnapshot(
                     account_id=account.account_id,

@@ -71,10 +71,10 @@ class VerdictTests(unittest.TestCase):
         self.assertIn("여유 3시간", daily_pass.verdict_text(result))
 
     def test_projects_first_then_backups_in_what_is_left_of_the_night(self):
-        """밤은 프로젝트 몫이 다 끝난 뒤 백업 몫 - 서로 다른 볼륨이어도 두 몫은 이어서 돈다. 낮이 없으면
-        백업은 남은 밤 3시간뿐이라 4시간짜리 백업이 모자란다 - 모자란 것은 프로젝트가 아니라 백업."""
+        """갈래가 하나면 프로젝트가 끝난 뒤 백업이다. 낮이 없으면 백업은 남은 밤 3시간뿐이라 4시간짜리 백업이
+        모자란다 - 모자란 것은 프로젝트가 아니라 백업. (갈래가 남으면 바로 - `test_backup_in_free_lane`)"""
 
-        result = build([("a", "v1", 5), ("b_backup", "v2", 4, True)])
+        result = build([("a", "v1", 5), ("b_backup", "v2", 4, True)], nightly_parallel_accounts=1)
         self.assertAlmostEqual(result.night_seconds, 9 * HOUR)
         self.assertEqual(result.phase_seconds, [("project", 5 * HOUR), ("backup", 4 * HOUR)])
         self.assertGreaterEqual(result.project_share, 1)
@@ -90,7 +90,7 @@ class VerdictTests(unittest.TestCase):
         밤에 둘을 다 합쳐 모자란다며 '계정 안 스레드 16 → 32' 를 권했다."""
 
         result = build([("a", "v1", 5), ("b_backup", "v2", 6, True)], daytime_scan=True,
-                       checkpoint_workers=16, daytime_walk_workers=8)
+                       checkpoint_workers=16, daytime_walk_workers=8, nightly_parallel_accounts=1)
         self.assertEqual(result.verdict, daily_pass.VERDICT_DAY)
         self.assertEqual(result.levers, [])
         self.assertAlmostEqual(result.day_slower, 2.0)
@@ -102,7 +102,8 @@ class VerdictTests(unittest.TestCase):
         """낮 스캔을 켜 두어도 프로젝트가 끝나고 남은 밤은 백업 몫이다 - 둘 다 밤에 끝나면 '밤만으로 됨'."""
 
         for daytime in (False, True):
-            result = build([("a", "v1", 1), ("b_backup", "v2", 1, True)], daytime_scan=daytime)
+            result = build([("a", "v1", 1), ("b_backup", "v2", 1, True)], daytime_scan=daytime,
+                           nightly_parallel_accounts=1)
             self.assertAlmostEqual(result.night_seconds, 2 * HOUR)
             self.assertAlmostEqual(result.backup_night_share, 7.0)
             self.assertEqual(result.verdict, daily_pass.VERDICT_NIGHT)
@@ -180,7 +181,8 @@ class VerdictTests(unittest.TestCase):
     def test_the_daytime_adds_its_share_slower_by_its_threads(self):
         """낮 6:15~22:00 (15.75시간), 스레드 4/8 이라 두 배 느리게, 백업만."""
 
-        result = build([("a", "v1", 4), ("b_backup", "v2", 6, True)], daytime_scan=True, daytime_walk_workers=4)
+        result = build([("a", "v1", 4), ("b_backup", "v2", 6, True)], daytime_scan=True, daytime_walk_workers=4,
+                       nightly_parallel_accounts=1)
         self.assertAlmostEqual(result.day_hours, 15.75)
         self.assertAlmostEqual(result.day_slower, 2.0)
         self.assertAlmostEqual(result.day_seconds, 12 * HOUR)
@@ -202,7 +204,7 @@ class VerdictTests(unittest.TestCase):
             SimpleNamespace(accounts=[], settings=settings())).verdict, daily_pass.VERDICT_NONE)
 
     def test_the_line_says_the_verdict_and_the_numbers(self):
-        line = daily_pass.code_text(build([("a", "v1", 5), ("b_backup", "v2", 4, True)]))
+        line = daily_pass.code_text(build([("a", "v1", 5), ("b_backup", "v2", 4, True)], nightly_parallel_accounts=1))
         self.assertIn("하루 한 바퀴: 백업 한 바퀴 1.3일", line)
         self.assertIn("밤 8시간 · 프로젝트 한 바퀴 5시간 · 백업 하루에 75%", line)
 

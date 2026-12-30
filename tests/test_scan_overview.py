@@ -276,13 +276,13 @@ class ScheduleTests(unittest.TestCase):
 
 
 class AgeOfTheMapTests(unittest.TestCase):
-    """'1~50 은 어제 값' - 잰 합계를 지금 쓰는 양과 견준다. 그 계정만의 값일 때만."""
+    """'1~50 은 어제 값' - 스캔을 끝낸 때와 지금 쓰는 양을 견준다. 그 계정만의 값일 때만 (`test_size_since_scan`)."""
 
     def sample(self, used, mount, quota=None):
         return SimpleNamespace(ok=True, used_kb=used, mount_point=mount, quota_used_kb=quota)
 
     def changed(self, sample):
-        result = overview([entry("a", last="2026-10-25T03:00:00", current_measured_kb=1000)],
+        result = overview([entry("a", last="2026-10-25T03:00:00", current_measured_kb=1000, used_kb_at_scan=1000)],
                           datetime(2026, 10, 26, 14, 0), samples={"a": sample})
         return result.accounts[0].changed_kb
 
