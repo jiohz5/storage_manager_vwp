@@ -253,6 +253,47 @@ class RowHover(QObject):
         return False
 
 
+class LastColumn(QObject):
+    """표의 마지막 열이 남는 폭을 다 쓰되 제 것보다 좁아지지 않게 - 모자라면 표가 옆으로 밀린다.
+
+    `QHeaderView.Stretch` 는 남는 폭이 없으면 끝까지 줄어, 좁은 창에서 지난밤 표의 결과 알약이 잘렸다 (2026-12-31).
+    줄 수로 높이를 정해 두는 표에 쓴다 - 가로 막대가 서면 그만큼 키워 마지막 줄을 가리지 않는다."""
+
+    def __init__(self, table: QTableWidget):
+        super().__init__(table)
+        self._table = table
+        self._need = self._height = 0
+        self._busy = False
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        table.horizontalHeader().setSectionResizeMode(table.columnCount() - 1, QHeaderView.Fixed)
+        table.viewport().installEventFilter(self)
+
+    def fit(self, need: int, height: int) -> None:
+        """마지막 열이 바라는 폭과 (가로 막대 없이) 표의 높이."""
+
+        self._need, self._height = need, height
+        self._apply()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 규약
+        if event.type() == QEvent.Resize and not sip.isdeleted(self._table):
+            self._apply()
+        return False
+
+    def _apply(self) -> None:
+        if self._busy or not self._height:
+            return
+        self._busy = True
+        try:
+            table, header = self._table, self._table.horizontalHeader()
+            last = table.columnCount() - 1
+            room = table.viewport().width() - sum(header.sectionSize(column) for column in range(last))
+            header.resizeSection(last, max(self._need, room))
+            bar = table.horizontalScrollBar().sizeHint().height() if room < self._need else 0
+            table.setFixedHeight(self._height + bar)
+        finally:
+            self._busy = False
+
+
 def read_only_table(columns=0, headers=None, row_height: int = 30,
                     stretch_column: int = 0, row_lines: bool = True) -> QTableWidget:
     """읽기 전용 표 하나. **이 프로그램의 표는 전부 이것으로 만든다.**

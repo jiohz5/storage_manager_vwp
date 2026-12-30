@@ -17,7 +17,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from smvwp import config as config_module, i18n, night_story, nightly_scan, run_history, scan_lock, scan_order, scan_store
+from smvwp import (
+    config as config_module, i18n, loadtest, night_story, nightly_scan, read_speed, run_history, scan_lock, scan_order,
+    scan_store,
+)
 from smvwp.scan_store import run_accounts as journal, runs
 
 # 2026-12-24 (목) 아침. 지난 이레: 12-17(목) 밤, 12-18(금) 밤 ~ 12-21(월) 아침 한 구간, 12-21 · 22 · 23 밤.
@@ -570,6 +573,46 @@ class HistoryWidgetTests(_Data):
         self.assertEqual(boxes[1].endings[0][2].text(), "안 돎")
         self.assertTrue(boxes[1].toggle.isHidden(), "펼칠 것이 없다")
 
+    def cell(self, widget):
+        from smvwp.qt.QtWidgets import QLabel
+
+        return [label.text() for label in ([widget] if isinstance(widget, QLabel) else []) + widget.findChildren(QLabel)]
+
+    def test_files_and_files_per_minute_of_every_account(self):
+        """2026-12-31 사용자 "결과 쪽에서도 파일이 몇 개고 분당 몇 개 · 기대되는 속도로 읽었는지"."""
+
+        loadtest.save(self.data_dir, loadtest.TestResult(started_at="2026-12-18T13:00:00+00:00", host="m1", steps=[
+            loadtest.StepResult(key="1x16", lanes=1, workers=16, rate=23_800.0, files=900, items=1000, seconds=30.0)]))
+        with scan_store.session(self.data_dir) as conn:
+            conn.execute("UPDATE scan_run_accounts SET items = 560000000, files = 500000000, kept_files = 0, "
+                         "measured_files = 500000000, walk_seconds = 28000, save_seconds = 10, wait_seconds = 0, "
+                         "held_seconds = 0 WHERE run_id = 'n23' AND account_id = 'a'")
+            conn.commit()
+        self.show()
+        [line, waiting] = self.view.boxes[0].line_widgets
+        self.assertEqual(self.cell(line[4]), ["5.0억 · 남은 폴더 5"])
+        self.assertEqual(self.cell(line[5]), ["분당 107만개", "84%"])
+        self.assertIn("기대한 것은 분당 128만개", line[5].toolTip())
+        self.assertIn("잰 폴더 3", line[4].toolTip())
+        self.assertEqual((self.cell(waiting[4]), self.cell(waiting[5])), (["-"], ["-"]))
+        # 파일 수를 모르는 옛 실행은 잰 폴더로
+        self.view.boxes[2].toggle.click()
+        self.assertEqual(self.cell(self.view.boxes[2].line_widgets[0][4]), ["폴더 1 · 남은 8"])
+
+    def test_a_new_load_test_redraws_the_verdicts(self):
+        self.show()
+        before = self.view.boxes[0]
+        self.show()
+        self.assertIs(self.view.boxes[0], before)
+        loadtest.save(self.data_dir, loadtest.TestResult(started_at="2026-12-18T13:00:00+00:00", host="m1", steps=[
+            loadtest.StepResult(key="1x16", lanes=1, workers=16, rate=23_800.0, files=900, items=1000, seconds=30.0)]))
+        with scan_store.session(self.data_dir) as conn:
+            conn.execute("UPDATE scan_run_accounts SET items = 5600000, files = 5000000, walk_seconds = 2800, "
+                         "held_seconds = 0 WHERE run_id = 'n23' AND account_id = 'a'")
+            conn.commit()
+        self.show()
+        self.assertIsNot(self.view.boxes[0], before)
+
     def test_the_drawing_names_the_empty_part_and_marks_the_error(self):
         self.show()
         chart = self.view.boxes[2].chart
@@ -696,6 +739,7 @@ class LiveTests(_Data):
         self.assertIsNone(run_history.time_share([]))
 
     def test_the_card(self):
+        from smvwp.qt.QtWidgets import QLabel
         from tests.test_gui_smoke import _app
         from smvwp.gui.overview_page import OverviewPage
 
@@ -713,8 +757,19 @@ class LiveTests(_Data):
         self.assertEqual([(line[0].label.text(), line[1].text()) for line in card.lines], [("b", "재는 중"), ("a", "끝냄")])
         self.assertEqual(card.lines[0][2].text, "60% · 폴더 30/50")
         self.assertEqual(card.lines[0][3].text(), "1시간 20분 남음 · 11:20쯤 끝")
+        self.assertTrue(card.lines[0][4].isHidden(), "아직 하나도 못 끝냈다 - 빠르기를 모른다")
         self.assertEqual(card.waiting.text(), "차례를 기다림: c")
         self.assertIn("창을 닫으면 멈춥니다", card.note.text())
+        # 여기까지 읽은 파일과 분당 몇 개 (2026-12-31)
+        self.story.blocks[1].speed = read_speed.Speed(
+            files=24_000_000, folders=2_000_000, measured=24_000_000, seconds=1200.0, level="1x16", level_share=1.0,
+            top="1x16", strengths={"1x16": 1200.0}, together=1.0, expected=23_800.0, ratio=0.91, so_far=True)
+        page.show_live(self.story, mine=True)
+        speed = card.lines[0][4]
+        self.assertFalse(speed.isHidden())
+        self.assertEqual([label.text() for label in speed.findChildren(QLabel)],
+                         ["파일 2,400만개 · 분당 120만개", "기대만큼 91%"])
+        self.assertIn("1x16", speed.toolTip())
         page.show_live(None)
         self.assertTrue(card.isHidden())
 

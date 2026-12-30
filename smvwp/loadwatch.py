@@ -238,6 +238,13 @@ class VolumeGate:
                     if turn > 0 and lane != self._lane and (turn, lane) < mine)
         return ahead < allowed
 
+    def paused(self) -> float:
+        """이 갈래가 지금까지 선 시간 (초) - 아직 서 있으면 지금까지."""
+
+        with self._local:
+            since = self._since
+            return self.paused_seconds + (time.monotonic() - since if since is not None else 0.0)
+
     def _resumed(self) -> None:
         if self._since is not None:
             waited = time.monotonic() - self._since

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from . import i18n, night_story, pass_time, scan_overview, scan_window
+from . import i18n, night_story, pass_time, read_speed, scan_overview, scan_window
 from .formatting import length_text
 from .night_story import (
     OUT_CARRY, OUT_CUT, OUT_DONE, OUT_FAILED, OUT_NOT_REACHED, OUT_RUNNING, OUT_SKIPPED, OUT_UNAVAILABLE, Story,
@@ -95,6 +95,11 @@ class Row:
     unread: int = 0
     why: Tuple[str, Dict[str, str]] = ("", {})
     position: int = 0             # 그 밤의 차례
+    speeds: List["read_speed.Speed"] = field(default_factory=list)    # 실행마다 얼마나 빨리 읽었나
+
+    @property
+    def speed(self) -> Optional["read_speed.Speed"]:
+        return read_speed.joined(self.speeds)
 
 
 @dataclass
@@ -166,6 +171,8 @@ def _merge(merged: Dict[str, Row], block, story: Story) -> None:
         row.done_dirs = int(row.done_dirs or 0) + int(block.done_dirs)
     row.unread += block.unread
     row.left_dirs = block.left_dirs
+    if block.speed is not None:
+        row.speeds.append(block.speed)
 
 
 # -- 밤으로 묶기 ---------------------------------------------------------------
@@ -436,6 +443,22 @@ def row_dirs(row: Row) -> str:
     return f"{row.done_dirs:,}"
 
 
+def row_files(row: Row) -> Tuple[str, str]:
+    """읽은 파일 `(5.0억 · 남은 폴더 300, 툴팁)`. 파일 수를 모르는 옛 실행이면 잰 폴더로."""
+
+    dirs = row_dirs(row)
+    speed = row.speed
+    if speed is None or speed.count is None:
+        return ("-" if dirs == "-" else i18n.t("history.dirs", dirs=dirs)), ""
+    tip = i18n.t("overview.night.files_tip", files=f"{speed.count:,}")
+    if dirs != "-":
+        tip += "\n" + i18n.t("overview.night.units", done=dirs)
+    files = read_speed.files_text(speed)
+    if row.left_dirs and row.result != OUT_DONE:
+        files = i18n.t("history.files_left", files=files, left=f"{row.left_dirs:,}")
+    return files, tip
+
+
 def row_why(row: Row) -> Tuple[str, str]:
     """까닭 `(글, 툴팁)` - 오류면 무슨 일인지 사람 말로 (`error_report.kind_of`), 자리와 예외 글은 툴팁에."""
 
@@ -535,6 +558,7 @@ class Live:
     ended: Optional[datetime] = None
     left_seconds: Optional[float] = None       # 지난 바퀴에 남은 폴더들에 든 시간으로 (모르면 None)
     first: bool = False                        # 첫 바퀴라 그 시간이 어림이다 (`first_pass`)
+    speed: Optional["read_speed.Speed"] = None  # 여기까지 얼마나 빨리 읽었나
 
 
 def live_rows(story: Story, overview, slower: float = 1.0) -> List[Live]:
@@ -550,7 +574,7 @@ def live_rows(story: Story, overview, slower: float = 1.0) -> List[Live]:
         if result == OUT_NOT_REACHED:
             result = BY_RULE if block.note == journal.NOTE_BACKUP_DAY else QUEUED
         item = coverage.get(block.account_id)
-        row = Live(block.account_id, block.name, result, started=block.started, ended=block.ended)
+        row = Live(block.account_id, block.name, result, started=block.started, ended=block.ended, speed=block.speed)
         if item is not None:
             row.done_dirs, row.total_dirs, row.fraction = item.done_dirs, item.total_dirs, item.fraction
         if block.pass_dirs is not None:               # 방금 읽은 것 - 현황의 결과 파일은 30초마다다

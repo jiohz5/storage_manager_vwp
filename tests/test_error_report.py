@@ -240,10 +240,30 @@ class ReportDialogTests(_GuiCase):
         self.assertEqual(dialog.table.rowCount(), 1)
         self.assertIn(i18n.t("report_issue.why.permission.todo"), dialog.explain.toPlainText())
         self.assertIn("tests/test_error_report.py", dialog.explain.toPlainText())
+        self.assertNotIn(" R", dialog.line.text(), "돈 밤이 없으면 빠르기도 없다")
         dialog.copy_report()
         copied = QApplication.clipboard().text()
         self.assertIn("Permission denied", copied)
         self.assertIn(i18n.t("report_issue.check.title"), copied)
+
+    def test_last_nights_reading_speed_goes_with_the_line_and_the_detail(self):
+        """2026-12-31 - 빠르기의 금(70% · 40%)이 실기에 맞는지 보려고."""
+
+        from smvwp.gui.report_issue import ReportIssueDialog
+        from smvwp.qt.QtWidgets import QApplication
+
+        with patch.object(error_report, "speed_lines", return_value=("R7x16-85-34", ["a 22:00 → 23:00 · 파일 5,900만개"])):
+            dialog = ReportIssueDialog(None, None, data_dir=self.data_dir)
+            self.addCleanup(dialog.close)
+            deadline = time.monotonic() + 10
+            while not dialog._speed_lines and time.monotonic() < deadline:
+                QApplication.processEvents()
+                time.sleep(0.01)
+        self.assertTrue(dialog.line.text().endswith(" R7x16-85-34"), dialog.line.text())
+        self.assertTrue(dialog.line.text().startswith("SM V"))
+        detail = dialog.detail_text()
+        self.assertIn(i18n.t("report_issue.detail_speed"), detail)
+        self.assertIn("a 22:00 → 23:00 · 파일 5,900만개", detail)
 
 
 if __name__ == "__main__":

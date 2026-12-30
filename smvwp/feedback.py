@@ -867,6 +867,10 @@ _GUARD = re.compile(r"(?<![A-Za-z0-9])G([dDnN]?)(\d+)-(\d+)-(\d+[xX]\d+|[xX])(?!
 _GUARD_WHEN = {"d": "낮 스캔", "n": "밤 · 주말 스캔", "": "낮 · 밤 안 가림"}
 
 
+# 그 뒤의 읽은 빠르기 (`read_speed.code_token`) - `R<세기>-<기대의 몇 %, 가운데>-<가장 느린 계정>`, 견줄 시험이 없으면 `-x`.
+_SPEED = re.compile(r"(?<![A-Za-z0-9])R(\d+[xX]\d+|[xX])-(?:(\d+)-(\d+)|[xX])(?![A-Za-z0-9])")
+
+
 def _decode_feedback(text: str, index: Mapping[str, List[Tuple[str, int, str]]]) -> List[str]:
     types = _known_types()
 
@@ -878,6 +882,12 @@ def _decode_feedback(text: str, index: Mapping[str, List[Tuple[str, int, str]]])
                       f"멈춤 {found.group(2)}번 · 낮춤 {found.group(3)}번"
                       + (f" · 가장 낮게 {lowest.lower()}" if lowest.lower() != "x" else " · 낮춘 적 없음"))
     text = _GUARD.sub(" ", text)
+    for found in _SPEED.finditer(text):
+        level = found.group(1).lower()
+        guards.append(f"R: 지난밤 파일을 읽은 빠르기 - 세기 {'모름' if level == 'x' else level} · "
+                      + (f"기대(부하 시험)의 가운데 {found.group(2)}% · 가장 느린 계정 {found.group(3)}%" if found.group(2)
+                         else "견줄 부하 시험이 없음"))
+    text = _SPEED.sub(" ", text)
     after_z = False
     for token in re.split(r"[\s\[\]\-,]+", text):
         if not token or token.upper() == "SM" or not re.search(r"[A-Za-z0-9]", token):

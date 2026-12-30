@@ -195,15 +195,11 @@ class NightByAccountTests(unittest.TestCase):
         self.page.deleteLater()
 
     def cell(self, row, column):
-        from smvwp.gui.overview_page import Chip
-
         table = self.page.night_table
         item = table.item(row, column)
         if item is not None:
             return item.text()
-        widget = table.cellWidget(row, column)
-        chips = widget.findChildren(Chip) if widget is not None else []
-        return chips[0].text() if chips else ""
+        return " / ".join(label.text() for label in table.cellWidget(row, column).findChildren(QLabel))
 
     def test_each_account_is_a_row_with_its_share_time_and_folders(self):
         from smvwp.gui import overview_page as module
@@ -214,12 +210,13 @@ class NightByAccountTests(unittest.TestCase):
         self.assertEqual([self.cell(row, module.N_ACCOUNT) for row in range(3)], ["acct0", "acct4", "acct7"],
                          "시작한 차례대로, 차례만 있던 것은 아래")
         self.assertEqual(self.cell(0, module.N_SHARE), "프로젝트")
-        self.assertEqual(self.cell(0, module.N_SPAN), "22:00 → 22:55")
-        self.assertEqual(self.cell(0, module.N_TOOK), "55분")
-        self.assertEqual(self.cell(0, module.N_DIRS), "4,321")
+        self.assertEqual(self.cell(0, module.N_SPAN), "22:00 → 22:55 / 55분")
+        self.assertEqual(self.cell(0, module.N_FILES), "- / 잰 폴더 4,321", "파일 수를 모르는 옛 기록")
+        self.assertEqual(self.cell(0, module.N_SPEED), "-")
+        self.assertIn("기록이 없습니다", table.item(0, module.N_SPEED).toolTip())
         self.assertEqual(self.cell(0, module.N_RESULT), "그 바퀴를 끝냄")
-        self.assertEqual(self.cell(1, module.N_TOOK), "2시간 12분", "도는 중이면 지금까지")
-        self.assertEqual(self.cell(1, module.N_DIRS), "1,200 · 남은 300")
+        self.assertIn("2시간 12분", self.cell(1, module.N_SPAN), "도는 중이면 지금까지")
+        self.assertEqual(self.cell(1, module.N_FILES), "- / 잰 폴더 1,200 · 남은 300")
         self.assertEqual(self.cell(2, module.N_SHARE), "백업")
         self.assertEqual(self.cell(2, module.N_SPAN), "-")
         self.assertIsNotNone(table.cellWidget(1, module.N_PASS), "이 바퀴 막대 - 현황의 계정 진행")

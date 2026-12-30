@@ -26,7 +26,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from smvwp import config as config_module
-from smvwp import detail_scan, feedback, lane_queue, night_story, nightly_scan, scan_order, scan_store
+from smvwp import detail_scan, feedback, lane_queue, night_story, nightly_scan, read_speed, scan_order, scan_store
 from smvwp.scan_store import run_accounts as journal
 from tests.test_nightly_scan import FakeCommandRunner
 
@@ -557,9 +557,10 @@ class StoryReasonTests(unittest.TestCase):
                                   self.at, self.at + timedelta(seconds=100), outcome=night_story.OUT_DONE)
         block.items, block.walk_seconds, block.save_seconds, block.wait_seconds = 6000, 60.0, 30.0, 10.0
         block.index_seconds = 5.0
-        self.assertEqual(dict(block.time_split()), {"walk": 60.0, "save": 20.0, "wait": 10.0, "index": 5.0,
+        self.assertEqual(dict(block.time_split()), {"walk": 60.0, "held": 0.0, "save": 20.0, "wait": 10.0, "index": 5.0,
                                                     "other": 10.0})
-        self.assertEqual(block.items_per_second, 100.0)
+        block.held_seconds = 7.0           # 안전장치로 선 동안은 읽은 시간이 아니다 (2026-12-31)
+        self.assertEqual((dict(block.time_split())["held"], dict(block.time_split())["other"]), (7.0, 3.0))
 
     def test_colors_follow_the_account_in_start_order(self):
         self.add_run(rows=[("p1", 0, 1, 2, journal.DONE, None), ("p2", 0, 0, 1, journal.DONE, None),
@@ -611,8 +612,18 @@ class OverviewHoursTests(unittest.TestCase):
                    [(start, 10, 1024 ** 2), (start + hour, 20, 2 * 1024 ** 2)])
         a5 = block("a5", night_story.OUT_FAILED, start + hour, start + 2 * hour, [(start + hour, 5, 1024)],
                    why=(night_story.WHY_ERROR, {"code": "E-ABCDE-FGHJK-OE", "text": "OperationalError: locked"}))
-        # 한 시간 가운데 걷기 20분 · DB 넣기 15분 (그 가운데 잠김 쉼 10분) · 이름 목록 0 · 그 밖 25분
+        # 한 시간 가운데 읽기 20분 · DB 넣기 15분 (그 가운데 잠김 쉼 10분) · 이름 목록 0 · 그 밖 25분
         a5.items, a5.walk_seconds, a5.save_seconds, a5.wait_seconds, a5.index_seconds = 3600, 1200.0, 900.0, 600.0, 0
+        a4.hour_files = [(start, 1_200_000, 1024 ** 2), (start + hour, 62_400_000, 2 * 1024 ** 2)]
+        a5.hour_files = [(start + hour, 3000, 1024)]
+        a4.speed = read_speed.Speed(
+            files=63_600_000, folders=2_000_000, kept=0, measured=63_600_000, seconds=3600.0, level="7x16",
+            level_share=1.0, top="7x16", strengths={"3x16": 3600.0}, together=3.0, expected=20_000.0, ratio=0.93,
+            tested="2026-12-01T13:00:00+00:00", test_host="vwp01", so_far=True)
+        a5.speed = read_speed.Speed(
+            files=3000, folders=600, kept=0, measured=3000, seconds=1200.0, level="4x16", level_share=1.0, top="7x16",
+            strengths={"2x16": 1200.0}, together=2.0, expected=22_000.0, ratio=0.34,
+            tested="2026-12-01T13:00:00+00:00", test_host="vwp01")
         a7 = block("a7", night_story.OUT_NOT_REACHED, None, None, [],
                    note=journal.NOTE_PROJECTS_FIRST, why=(night_story.WHY_PROJECTS_FIRST, {"names": "acct5"}))
         return night_story.Story(run_id="r1", mode=night_story.MODE_NIGHT, status="running", started=start,
@@ -629,7 +640,12 @@ class OverviewHoursTests(unittest.TestCase):
         return [label.text() for label in widget.findChildren(QLabel) if not isinstance(label, Chip)] + \
             [chip.text() for chip in widget.findChildren(Chip)]
 
-    def test_the_night_table_shows_tonights_share_nights_speed_and_why(self):
+    def chip(self, row, column):
+        from smvwp.gui.overview_page import Chip
+
+        return self.page.night_table.cellWidget(row, column).findChildren(Chip)[0]
+
+    def test_the_night_table_shows_tonights_share_nights_and_why(self):
         from smvwp.gui import overview_page as module, theme
         from smvwp.gui.overview_widgets import PassBar
 
@@ -647,13 +663,12 @@ class OverviewHoursTests(unittest.TestCase):
         # 한 바퀴 12시간 30분은 밤 8시간으로 2밤, 남은 7시간 30분은 1밤
         self.assertEqual(self.texts(0, module.N_NIGHTS), ["남은 1밤", "2밤"])
         self.assertIn("실제로 든 시간 12시간 30분", table.cellWidget(0, module.N_NIGHTS).toolTip())
-        self.assertEqual(self.texts(0, module.N_SPEED), ["-"], "도는 중 - 시간은 계정을 끝낼 때 남는다")
-        self.assertEqual(self.texts(1, module.N_SPEED), ["3/초", "걷기 33%"])
-        tip = table.cellWidget(1, module.N_SPEED).toolTip()
-        for word in ("걸은 파일 + 폴더 3,600개", "걷기 20분 (33%)", "DB 넣기 5분 (8%)", "DB 잠김 쉼 10분 (17%)",
-                     "그 밖 25분 (42%)"):
+        # 한 시간 돌았는데 읽은 것은 20분 - 나머지가 무엇이었나는 툴팁에
+        self.assertEqual(self.texts(1, module.N_SPAN), ["23:00 → 00:00", "1시간 0분", "읽기 33%"])
+        tip = table.cellWidget(1, module.N_SPAN).toolTip()
+        for word in ("읽기 20분 (33%)", "DB 넣기 5분 (8%)", "DB 잠김 쉼 10분 (17%)", "그 밖 25분 (42%)"):
             self.assertIn(word, tip)
-        self.assertNotIn("이름 목록", tip.split("\n")[1], "쓰지 않은 것은 빼고")
+        self.assertNotIn("이름 목록", tip, "쓰지 않은 것은 빼고")
         self.assertEqual(self.texts(1, module.N_RESULT), ["E-ABCDE-FGHJK-OE", "오류"])
         self.assertIn("OperationalError: locked", table.cellWidget(1, module.N_RESULT).toolTip())
         # 옛 판의 밤 - 규칙이 열지 않은 백업은 시간이 모자란 것이 아니다 (2026-12-29 사용자 "차례 전에 끝났다고 하는데
@@ -661,6 +676,69 @@ class OverviewHoursTests(unittest.TestCase):
         self.assertEqual(self.texts(2, module.N_RESULT), ["옛 규칙 · 프로젝트 먼저", "이 밤엔 열지 않음"])
         self.assertIn("acct5", table.cellWidget(2, module.N_RESULT).toolTip())
         self.assertEqual(self.texts(2, module.N_NIGHTS), ["-"])
+
+    def test_the_night_table_shows_files_per_minute_at_which_strength_and_against_what_was_expected(self):
+        """2026-12-31 사용자 "파일이 몇 개고 분당 몇 개의 파일을 현재 어느 세기로 그 정도 속도가 나오는지, 기대되는 속도로
+        읽었는지도 볼 수 있겠네"."""
+
+        from smvwp.gui import overview_page as module, theme
+        from smvwp.gui.overview_widgets import FitBar
+
+        self.page.show_night(self.story())
+        table = self.page.night_table
+        self.assertEqual(self.texts(0, module.N_FILES), ["6,360만", "잰 폴더 30"])
+        self.assertIn("63,600,000", table.cellWidget(0, module.N_FILES).toolTip())
+        self.assertEqual(self.texts(0, module.N_SPEED), ["분당 106만개", "기대만큼 93%"])
+        self.assertEqual(self.texts(0, module.N_LEVEL), ["3개 함께", "7x16"])
+        self.assertIn("분당 114만개", table.cellWidget(0, module.N_SPEED).toolTip(), "기대한 것")
+        self.assertIn("아직 재는 중", table.cellWidget(0, module.N_SPEED).toolTip())
+        # 안전장치가 낮춘 세기로 돌았고, 그 세기에서 기대한 것보다도 한참 느렸다
+        self.assertEqual(self.texts(1, module.N_SPEED), ["분당 150개", "많이 느림 34%"])
+        self.assertEqual(self.texts(1, module.N_LEVEL), ["7x16 에서 낮춤", "4x16"])
+        self.assertEqual(self.chip(1, module.N_LEVEL).kind, "tier_warn")
+        self.assertEqual(self.chip(1, module.N_SPEED).kind, "tier_alert")
+        # 기대한 빠르기가 금, 읽은 빠르기가 막대
+        [bar] = table.cellWidget(1, module.N_SPEED).findChildren(FitBar)
+        self.assertEqual([round(part, 2) for part, _color in bar.parts], [0.34])
+        self.assertNotEqual(bar.parts[0][1], table.cellWidget(0, module.N_SPEED).findChildren(FitBar)[0].parts[0][1])
+        self.assertLess(theme.CELL_WIDGET_PAD, bar.marker_x())
+        # 시작하지 않은 계정
+        for column in (module.N_FILES, module.N_SPEED, module.N_LEVEL):
+            self.assertEqual(self.texts(2, column), ["-"])
+
+    def test_no_test_to_compare_with_is_said_and_no_bar_is_drawn(self):
+        from smvwp.gui import overview_page as module
+        from smvwp.gui.overview_widgets import FitBar
+
+        story = self.story()
+        speed = story.blocks[0].speed
+        speed.ratio, speed.expected, speed.note = None, None, read_speed.NO_TEST
+        self.page.show_night(story)
+        self.assertEqual(self.texts(0, module.N_SPEED), ["분당 106만개", "견줄 시험 없음"])
+        cell = self.page.night_table.cellWidget(0, module.N_SPEED)
+        self.assertEqual(cell.findChildren(FitBar), [])
+        self.assertIn("부하 시험", cell.toolTip())
+
+    def test_a_narrow_window_moves_the_table_sideways_and_clips_nothing(self):
+        """좁은 창에서 결과 알약이 잘렸다 - 마지막 열이 남는 폭이 모자라도 거기까지 줄었다."""
+
+        from smvwp.gui import overview_page as module
+
+        table = self.page.night_table
+        for width in (1700, 960):
+            self.page.resize(width, 900)
+            self.page.show_night(self.story())
+            self.page.show()
+            for _ in range(5):
+                _probe.processEvents()
+            bar = table.horizontalScrollBar()
+            with self.subTest(width=width):
+                for row in range(table.rowCount()):
+                    chip = self.chip(row, module.N_RESULT)
+                    self.assertGreaterEqual(chip.width(), chip.sizeHint().width())
+                self.assertEqual(bar.maximum() > 0, width == 960)
+                last = table.visualRect(table.model().index(table.rowCount() - 1, 0))
+                self.assertLessEqual(last.bottom(), table.viewport().height(), "가로 막대가 마지막 줄을 가리지 않는다")
 
     def test_the_hour_card_has_a_row_per_account_and_a_cell_per_hour(self):
         from smvwp.gui import theme
@@ -672,12 +750,14 @@ class OverviewHoursTests(unittest.TestCase):
         self.assertEqual(grid.rows[0].color, theme.ACCOUNT_COLORS[0])
         self.assertEqual(grid.hours[0].hour, 22)
         self.assertEqual(grid.hours[-1].hour, 5, "06시 끝 시간창 - 05시 칸까지")
-        self.assertEqual(grid.rows[0].cells, {0: (10, 1024 ** 2), 1: (20, 2 * 1024 ** 2)})
-        self.assertEqual(grid.rows[0].total, "폴더 30")
+        self.assertEqual(grid.rows[0].cells, {0: (1_200_000, 1024 ** 2), 1: (62_400_000, 2 * 1024 ** 2)})
+        self.assertEqual(grid.rows[0].total, "파일 6,360만")
         self.assertIn("3.0 GB", grid.rows[0].total_sub)
         self.assertIn("바퀴의 30%", grid.rows[0].total_sub)
-        self.assertEqual(grid.sums[1], (25, 2 * 1024 ** 2 + 1024))
+        self.assertEqual(grid.sums[1], (62_403_000, 2 * 1024 ** 2 + 1024))
         self.assertEqual(grid.now_index, 2, "00시 칸이 지금")
+        self.assertIn("파일 6,240만개 · 2.0 GB", grid.tips[(0, 1)])
+        self.assertIn("분당 104만개", grid.tips[(0, 1)], "그 시간에 이 계정이 돈 60분으로")
         self.assertIn("폴더 20개", grid.tips[(0, 1)])
         self.assertIn("재지 않음", grid.tips[(1, 0)])
         self.assertFalse(grid.grab().isNull())
@@ -685,6 +765,17 @@ class OverviewHoursTests(unittest.TestCase):
         self.page.account_selected.connect(picked.append)
         grid.account_clicked.emit("a5")
         self.assertEqual(picked, ["a5"])
+
+    def test_the_hour_card_counts_folders_when_the_files_are_not_known(self):
+        """`du` 로 잰 실행 · 결과가 지워진 옛 실행 - 파일과 폴더를 한 표에 섞지 않는다."""
+
+        story = self.story()
+        story.blocks[1].hour_files = []
+        self.page.show_night(story)
+        grid = self.page.hours_grid
+        self.assertEqual(grid.rows[0].cells, {0: (10, 1024 ** 2), 1: (20, 2 * 1024 ** 2)})
+        self.assertEqual(grid.rows[0].total, "폴더 30")
+        self.assertIn("폴더 20개", grid.tips[(0, 1)])
 
     def test_chips_in_the_table_are_not_clipped(self):
         """'내용에 맞춤' 은 칸 위젯을 보지 않고, 칸 위젯은 안쪽 여백만큼 덜 받아 '프로젝트' 알약이 잘렸다."""
@@ -696,7 +787,7 @@ class OverviewHoursTests(unittest.TestCase):
         self.page.show()
         _probe.processEvents()
         table = self.page.night_table
-        for column in (module.N_SHARE, module.N_NIGHTS, module.N_SPEED, module.N_RESULT):
+        for column in (module.N_SHARE, module.N_SPAN, module.N_NIGHTS, module.N_SPEED, module.N_LEVEL, module.N_RESULT):
             for row in range(table.rowCount()):
                 widget = table.cellWidget(row, column)
                 for chip in (widget.findChildren(Chip) if widget is not None else []):

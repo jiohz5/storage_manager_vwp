@@ -384,14 +384,17 @@ class CpuTopologyTests(unittest.TestCase):
 
 class CpuMeterTests(unittest.TestCase):
     def test_busy_work_shows_up_as_about_one_core(self):
-        """이 값이 '우리가 태우는 중'과 '기다리는 중'을 가른다."""
+        """이 값이 '우리가 태우는 중'과 '기다리는 중'을 가른다. 바쁜 PC 는 코어 하나를 다 주지 않으므로 (2026-12-31 에
+        0.3) 그동안 이 프로세스가 정말 쓴 CPU 와 견준다."""
 
+        began, cpu = time.perf_counter(), time.process_time()
         with probe.CpuMeter() as meter:
             total = 0
             for index in range(2_000_000):
                 total += index * index
+        used = (time.process_time() - cpu) / (time.perf_counter() - began)
         self.assertIsNotNone(meter.result.cores)
-        self.assertGreater(meter.result.cores, 0.5)
+        self.assertAlmostEqual(meter.result.cores, used, delta=0.2)
 
     def test_sleeping_shows_up_as_almost_no_cpu(self):
         with probe.CpuMeter() as meter:

@@ -32,8 +32,8 @@ import shutil
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
-from typing import Dict, List, Optional
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Optional
 
 from . import answers, left_out, lock_log, procio, raw_names, scan_store, snapshots, sqlite_db, walker
 
@@ -159,6 +159,13 @@ class DuTreeOutcome:
     # 바로 든 파일은 모른다.
     left_out: List = None
     loose: Optional["tuple"] = None
+    # 순회가 센 것 (`walker.WalkOutcome` 의 같은 이름) - 읽은 파일 · 폴더, 기억에서 꺼낸 파일, 측정 단위로 낸 파일.
+    # `du` 는 합계만 주므로 모른다 (None).
+    file_count: Optional[int] = None
+    dir_count: Optional[int] = None
+    kept_files: Optional[int] = None
+    measured_files: Optional[int] = None
+    parked_seconds: float = 0.0  # 부하 안전장치로 모두 선 시간
 
     def __post_init__(self):
         if self.entries is None:
@@ -312,6 +319,7 @@ def measure_tree(
     verify=None,
     memo=None,
     hold=None,
+    begun=None,
 ) -> DuTreeOutcome:
     """서브트리 하나를 잰다. 결과 모양은 엔진과 무관하게 같다.
 
@@ -321,6 +329,7 @@ def measure_tree(
 
     `names` (`search_index.Chunk`) 는 순회 엔진만 듣는다 - 읽은 디렉터리의 이름을 넘긴다.
     `memo` (`dir_memo.Memo`, 백업 계정) 도 순회 엔진만 - 시각이 그대로인 폴더는 다시 읽지 않는다.
+    `begun` 은 걷기 전에 그 순회를 받는다 (`reading` - 도는 중에 '여기까지 몇 개').
 
     `cold_days`, `deep_min_kb`, `run_min_kb`, `watch_names` 는 순회 엔진만 듣는다
     (오래된 것의 기준, 깊이 제한 아래라도 남길 폴더의 크기 - 어디서나 / run 안에서,
@@ -357,6 +366,7 @@ def measure_tree(
             verify=verify,
             memo=memo,
             hold=hold,
+            begun=begun,
         )
         return DuTreeOutcome(
             details=outcome.details,
@@ -374,6 +384,11 @@ def measure_tree(
             error_message=outcome.error_message,
             left_out=outcome.left_out,
             loose=outcome.loose,
+            file_count=outcome.file_count,
+            dir_count=outcome.dir_count,
+            kept_files=outcome.kept_files,
+            measured_files=outcome.measured_files,
+            parked_seconds=outcome.parked_seconds,
         )
     return run_du_tree(path, timeout_seconds, max_depth=max_depth)
 
@@ -438,14 +453,30 @@ def list_immediate_subdirs(path: str, skip_snapshots: bool = True) -> List[str]:
 # 넣기 · 잠김 쉼을 더한다. 2026-12-18 사용자 "수십 테라 몇 개 계정 정도는 하루 만에 돌 거란 기대 -
 # 색인이나 다른 기능 때문인지도 확인". 부하 시험은 걷기만 잰다 - 실제 밤이 그보다 느리면 어디서
 # 잃는지가 이것으로 보인다. 같은 계정을 같은 프로세스의 스레드 여럿이 더하므로 잠금 안에서.
-_CLOCKS: Dict[str, "scan_store.run_accounts.Clock"] = {}
+@dataclass
+class _Reading:
+    """재는 중인 계정 하나 - 시계와 지금 걷는 순회들."""
+
+    clock: "scan_store.run_accounts.Clock"
+    paused: Optional[Callable[[], float]]     # 안전장치로 선 시간 (`loadwatch.VolumeGate.paused`)
+    paused_before: float                      # 이 계정을 시작할 때의 그것
+    walks: Dict["walker.ParallelWalker", float] = field(default_factory=dict)   # 순회 -> 걷기 시작한 때
+
+    def held(self) -> float:
+        return max(0.0, self.paused() - self.paused_before) if self.paused is not None else 0.0
+
+
+_CLOCKS: Dict[str, _Reading] = {}
 _CLOCK_LOCK = threading.Lock()
 
 
-def begin_clock(account_id: str) -> "scan_store.run_accounts.Clock":
+def begin_clock(account_id: str, paused: Optional[Callable[[], float]] = None) -> "scan_store.run_accounts.Clock":
+    """계정 하나를 재기 시작했다. `paused` 는 그 갈래가 지금까지 안전장치로 선 시간 - 시작한 뒤의 몫만 센다."""
+
     clock = scan_store.run_accounts.Clock()
+    before = paused() if paused is not None else 0.0
     with _CLOCK_LOCK:
-        _CLOCKS[account_id] = clock
+        _CLOCKS[account_id] = _Reading(clock, paused, before)
     return clock
 
 
@@ -453,23 +484,79 @@ def take_clock(account_id: str) -> Optional["scan_store.run_accounts.Clock"]:
     """모은 것을 꺼낸다 (다시 꺼내면 None)."""
 
     with _CLOCK_LOCK:
-        return _CLOCKS.pop(account_id, None)
+        entry = _CLOCKS.pop(account_id, None)
+        if entry is None:
+            return None
+        entry.clock.held_seconds = entry.held()
+        return entry.clock
 
 
 def clock_add(account_id: Optional[str], walk: float = 0.0, save: float = 0.0, wait: float = 0.0,
-              items: int = 0, note: str = "") -> None:
-    if not account_id:
-        return
+              note: str = "") -> None:
     with _CLOCK_LOCK:
-        clock = _CLOCKS.get(account_id)
-        if clock is None:
+        entry = _CLOCKS.get(account_id)
+        if entry is None:
             return
+        clock = entry.clock
         clock.walk_seconds += walk
         clock.save_seconds += save
         clock.wait_seconds += wait
-        clock.items += int(items or 0)
         if note and not clock.note:
             clock.note = note
+
+
+def _walk_begun(account_id: Optional[str], walk: "walker.ParallelWalker") -> None:
+    with _CLOCK_LOCK:
+        if account_id in _CLOCKS:
+            _CLOCKS[account_id].walks[walk] = time.monotonic()
+
+
+def _walk_ended(account_id: Optional[str], walks: List["walker.ParallelWalker"], seconds: float,
+                outcome: Optional[DuTreeOutcome]) -> None:
+    """폴더 하나를 다 걸었다 - 걷던 순회를 내리고 센 것을 시계에 (한 번에 - `reading` 이 두 번 세지 않게).
+
+    안전장치로 선 동안은 걸은 시간이 아니다. `outcome` 이 None 이면 걷다 예외가 났다."""
+
+    with _CLOCK_LOCK:
+        entry = _CLOCKS.get(account_id)
+        if entry is None:
+            return
+        for walk in walks:
+            entry.walks.pop(walk, None)
+        if outcome is None:
+            return
+        clock = entry.clock
+        clock.walk_seconds += max(0.0, seconds - outcome.parked_seconds)
+        if outcome.file_count is None:
+            return                     # `du` - 파일 수를 모른다
+        clock.items += outcome.file_count + int(outcome.dir_count or 0)
+        clock.files = (clock.files or 0) + outcome.file_count
+        clock.kept_files = (clock.kept_files or 0) + int(outcome.kept_files or 0)
+        clock.measured_files = (clock.measured_files or 0) + int(outcome.measured_files or 0)
+
+
+def reading() -> Dict[str, dict]:
+    """이 프로세스가 재는 중인 계정마다 '여기까지 몇 개를 얼마 동안' - 걷는 중인 폴더까지 (`scan_now` 가 싣는다).
+
+    끝 줄(`run_accounts.ended`)은 계정을 끝내야 생긴다. 그때까지 창은 끝낸 폴더의 것밖에 몰라, 큰 폴더 하나를 15분째
+    읽는 동안 '0개' 였을 것이다."""
+
+    out = {}
+    with _CLOCK_LOCK:
+        now = time.monotonic()
+        for account_id, entry in _CLOCKS.items():
+            clock = entry.clock
+            told = {"files": clock.files or 0, "items": clock.items, "kept": clock.kept_files or 0,
+                    "measured": clock.measured_files or 0, "walk": clock.walk_seconds, "held": entry.held()}
+            for walk, since in entry.walks.items():
+                files, folders, _kb = walk.seen()
+                told["files"] += files
+                told["measured"] += files
+                told["items"] += files + folders
+                told["kept"] += walk.kept_files()
+                told["walk"] += max(0.0, now - since - walk.parked())
+            out[account_id] = told
+    return out
 
 
 def _account_of(checkpoint) -> Optional[str]:
@@ -539,20 +626,27 @@ def process_one_checkpoint(
             walk_memo = _extra("폴더 기억 읽기", path, lambda: memo.load(path))
     account_id = _account_of(checkpoint)
     walk_started = time.monotonic()
+    walks: List[walker.ParallelWalker] = []
+    outcome = None
+
+    def begun(walk) -> None:
+        walks.append(walk)
+        _walk_begun(account_id, walk)
+
     try:
         outcome = measure_tree(
             path, timeout_seconds, max_depth=max_depth, engine=engine, workers=workers,
             cold_days=cold_days, deep_min_kb=deep_min_kb,
             run_min_kb=run_min_kb, watch_names=watch_names, names=chunk, stop=stop,
             verify=verify if engine == ENGINE_PYTHON else None,
-            memo=walk_memo, hold=hold if engine == ENGINE_PYTHON else None,
+            memo=walk_memo, hold=hold if engine == ENGINE_PYTHON else None, begun=begun,
         )
     except BaseException:
         if chunk is not None:
             _extra("이름 목록 조각 버리기", path, chunk.discard)
         raise
-    clock_add(account_id, walk=time.monotonic() - walk_started,
-              items=int(getattr(outcome, "file_count", 0) or 0) + int(getattr(outcome, "dir_count", 0) or 0))
+    finally:
+        _walk_ended(account_id, walks, time.monotonic() - walk_started, outcome)
     if walk_memo is not None:
         _extra("폴더 기억 남기기", path, lambda: memo.save(walk_memo))
         if walk_memo.reused:

@@ -366,12 +366,14 @@ class ScanStatusWorker(ThreadWorker):
 
         import time
 
-        from . import night_story, night_view, scan_lock
+        from . import loadtest, night_story, night_view, read_speed, scan_lock
 
         latest = getattr(snapshot, "latest_run", None) or {}
         holder = scan_lock.read_lock(self._data_dir) if getattr(snapshot, "is_running", False) else None
         live_id = holder.run_id if holder is not None else ""
-        key = (latest.get("run_id"), latest.get("status"), latest.get("ended_at"), live_id)
+        # 부하 시험을 새로 하면 기대한 빠르기가 바뀐다 (`read_speed`)
+        key = (latest.get("run_id"), latest.get("status"), latest.get("ended_at"), live_id,
+               loadtest.stamp(self._data_dir))
         now = time.monotonic()
 
         def fresh(held, every: float, wanted, read):
@@ -394,6 +396,7 @@ class ScanStatusWorker(ThreadWorker):
             self._live = fresh(self._live, self.LIVE_EVERY, live_id,
                                lambda: (None, None, night_story.live(self._data_dir, live_id, self._folder_budget())))
             live = self._live[1][2]
+            read_speed.compare([live], history or ())
         elif not live_id:
             live = None
         try:

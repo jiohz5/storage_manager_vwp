@@ -908,8 +908,8 @@ def _at(event: dict) -> Optional[datetime]:
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
-def read_events(data_dir: Path, days: float = 7.0, now: Optional[datetime] = None) -> List[dict]:
-    """모든 장비의 기록에서 최근 `days` 일 - 오래된 것부터."""
+def read_events(data_dir: Path, days: float = 7.0, now: Optional[datetime] = None, run_id: str = "") -> List[dict]:
+    """모든 장비의 기록에서 최근 `days` 일 - 오래된 것부터. `run_id` 면 그 실행의 것만."""
 
     logs = Path(data_dir) / "logs"
     since = (now or datetime.now(timezone.utc)) - timedelta(days=days)
@@ -926,6 +926,8 @@ def read_events(data_dir: Path, days: float = 7.0, now: Optional[datetime] = Non
         except OSError:
             continue
         for line in lines:
+            if run_id and run_id not in line:
+                continue
             try:
                 event = json.loads(line)
             except ValueError:
@@ -1020,23 +1022,26 @@ class Usage:
         self.top = other.top or self.top
 
 
-def usage(events: Sequence[dict], run_id: str, started: datetime, ended: datetime, top: str = "") -> Usage:
-    """실행 하나가 세기마다 보낸 시간. `events` 는 `read_events` 의 것, 시각은 시간대가 있는 것.
+def levels(events: Sequence[dict], run_id: str, started: datetime, ended: datetime,
+           top: str = "") -> Tuple[str, List[Tuple[datetime, datetime, str]]]:
+    """실행 하나의 세기를 때마다 - `(처음 건 세기, [(부터, 까지, 세기 또는 HELD), ...])`. `events` 는 `read_events` 의
+    것, 시각은 시간대가 있는 것.
 
     기록은 바뀔 때만 있다 - 시작은 처음 건 세기, 그 뒤는 마지막 기록이 말하는 세기로 본다. 기록이 하나도
     없으면 내내 건 세기 그대로였다."""
 
     mine = [event for event in events
             if str(event.get("run_id") or "") == run_id and isinstance(event.get("_at"), datetime)]
-    result = Usage(top=next((str(event["top"]) for event in mine if event.get("top")), top), runs=1)
-    level, since = result.top, started
+    top = next((str(event["top"]) for event in mine if event.get("top")), top)
+    level, since = top, started
+    pieces: List[Tuple[datetime, datetime, str]] = []
 
     def spend(until: datetime) -> None:
         nonlocal since
-        spent = (min(until, ended) - since).total_seconds()
-        if spent > 0:
-            result.seconds[level] = result.seconds.get(level, 0.0) + spent
-            since = min(until, ended)
+        until = min(until, ended)
+        if until > since:
+            pieces.append((since, until, level))
+            since = until
 
     for event in mine:
         kind = event.get("kind")
@@ -1050,7 +1055,17 @@ def usage(events: Sequence[dict], run_id: str, started: datetime, ended: datetim
         elif kind == KIND_SAME:
             level = str(event.get("level") or level)
     spend(ended)
-    result.full = result.seconds.get(result.top, 0.0)
+    return top, pieces
+
+
+def usage(events: Sequence[dict], run_id: str, started: datetime, ended: datetime, top: str = "") -> Usage:
+    """실행 하나가 세기마다 보낸 시간 (`levels` 를 더한 것)."""
+
+    top, pieces = levels(events, run_id, started, ended, top)
+    result = Usage(top=top, runs=1)
+    for since, until, level in pieces:
+        result.seconds[level] = result.seconds.get(level, 0.0) + (until - since).total_seconds()
+    result.full = result.seconds.get(top, 0.0)
     return result
 
 

@@ -22,17 +22,21 @@
 2026-12-24 사용자 "마지막 완료일이 전부 다 오래되었음 · 평일 밤 7x16 인데 너무 안 돌아". 그래서 건 세기 그대로 돈
 시간이 얼마인지를 안전장치 기록에서 센다 (`loadguard.usage`) - 그 실행 하나(`Story.usage`)와 지난 이레의 밤 · 주말
 합(`Story.week`). 예전 판의 밤들도 그 기록에 있어, 판을 올린 바로 그날 까닭이 보인다.
+
+2026-12-31 사용자 "파일이 몇 개고 분당 몇 개의 파일을 현재 어느 세기로 그 정도 속도가 나오는지, 기대되는 속도로 읽었는지도".
+계정마다 `Block.speed` (`read_speed`) - 파일 수는 끝 줄에서, 재는 중이면 스캔이 진행 판에 싣는 것(`scan_now`)에서, 파일
+수를 적지 않던 옛 줄이면 그 실행이 남긴 결과 줄에서 센다 (`_add_speed`).
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from . import first_pass, pass_time, scan_order, scan_store, scan_window
+from . import first_pass, loadguard, loadtest, pass_time, read_speed, scan_order, scan_store, scan_window
 from .scan_store import run_accounts as journal
 
 MODE_DAY = "day"
@@ -81,12 +85,19 @@ class Block:
     note: str = ""                       # 밤 기록의 까닭 코드 (`run_accounts.NOTE_*`)
     note_detail: str = ""
     items: Optional[int] = None          # 걸은 파일 + 폴더
+    files: Optional[int] = None          # 걸은 파일 (모르면 None - 옛 줄 · `du`)
+    kept_files: Optional[int] = None     # 그 가운데 폴더 기억에서 꺼낸 것
+    measured_files: Optional[int] = None  # 그 가운데 결과가 된 것
     walk_seconds: Optional[float] = None
     save_seconds: Optional[float] = None
     wait_seconds: Optional[float] = None
+    held_seconds: Optional[float] = None  # 안전장치로 선 시간 - None 이면 걸은 시간에 들어 있다 (옛 줄)
     index_seconds: Optional[float] = None
+    speed: Optional["read_speed.Speed"] = None   # 얼마나 빨리 읽었나 (시작하지 않았으면 None)
     # 그 실행에서 시간마다 끝낸 폴더 `[(현지 시각의 정시, 폴더, KB)]`
     hours: List[Tuple[datetime, int, int]] = field(default_factory=list)
+    # 그 실행에서 시간마다 결과에 넣은 파일 `[(정시, 파일, KB)]` - 끊긴 폴더의 끝난 조각까지 (`scan_store.unit_files`)
+    hour_files: List[Tuple[datetime, int, int]] = field(default_factory=list)
     # 결과의 까닭 `(열쇠, 값)` - 화면 글 `night.why.<열쇠>` (`explain`)
     why: Tuple[str, Dict[str, str]] = ("", {})
     # 지금 재는 계정이면 이번 바퀴의 `(잰 폴더, 잴 폴더)` · 지금까지 든 시간 · 남은 시간 (초, `live` 만 채운다)
@@ -106,15 +117,13 @@ class Block:
         return sum(kb for _hour, _dirs, kb in self.hours)
 
     @property
-    def items_per_second(self) -> Optional[float]:
-        """걷는 동안의 빠르기 (파일 + 폴더 / 초) - 부하 시험의 '초당 항목' 과 같은 셈."""
+    def tonight_files(self) -> int:
+        """이 실행이 결과에 넣은 파일 (시간대별 합)."""
 
-        if not self.items or not self.walk_seconds:
-            return None
-        return self.items / self.walk_seconds
+        return sum(files for _hour, files, _kb in self.hour_files)
 
     def time_split(self) -> List[Tuple[str, float]]:
-        """`[(걷기|넣기|쉼|이름|그밖, 초)]` - 계정이 시작해서 끝나기까지 + 이름 목록. 모르면 빈 것."""
+        """`[(걷기|안전장치로 섬|넣기|쉼|이름|그밖, 초)]` - 계정이 시작해서 끝나기까지 + 이름 목록. 모르면 빈 것."""
 
         total = self.seconds
         if total is None or self.walk_seconds is None:
@@ -122,8 +131,9 @@ class Block:
         walk = float(self.walk_seconds or 0)
         wait = float(self.wait_seconds or 0)
         save = max(0.0, float(self.save_seconds or 0) - wait)
-        other = max(0.0, total - walk - save - wait)
-        return [(SPLIT_WALK, walk), (SPLIT_SAVE, save), (SPLIT_WAIT, wait),
+        held = float(self.held_seconds or 0)
+        other = max(0.0, total - walk - held - save - wait)
+        return [(SPLIT_WALK, walk), (SPLIT_HELD, held), (SPLIT_SAVE, save), (SPLIT_WAIT, wait),
                 (SPLIT_INDEX, float(self.index_seconds or 0)), (SPLIT_OTHER, other)]
 
     @property
@@ -155,11 +165,12 @@ class Block:
 
 
 SPLIT_WALK = "walk"
+SPLIT_HELD = "held"
 SPLIT_SAVE = "save"
 SPLIT_WAIT = "wait"
 SPLIT_INDEX = "index"
 SPLIT_OTHER = "other"
-SPLITS = (SPLIT_WALK, SPLIT_SAVE, SPLIT_WAIT, SPLIT_INDEX, SPLIT_OTHER)
+SPLITS = (SPLIT_WALK, SPLIT_HELD, SPLIT_SAVE, SPLIT_WAIT, SPLIT_INDEX, SPLIT_OTHER)
 
 
 @dataclass
@@ -238,7 +249,7 @@ class Story:
         """시간대별 표의 칸 (현지 정시) - 실행이 시작한 시부터 끝난 시까지. 도는 중인 밤이면 시간창이
         끝나는 `end_hour` 시까지 (남은 시간이 빈 칸으로 보이게). 실행이 없으면 일한 시간만."""
 
-        hours = sorted({hour for block in self.blocks for hour, _dirs, _kb in block.hours})
+        hours = sorted({hour for block in self.blocks for hour, _count, _kb in (*block.hours, *block.hour_files)})
         if self.started is None:
             return hours
         opens = _floor(self.started)
@@ -356,9 +367,9 @@ def _tell(conn, run, live: bool) -> Story:
             done_dirs=row["done_dirs"], failed_dirs=row["failed_dirs"], partial_dirs=row["partial_dirs"],
             left_dirs=row["left_dirs"], outcome=_outcome(row["status"], story.running, code),
             position=position, note=code, note_detail=detail,
-            items=_column(row, "items"), walk_seconds=_column(row, "walk_seconds"),
-            save_seconds=_column(row, "save_seconds"), wait_seconds=_column(row, "wait_seconds"),
-            index_seconds=_column(row, "index_seconds"),
+            **{name: _column(row, name) for name in (
+                "items", "files", "kept_files", "measured_files", "walk_seconds", "save_seconds", "wait_seconds",
+                "held_seconds", "index_seconds")},
         ))
     return story
 
@@ -384,14 +395,11 @@ def load(data_dir: Path, guard_events: Optional[list] = None, live_run_id: Optio
         story = _tell(conn, run, live_run_id is None or live_run_id == str(run["run_id"]))
         rows = journal.rows(conn, run["run_id"])
         nights = [row for row in scan_store.recent_runs(conn, WEEK_DAYS) if _mode_of(row) in NIGHT_MODES]
-    _add_hours(data_dir, story, rows)
+    units = _add_hours(data_dir, story, rows)
     if guard_events is None:
-        from . import loadguard
-
-        try:
-            guard_events = loadguard.read_events(Path(data_dir), days=WEEK_DAYS + 1.0)
-        except Exception:  # 안전장치 기록을 못 읽어도 이야기는 선다
-            guard_events = []
+        guard_events = _events(data_dir, WEEK_DAYS + 1.0)
+    _add_speed(data_dir, story, run, rows, guard_events, loadtest.load_all(data_dir),
+               lambda account_id, _since, _until: units.get(account_id, ()))
     _add_guard(story, guard_events)
     _add_usage(story, nights, guard_events)
     explain(story)
@@ -413,28 +421,31 @@ def history(data_dir: Path, days: float = HISTORY_DAYS, guard_events: Optional[l
 
     시간대별 양은 읽지 않는다 (체크포인트 표를 훑는 것이라 실행 수만큼은 무겁다)."""
 
-    from . import loadguard
-
     if not scan_store.db_path(Path(data_dir)).exists():
         return []
     if guard_events is None:
-        try:
-            guard_events = loadguard.read_events(Path(data_dir), days=days + 1.0)
-        except Exception:  # 안전장치 기록을 못 읽어도 이야기는 선다
-            guard_events = []
+        guard_events = _events(data_dir, days + 1.0)
+    tests, tested = loadtest.load_all(data_dir), loadtest.stamp(data_dir)
     events: Dict[str, list] = {}
     for event in guard_events:
         events.setdefault(str(event.get("run_id") or ""), []).append(event)
     stories, told = [], {}
+    units: Dict[str, list] = {}           # 계정 -> 남은 바퀴들의 결과 줄 (옛 줄의 실행이 여럿이어도 한 번만 읽는다)
     with scan_store.session(Path(data_dir)) as conn:
+        def unit_files(account_id: str, since: str, until: Optional[str]) -> list:
+            if account_id not in units:
+                units[account_id] = scan_store.unit_files(conn, account_id, "")
+            return [row for row in units[account_id] if row[0] >= since and (until is None or row[0] <= until)]
+
         for run in scan_store.recent_runs(conn, days)[:HISTORY_RUNS]:
             live, mine = str(run["run_id"]) == live_run_id, events.get(str(run["run_id"]), [])
-            key, ended = (str(data_dir), str(run["run_id"])), (run["ended_at"], run["status"], len(mine))
+            key, ended = (str(data_dir), str(run["run_id"])), (run["ended_at"], run["status"], len(mine), tested)
             story = _TOLD[key][1] if run["ended_at"] and _TOLD.get(key, (None,))[0] == ended else None
             if story is None:
                 story = _tell(conn, run, live)
                 if not story.end_code and story.status in ("error", "stopped"):
                     story.end_code, story.end_detail = _old_end(conn, data_dir, story)
+                _add_speed(data_dir, story, run, journal.rows(conn, run["run_id"]), mine, tests, unit_files)
                 _add_guard(story, mine)
                 story.usage = _run_usage(run, mine, running=live)
                 explain(story)
@@ -442,6 +453,7 @@ def history(data_dir: Path, days: float = HISTORY_DAYS, guard_events: Optional[l
                 told[key] = (ended, story)
             stories.append(story)
     join_passes(stories)
+    read_speed.compare(stories)
     for key in [key for key in list(_TOLD) if key[0] == str(data_dir) and key not in told]:
         _TOLD.pop(key, None)      # 창의 상태 작업자와 이 창에서 연 스캔이 함께 부를 수 있다
     _TOLD.update(told)
@@ -467,7 +479,7 @@ _PASSES: Dict = {}
 
 
 def live(data_dir: Path, run_id: str, budget: float = pass_time.DEFAULT_BUDGET) -> Optional[Story]:
-    """지금 도는 실행 하나 - 계정마다 어디까지 왔나 (몇 초마다 읽으므로 줄만, 안전장치 기록은 안 읽는다). `budget` 은
+    """지금 도는 실행 하나 - 계정마다 어디까지 왔나 (몇 초마다 읽으므로 줄과 그 실행의 안전장치 기록만). `budget` 은
     폴더 하나의 예산 (설정 `detail_task_timeout_seconds`)."""
 
     if not run_id:
@@ -476,8 +488,8 @@ def live(data_dir: Path, run_id: str, budget: float = pass_time.DEFAULT_BUDGET) 
         run = scan_store.run_by_id(conn, run_id)
         if run is None:
             return None
-        story = _tell(conn, run, True)
-        for block, row in zip(story.blocks, journal.rows(conn, run_id)):
+        story, rows = _tell(conn, run, True), journal.rows(conn, run_id)
+        for block, row in zip(story.blocks, rows):
             if block.outcome == OUT_RUNNING:      # 끝 줄이 아직 없다 - 지금까지 잰 폴더를 센다
                 block.done_dirs = sum(dirs for _hour, dirs, _kb in journal.hourly(
                     conn, block.account_id, row["started_at"]))
@@ -488,6 +500,8 @@ def live(data_dir: Path, run_id: str, budget: float = pass_time.DEFAULT_BUDGET) 
                 if whole > 0:
                     block.pass_dirs = (counts["done"] + counts["error"], whole)
                     _add_left(conn, data_dir, block, state, budget)
+        _add_speed(data_dir, story, run, rows, _events(data_dir, HISTORY_DAYS, run_id), loadtest.load_all(data_dir),
+                   lambda account_id, since, until: scan_store.unit_files(conn, account_id, since, until))
     explain(story)
     return story
 
@@ -540,8 +554,9 @@ def join_passes(stories: Sequence[Story]) -> None:
 
 
 def share_passes(night: Optional[Story], stories: Sequence[Story]) -> None:
-    """요약 '지난밤' 에도 같은 말 (`join_passes`) - 따로 읽은 이야기라 같은 실행에서 옮긴다."""
+    """요약 '지난밤' 에도 같은 말 (`join_passes` · `read_speed.compare`) - 따로 읽은 이야기라 같은 실행에서 옮긴다."""
 
+    read_speed.compare([night], stories)
     told = next((story for story in stories if night is not None and story.run_id == night.run_id), None)
     if told is None:
         return
@@ -558,8 +573,6 @@ WEEK_DAYS = 7
 def _add_usage(story: Story, nights, events) -> None:
     """건 세기로 얼마나 돌았나 - 이 실행과, 지난 이레의 밤 · 주말 실행 합 (`loadguard.usage`)."""
 
-    from . import loadguard
-
     week = loadguard.Usage()
     for run in reversed(nights):      # 오래된 것부터 - 합의 '건 세기' 는 마지막 밤의 것
         used = _run_usage(run, events, running=story.running and str(run["run_id"]) == story.run_id)
@@ -574,21 +587,71 @@ def _add_usage(story: Story, nights, events) -> None:
 def _run_usage(run, events, running: bool):
     """실행 하나가 세기마다 돈 시간. 끝을 못 남긴 옛 실행이면 None (언제까지 돌았는지 모른다)."""
 
-    from . import loadguard
-
     started, ended = _local(run["started_at"]), _local(run["ended_at"])
     if started is None or (ended is None and not running):
         return None
-    threads = _column(run, "walk_threads")
-    top = loadguard.label((int(run["parallel_accounts"] or 1), int(threads))) if threads else ""
     return loadguard.usage(events or (), str(run["run_id"]), started.astimezone(),
-                           (ended or datetime.now()).astimezone(), top=top)
+                           (ended or datetime.now()).astimezone(), top=_run_top(run))
+
+
+def _run_top(run) -> str:
+    """실행이 처음 건 세기 - 적지 않던 옛 실행이면 빈 글."""
+
+    threads = _column(run, "walk_threads")
+    return loadguard.label((int(run["parallel_accounts"] or 1), int(threads))) if threads else ""
+
+
+def _events(data_dir: Path, days: float, run_id: str = "") -> list:
+    try:
+        return loadguard.read_events(Path(data_dir), days=days, run_id=run_id)
+    except Exception:  # 안전장치 기록을 못 읽어도 이야기는 선다
+        return []
+
+
+def _add_speed(data_dir: Path, story: Story, run, rows, events, tests, unit_files) -> None:
+    """계정마다 얼마나 빨리 읽었나 (`read_speed`). `unit_files(계정, 부터, 까지)` 는 끝 줄에 파일 수가 없을 때 셀 결과 줄."""
+
+    reading = _reading_now(data_dir, story)
+    found = {}
+    for block, row in zip(story.blocks, rows):
+        if block.started is None:
+            continue
+        told = reading.get(block.account_id) if block.outcome == OUT_RUNNING else None
+        if told:
+            block.files, block.kept_files, block.measured_files = told["files"], told["kept"], told.get("measured")
+            block.items, block.walk_seconds, block.held_seconds = told["items"], told["walk"], told["held"]
+        elif block.files is None:
+            counted = [(when, files) for when, files, _kb in unit_files(
+                block.account_id, row["started_at"], _until(row, story)) if files is not None]
+            if counted:
+                found[block.account_id] = read_speed.Found(sum(files for _when, files in counted),
+                                                           _local(counted[-1][0]))
+    read_speed.add(story, events, tests, top=_run_top(run), found=found)
+
+
+def _until(row, story: Story) -> Optional[str]:
+    """그 줄의 끝 (UTC ISO) - 끝을 못 적고 끊겼으면 실행의 끝 (그 뒤 실행이 한 것까지 세지 않게), 도는 중이면 None."""
+
+    if row["ended_at"] or story.ended is None:
+        return row["ended_at"]
+    return story.ended.astimezone(timezone.utc).isoformat()
+
+
+def _reading_now(data_dir: Path, story: Story) -> Dict[str, dict]:
+    """재는 중인 계정이 여기까지 읽은 것 - 스캔 프로세스들이 진행 판에 싣는다 (`scan_now`)."""
+
+    from . import scan_now
+
+    if not any(block.outcome == OUT_RUNNING for block in story.blocks):
+        return {}
+    now = scan_now.read(Path(data_dir))
+    return now.reading if now is not None and now.run_id == story.run_id else {}
 
 
 def week_usage(data_dir: Path, events) -> Optional[object]:
     """지난 이레의 밤 · 주말 실행이 세기마다 돈 시간의 합 (`loadguard.Usage`, 없으면 None) - 오류 보고가 쓴다."""
 
-    from . import loadguard, scan_lock
+    from . import scan_lock
 
     if not scan_store.db_path(Path(data_dir)).exists():
         return None
@@ -680,18 +743,21 @@ def _column(row, name: str):
     return row[name] if name in row.keys() else None
 
 
-# 끝난 계정의 시간대별 양 - `{"run": (자료 폴더, 실행), (계정, 시작, 끝): [...]}` (실행이 바뀌면 비운다)
+# 끝난 계정의 시간대별 양 - `{"run": (자료 폴더, 실행), (계정, 시작, 끝): (폴더, 결과 줄)}` (실행이 바뀌면 비운다)
 _HOURS_CACHE: Dict = {}
 
 
-def _add_hours(data_dir: Path, story: Story, rows) -> None:
-    """계정마다 그 실행에서 시간마다 끝낸 폴더 (체크포인트의 `scanned_at`). 끝 기록이 없는(도는 중 ·
-    끊긴) 계정은 잰 폴더 수도 이것으로 채운다. 못 읽어도 이야기는 선다."""
+def _add_hours(data_dir: Path, story: Story, rows) -> Dict[str, list]:
+    """계정마다 그 실행에서 시간마다 끝낸 폴더 (체크포인트의 `scanned_at`)와 결과에 넣은 파일. 끝 기록이 없는(도는 중 ·
+    끊긴) 계정은 잰 폴더 수도 이것으로 채운다. 못 읽어도 이야기는 선다.
 
-    started = {row["account_id"]: (row["started_at"], row["ended_at"], row["status"])
+    읽은 결과 줄을 돌려준다 `{계정: [(때, 파일, KB)]}` (`scan_store.unit_files`)."""
+
+    started = {row["account_id"]: (row["started_at"], _until(row, story), row["status"])
                for row in rows if row["started_at"]}
+    units: Dict[str, list] = {}
     if not started:
-        return
+        return units
     if _HOURS_CACHE.get("run") != (str(data_dir), story.run_id):
         _HOURS_CACHE.clear()
         _HOURS_CACHE["run"] = (str(data_dir), story.run_id)
@@ -703,11 +769,14 @@ def _add_hours(data_dir: Path, story: Story, rows) -> None:
                 since, until, status = started[block.account_id]
                 # 끝난 계정은 바뀌지 않는다 - 도는 밤에 1분마다 다시 읽을 때 도는 계정만 센다
                 key = (block.account_id, since, until)
-                hours = _HOURS_CACHE.get(key)
-                if hours is None:
-                    hours = journal.hourly(conn, block.account_id, since, until)
+                held = _HOURS_CACHE.get(key)
+                if held is None:
+                    held = (journal.hourly(conn, block.account_id, since, until),
+                            scan_store.unit_files(conn, block.account_id, since, until))
                     if until and status != journal.RUNNING:
-                        _HOURS_CACHE[key] = hours
+                        _HOURS_CACHE[key] = held
+                hours, units[block.account_id] = held
+                block.hour_files = _files_by_hour(units[block.account_id])
                 for hour, dirs, kb in hours:
                     local = _local(f"{hour}:00:00+00:00")
                     if local is not None:
@@ -718,6 +787,18 @@ def _add_hours(data_dir: Path, story: Story, rows) -> None:
         import logging
 
         logging.getLogger(__name__).debug("시간대별 양을 읽지 못했습니다", exc_info=True)
+    return units
+
+
+def _files_by_hour(units) -> List[Tuple[datetime, int, int]]:
+    hours: Dict[datetime, List[int]] = {}
+    for when, files, kb in units:
+        local = _local(when)
+        if local is not None and files is not None:
+            tally = hours.setdefault(_floor(local), [0, 0])
+            tally[0] += files
+            tally[1] += kb
+    return [(hour, files, kb) for hour, (files, kb) in sorted(hours.items())]
 
 
 def _clock(moment: Optional[datetime]) -> str:
@@ -829,8 +910,6 @@ def _why_not_reached(story: Story, block: Block, lane: List[Block], died: Option
 
 
 def _add_guard(story: Story, events) -> None:
-    from . import loadguard
-
     for event in events or ():
         if str(event.get("run_id") or "") != story.run_id:
             continue

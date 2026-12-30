@@ -1464,16 +1464,44 @@ def save(data_dir: Path, result: TestResult) -> Optional[Path]:
 
 
 def load_last(data_dir: Path) -> Optional[TestResult]:
+    """이 장비의 마지막 시험."""
+
+    return _read_result(result_path(data_dir))
+
+
+def _read_result(path: Path) -> Optional[TestResult]:
     import json
 
     try:
-        data = json.loads(result_path(data_dir).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return TestResult.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError, AttributeError):
         return None
+
+
+def _result_files(data_dir: Path) -> List[Path]:
     try:
-        return TestResult.from_dict(data)
-    except (TypeError, ValueError):
-        return None
+        return sorted((Path(data_dir) / "logs").glob("loadtest-*.json"))
+    except OSError:
+        return []
+
+
+def load_all(data_dir: Path) -> List[TestResult]:
+    """모든 장비의 마지막 시험, 새것부터 - 창을 띄운 장비와 스캔이 도는 장비가 다를 수 있다 (`read_speed`)."""
+
+    results = [result for result in map(_read_result, _result_files(data_dir)) if result is not None]
+    return sorted(results, key=lambda result: result.started_at, reverse=True)
+
+
+def stamp(data_dir: Path) -> tuple:
+    """시험 결과가 바뀌었나를 가릴 값 - 파일마다 이름과 고친 때."""
+
+    marks = []
+    for path in _result_files(data_dir):
+        try:
+            marks.append((path.name, path.stat().st_mtime_ns))
+        except OSError:
+            continue
+    return tuple(marks)
 
 
 # ---------------------------------------------------------------------------

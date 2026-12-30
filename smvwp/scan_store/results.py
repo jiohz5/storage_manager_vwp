@@ -790,6 +790,22 @@ def measured_files(conn: sqlite3.Connection, account_id: str, generation: int) -
     return row["total"] if row and row["total"] is not None else None
 
 
+def unit_files(conn: sqlite3.Connection, account_id: str, since: str, until: Optional[str] = None) -> List[tuple]:
+    """그 계정이 `since` ~ `until` (UTC ISO) 에 넣은 재는 단위 `[(때, 파일 수, KB)]`, 때의 차례로.
+
+    체크포인트의 시간대별 양(`run_accounts.hourly`)과 달리 15분에 끊긴 폴더에서 먼저 끝난 조각도 든다. 파일 수는 `du` 엔진이면
+    None. 옛 바퀴는 지워지므로(`prune_old_generations`) 오래된 실행은 비어 있다."""
+
+    found: List[tuple] = []
+    for generation in laps.generations(conn, account_id):
+        rows = [(row["completed_at"], row["file_count"], int(row["size_kb"] or 0)) for row in
+                unit_rows(conn, account_id, generation, "completed_at, file_count, size_kb") if row["completed_at"]]
+        found += [row for row in rows if row[0] >= since and (until is None or row[0] <= until)]
+        if rows and max(row[0] for row in rows) < since:
+            break                       # 이보다 옛 바퀴는 더 전에 끝났다
+    return sorted(found, key=lambda row: row[0])
+
+
 def comparable_change(
     conn: sqlite3.Connection,
     account_id: str,

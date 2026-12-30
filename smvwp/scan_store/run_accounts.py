@@ -63,12 +63,16 @@ def split_note(note) -> "tuple[str, str]":
 
 @dataclass
 class Clock:
-    """계정 하나가 그 실행에서 시간을 어디에 썼나 (`detail_scan.ScanClock` 이 모은다)."""
+    """계정 하나가 그 실행에서 시간을 어디에 썼나, 그동안 몇 개를 읽었나 (`detail_scan.begin_clock` 부터 모은다)."""
 
-    items: int = 0
-    walk_seconds: float = 0.0
+    items: int = 0                         # 읽은 파일 + 폴더
+    files: Optional[int] = None            # 읽은 파일 - 순회 엔진만 센다 (`du` 면 모른다)
+    kept_files: Optional[int] = None       # 그 가운데 폴더 기억에서 꺼낸 것 (백업 계정)
+    measured_files: Optional[int] = None   # 그 가운데 결과가 된 것 - 15분에 끊긴 폴더는 못 끝낸 곳을 다시 읽는다
+    walk_seconds: float = 0.0              # 걸은 시간 (안전장치로 선 동안은 뺀 것)
     save_seconds: float = 0.0
     wait_seconds: float = 0.0
+    held_seconds: float = 0.0              # 안전장치로 선 시간 (폴더 사이 · 걷던 자리)
     note: str = ""   # 체크포인트를 못 넣어 멈췄으면 그 까닭 (`note_text`)
 
 
@@ -143,16 +147,19 @@ def ended(conn: sqlite3.Connection, run_id: str, account_id: str, status: str, g
         ).fetchone()[0] or 0)
     conn.execute(
         "UPDATE scan_run_accounts SET status = ?, ended_at = ?, done_dirs = ?, failed_dirs = ?, "
-        "partial_dirs = ?, left_dirs = ?, note = ?, items = ?, walk_seconds = ?, save_seconds = ?, "
-        "wait_seconds = ? WHERE run_id = ? AND account_id = ?",
-        (status, at, done, failed, partial, left, note,
-         None if clock is None else int(clock.items),
-         None if clock is None else round(float(clock.walk_seconds), 1),
-         None if clock is None else round(float(clock.save_seconds), 1),
-         None if clock is None else round(float(clock.wait_seconds), 1),
-         run_id, account_id),
+        "partial_dirs = ?, left_dirs = ?, note = ?, items = ?, files = ?, kept_files = ?, measured_files = ?, "
+        "walk_seconds = ?, save_seconds = ?, wait_seconds = ?, held_seconds = ? WHERE run_id = ? AND account_id = ?",
+        (status, at, done, failed, partial, left, note, *_clock_columns(clock), run_id, account_id),
     )
     conn.commit()
+
+
+def _clock_columns(clock: Optional[Clock]) -> tuple:
+    if clock is None:
+        return (None,) * 8
+    return (int(clock.items), clock.files, clock.kept_files, clock.measured_files,
+            *(round(float(seconds), 1) for seconds in (
+                clock.walk_seconds, clock.save_seconds, clock.wait_seconds, clock.held_seconds)))
 
 
 def interrupt_running(conn: sqlite3.Connection, run_id: str) -> int:

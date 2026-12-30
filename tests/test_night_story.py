@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from smvwp import config as config_module
-from smvwp import detail_scan, night_story, nightly_scan, scan_order, scan_store
+from smvwp import detail_scan, night_story, nightly_scan, read_speed, scan_order, scan_store
 from smvwp.scan_store import run_accounts as journal
 from tests.test_nightly_scan import FakeCommandRunner
 
@@ -301,6 +301,25 @@ class SummaryNightTests(unittest.TestCase):
         self.assertFalse(self.page.night_note.isHidden())
         self.assertIn("other 은 이 실행의 차례에 없었습니다", self.page.night_note.text())
 
+    def test_the_chosen_account_says_how_many_files_and_how_fast(self):
+        """2026-12-31 사용자 "파일이 몇 개고 분당 몇 개의 파일을 어느 세기로 · 기대되는 속도로 읽었는지". 계정을 고르지
+        않은 요약에는 없다 - 계정끼리 더하거나 견주지 않는다 (12-21)."""
+
+        story = self.story()
+        story.blocks[0].speed = read_speed.Speed(
+            files=60_000_000, folders=6_000_000, measured=60_000_000, seconds=3600.0, level="4x16", level_share=1.0,
+            top="7x16", strengths={"3x16": 3600.0}, together=3.0, expected=20_000.0, ratio=0.93)
+        told = ["파일 6,000만개", "분당 100만개", "4x16 · 7x16 에서 낮춤", "기대만큼 93%"]
+        self.page.show_night(story, "p1", "proj_a")
+        chips = self.chip_texts()
+        self.assertEqual([text for text in chips if text in told], told)
+        self.assertNotIn("함께 최대 1", chips, "계정 하나만 보면 늘 1 이다 - 몇 개가 함께 돌았나는 세기 알약의 툴팁에")
+        self.assertIn("파일 6,000만개 · 분당 100만개", self.page.night_line.items()[0][6])
+        self.page.show_night(story)
+        self.assertFalse([text for text in self.chip_texts() if text in told])
+        self.page.show_night(story, "b1", "pd_backup")
+        self.assertFalse([text for text in self.chip_texts() if "분당" in text], "모르면 말하지 않는다")
+
     def test_a_run_without_journal_says_it_starts_next_scan(self):
         self.page.show_night(self.story(journaled=False))
         self.assertFalse(self.page.night_note.isHidden())
@@ -311,14 +330,16 @@ class SummaryNightTests(unittest.TestCase):
         self.page.show_night(None)
         self.assertTrue(self.page.night_box.isHidden())
 
-    def test_clicking_a_block_opens_that_account_runs(self):
-        from smvwp.gui.scan_pages import TAB_RUNS
+    def test_clicking_a_block_opens_that_account_in_the_overview(self):
+        """툴팁은 '이 계정의 실행 기록' 이라는데 'run 폴더별' 이 열렸다 - 계정마다 한 일은 현황에 있다."""
+
+        from smvwp.gui.scan_pages import TAB_OVERVIEW
 
         chosen = []
         self.page.finding_chosen.connect(lambda account_id, tab: chosen.append((account_id, tab)))
         self.page.show_night(self.story())
         self.page.night_line.chosen.emit("b1")
-        self.assertEqual(chosen, [("b1", TAB_RUNS)])
+        self.assertEqual(chosen, [("b1", TAB_OVERVIEW)])
 
 
 if __name__ == "__main__":

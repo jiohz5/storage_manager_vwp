@@ -139,7 +139,8 @@ class RawStopTests(unittest.TestCase):
 
     def test_the_gated_question_hands_its_plain_question_to_the_walk(self):
         waited = []
-        gate = type("Gate", (), {"wait": lambda self: waited.append(1), "permit": lambda self: 1})()
+        gate = type("Gate", (), {"wait": lambda self: waited.append(1), "permit": lambda self: 1,
+                                 "paused": lambda self: 0.0})()
         plain = lambda: False  # noqa: E731
         ask = nightly_scan._gated(gate, plain)
         self.assertIs(nightly_scan.raw_stop(ask), plain)

@@ -863,14 +863,16 @@ class FitBar(QWidget):
     """하루에 한 바퀴의 몇 % - 몫(밤 · 낮)을 이어 칠하고, 꼭 한 바퀴(100%) 자리에 세로 금.
 
     한 바퀴를 넘으면 막대가 금 너머로 가고, 모자라면 금 앞에서 멈춘다 - 글자를 읽지 않아도
-    '되나 안 되나' 가 보인다 (`daily_pass`)."""
+    '되나 안 되나' 가 보인다 (`daily_pass`). `thin` 은 표의 칸 안에 - 기대한 빠르기를 금으로 (`read_speed`)."""
 
     HEIGHT = 18
+    THICK = 10
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, thin: bool = False):
         super().__init__(parent)
         self.parts: List[Tuple[float, str]] = []
-        self.setFixedHeight(self.HEIGHT)
+        self.thick = 5 if thin else self.THICK
+        self.setFixedHeight(11 if thin else self.HEIGHT)
         self.setMinimumWidth(120)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setStyleSheet("background: transparent;")
@@ -896,17 +898,17 @@ class FitBar(QWidget):
         width, height = self.width(), self.height()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        top = (height - 10) / 2
+        top = (height - self.thick) / 2
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(theme.BORDER))
-        painter.drawRoundedRect(QRectF(0, top, width, 10), 5, 5)
+        painter.drawRoundedRect(QRectF(0, top, width, self.thick), self.thick / 2, self.thick / 2)
         x = 0.0
         for fraction, color in self.parts:
             span = width * fraction / self.scale
             if span <= 0:
                 continue
             painter.setBrush(QColor(color))
-            painter.drawRect(QRectF(x, top, min(span, width - x), 10))
+            painter.drawRect(QRectF(x, top, min(span, width - x), self.thick))
             x += span
         pen = QPen(QColor(theme.TEXT))
         pen.setWidthF(2.0)
@@ -932,28 +934,30 @@ def blend(color: str, alpha: float, ground: Optional[str] = None) -> str:
 class PassBar(QWidget):
     """이 바퀴 - 앞서 잰 몫은 계정 색을 옅게, 이 밤에 잰 몫은 짙게 (사이 2px 틈) + 오른쪽 글자.
 
-    2026-12-18 사용자 "계정별로 색상 구분해서 몇 % 돌았는지 · 하루 만에 몇 % 돌았는지"."""
+    2026-12-18 사용자 "계정별로 색상 구분해서 몇 % 돌았는지 · 하루 만에 몇 % 돌았는지". `stacked` 면 글이 막대 위에
+    (칸이 많은 표에서 폭을 아낀다)."""
 
     TEXT_WIDTH = 138
 
-    def __init__(self, before: float, tonight: float, color: str, text: str, parent=None):
+    def __init__(self, before: float, tonight: float, color: str, text: str, parent=None, stacked: bool = False):
         super().__init__(parent)
+        self.stacked = stacked
         self.before = max(0.0, min(1.0, before))
         self.tonight = max(0.0, min(1.0 - self.before, tonight))
         self._color = color
         self.text = text
-        self.setMinimumWidth(self.TEXT_WIDTH + 90)
+        self.setMinimumWidth(self.TEXT_WIDTH + (4 if stacked else 90))
         self.setStyleSheet("background: transparent;")
 
     def sizeHint(self) -> QSize:
-        return QSize(self.TEXT_WIDTH + 130, 26)
+        return QSize(self.TEXT_WIDTH + 4, 34) if self.stacked else QSize(self.TEXT_WIDTH + 130, 26)
 
     @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        track = max(0, self.width() - self.TEXT_WIDTH - 10)
-        top = (self.height() - 8) / 2
+        track = max(0, self.width() - (4 if self.stacked else self.TEXT_WIDTH + 10))
+        top = self.height() / 2 + 6 if self.stacked else (self.height() - 8) / 2
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(theme.BORDER))
         painter.drawRoundedRect(QRectF(0, top, track, 8), 4, 4)
@@ -966,13 +970,16 @@ class PassBar(QWidget):
             painter.setBrush(QColor(self._color))
             painter.drawRoundedRect(QRectF(before + gap, top, max(4.0, track * self.tonight - gap), 8), 4, 4)
         painter.setPen(QColor(theme.TEXT))
-        painter.drawText(QRectF(track + 8, 0, self.TEXT_WIDTH, self.height()),
-                         Qt.AlignRight | Qt.AlignVCenter, self.text)
+        if self.stacked:
+            painter.drawText(QRectF(0, 0, self.width(), top - 2), Qt.AlignLeft | Qt.AlignBottom, self.text)
+        else:
+            painter.drawText(QRectF(track + 8, 0, self.TEXT_WIDTH, self.height()),
+                             Qt.AlignRight | Qt.AlignVCenter, self.text)
         painter.end()
 
 
 class HourRow:
-    """시간대별 표의 한 줄 - 계정 하나. `cells` 는 `{칸 번호: (폴더, KB)}`."""
+    """시간대별 표의 한 줄 - 계정 하나. `cells` 는 `{칸 번호: (파일, KB)}` - 파일 수를 모르는 실행이면 폴더."""
 
     def __init__(self, account_id: str, name: str, color: str, cells, total: str, total_sub: str, tip: str = ""):
         self.account_id = account_id
@@ -985,7 +992,7 @@ class HourRow:
 
 
 class HourGrid(QWidget):
-    """시간대별로 어느 계정이 얼마나 - 줄은 계정 (색 · 이름), 칸은 시간 (폴더 수 · 크기), 오른쪽은 계정의 합,
+    """시간대별로 어느 계정이 얼마나 - 줄은 계정 (색 · 이름), 칸은 시간 (파일 수 · 크기), 오른쪽은 계정의 합,
     아래는 시간의 합. 칸은 그 계정 색으로, 많이 잰 칸일수록 짙게.
 
     2026-12-18 사용자 "상세 스캔 한 바퀴가 눈에 잘 안 들어와 - 22시부터 07시까지 시간대별로 무슨 계정을
@@ -1009,13 +1016,14 @@ class HourGrid(QWidget):
         self.sum_total = ("", "")
         self.now_index: Optional[int] = None
         self.tips = {}
+        self.amount_text = formatting.format_count
         self.setMouseTracking(True)
         self.setStyleSheet("background: transparent;")
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
 
     def set_grid(self, hours: Sequence[datetime], rows: Sequence[HourRow], sum_label: str,
                  sum_total: Tuple[str, str], cell_tip, now_index: Optional[int] = None) -> None:
-        """`cell_tip(줄, 시각, 폴더, KB) -> 글` 이 칸마다 툴팁을 만든다."""
+        """`cell_tip(줄, 시각, 수, KB) -> 글` 이 칸마다 툴팁을 만든다."""
 
         self.hours = list(hours)
         self.rows = list(rows)
@@ -1027,8 +1035,8 @@ class HourGrid(QWidget):
         self.tips = {}
         for r, row in enumerate(self.rows):
             for i, hour in enumerate(self.hours):
-                dirs, kb = row.cells.get(i, (0, 0))
-                self.tips[(r, i)] = cell_tip(row, hour, dirs, kb)
+                count, kb = row.cells.get(i, (0, 0))
+                self.tips[(r, i)] = cell_tip(row, hour, count, kb)
         self.setFixedSize(self.sizeHint())
         self.update()
 
@@ -1037,7 +1045,7 @@ class HourGrid(QWidget):
         return QSize(width, self.HEAD_HEIGHT + self.ROW_HEIGHT * (len(self.rows) + 1) + 4)
 
     def _peak(self) -> int:
-        return max([dirs for row in self.rows for dirs, _kb in row.cells.values()] or [0])
+        return max([count for row in self.rows for count, _kb in row.cells.values()] or [0])
 
     def cell_rect(self, row: int, column: int) -> QRectF:
         return QRectF(self.NAME_WIDTH + column * self.CELL_WIDTH + self.GAP / 2,
@@ -1099,14 +1107,14 @@ class HourGrid(QWidget):
             painter.drawText(QRectF(22, y, self.NAME_WIDTH - 26, self.ROW_HEIGHT), Qt.AlignLeft | Qt.AlignVCenter, name)
             for i in range(len(self.hours)):
                 rect = self.cell_rect(r, i)
-                dirs, kb = row.cells.get(i, (0, 0))
-                fill = blend(row.color, 0.18 + 0.67 * dirs / peak) if dirs else theme.SURFACE_SUNKEN
+                count, kb = row.cells.get(i, (0, 0))
+                fill = blend(row.color, 0.18 + 0.67 * count / peak) if count else theme.SURFACE_SUNKEN
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(QColor(fill))
                 painter.drawRoundedRect(rect, 4, 4)
-                if dirs:
+                if count:
                     ink = theme.ink_on(fill)
-                    self._two_lines(painter, rect, f"{dirs:,}", formatting.format_kb(kb).replace(" ", ""),
+                    self._two_lines(painter, rect, self.amount_text(count), formatting.format_kb(kb).replace(" ", ""),
                                     ink, ink)
             self._two_lines(painter, QRectF(right + 8, y, self.TOTAL_WIDTH - 8, self.ROW_HEIGHT),
                             row.total, row.total_sub, theme.TEXT, theme.TEXT_MUTED, Qt.AlignLeft)
@@ -1122,10 +1130,10 @@ class HourGrid(QWidget):
         painter.setPen(QColor(theme.TEXT_MUTED))
         painter.drawText(QRectF(4, y, self.NAME_WIDTH - 8, self.ROW_HEIGHT), Qt.AlignLeft | Qt.AlignVCenter,
                          self.sum_label)
-        for i, (dirs, kb) in enumerate(self.sums):
-            if dirs:
+        for i, (count, kb) in enumerate(self.sums):
+            if count:
                 rect = QRectF(self.NAME_WIDTH + i * self.CELL_WIDTH, y, self.CELL_WIDTH, self.ROW_HEIGHT)
-                self._two_lines(painter, rect, f"{dirs:,}", formatting.format_kb(kb).replace(" ", ""),
+                self._two_lines(painter, rect, self.amount_text(count), formatting.format_kb(kb).replace(" ", ""),
                                 theme.TEXT, theme.TEXT_MUTED)
         self._two_lines(painter, QRectF(right + 8, y, self.TOTAL_WIDTH - 8, self.ROW_HEIGHT),
                         self.sum_total[0], self.sum_total[1], theme.TEXT, theme.TEXT_MUTED, Qt.AlignLeft)

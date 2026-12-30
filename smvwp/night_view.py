@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from . import atomic, night_story, scan_lock
+from . import atomic, night_story, read_speed, scan_lock
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +63,10 @@ def _story(body: Optional[dict]) -> Optional["night_story.Story"]:
     blocks = []
     for item in values.get("blocks") or []:
         block = _fields(night_story.Block, item)
-        block["hours"] = [(datetime.fromisoformat(hour), dirs, kb) for hour, dirs, kb in block.get("hours") or []]
+        for key in ("hours", "hour_files"):
+            block[key] = [(datetime.fromisoformat(hour), count, kb) for hour, count, kb in block.get(key) or []]
+        if block.get("speed") is not None:
+            block["speed"] = read_speed.Speed(**_fields(read_speed.Speed, block["speed"]))
         block["why"] = (block["why"][0], dict(block["why"][1])) if block.get("why") else ("", {})
         if block.get("pass_dirs"):
             block["pass_dirs"] = tuple(block["pass_dirs"])
@@ -93,7 +96,9 @@ def tell(data_dir: Path) -> Tuple[Optional["night_story.Story"], List["night_sto
     night = night_story.load(data_dir, events, live_run_id=live_id)
     history = night_story.history(data_dir, guard_events=events, live_run_id=live_id)
     night_story.share_passes(night, history)
-    return night, history, night_story.live(data_dir, live_id) if other_run(night, live_id) else None
+    live = night_story.live(data_dir, live_id) if other_run(night, live_id) else None
+    read_speed.compare([live], history)
+    return night, history, live
 
 
 def other_run(night, live_id: str) -> bool:

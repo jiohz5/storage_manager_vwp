@@ -494,7 +494,13 @@ _COLUMNS_ADDED = {
     # "왜 끝 기록이 없는지 · 차례 전에 끝난 이유는 · 색인이나 다른 기능 때문인지도 확인").
     "scan_run_accounts": {
         "note": "TEXT",            # 끝난 까닭 코드 (`run_accounts.NOTE_*`) + '|' + 세부
-        "items": "INTEGER",        # 걸은 파일 + 폴더 수
+        # 걸은 파일 + 폴더 수. 판 .18.1 ~ .30.2 는 이것이 늘 0 이었다 (순회가 센 수를 옮기지 않았다).
+        "items": "INTEGER",
+        # 2026-12-31 사용자 "파일이 몇 개고 분당 몇 개의 파일을 어느 세기로 · 기대되는 속도로 읽었는지" (`read_speed`)
+        "files": "INTEGER",           # 걸은 파일 (`du` 엔진이면 비어 있다)
+        "kept_files": "INTEGER",      # 그 가운데 폴더 기억에서 꺼낸 것 - 다시 읽지 않았다 (백업 계정)
+        "measured_files": "INTEGER",  # 그 가운데 결과가 된 것 (끊긴 폴더를 다시 읽은 몫을 뺀 것)
+        "held_seconds": "REAL",       # 부하 안전장치로 선 시간. 비었으면 옛 줄 - 걸은 시간에 선 동안이 들어 있다
         "walk_seconds": "REAL",    # 파일서버를 걸은 시간 (체크포인트마다 더함)
         "save_seconds": "REAL",    # 잰 것을 스캔 DB 에 넣은 시간 (잠김을 기다린 것 포함)
         "wait_seconds": "REAL",    # 그 가운데 DB 가 잠겨 쉬었다 다시 한 시간

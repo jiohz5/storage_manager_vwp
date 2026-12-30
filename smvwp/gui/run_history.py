@@ -3,7 +3,7 @@
 2026-12-24 사용자 "최근 7일 밤에 한 일이 더 자세히 보여야 돼" · "지금 낮 스캔을 수동 실행해도 뭔지 모르겠음".
 
 - 밤 하나가 한 칸 (`HistoryBox`) - 결과 알약, 갈래 그림(빈 곳은 왜 비었는지 글로), 실행마다 왜 끝났는지 한두 문장,
-  펼치면 계정마다 한 줄(결과 · 때 · 잰 폴더 · 까닭). 맨 앞 칸은 펼친 채.
+  펼치면 계정마다 한 줄(결과 · 때 · 파일 · 분당 파일 · 까닭). 맨 앞 칸은 펼친 채.
 - 도는 스캔이 있으면 현황 맨 위에 카드 하나 (`LiveCard`) - 무슨 스캔이 어느 계정을 어디까지."""
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import Dict, List, Optional
 from ..qt.QtCore import Qt, pyqtSignal
 from ..qt.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from .. import i18n, run_history
+from .. import i18n, read_speed, run_history
 from ..night_story import OUT_CARRY, OUT_CUT, OUT_DONE, OUT_FAILED, OUT_RUNNING, OUT_SKIPPED
 from . import theme, widgets
 from .overview_widgets import Chip, LaneChart, LaneSpan, PassBar, Swatch
@@ -36,6 +36,27 @@ def _chip(text: str, kind: str, tip: str = "") -> Chip:
     if tip:
         chip.setToolTip(tip)
     return chip
+
+
+class SpeedCell(QWidget):
+    """얼마나 빨리 읽었나 - 글과, 기대한 것의 몇 % 인지 알약 (`chip`, 없으면 % 만). 툴팁에 세기 · 견준 부하 시험
+    (`read_speed`)."""
+
+    def __init__(self, text: str, speed, parent=None, chip=None):
+        super().__init__(parent)
+        self.setStyleSheet("background: transparent;")
+        box = QHBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(6)
+        box.addWidget(_label("muted", text), 0, Qt.AlignTop)
+        chip = chip or read_speed.percent_chip(speed)
+        if chip is not None:
+            box.addWidget(_chip(*chip), 0, Qt.AlignTop)
+        box.addStretch(1)
+        if speed is not None and speed.per_minute is not None:
+            tip = "\n".join(part for part in (read_speed.tip(speed), read_speed.level_tip(speed).split("\n")[0]) if part)
+            for widget in (self, *self.findChildren(QLabel)):
+                widget.setToolTip(tip)
 
 
 class _Name(QWidget):
@@ -138,7 +159,7 @@ class HistoryBox(QFrame):
         self.grid.setContentsMargins(0, 4, 0, 0)
         self.grid.setHorizontalSpacing(14)
         self.grid.setVerticalSpacing(7)
-        self.grid.setColumnStretch(5, 1)
+        self.grid.setColumnStretch(6, 1)
         self.line_widgets: List[tuple] = []
         box.addWidget(self.detail)
         self._filled = False
@@ -184,7 +205,7 @@ class HistoryBox(QFrame):
 
     def _fill(self) -> None:
         self._filled = True
-        for column, key in enumerate(("account", "result", "when", "took", "dirs", "why")):
+        for column, key in enumerate(("account", "result", "when", "took", "files", "speed", "why")):
             self.grid.addWidget(_label("caption", i18n.t(f"history.col.{key}")), 0, column)
         for index, line in enumerate(run_history.lines(self.rows), start=1):
             row = line.rows[0]
@@ -195,18 +216,21 @@ class HistoryBox(QFrame):
             chip = _chip(text, kind)
             when = _label("muted", run_history.row_when(row, self.stretch.dated))
             took = _label("muted", run_history.row_took(row))
-            dirs, why = _label("muted", run_history.row_dirs(row)), _label("", line.why, wrap=True)
+            files_text, files_tip = run_history.row_files(row)
+            files, speed = _label("muted", files_text), SpeedCell(read_speed.rate_text(row.speed), row.speed)
+            files.setToolTip(files_tip)
+            why = _label("", line.why, wrap=True)
             why.setTextInteractionFlags(Qt.TextSelectableByMouse)
             if line.tip:
                 why.setToolTip(line.tip)
             self.grid.addWidget(name, index, 0, Qt.AlignTop)
             self.grid.addWidget(chip, index, 1, Qt.AlignTop | Qt.AlignLeft)
             if row.spans:
-                for column, widget in enumerate((when, took, dirs, why), start=2):
+                for column, widget in enumerate((when, took, files, speed, why), start=2):
                     self.grid.addWidget(widget, index, column, Qt.AlignTop)
-            else:             # 시작하지 못했다 - 때와 폴더가 없으니 까닭이 그 자리까지
-                self.grid.addWidget(why, index, 2, 1, 4, Qt.AlignTop)
-            self.line_widgets.append((name, chip, when, took, dirs, why))
+            else:             # 시작하지 못했다 - 때와 파일이 없으니 까닭이 그 자리까지
+                self.grid.addWidget(why, index, 2, 1, 5, Qt.AlignTop)
+            self.line_widgets.append((name, chip, when, took, files, speed, why))
 
 
 class HistoryList(QWidget):
@@ -248,9 +272,17 @@ class HistoryList(QWidget):
         return (self.filter.current(), i18n.get_language(), theme.is_dark(), tuple(sorted(self._colors.items())),
                 tuple((item.key, item.missing, item.opens <= self._now < item.closes,
                        tuple((story.run_id, story.status, str(story.ended), len(story.blocks),
-                              tuple((block.account_id, block.outcome, str(block.started)) for block in story.blocks))
+                              tuple((block.account_id, block.outcome, str(block.started), self._told(block))
+                                    for block in story.blocks))
                              for story in item.runs)) for item in items),
                 self._now.replace(second=0, microsecond=0) if live else None)
+
+    @staticmethod
+    def _told(block) -> tuple:
+        """끝난 계정의 빠르기 - 새 부하 시험이 나오면 판정이 바뀐다. 재는 중이면 늘 바뀌므로 분마다 다시 그릴 때 함께."""
+
+        speed = block.speed
+        return () if speed is None or block.ended is None else (speed.files, speed.ratio, speed.verdict)
 
     def _rebuild(self) -> None:
         items = self._stretches[self.filter.current() or NIGHTS]
@@ -348,9 +380,11 @@ class LiveCard(QFrame):
             else:
                 left = f"{run_history.clock(row.started)} → {run_history.clock(row.ended)}" if row.started else "-"
             left_label = _label("muted", left)
-            for column, widget in enumerate((name, chip, bar, left_label)):
+            speed = SpeedCell(self._speed_text(row.speed), row.speed, chip=read_speed.verdict_chip(row.speed))
+            for column, widget in enumerate((name, chip, bar, speed, left_label)):
                 self.grid.addWidget(widget, index, column, Qt.AlignVCenter)
-            self.lines.append((name, chip, bar, left_label))
+            speed.setVisible(row.speed is not None and row.speed.count is not None)
+            self.lines.append((name, chip, bar, left_label, speed))
         waiting = [row.name for row in rows if row.result == run_history.QUEUED]
         self.waiting.setVisible(bool(waiting))
         self.waiting.setText(i18n.t("live.waiting_names", names=run_history.names_text(waiting, self.WAITING_SHOWN)))
@@ -362,7 +396,16 @@ class LiveCard(QFrame):
         self.note.setVisible(bool(notes))
         self.note.setText(" ".join(notes))
 
+    @staticmethod
+    def _speed_text(speed) -> str:
+        """`파일 2,400만개 · 분당 105만개` - 여기까지 읽은 것."""
+
+        if speed is None or speed.count is None:
+            return ""
+        parts = [i18n.t("rate.files", count=read_speed.files_text(speed))]
+        return " · ".join(parts + ([read_speed.rate_text(speed)] if speed.per_minute is not None else []))
+
     @property
     def done(self) -> int:
-        return sum(1 for _name, chip, _bar, _left in self.lines if chip.text() == i18n.t(f"history.row.{OUT_DONE}"))
+        return sum(1 for line in self.lines if line[1].text() == i18n.t(f"history.row.{OUT_DONE}"))
 

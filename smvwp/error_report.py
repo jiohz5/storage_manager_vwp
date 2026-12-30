@@ -352,6 +352,29 @@ def strength_item(data_dir: Path, days: int = SCAN_DAYS) -> Optional[Item]:
                 first=min(at, default=None), last=max(at, default=None), story=lines)
 
 
+def speed_lines(data_dir: Path) -> Tuple[str, List[str]]:
+    """지난밤 계정마다 얼마나 빨리 읽었나 - `(한 줄 끝의 코드, 자세히 줄들)`. 느린 계정은 짐작되는 까닭까지 (`read_speed`).
+
+    스캔 DB 를 열 수 없는 창이면 수집이 써 둔 파일에서 (`night_view`)."""
+
+    from . import night_view, read_speed, run_history
+
+    try:
+        night = night_view.tell(Path(data_dir))[0]
+    except Exception:
+        night = night_view.read(Path(data_dir))[0]
+    lines = []
+    for block in sorted((block for block in (night.blocks if night is not None else ()) if block.started is not None),
+                        key=lambda block: (block.started, block.position)):
+        told = read_speed.line(block.speed)
+        if not told:
+            continue
+        lines.append(f"{block.name} {run_history.span_text(block.started, block.ended)} · {told}")
+        if block.speed.verdict in (read_speed.SLOW, read_speed.CRAWL, read_speed.USUAL):
+            lines += ["    " + line for line in read_speed.tip(block.speed).split("\n")]
+    return read_speed.code_token(night), lines
+
+
 MAX_EVENTS = 12
 MAX_SKIPPED = 10
 

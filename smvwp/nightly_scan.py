@@ -1223,7 +1223,7 @@ def _process_account(
 ) -> AccountOutcome:
     started = time.monotonic()
     logger.info("계정 시작 %s (%s)", account.name, account.path)
-    since = _journal_start(conn, run_id, account, lane)
+    since = _journal_start(conn, run_id, account, lane, getattr(should_stop, "paused", None))
     waits = list(ACCOUNT_RETRY_WAITS)
     try:
         while True:
@@ -1325,11 +1325,12 @@ def _journal_write(conn, account, what: str, write) -> None:
             return
 
 
-def _journal_start(conn, run_id: Optional[str], account, lane: Optional[int] = None) -> Optional[str]:
+def _journal_start(conn, run_id: Optional[str], account, lane: Optional[int] = None,
+                   paused: Optional[Callable[[], float]] = None) -> Optional[str]:
     """요약 '지난밤' 의 줄 - 계정을 시작했다, 어느 갈래에서 (`scan_store.run_accounts`). 못 써도 스캔은 돈다.
-    시간을 어디에 쓰나도 여기서부터 잰다 (`detail_scan.begin_clock`)."""
+    시간을 어디에 쓰나도 여기서부터 잰다 (`detail_scan.begin_clock` - `paused` 는 그 갈래가 안전장치로 선 시간)."""
 
-    detail_scan.begin_clock(account.account_id)
+    detail_scan.begin_clock(account.account_id, paused)
     if not run_id:
         return None
     try:
@@ -1637,7 +1638,8 @@ def raw_stop(should_stop):
 def _gated(gate, should_stop):
     """폴더로 가기 전 '멈출까?' 를 묻기 전에 차례부터 (`loadwatch.VolumeGate`). 없으면 그대로.
 
-    걷는 중에 물을 '지금 몇 스레드?' (`hold` - 차례를 잃었으면 0) 도 달아 준다 (`_process_baseline`)."""
+    걷는 중에 물을 '지금 몇 스레드?' (`hold` - 차례를 잃었으면 0) 도 달아 준다 (`_process_baseline`). `paused` 는
+    지금까지 선 시간 (밤 기록에 남긴다 - `_journal_start`)."""
 
     if gate is None:
         return should_stop
@@ -1648,6 +1650,7 @@ def _gated(gate, should_stop):
 
     ask.raw_stop = raw_stop(should_stop)
     ask.hold = gate.permit
+    ask.paused = gate.paused
     return ask
 
 
@@ -2128,7 +2131,7 @@ def _run_lane_job(job: _LaneJob) -> Optional[AccountOutcome]:
     own_board = not scan_now.BOARD.active
     if own_board:
         _on_the_side("진행 보기", lambda: scan_now.BOARD.begin(
-            data_dir, job.run_id, role=scan_now.ROLE_GROUP, group=job.account.name))
+            data_dir, job.run_id, role=scan_now.ROLE_GROUP, reading=detail_scan.reading, group=job.account.name))
     _LANE_IDLE.clear()
     try:
         if ask() or deadline_reached():
@@ -2934,7 +2937,8 @@ def _scan_under_lock(
                               scan_store.run_accounts.note_text(scan_store.run_accounts.NOTE_NO_ROOTS))
             # 진행 보기가 '무슨 스캔이 몇으로 어디를' 읽는 판 - 우리 몫도 몇 초마다 잰다.
             _on_the_side("진행 보기", lambda: scan_now.BOARD.begin(
-                data_dir, run_id, role=scan_now.ROLE_RUN, live=True, triggered_by=triggered_by,
+                data_dir, run_id, role=scan_now.ROLE_RUN, live=True, reading=detail_scan.reading,
+                triggered_by=triggered_by,
                 daytime=bool(daytime), weekend=bool(weekend_night), started_at=_utc_iso(local_now),
                 mode=mode_of(bool(daytime), bool(weekend_night)),
                 volumes=int(effective_parallel), allowed=int(effective_parallel),

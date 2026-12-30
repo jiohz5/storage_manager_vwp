@@ -18,6 +18,8 @@ commit 하는 값이 든다).
   계정 안 동시), 그리고 **몇 초마다 잰 우리 몫**(`LiveMeter` - 우리 프로세스 그룹의 CPU,
   서버 전체 CPU, NFS ops/s)과 마지막 서버 표본 요약.
 - 볼륨 묶음 자식(`role=group`) 파일: 그 프로세스의 작업자들이 지금 재는 계정·폴더.
+- 둘 다: 그 프로세스가 재는 계정마다 **여기까지 읽은 파일과 읽은 시간** (`detail_scan.reading`, 2026-12-31) - 끝 줄은 계정을
+  끝내야 생기므로, 도는 동안의 '분당 몇 개' 는 여기서만 안다 (`night_story`).
 
 창(진행 보기 · 상세 스캔 머리 · 서버 부하)은 `read` 로 이 파일들만 읽는다. 오래된 파일
 (`STALE_SECONDS` 넘게 안 고쳐진 것 - 죽은 프로세스)은 버린다. 스캔이 끝나면 자기 파일을
@@ -34,7 +36,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from . import atomic
 
@@ -222,11 +224,13 @@ class Board:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._meter: Optional[LiveMeter] = None
+        self._reading: Optional[Callable[[], Dict[str, dict]]] = None
 
     # -- 시작·끝 --
     def begin(self, data_dir: Path, run_id: str, role: str = ROLE_RUN, live: bool = False,
-              **info) -> None:
-        """이 프로세스가 스캔을 맡았다 - 판을 열고 내려 적는 스레드를 띄운다."""
+              reading: Optional[Callable[[], Dict[str, dict]]] = None, **info) -> None:
+        """이 프로세스가 스캔을 맡았다 - 판을 열고 내려 적는 스레드를 띄운다. `reading` 은 계정마다 여기까지 읽은 것
+        (`detail_scan.reading`) - 적을 때마다 부른다. 그것 때문에 더 자주 적지는 않는다."""
 
         self.end()
         with self._lock:
@@ -236,6 +240,7 @@ class Board:
             self._working = {}
             self._dirty = True
             self._meter = LiveMeter() if live else None
+            self._reading = reading
             self._stop = threading.Event()
         if role == ROLE_RUN:
             sweep(data_dir, keep_run=run_id)
@@ -255,7 +260,7 @@ class Board:
             path = self._path()
             self._data_dir = None
             self._working = {}
-            self._meter = None
+            self._meter = self._reading = None
         if path is not None:
             try:
                 path.unlink()
@@ -337,6 +342,7 @@ class Board:
                 return
             doc = dict(self._doc)
             doc["working"] = list(self._working.values())
+            doc["reading"] = self._read_so_far()
             doc["written_at"] = _utc_now().isoformat()
             self._dirty = False
             self._written_at = time.monotonic()
@@ -346,6 +352,15 @@ class Board:
             logger.debug("지금 상태를 적지 못했습니다: %s", path, exc_info=True)
             with self._lock:
                 self._dirty = True   # 다음 번에 다시 - 심장 박동(30초)까지 옛 판을 보이지 않는다
+
+    def _read_so_far(self) -> Dict[str, dict]:
+        if self._reading is None:
+            return {}
+        try:
+            return self._reading()
+        except Exception:  # 세는 쪽 때문에 스캔이 멈추면 안 된다
+            logger.debug("여기까지 읽은 것을 세지 못했습니다", exc_info=True)
+            return {}
 
     def _loop(self) -> None:
         stop = self._stop
@@ -417,6 +432,8 @@ class Now:
     working: List[Working] = field(default_factory=list)
     written_at: Optional[str] = None
     processes: int = 0   # 파일을 남긴 프로세스 수 (부모 + 볼륨 묶음)
+    # 재는 중인 계정 -> 여기까지 `{files, items, kept, measured, walk, held}` (`detail_scan.reading`)
+    reading: Dict[str, dict] = field(default_factory=dict)
 
     @property
     def triggered_by(self) -> str:
@@ -495,6 +512,7 @@ def read(data_dir: Path, now: Optional[datetime] = None) -> Optional[Now]:
         result.sample = parent.get("sample")
         result.written_at = parent.get("written_at")
     for body in mine:
+        result.reading.update(body.get("reading") or {})
         group = str((body.get("info") or {}).get("group") or "")
         for item in body.get("working") or ():
             result.working.append(Working(

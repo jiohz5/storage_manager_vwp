@@ -56,6 +56,15 @@ class _Checks(ThreadWorker):
         return error_report.run_checks(data_dir)
 
 
+class _Speeds(ThreadWorker):
+    """지난밤 계정마다 읽은 빠르기 - 스캔 DB 를 읽으므로 따로 (`error_report.speed_lines`)."""
+
+    THREAD_NAME = "smvwp-error-speed"
+
+    def _work(self, data_dir):
+        return error_report.speed_lines(data_dir)
+
+
 class ReportIssueDialog(QDialog):
     def __init__(self, log: Optional[feedback.FeedbackLog], parent=None, data_dir: Optional[Path] = None):
         super().__init__(parent)
@@ -194,14 +203,18 @@ class ReportIssueDialog(QDialog):
         self._checker = _Checks(self)
         self._checker.finished.connect(self._on_checks)
         self._checker.failed.connect(self._on_check_failed)
+        self._speed_lines: List[str] = []
+        self._speeds = _Speeds(self)
+        self._speeds.finished.connect(self._on_speeds)
         if data_dir is not None:
             self.explain.setPlaceholderText(i18n.t("report_issue.loading"))
             self._scan_errors.start(data_dir)
+            self._speeds.start(data_dir)
 
     # -- 표와 설명 -----------------------------------------------------------
 
     def loading(self) -> bool:
-        return self._scan_errors.is_running() or self._checker.is_running()
+        return any(worker.is_running() for worker in (self._scan_errors, self._checker, self._speeds))
 
     def _fill(self) -> None:
         self.table.setRowCount(len(self.items))
@@ -238,6 +251,15 @@ class ReportIssueDialog(QDialog):
     def _on_scan_failed(self, message: str) -> None:
         self.check_label.setText(i18n.t("report_issue.load_failed", error=message))
 
+    def _on_speeds(self, told) -> None:
+        """한 줄 끝에 빠르기 코드를 잇는다 - 이미 복사했다면 단추의 '복사했습니다' 를 되돌려 다시 누르게."""
+
+        token, self._speed_lines = told
+        if token:
+            self.line.setText(f"{self.line.text()} {token}")
+            self.line.setCursorPosition(0)
+            self.copy_btn.setText(i18n.t("report_issue.copy"))
+
     # -- 점검 · 리포트 -------------------------------------------------------
 
     def check(self) -> None:
@@ -272,6 +294,8 @@ class ReportIssueDialog(QDialog):
         if self._guard_events:
             sections.append((i18n.t("report_issue.detail_guard", days=GUARD_DETAIL_DAYS),
                              [loadguard.event_text(event) for event in self._guard_events]))
+        if self._speed_lines:
+            sections.append((i18n.t("report_issue.detail_speed"), self._speed_lines))
         if self._log is not None:
             lines = feedback.detail_lines(self._log, self.line.text(), sections)
         else:

@@ -137,6 +137,7 @@ from .results import (
     subtree,
     top_paths,
     tree_entries,
+    unit_files,
     verify_files,
 )
 from .task_runs import (
@@ -271,6 +272,7 @@ __all__ = [
     "subtree",
     "top_paths",
     "tree_entries",
+    "unit_files",
     "RUN_NOTE_COMPARED",
     "RUN_NOTE_GONE",
     "RUN_NOTE_NEW",

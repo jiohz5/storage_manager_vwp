@@ -43,7 +43,7 @@ from ..qt.QtWidgets import (
 )
 
 from .. import formatting, i18n, large_files, night_story, path_check, people, scan_digest, scan_store, tiers
-from .. import partial_read, pass_time, path_fit, run_history, unread, workflow
+from .. import partial_read, pass_time, path_fit, read_speed, run_history, unread, workflow
 from . import overview_widgets, path_actions, theme, visuals, widgets
 from .shell import Segmented
 
@@ -614,7 +614,7 @@ class SummaryPage(QWidget):
         self.night_note.setWordWrap(True)
         night.addWidget(self.night_note)
         self.night_line = overview_widgets.RunTimeline()
-        self.night_line.chosen.connect(lambda account_id: self.finding_chosen.emit(account_id, TAB_RUNS))
+        self.night_line.chosen.connect(lambda account_id: self.finding_chosen.emit(account_id, TAB_OVERVIEW))
         # 함께 돈 계정이 많으면 줄이 늘어 창을 밀지 않게 굴린다 (화면 1080 px 이하).
         self.night_scroll = QScrollArea()
         self.night_scroll.setWidgetResizable(True)
@@ -953,7 +953,7 @@ class SummaryPage(QWidget):
             self.night_note.setText(i18n.t("night.not_in_run", account=name or account_id) if missing
                                     else i18n.t("night.not_journaled"))
             return
-        for text, kind, tip in self._night_chips(story):
+        for text, kind, tip in self._night_chips(story, account_id):
             chip = overview_widgets.Chip(text, kind)
             chip.setToolTip(tip)
             self.night_chips.addWidget(chip)
@@ -985,8 +985,9 @@ class SummaryPage(QWidget):
         return i18n.t("night.when", start=start, end=self._clock(story.ended),
                       duration=self._duration_text(seconds))
 
-    def _night_chips(self, story) -> list:
-        """`[(글, 알약 종류, 툴팁)]` - 몫 둘, 결과, 앞당긴 백업, 함께 돈 수, 안전장치."""
+    def _night_chips(self, story, account_id: str = "") -> list:
+        """`[(글, 알약 종류, 툴팁)]` - 몫 둘, 결과, 앞당긴 백업, 함께 돈 수, 안전장치. 계정을 골랐으면 함께 돈 수
+        자리에 그 계정이 읽은 파일 · 분당 파일 · 세기 · 기대 대비."""
 
         chips = []
         names = {}
@@ -1007,12 +1008,31 @@ class SummaryPage(QWidget):
         if pulled:
             chips.append((i18n.t("night.chip.pulled", count=len(pulled)), "tier_warn",
                           i18n.t("night.chip.pulled_tip") + "\n" + ", ".join(block.name for block in pulled)))
-        chips.append((i18n.t("night.chip.lanes", count=story.lanes), "soft",
-                      i18n.t("night.chip.lanes_tip", parallel=story.parallel)))
+        if account_id:
+            chips += [chip for block in story.blocks for chip in self._speed_chips(block.speed)]
+        else:
+            chips.append((i18n.t("night.chip.lanes", count=story.lanes), "soft",
+                          i18n.t("night.chip.lanes_tip", parallel=story.parallel)))
         if story.holds or story.downs:
             chips.append((i18n.t("night.chip.guard", holds=len(story.holds), downs=story.downs), "tier_alert",
                           i18n.t("night.chip.guard_tip", lowest=story.lowest or "-")))
         return chips
+
+    @staticmethod
+    def _speed_chips(speed) -> list:
+        """고른 계정 하나가 얼마나 빨리 읽었나 (`read_speed`) - 모르면 없다."""
+
+        if speed is None or speed.count is None:
+            return []
+        tip = read_speed.tip(speed)
+        chips = [(i18n.t("rate.files", count=read_speed.files_text(speed)), "soft", tip)]
+        if speed.per_minute is not None:
+            chips.append((read_speed.rate_text(speed), "soft", tip))
+        level, verdict = read_speed.level_chip(speed), read_speed.verdict_chip(speed)
+        if level is not None:
+            note = read_speed.level_note(speed)
+            chips.append((f"{level[0]} · {note}" if note else level[0], level[1], read_speed.level_tip(speed)))
+        return chips + ([(*verdict, tip)] if verdict is not None else [])
 
     def _night_tip(self, block) -> str:
         lines = [f"{block.name} · {i18n.t('night.share.' + block.share)}"]
@@ -1025,6 +1045,9 @@ class SummaryPage(QWidget):
                                 partial=block.partial_dirs or 0, left=block.left_dirs or 0))
         if block.volume:
             lines.append(i18n.t("night.tip.volume", volume=block.volume))
+        speed = read_speed.line(block.speed)
+        if speed:
+            lines.append(speed)
         lines.append(i18n.t("night.tip.click"))
         return "\n".join(lines)
 

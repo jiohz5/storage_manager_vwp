@@ -217,8 +217,11 @@ class WalkOutcome:
     stuck: bool = False
     partial: bool = False         # 권한 등으로 일부를 못 읽었는가
     error_message: Optional[str] = None
-    file_count: int = 0
+    file_count: int = 0           # 읽은 파일 - 끊겨 결과에 못 든 폴더의 것까지
     dir_count: int = 0
+    kept_files: int = 0           # 그 가운데 폴더 기억에서 꺼낸 것 (`dir_memo` - 다시 읽지 않았다)
+    measured_files: int = 0       # 그 가운데 측정 단위로 낸 것 (`units`) - 끊기면 나머지는 다시 읽는다
+    parked_seconds: float = 0.0   # 부하 안전장치로 모두 선 시간
     unreadable: int = 0
     # 아래는 진단용 - 스캔 자체는 쓰지 않는다 (`probe` 참고).
     # 가장 큰 파일 `(KB, 경로)` 목록, 큰 것부터. 순회 중에 곁다리로 모은다.
@@ -366,6 +369,7 @@ class ParallelWalker:
         # 지금까지 읽은 것 - 도는 동안 밖에서 들여다본다 (부하 시험의 '지금' 카드, `seen`).
         # 트리 잠금 안에서 디렉터리마다 더한다 - 끝에 합치는 `file_count` 와 따로.
         self._seen_files = 0
+        self._kept_files = 0
         self._seen_dirs = 0
         self._seen_blocks = 0
         # 가장 큰 파일 후보. **최소 힙**이라 [0]이 가장 작은 것이고, 상한을
@@ -386,6 +390,19 @@ class ParallelWalker:
 
         with self._tree_lock:
             return self._seen_files, self._seen_dirs, self._seen_blocks * 512 // 1024
+
+    def kept_files(self) -> int:
+        """지금까지 본 파일 가운데 폴더 기억에서 꺼낸 것."""
+
+        with self._tree_lock:
+            return self._kept_files
+
+    def parked(self) -> float:
+        """지금까지 안전장치로 모두 선 시간 (초) - 아직 서 있으면 지금까지."""
+
+        with self._hold_lock:
+            since = self._parked_since
+            return self.parked_seconds + (time.monotonic() - since if since is not None else 0.0)
 
     # -- 큐 -----------------------------------------------------------
     def _next(self) -> Optional[_Node]:
@@ -778,6 +795,8 @@ class ParallelWalker:
             self.hardlink_files += len(hardlinks)
             self.logical_bytes += logical
             self._seen_files += files
+            if kept is not None:
+                self._kept_files += kept.files
             self._seen_dirs += 1
             self._seen_blocks += blocks
             for candidate in big:
@@ -1076,6 +1095,9 @@ class ParallelWalker:
                 self.unreadable, self._fail_reasons, self._fail_samples, self._fail_kinds),
             file_count=self.file_count,
             dir_count=self.dir_count,
+            kept_files=self._kept_files,
+            measured_files=sum(node.files for node in units),
+            parked_seconds=self.parked(),
             unreadable=self.unreadable,
             largest_files=sorted(self._largest, reverse=True),
             largest_dirs=sorted(self._largest_dirs, reverse=True),
@@ -1105,13 +1127,15 @@ def walk_tree(
     verify=None,
     memo=None,
     hold: Optional[Callable[[], int]] = None,
+    begun: Optional[Callable[["ParallelWalker"], None]] = None,
 ) -> WalkOutcome:
     """`du -k --max-depth=N` 자리에 그대로 쓸 수 있는 순회. `names` 가 있으면 본 이름도 넘긴다.
 
     `exclude_names` 는 이름이 꼭 그것인 폴더를, `exclude` 는 이름을 받아 참이면 그 폴더를
-    훑지 않는다 (스냅샷 - `snapshots.is_snapshot_dir`)."""
+    훑지 않는다 (스냅샷 - `snapshots.is_snapshot_dir`). `begun` 은 걷기 전에 그 순회를 받는다 (도는 중에
+    `seen` 을 물을 수 있게)."""
 
-    return ParallelWalker(
+    walk = ParallelWalker(
         path,
         max_depth=max_depth,
         workers=workers,
@@ -1127,4 +1151,7 @@ def walk_tree(
         verify=verify,
         memo=memo,
         hold=hold,
-    ).run()
+    )
+    if begun is not None:
+        begun(walk)
+    return walk.run()
