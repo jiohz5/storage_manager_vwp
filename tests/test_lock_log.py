@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import _thread
+import itertools
 import signal
 import sqlite3
 import tempfile
@@ -107,6 +108,9 @@ class WhoReallyHeldItTests(_Data):
             return conn.execute("SELECT * FROM scan_meta").fetchall()
 
     def test_a_long_read_that_is_not_grouped_is_noted_too(self):
+        """시계는 시험이 쥔다 - 볼 때마다 0.01초. SQLite 는 명령 10만 개마다 한 번 보므로 어느 장비에서나 앞의 셋은 길고
+        끝의 한 줄은 짧다. 진짜 시계로는 빠른 CI 장비가 20만 줄을 0.02초 안에 세어 떨어졌다 (2026-12-30)."""
+
         def count(conn):
             return conn.execute(self.COUNTING).fetchone()
 
@@ -117,7 +121,8 @@ class WhoReallyHeldItTests(_Data):
             for _row in conn.execute(self.LISTING):
                 pass
 
-        with scan_store.session(self.data_dir) as conn:
+        clock = itertools.count(0.0, 0.01).__next__
+        with patch.object(sqlite_db, "_clock", clock), scan_store.session(self.data_dir) as conn:
             for read in (count, listed, one_by_one):
                 read(conn)
                 hold, = self.holds()
