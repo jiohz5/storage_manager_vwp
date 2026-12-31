@@ -298,7 +298,7 @@ class ScheduleTests(_Volumes):
         first = overview.nights[0]
         self.assertEqual((len(first.slots), first.waiting), (2, ["c"]))
         self.assertEqual([(text, kind) for text, kind, _tip in scan_overview.night_chips(first)],
-                         [("0개 끝", "soft"), ("2개 이어서", "tier_warn"), ("1개 차례 못 옴", "tier_alert")])
+                         [("끝나는 계정 없음", "soft"), ("2개 이어서", "tier_warn"), ("1개 차례 못 옴", "tier_alert")])
         self.assertEqual([slot.name for slot in overview.nights[1].slots], ["a", "b", "c"], "이어서부터, 그다음 c")
 
 
@@ -443,7 +443,7 @@ class PageTests(_Volumes):
     def test_the_finish_schedule_marks_each_account_done_or_carried_over(self):
         self.show()
         first = self.page.night_boxes[0]
-        self.assertEqual([chip.text() for chip in first.summary], ["0개 끝", "2개 이어서", "1개 차례 못 옴"])
+        self.assertEqual([chip.text() for chip in first.summary], ["끝나는 계정 없음", "2개 이어서", "1개 차례 못 옴"])
         self.assertEqual([(chip.text(), chip.kind) for chip in first.results], [("이어서", "tier_warn")] * 2)
         self.assertEqual({span.lane for span in first.bar.spans()}, {0, 1}, "갈래마다 한 줄 - 겹쳐 칠하지 않는다")
 

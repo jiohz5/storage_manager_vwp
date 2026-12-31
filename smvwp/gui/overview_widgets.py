@@ -932,7 +932,7 @@ def blend(color: str, alpha: float, ground: Optional[str] = None) -> str:
 
 
 class PassBar(QWidget):
-    """이 바퀴 - 앞서 잰 몫은 계정 색을 옅게, 이 밤에 잰 몫은 짙게 (사이 2px 틈) + 오른쪽 글자.
+    """한 바퀴 - 앞서 잰 몫은 계정 색을 옅게, 그 실행에서 잰 몫은 짙게 (사이 2px 틈) + 오른쪽 글자.
 
     2026-12-18 사용자 "계정별로 색상 구분해서 몇 % 돌았는지 · 하루 만에 몇 % 돌았는지". `stacked` 면 글이 막대 위에
     (칸이 많은 표에서 폭을 아낀다)."""
@@ -950,7 +950,10 @@ class PassBar(QWidget):
         self.setStyleSheet("background: transparent;")
 
     def sizeHint(self) -> QSize:
-        return QSize(self.TEXT_WIDTH + 4, 34) if self.stacked else QSize(self.TEXT_WIDTH + 130, 26)
+        if not self.stacked:
+            return QSize(self.TEXT_WIDTH + 130, 26)
+        # `100% · 지난 주말 +100%` - 말에 따라 글이 막대보다 길다
+        return QSize(max(self.TEXT_WIDTH, self.fontMetrics().horizontalAdvance(self.text)) + 4, 34)
 
     @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
@@ -979,9 +982,11 @@ class PassBar(QWidget):
 
 
 class HourRow:
-    """시간대별 표의 한 줄 - 계정 하나. `cells` 는 `{칸 번호: (파일, KB)}` - 파일 수를 모르는 실행이면 폴더."""
+    """시간대별 표의 한 줄 - 계정 하나. `cells` 는 `{칸 번호: (파일, KB)}` - 파일 수를 모르는 실행이면 폴더. 재지 않은
+    시간은 칸이 없고, 몇 개를 읽었는지 모르는 시간은 파일이 None 이다. `zero` 는 0 대신 적을 말 (백업의 '그대로')."""
 
-    def __init__(self, account_id: str, name: str, color: str, cells, total: str, total_sub: str, tip: str = ""):
+    def __init__(self, account_id: str, name: str, color: str, cells, total: str, total_sub: str, tip: str = "",
+                 zero: str = ""):
         self.account_id = account_id
         self.name = name
         self.color = color
@@ -989,6 +994,7 @@ class HourRow:
         self.total = total
         self.total_sub = total_sub
         self.tip = tip
+        self.zero = zero
 
 
 class HourGrid(QWidget):
@@ -1011,7 +1017,7 @@ class HourGrid(QWidget):
         super().__init__(parent)
         self.hours: List[datetime] = []
         self.rows: List[HourRow] = []
-        self.sums: List[Tuple[int, int]] = []
+        self.sums: List[Tuple[Optional[int], int]] = []      # 시간마다 (파일 - 다 모르면 None, KB)
         self.sum_label = ""
         self.sum_total = ("", "")
         self.now_index: Optional[int] = None
@@ -1023,20 +1029,16 @@ class HourGrid(QWidget):
 
     def set_grid(self, hours: Sequence[datetime], rows: Sequence[HourRow], sum_label: str,
                  sum_total: Tuple[str, str], cell_tip, now_index: Optional[int] = None) -> None:
-        """`cell_tip(줄, 시각, 수, KB) -> 글` 이 칸마다 툴팁을 만든다."""
+        """`cell_tip(줄, 시각, 칸 또는 None) -> 글` 이 칸마다 툴팁을 만든다."""
 
         self.hours = list(hours)
         self.rows = list(rows)
         self.sum_label = sum_label
         self.sum_total = sum_total
         self.now_index = now_index
-        self.sums = [(sum(row.cells.get(i, (0, 0))[0] for row in self.rows),
-                      sum(row.cells.get(i, (0, 0))[1] for row in self.rows)) for i in range(len(self.hours))]
-        self.tips = {}
-        for r, row in enumerate(self.rows):
-            for i, hour in enumerate(self.hours):
-                count, kb = row.cells.get(i, (0, 0))
-                self.tips[(r, i)] = cell_tip(row, hour, count, kb)
+        self.sums = [self._sum(i) for i in range(len(self.hours))]
+        self.tips = {(r, i): cell_tip(row, hour, row.cells.get(i))
+                     for r, row in enumerate(self.rows) for i, hour in enumerate(self.hours)}
         self.setFixedSize(self.sizeHint())
         self.update()
 
@@ -1044,8 +1046,24 @@ class HourGrid(QWidget):
         width = self.NAME_WIDTH + self.CELL_WIDTH * max(1, len(self.hours)) + self.TOTAL_WIDTH
         return QSize(width, self.HEAD_HEIGHT + self.ROW_HEIGHT * (len(self.rows) + 1) + 4)
 
+    def _sum(self, column: int) -> Tuple[Optional[int], int]:
+        cells = [row.cells[column] for row in self.rows if column in row.cells]
+        known = [count for count, _kb in cells if count is not None]
+        return sum(known) if known or not cells else None, sum(kb for _count, kb in cells)
+
     def _peak(self) -> int:
-        return max([count for row in self.rows for count, _kb in row.cells.values()] or [0])
+        return max([count or 0 for row in self.rows for count, _kb in row.cells.values()] or [0])
+
+    def cell_texts(self, row: int, column: int) -> Tuple[str, str]:
+        """칸의 두 줄 `(164만, 1.0TB)`. 하나도 안 바뀌었으면 `(그대로, 1.0TB)`, 모르면 크기만, 재지 않았으면 빈 글."""
+
+        cell = self.rows[row].cells.get(column)
+        return ("", "") if cell is None else self._texts(cell, self.rows[row].zero)
+
+    def _texts(self, cell: Tuple[Optional[int], int], zero: str = "") -> Tuple[str, str]:
+        count, kb = cell
+        amount = "" if count is None else self.amount_text(count) if count or not zero else zero
+        return amount, formatting.format_kb(kb).replace(" ", "")
 
     def cell_rect(self, row: int, column: int) -> QRectF:
         return QRectF(self.NAME_WIDTH + column * self.CELL_WIDTH + self.GAP / 2,
@@ -1107,15 +1125,15 @@ class HourGrid(QWidget):
             painter.drawText(QRectF(22, y, self.NAME_WIDTH - 26, self.ROW_HEIGHT), Qt.AlignLeft | Qt.AlignVCenter, name)
             for i in range(len(self.hours)):
                 rect = self.cell_rect(r, i)
-                count, kb = row.cells.get(i, (0, 0))
-                fill = blend(row.color, 0.18 + 0.67 * count / peak) if count else theme.SURFACE_SUNKEN
+                cell = row.cells.get(i)
+                # 재기만 하고 읽은 것이 없는 칸도 가장 옅은 계정 색 - 비워 두면 '재지 않음' 으로 보인다
+                fill = theme.SURFACE_SUNKEN if cell is None else blend(row.color, 0.18 + 0.67 * (cell[0] or 0) / peak)
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(QColor(fill))
                 painter.drawRoundedRect(rect, 4, 4)
-                if count:
+                if cell is not None:
                     ink = theme.ink_on(fill)
-                    self._two_lines(painter, rect, self.amount_text(count), formatting.format_kb(kb).replace(" ", ""),
-                                    ink, ink)
+                    self._two_lines(painter, rect, *self.cell_texts(r, i), ink, ink)
             self._two_lines(painter, QRectF(right + 8, y, self.TOTAL_WIDTH - 8, self.ROW_HEIGHT),
                             row.total, row.total_sub, theme.TEXT, theme.TEXT_MUTED, Qt.AlignLeft)
         # 합계 줄
@@ -1130,11 +1148,10 @@ class HourGrid(QWidget):
         painter.setPen(QColor(theme.TEXT_MUTED))
         painter.drawText(QRectF(4, y, self.NAME_WIDTH - 8, self.ROW_HEIGHT), Qt.AlignLeft | Qt.AlignVCenter,
                          self.sum_label)
-        for i, (count, kb) in enumerate(self.sums):
-            if count:
+        for i, total in enumerate(self.sums):
+            if any(i in row.cells for row in self.rows):
                 rect = QRectF(self.NAME_WIDTH + i * self.CELL_WIDTH, y, self.CELL_WIDTH, self.ROW_HEIGHT)
-                self._two_lines(painter, rect, self.amount_text(count), formatting.format_kb(kb).replace(" ", ""),
-                                theme.TEXT, theme.TEXT_MUTED)
+                self._two_lines(painter, rect, *self._texts(total), theme.TEXT, theme.TEXT_MUTED)
         self._two_lines(painter, QRectF(right + 8, y, self.TOTAL_WIDTH - 8, self.ROW_HEIGHT),
                         self.sum_total[0], self.sum_total[1], theme.TEXT, theme.TEXT_MUTED, Qt.AlignLeft)
         # 지금 시각 칸

@@ -186,6 +186,7 @@ class _Node:
     # 아래 넷은 같은 stat 에서 곁다리로 모은다 (파일서버에 더 묻지 않는다).
     own_blocks: int = 0          # 이 폴더에 직접 있는 파일 + 폴더 자신
     files: int = 0               # 파일 수 (자기 것 + 완료된 자식들)
+    reused: int = 0              # 그 가운데 폴더 기억에서 꺼낸 것 (`dir_memo` - 다시 읽지 않았다)
     newest: float = 0.0          # 가장 최근에 바뀐 파일의 수정 시각 (없으면 0)
     cold_blocks: int = 0         # 오래 안 바뀐 파일들의 블록 (`cold_days`)
     # 파일 주인(uid)별 `[블록, 파일 수]` - 자기 것 + 완료된 자식들. 끝나면 부모로 합쳐
@@ -551,6 +552,7 @@ class ParallelWalker:
                 return
             parent.blocks += current.blocks
             parent.files += current.files
+            parent.reused += current.reused
             parent.cold_blocks += current.cold_blocks
             if current.newest > parent.newest:
                 parent.newest = current.newest
@@ -797,6 +799,7 @@ class ParallelWalker:
             self._seen_files += files
             if kept is not None:
                 self._kept_files += kept.files
+                node.reused += kept.files
             self._seen_dirs += 1
             self._seen_blocks += blocks
             for candidate in big:
@@ -1064,6 +1067,8 @@ class ParallelWalker:
                 "newest": node.newest or None,
                 "cold_kb": node.cold_blocks * 512 // 1024,
                 "own_kb": node.own_blocks * 512 // 1024,
+                # 기억을 쓰는 계정(백업)만 - 프로젝트의 수백만 줄에 0 을 적지 않는다
+                "kept_files": node.reused if self._memo is not None else None,
             }
         entries.sort(key=lambda item: item[0])
 

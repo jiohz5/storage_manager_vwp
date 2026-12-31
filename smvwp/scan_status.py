@@ -313,6 +313,8 @@ class StatusSnapshot:
     # '모든 계정 한 바퀴' 를 시작한 때 (UTC ISO). 야간 스캔이 남긴다 - 아직 없으면
     # None 이고 `scan_overview` 가 어림한다.
     pass_started_at: Optional[str] = None
+    # 그 앞 바퀴를 시작한 때 (UTC ISO). 다 돈 바퀴는 다음 시간창이 열릴 때까지 '끝난 것' 으로 보인다 (`scan_overview._last_whole`).
+    pass_previous_at: Optional[str] = None
     # 요약 '지난밤' (`night_story.Story`) - 창의 상태 작업자가 붙인다 (결과 파일에는 없다).
     night: Optional[object] = None
     # 최근 이레의 실행들 (`night_story.history`) 과 지금 도는 낮 · 손으로 연 실행 (`night_story.live`) - 위와 같다.
@@ -694,6 +696,7 @@ def get_status_snapshot(
                 )
             )
         pass_started_at = scan_store.get_meta(conn, PASS_STARTED_KEY)
+        pass_previous_at = scan_store.get_meta(conn, PASS_PREVIOUS_KEY)
 
     return StatusSnapshot(
         is_running=scan_lock.is_locked(data_dir),
@@ -704,8 +707,10 @@ def get_status_snapshot(
         latest_run=latest_run,
         accounts=accounts_snapshot,
         pass_started_at=pass_started_at,
+        pass_previous_at=pass_previous_at,
     )
 
 
-# 스캔 DB `scan_meta` 에서 '모든 계정 한 바퀴' 를 시작한 때를 담는 이름.
+# 스캔 DB `scan_meta` 에서 '모든 계정 한 바퀴' 를 시작한 때를 담는 이름, 그 앞 바퀴의 것.
 PASS_STARTED_KEY = "pass_started_at"
+PASS_PREVIOUS_KEY = "pass_previous_started_at"

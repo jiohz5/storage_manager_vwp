@@ -571,6 +571,9 @@ _COLUMNS_ADDED = {
         "newest_mtime": "INTEGER",   # 가장 최근에 바뀐 파일의 수정 시각 (epoch 초)
         "cold_kb": "INTEGER",        # 오래 안 바뀐 양 (`detail_scan_cold_days`)
         "own_kb": "INTEGER",         # 그 폴더에 직접 있는 파일의 크기
+        # `file_count` 가운데 바뀌지 않은 폴더라 다시 읽지 않은 것 (`dir_memo`, 2026-12-31) - 백업 계정만. 이것이 없으면 새벽
+        # 두 시 칸에 '4.1억' 이 떴다 - 두 시간 만에 4억 개를 읽은 것이 아니라 폴더가 그대로인 것을 확인했을 뿐이다.
+        "kept_files": "INTEGER",
     },
     "account_scan_state": {
         # 계정 목록에 "최근 스캔일"을 보여주려면 기준선을 언제 완주했는지가

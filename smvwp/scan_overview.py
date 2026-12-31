@@ -17,6 +17,11 @@
 판으로 업데이트한 직후) 가장 오래전에 끝낸 계정의 완료 시각으로 어림한다 - 그
 계정은 '대기', 그 뒤에 끝낸 계정은 '끝남' 이 된다.
 
+**다 돈 바퀴는 다음 시간창이 열릴 때까지 끝난 것이다** (`_last_whole` · `opening_after`). 예전에는 마지막 계정이 끝나는 순간 다음 바퀴로 넘어가,
+밤마다 아홉 계정을 다 끝내는 실기의 화면이 아침부터 밤까지 `0% · 대기 9` 였다 (2026-12-31 사용자 "이 바퀴가 0% + 이 밤
++1% 로 나옴"). 그동안의 일정은 다음 바퀴의 것이다 (`Overview.next_start`). 휴일 구간은 계정마다 한 바퀴만이라
+(2026-12-26 결정) 그 구간이 끝나고 다음 밤이 열릴 때까지다 - 토요일에 '오늘 밤 9개' 라 하면 거짓이다 (`_schedule`).
+
 ## 완료 예상
 
 남은 계정을 야간 스캔이 도는 순서(`nightly_scan._fair_order` 와 같은 규칙: 하다 만
@@ -109,6 +114,7 @@ class AccountCoverage:
     drift_kb: Optional[int] = None
     unavailable_reason: Optional[str] = None
     no_roots: bool = False             # 담기는 위치가 없어 재지 않는 백업 계정 (`nightly_scan.scan_roots`) - 상태는 `UNSEEN`
+    backup: bool = False               # 백업 계정 - 바뀐 폴더만 다시 읽는다 (`dir_memo`)
     # 이 계정 크기에 빠져 있는 곳의 수 (`unread.tally`) - 한 번도 재지 않았으면 None
     missing: Optional[unread.Tally] = None
 
@@ -180,12 +186,14 @@ class Night:
 class Overview:
     now: datetime
     running: bool
-    pass_started_at: Optional[datetime]
+    pass_started_at: Optional[datetime]  # 이 바퀴에서 처음 잰 때 (아직 잰 것이 없으면 열린 때)
     pass_estimated: bool                # 바퀴 시작이 남긴 값이 아니라 어림인가
     accounts: List[AccountCoverage]
     nights: List[Night]
     finish_at: Optional[datetime]       # 남은 계정을 다 끝낼 어림. 다 끝났으면 None
     beyond: bool                        # MAX_NIGHTS 안에 다 못 채웠다
+    # 다 돌아 쉬는 동안만 - 다음 바퀴가 열리는 때. 그때 `nights` · `finish_at` · `queue` 는 다음 바퀴의 것이다.
+    next_start: Optional[datetime] = None
 
     def count(self, state: str) -> int:
         return sum(1 for item in self.accounts if item.state == state)
@@ -206,13 +214,13 @@ class Overview:
         whole = sum(item.full_seconds for item in visible)
         if whole <= 0:
             total = self.total_dirs
-            return int(round(100 * self.done_dirs / total)) if total else 100
-        return int(round(100 * sum(item.fraction * item.full_seconds for item in visible) / whole))
+            return percent_of(self.done_dirs / total) if total else 100
+        return percent_of(sum(item.fraction * item.full_seconds for item in visible) / whole)
 
     @property
     def queue(self) -> List[AccountCoverage]:
         """야간 스캔이 돌 계정들, 도는 순서대로 - 이번 바퀴에 남은 계정과, 이미 끝냈지만
-        그 뒤로 많이 변했거나 너무 오래돼 다시 재는 계정."""
+        그 뒤로 많이 변했거나 너무 오래돼 다시 재는 계정. 다 돌아 쉬는 동안에는 다음 바퀴 - 모든 계정."""
 
         return sorted(
             (item for item in self.accounts if item.order is not None),
@@ -239,6 +247,14 @@ class Overview:
         return min(candidates, key=lambda item: item.last_completed_at)
 
 
+def percent_of(share: float) -> int:
+    """화면의 % - 100 은 다 끝난 것만, 0 은 아무것도 안 한 것만 (99.7% 를 100% 라 하면 '남은 1개' 와 어긋난다)."""
+
+    if share <= 0 or share >= 1:
+        return 100 if share >= 1 else 0
+    return min(99, max(1, int(round(100 * share))))
+
+
 def build(
     snapshot,
     config,
@@ -258,58 +274,106 @@ def build(
 
     rootless = {account.account_id for account in config.accounts if nightly_scan.scan_roots(account) == []}
 
-    stored = getattr(snapshot, "pass_started_at", None)
-    stored_start = scan_window.local_time_of(stored) if stored else None
-    completions = [
-        scan_window.local_time_of(entry.last_completed_at)
-        for entry in entries
-        if entry.last_completed_at and not entry.unavailable_reason and entry.account_id not in rootless
-    ]
-    completions = [stamp for stamp in completions if stamp is not None]
-    pass_start = stored_start or (min(completions) if completions else None)
+    def moment(stamp) -> Optional[datetime]:
+        return scan_window.local_time_of(stamp) if stamp else None
 
+    stored_start = moment(getattr(snapshot, "pass_started_at", None))
+    lasts = [moment(entry.last_completed_at) for entry in entries
+             if not entry.unavailable_reason and entry.account_id not in rootless]
+    completions = [stamp for stamp in lasts if stamp is not None]
+    pass_start = stored_start or (min(completions) if completions else None)
+    since, ended = _last_whole(lasts, stored_start, moment(getattr(snapshot, "pass_previous_at", None)), settings)
+    opens = opening_after(ended, settings) if ended is not None else None
+    resting = opens is not None and now < opens
+    if not resting:
+        since = pass_start
+
+    # 밤의 예고다 - 백업 계정은 걸 프로젝트가 없을 때 (`scan_order` 의 '낮은 백업 위주').
+    later_ids = {account.account_id for account in config.accounts if health.looks_like_backup(account)}
     accounts = [
-        _coverage(entry, by_id[entry.account_id], pass_start, latest_samples.get(entry.account_id),
-                  entry.account_id in rootless)
+        _coverage(entry, by_id[entry.account_id], since, latest_samples.get(entry.account_id),
+                  entry.account_id in rootless, entry.account_id in later_ids)
         for entry in entries
     ]
     _fill_work(accounts, entries, settings)
 
-    # 밤의 예고다 - 백업 계정은 걸 프로젝트가 없을 때 (`scan_order` 의 '낮은 백업 위주').
-    later_ids = {account.account_id for account in config.accounts if health.looks_like_backup(account)}
-    queue = _queue(accounts, entries, latest_samples, settings, now, later_ids)
+    queue = _queue(accounts, entries, latest_samples, settings, now, later_ids, whole=resting)
     for position, item in enumerate(queue, start=1):
         item.order = position
-    remaining_ids = {item.account_id for item in queue if item.state in (DOING, WAITING)}
+    due = {item.account_id for item in queue if resting or item.state in (DOING, WAITING)}
 
     # 시간창 안인데 스캔이 돌고 있지 않으면 이 밤의 실행은 이미 끝났다(다 돌았거나
     # 누가 멈췄다) - 남은 일은 다음 밤부터다.
     nights, beyond = _schedule(
         queue, [by_id[item.account_id] for item in queue], later_ids, now, settings,
         skip_current=not snapshot.is_running)
-    # 한 바퀴가 끝나는 때는 **이번 바퀴에 남은 계정**이 끝나는 때다. 다시 재는 계정은
+    # 한 바퀴가 끝나는 때는 **그 바퀴에 남은 계정**이 끝나는 때다. 다시 재는 계정은
     # 그 앞에서 밤 시간을 쓸 뿐 바퀴의 끝을 정하지 않는다.
     ends = [
         slot.end for night in nights for slot in night.slots
-        if slot.account_id in remaining_ids and not slot.carries_over
+        if slot.account_id in due and not slot.carries_over
     ]
     finish_at = max(ends) if ends and not beyond else None
 
     return Overview(
         now=now,
         running=bool(snapshot.is_running),
-        pass_started_at=pass_start,
+        pass_started_at=_began(accounts, since) or (
+            max(stored_start, opens) if stored_start is not None and opens is not None else pass_start),
         pass_estimated=stored_start is None,
         accounts=accounts,
         nights=nights,
         finish_at=finish_at,
         beyond=beyond,
+        next_start=opens if resting else None,
     )
+
+
+# -- 바퀴의 끝과 시작 ---------------------------------------------------------
+
+def _last_whole(lasts: List[Optional[datetime]], start: Optional[datetime], previous: Optional[datetime],
+                settings) -> "tuple[Optional[datetime], Optional[datetime]]":
+    """마지막으로 다 돈 바퀴의 `(시작, 끝난 때)` - 없으면 `(None, None)`. 시작을 모르면 None (그때는 끝낸 적이 있으면 그 바퀴에
+    끝낸 것이다).
+
+    `lasts` 는 볼 수 있는 계정마다 마지막으로 끝낸 때, `start` 는 남긴 바퀴 시작. 앞 바퀴가 다 돌았을 때 그것이 이 바퀴의
+    시작이 되므로(`nightly_scan.advance_pass`), 그보다 먼저 끝낸 계정이 있으면 바퀴를 넘긴 것이다. 스캔은 끝날 때 한 번만
+    넘긴다 - 마지막 계정이 끝나고 이름 목록 · 요약을 쓰는 동안은 아직이다."""
+
+    known = [last for last in lasts if last is not None]
+    if not known:
+        return None, None
+    if len(known) == len(lasts):
+        if start is not None and all(last > start for last in known):
+            return start, max(known)
+        if len({scan_window.cycle_of(last, settings) for last in known}) == 1:
+            return None, max(known)
+    if start is None or (previous is None and all(last >= start for last in known)):
+        return None, None
+    return previous, max((last for last in known if last <= start), default=start)
+
+
+def opening_after(moment: datetime, settings) -> datetime:
+    """`moment` 뒤로 처음 열리는 시간창의 시작 - 그때 열려 있던 창은 치지 않는다 (한 창에 두 번 재지 않는다)."""
+
+    return next(opens for opens, _closes in windows(
+        moment, settings.detail_scan_window_start_hour, settings.detail_scan_window_end_hour,
+        scan_window.weekend_through(settings)) if opens > moment)
+
+
+def _began(accounts: List[AccountCoverage], since: Optional[datetime]) -> Optional[datetime]:
+    """이 바퀴에서 처음 잰 때 (아직 잰 것이 없으면 None). 남긴 시작은 앞 바퀴를 다 돈 때다 - 새벽 1시 25분을 '바퀴 시작'
+    이라 했는데 그때부터 밤 22시까지는 아무것도 재지 않았다."""
+
+    stamps = [item.period_start if item.state == DONE else item.working_started_at
+              for item in accounts if item.state in (DONE, DOING)]
+    first = min((stamp for stamp in stamps if stamp is not None), default=None)
+    return first if first is None or since is None else max(first, since)
 
 
 # -- 계정마다 ---------------------------------------------------------------
 
-def _coverage(entry, account, pass_start, sample, no_roots: bool = False) -> AccountCoverage:
+def _coverage(entry, account, pass_start, sample, no_roots: bool = False, backup: bool = False) -> AccountCoverage:
     last = scan_window.local_time_of(entry.last_completed_at) if entry.last_completed_at else None
     in_progress = bool(entry.baseline_total) and entry.baseline_done < entry.baseline_total
     if entry.unavailable_reason or no_roots:
@@ -343,6 +407,7 @@ def _coverage(entry, account, pass_start, sample, no_roots: bool = False) -> Acc
         own_files=None if getattr(account, "backup_roots", None) else first_pass.own_files(sample, account.path),
         unavailable_reason=entry.unavailable_reason,
         no_roots=no_roots,
+        backup=backup,
         missing=unread.tally(entry, account.path) if last is not None or in_progress else None,
     )
     if state == DONE:
@@ -390,7 +455,8 @@ def _spanned_seconds(start: datetime, end: datetime, settings) -> float:
 
 def _fill_work(accounts: List[AccountCoverage], entries, settings) -> None:
     """한 바퀴에 걸릴 시간과 남은 일 (초) - 지난 바퀴에 실제로 든 시간으로 (`pass_time`). 끝낸 바퀴가 없는 계정은
-    다른 계정들이 파일 하나에 쓴 시간 x 이 계정의 파일 수로, 파일 수를 모르면 다른 계정들의 가운데 값을 빌린다.
+    다른 계정들이 파일 하나에 쓴 시간 x 이 계정의 파일 수로, 파일 수를 모르면 다른 계정들의 가운데 값을 빌린다. 백업의
+    빠르기는 빌려주지 않는다 - 바뀐 폴더만 다시 읽어, 센 파일로 나누면 터무니없이 빠르다 (2026-12-31).
 
     판을 바꾼 직후에는 옛 판이 남긴 결과 파일이라 그 시간이 없다 - 새 판이 다시 쓸 때까지 (`setup_cron.csh` 의 준비 ·
     다음 수집) 잰 기간으로 어림한다."""
@@ -407,8 +473,9 @@ def _fill_work(accounts: List[AccountCoverage], entries, settings) -> None:
     measured = [whole for whole, _spent, _left in clocks.values() if whole]
     dirs = [entry.current_dirs for entry in entries if entry.current_dirs]
     borrowed = median(measured) if measured else FALLBACK_SECONDS
-    paces = [clocks[entry.account_id][0] / entry.current_files for entry in entries
-             if clocks[entry.account_id][0] and getattr(entry, "current_files", None)]
+    paces = [clocks[item.account_id][0] / files for item, files in (
+        (item, getattr(by_id[item.account_id], "current_files", None)) for item in accounts if not item.backup)
+             if clocks[item.account_id][0] and files]
     for item in accounts:
         entry = by_id[item.account_id]
         whole, spent, left = clocks[item.account_id]
@@ -431,12 +498,13 @@ def _fill_work(accounts: List[AccountCoverage], entries, settings) -> None:
 
 
 def _queue(accounts: List[AccountCoverage], entries, latest_samples, settings,
-           now: datetime, later_ids=frozenset()) -> List[AccountCoverage]:
+           now: datetime, later_ids=frozenset(), whole: bool = False) -> List[AccountCoverage]:
     """야간 스캔이 돌 계정들, 도는 순서대로 (`scan_order` - 야간 스캔과 같은 규칙).
 
     이번 바퀴에 아직인 계정은 모두 들고, 이미 끝낸 계정은 **그 뒤로 많이 변했거나
     상한을 넘겨 못 봤을 때만** 든다 (야간 스캔은 시간이 남으면 나머지도 오래된
-    순으로 돌지만, 그것까지 예고하지는 않는다). 경로를 못 본 계정은 빠진다."""
+    순으로 돌지만, 그것까지 예고하지는 않는다). `whole` 이면 다 돌고 쉬는 동안이라 다음 바퀴 - 모든 계정이 든다.
+    경로를 못 본 계정은 빠진다."""
 
     by_id = {entry.account_id: entry for entry in entries}
     candidates = []
@@ -467,7 +535,7 @@ def _queue(accounts: List[AccountCoverage], entries, latest_samples, settings,
         item.place = place
         item.urgent = scan_order.urgent(reason, candidate.last_completed_at, now)
         again = reason in (scan_order.REASON_CHANGED, scan_order.REASON_OVERDUE)
-        if item.state in (DOING, WAITING) or again:
+        if whole or item.state in (DOING, WAITING) or again:
             item.reason = reason
             queue.append(item)
     return queue
@@ -538,7 +606,9 @@ def window_lanes(settings, holiday: bool) -> "tuple[int, int]":
 def _schedule(queue, accounts, later_ids, now, settings, skip_current=False):
     """남은 계정을 밤 시간창에 채운다 (`night_plan` - 실제 스캔과 같은 줄). `(밤들, 넘쳤나)`.
 
-    백업은 프로젝트가 비운 갈래에서 (`night_plan.fill(then=)`)."""
+    백업은 프로젝트가 비운 갈래에서 (`night_plan.fill(then=)`). 그 창에 이미 끝낸 계정은 다음 창으로 - 한 창(휴일이면 한
+    구간)에 두 번 재지 않는다 (`nightly_scan._skip_done_tonight`). 예전에는 토요일에 이미 다 끝낸 아홉을 '오늘 밤' 이라 했다.
+    잴 것이 없는 창은 밤으로 치지 않는다."""
 
     from . import nightly_scan
 
@@ -551,9 +621,20 @@ def _schedule(queue, accounts, later_ids, now, settings, skip_current=False):
     nights: List[Night] = []
     if not works:
         return nights, False
+    # 사람이 지금 다시 재는 것은 창과 상관없이 돌고 있다
+    measured = {item.account_id: scan_window.cycle_of(item.last_completed_at, settings) for item in queue
+                if item.last_completed_at is not None and (skip_current or item.state != DOING)}
     for opens, closes, holiday in next_windows(now, settings, skip_current):
         if len(nights) >= MAX_NIGHTS:
             return nights, True
+        cycle = scan_window.cycle_of(opens, settings)
+        held = [work for work in (*projects, *backups) if measured.get(work.account_id) == cycle]
+        projects = [work for work in projects if work not in held]
+        backups = [work for work in backups if work not in held]
+        if not projects and not backups:
+            projects = [work for work in held if not work.backup]
+            backups = [work for work in held if work.backup]
+            continue
         lanes, per_volume = window_lanes(settings, holiday)
         plan = night_plan.fill(opens, closes, projects, volumes, lanes, per_volume, backups, urgent)
         nights.append(Night(
@@ -563,6 +644,7 @@ def _schedule(queue, accounts, later_ids, now, settings, skip_current=False):
                    for turn in plan.turns]))
         left = plan.left_works()
         urgent.update(work.account_id for work in left if work.resumes)
+        left += held
         projects = [work for work in left if not work.backup]
         backups = [work for work in left if work.backup]
         if not projects and not backups:
@@ -597,25 +679,51 @@ def clock(moment: datetime) -> str:
     return moment.strftime("%H:%M")
 
 
+NEAR_NIGHTS = {0: "overview.night.tonight", 1: "overview.night.tomorrow", 2: "overview.night.day_after"}
+
+
 def night_name(night: Night, now: datetime) -> str:
     """`지금` / `오늘 밤` / `내일 밤` / `모레 밤` / `10/30(목) 밤`."""
 
     if night.opens <= now:
         return i18n.t("overview.night.now")
-    days = (night.opens.date() - now.date()).days
-    key = {0: "overview.night.tonight", 1: "overview.night.tomorrow",
-           2: "overview.night.day_after"}.get(days)
+    key = NEAR_NIGHTS.get((night.opens.date() - now.date()).days)
     if key:
         return i18n.t(key)
     return i18n.t("overview.night.other", day=day_text(night.opens))
 
 
+def next_start_text(overview: "Overview") -> str:
+    """다 돌아 쉬는 동안 - 다음 바퀴가 열리는 때 `오늘 밤 22:00` · `1/4(월) 22:00`. 바퀴가 도는 중이면 빈 글."""
+
+    opens = overview.next_start
+    if opens is None:
+        return ""
+    key = NEAR_NIGHTS.get((opens.date() - overview.now.date()).days)
+    return f"{i18n.t(key) if key else day_text(opens)} {clock(opens)}"
+
+
 def night_label(night: Night, now: datetime) -> str:
-    """밤 칸의 제목 - `오늘 밤 · 10/26(일)`, 하는 중이면 `지금 · 06:00 까지`."""
+    """밤 칸의 제목 - `오늘 밤 · 10/26(일)`, 먼 밤은 `10/30(목) 밤`, 하는 중이면 `지금 · 06:00 까지`."""
 
     if night.opens <= now:
         return i18n.t("overview.night.now_label", end=clock(night.closes))
-    return f"{night_name(night, now)} · {day_text(night.opens)}"
+    near = (night.opens.date() - now.date()).days in NEAR_NIGHTS
+    return f"{night_name(night, now)} · {day_text(night.opens)}" if near else night_name(night, now)
+
+
+def scope_text(overview: "Overview") -> str:
+    """'완료 일정' 위의 한 줄 - 이번 바퀴에 무엇이 남았나, 다 돌았으면 다음 바퀴는 언제 (휴일 구간이라 오늘 밤이 아니면 그
+    까닭도). 할 말이 없으면 빈 글."""
+
+    done = overview.count(DONE)
+    if not overview.nights or not done:
+        return ""
+    if overview.next_start is None:
+        return i18n.t("overview.schedule.scope", left=len(overview.remaining), done=done)
+    waits = overview.next_start - overview.now >= timedelta(days=1)
+    return i18n.t("overview.schedule.scope_stretch" if waits else "overview.schedule.scope_next",
+                  when=next_start_text(overview))
 
 
 def color_order(config) -> List[str]:
@@ -633,8 +741,8 @@ def night_chips(night: Night) -> "List[tuple]":
 
     done = [slot.name for slot in night.slots if not slot.carries_over]
     carried = [slot.name for slot in night.slots if slot.carries_over]
-    chips = [(i18n.t("overview.night.chip.done", count=len(done)), "tier_normal" if done else "soft",
-              ", ".join(done))]
+    chips = [(i18n.t("overview.night.chip.done", count=len(done)), "tier_normal", ", ".join(done)) if done
+             else (i18n.t("overview.night.chip.none"), "soft", "")]
     if carried:
         chips.append((i18n.t("overview.night.chip.carry", count=len(carried)), "tier_warn", ", ".join(carried)))
     if night.waiting:
@@ -764,12 +872,13 @@ def size_gap(item: AccountCoverage) -> List[str]:
 
 
 def pass_facts(item: AccountCoverage) -> List[str]:
-    """크기 칸의 툴팁에 붙이는 줄 - 지난 바퀴에 센 파일 수와 재는 데 실제로 든 시간. 모르면 빈 것."""
+    """크기 칸의 툴팁에 붙이는 줄 - 지난 바퀴에 센 파일 수와 재는 데 실제로 든 시간. 모르면 빈 것. 백업은 그 파일을 다
+    읽은 것이 아니다 - 두 수를 나란히 두면 있을 수 없는 빠르기가 된다."""
 
     if item.guessed or item.period_end is None:
         return []
-    return [i18n.t("overview.size.facts", files=formatting.format_count(item.files),
-                   need=formatting.length_text(item.full_seconds))]
+    return [i18n.t("overview.size.facts_kept" if item.backup else "overview.size.facts",
+                   files=formatting.format_count(item.files), need=formatting.length_text(item.full_seconds))]
 
 
 def next_text(item: AccountCoverage, overview: "Overview") -> str:
@@ -798,8 +907,15 @@ def started_text(overview: "Overview") -> str:
     return i18n.t("overview.pass.estimated", when=text) if overview.pass_estimated else text
 
 
+def finish_label(overview: "Overview") -> str:
+    """'완료 예상' 칸의 이름 - 다 돌아 쉬는 동안의 예상은 다음 바퀴의 것이다."""
+
+    when = next_start_text(overview)
+    return i18n.t("overview.pass.finish_next", when=when) if when else i18n.t("overview.pass.finish")
+
+
 def finish_text(overview: "Overview") -> str:
-    if not overview.remaining:
+    if not overview.remaining and overview.next_start is None:
         return i18n.t("overview.finish.done")
     if overview.beyond or overview.finish_at is None:
         return i18n.t("overview.finish.beyond", nights=MAX_NIGHTS)

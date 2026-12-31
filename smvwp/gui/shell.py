@@ -798,6 +798,11 @@ class ScanStatusCard(QFrame):
                 total = len([item for item in overview.accounts if item.state != scan_overview.UNSEEN])
                 done = overview.count(scan_overview.DONE)
             self.caption.setText(i18n.t("shell.status.running_detail", done=done, total=total))
+        elif overview is not None and overview.next_start is not None:
+            # 다 돌았다 - 휴일 구간이면 오늘 밤 cron 이 떠도 잴 것이 없으니 '밤 스캔 시작' 이 아니라 다음 바퀴를
+            self.title.setText(i18n.t("shell.status.next_pass", when=scan_overview.next_start_text(overview)))
+            total = sum(1 for item in overview.accounts if item.state != scan_overview.UNSEEN)
+            self.caption.setText(i18n.t("shell.status.running_detail", done=overview.count(scan_overview.DONE), total=total))
         else:
             self.title.setText(i18n.t("shell.status.next", hour=f"{int(start_hour):02d}:00"))
             if overview is not None:

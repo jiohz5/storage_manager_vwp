@@ -79,7 +79,7 @@ def save_tree_entries(
     """`du -k`가 준 (경로, KB) 목록을 기준선 결과로 저장한다.
 
     `details` 는 순회 엔진이 경로마다 곁다리로 모은 것 `{경로: {files, newest,
-    cold_kb, own_kb}}` (`walker.WalkOutcome.details`). 없는 경로의 칸은 비워 둔다.
+    cold_kb, own_kb, kept_files}}` (`walker.WalkOutcome.details`). 없는 경로의 칸은 비워 둔다.
 
     깊이는 **계정 루트가 아니라 이 체크포인트 루트 기준**이다. 시간 초과로
     쪼개진 서브트리는 자기 루트에서 다시 0부터 세는데, 그래야 "얕은 것만
@@ -115,14 +115,14 @@ def save_tree_entries(
         rows.append((
             account_id, generation, normalized, size_kb, now, depth,
             extra.get("files"), int(newest) if newest else None,
-            extra.get("cold_kb"), extra.get("own_kb"),
+            extra.get("cold_kb"), extra.get("own_kb"), extra.get("kept_files"),
         ))
 
     conn.executemany(
         "INSERT OR REPLACE INTO baseline_results "
         "(account_id, generation, path, size_kb, completed_at, depth, "
-        "file_count, newest_mtime, cold_kb, own_kb) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "file_count, newest_mtime, cold_kb, own_kb, kept_files) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         rows,
     )
     if commit:
@@ -791,15 +791,17 @@ def measured_files(conn: sqlite3.Connection, account_id: str, generation: int) -
 
 
 def unit_files(conn: sqlite3.Connection, account_id: str, since: str, until: Optional[str] = None) -> List[tuple]:
-    """그 계정이 `since` ~ `until` (UTC ISO) 에 넣은 재는 단위 `[(때, 파일 수, KB)]`, 때의 차례로.
+    """그 계정이 `since` ~ `until` (UTC ISO) 에 넣은 재는 단위 `[(때, 파일 수, KB, 그 가운데 다시 읽지 않은 파일)]`, 때의 차례로.
 
     체크포인트의 시간대별 양(`run_accounts.hourly`)과 달리 15분에 끊긴 폴더에서 먼저 끝난 조각도 든다. 파일 수는 `du` 엔진이면
-    None. 옛 바퀴는 지워지므로(`prune_old_generations`) 오래된 실행은 비어 있다."""
+    None. 다시 읽지 않은 파일은 백업 계정만 - 프로젝트와 옛 판(.31.1 까지)이 잰 줄은 None 이다. 옛 바퀴는
+    지워지므로(`prune_old_generations`) 오래된 실행은 비어 있다."""
 
     found: List[tuple] = []
     for generation in laps.generations(conn, account_id):
-        rows = [(row["completed_at"], row["file_count"], int(row["size_kb"] or 0)) for row in
-                unit_rows(conn, account_id, generation, "completed_at, file_count, size_kb") if row["completed_at"]]
+        rows = [(row["completed_at"], row["file_count"], int(row["size_kb"] or 0), row["kept_files"]) for row in
+                unit_rows(conn, account_id, generation, "completed_at, file_count, size_kb, kept_files")
+                if row["completed_at"]]
         found += [row for row in rows if row[0] >= since and (until is None or row[0] <= until)]
         if rows and max(row[0] for row in rows) < since:
             break                       # 이보다 옛 바퀴는 더 전에 끝났다

@@ -76,8 +76,18 @@ class WalkTests(unittest.TestCase):
         return outcome, memo, read
 
     @staticmethod
+    def kept(outcome):
+        """폴더마다 `(파일 수, 그 가운데 다시 읽지 않은 것)`, 짧은 이름으로."""
+
+        return {Path(path).name: (extra["files"], extra["kept_files"]) for path, extra in outcome.details.items()}
+
+    @staticmethod
     def same(outcome):
-        return (outcome.entries, outcome.details, outcome.owners, outcome.root_size_kb,
+        """잰 것 전부 - 어떻게 알았는지(`kept_files`)만 빼고. 그것은 기억을 쓰면 당연히 다르다."""
+
+        details = {path: {key: value for key, value in extra.items() if key != "kept_files"}
+                   for path, extra in outcome.details.items()}
+        return (outcome.entries, details, outcome.owners, outcome.root_size_kb,
                 outcome.largest_files, outcome.largest_dirs,
                 [(h.path, h.kind, h.role, h.size_kb) for h in outcome.verify_files],
                 outcome.file_count, outcome.dir_count, outcome.logical_bytes)
@@ -90,8 +100,14 @@ class WalkTests(unittest.TestCase):
         self.assertEqual(read, [], "바뀐 폴더가 없으면 하나도 다시 읽지 않는다")
         self.assertEqual(memo.reused, 6)
         self.assertEqual(self.same(second), self.same(first))
-        self.assertEqual(self.same(second), self.same(self.walk()), "기억 없이 다 읽은 것과 같다")
+        plain = self.walk()
+        self.assertEqual(self.same(second), self.same(plain), "기억 없이 다 읽은 것과 같다")
         self.assertTrue(second.verify_files and second.largest_files)
+        # 몇 개를 다시 읽지 않았는지는 폴더마다 남는다 (2026-12-31) - 이것이 없으면 백업의 분당 파일이 지나치게 높다
+        self.assertEqual({kept for _files, kept in self.kept(first).values()}, {0})
+        self.assertTrue(all(files == kept for files, kept in self.kept(second).values()), self.kept(second))
+        self.assertEqual((second.file_count, second.kept_files), (5, 5))
+        self.assertEqual({kept for _files, kept in self.kept(plain).values()}, {None}, "기억을 쓰지 않으면 적지 않는다")
 
     def test_a_new_backup_deep_down_is_found_by_reading_only_its_folder(self):
         self.remembered_walk()
@@ -100,6 +116,9 @@ class WalkTests(unittest.TestCase):
         self.assertEqual(read, [os.path.normpath(str(self.deep))])
         self.assertEqual(memo.reused, 5)
         self.assertEqual(self.same(outcome), self.same(self.walk()))
+        kept = self.kept(outcome)
+        self.assertEqual((kept["2026"], kept["teamA"], kept["teamB"]), ((6, 3), (4, 1), (1, 1)),
+                         "바뀐 폴더 하나의 파일 셋만 다시 읽었다")
         self.assertIn("drc_run2.log", [Path(h.path).name for h in outcome.verify_files])
 
     def test_a_new_folder_is_walked_whole(self):

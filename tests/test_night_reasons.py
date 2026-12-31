@@ -659,7 +659,7 @@ class OverviewHoursTests(unittest.TestCase):
                          theme.ACCOUNT_COLORS[1])
         bar = table.cellWidget(0, module.N_PASS)
         self.assertIsInstance(bar, PassBar)
-        self.assertEqual(bar.text, "40% · 이 밤 +20%", "한 바퀴 12시간 30분 가운데 이 밤 2시간 30분 - 폴더 수(30%)가 아니라 시간으로")
+        self.assertEqual(bar.text, "40% · 지금까지 +20%", "한 바퀴 12시간 30분 가운데 2시간 30분 - 폴더 수(30%)가 아니라 시간으로")
         # 한 바퀴 12시간 30분은 밤 8시간으로 2밤, 남은 7시간 30분은 1밤
         self.assertEqual(self.texts(0, module.N_NIGHTS), ["남은 1밤", "2밤"])
         self.assertIn("실제로 든 시간 12시간 30분", table.cellWidget(0, module.N_NIGHTS).toolTip())
@@ -673,7 +673,7 @@ class OverviewHoursTests(unittest.TestCase):
         self.assertIn("OperationalError: locked", table.cellWidget(1, module.N_RESULT).toolTip())
         # 옛 판의 밤 - 규칙이 열지 않은 백업은 시간이 모자란 것이 아니다 (2026-12-29 사용자 "차례 전에 끝났다고 하는데
         # 막상 프로젝트 계정들은 이미 다 돌고 난 뒤였음")
-        self.assertEqual(self.texts(2, module.N_RESULT), ["옛 규칙 · 프로젝트 먼저", "이 밤엔 열지 않음"])
+        self.assertEqual(self.texts(2, module.N_RESULT), ["옛 규칙 · 프로젝트 먼저", "그 밤엔 열지 않음"])
         self.assertIn("acct5", table.cellWidget(2, module.N_RESULT).toolTip())
         self.assertEqual(self.texts(2, module.N_NIGHTS), ["-"])
 
@@ -718,6 +718,76 @@ class OverviewHoursTests(unittest.TestCase):
         cell = self.page.night_table.cellWidget(0, module.N_SPEED)
         self.assertEqual(cell.findChildren(FitBar), [])
         self.assertIn("부하 시험", cell.toolTip())
+
+    def backup_story(self, kept=183_360_000, hour_kept=(181_360_000, 2_000_000, 0)):
+        """프로젝트 하나와 백업 하나 - 백업은 1.9억 가운데 바뀐 폴더의 파일만 읽었다."""
+
+        story = self.story()
+        a4, a5 = story.blocks[:2]
+        hour = timedelta(hours=1)
+        a5.share, a5.outcome, a5.why, a5.done_dirs = "backup", night_story.OUT_DONE, ("", {}), 12
+        a5.started, a5.ended = a4.started, a4.started + timedelta(hours=2, minutes=20)
+        a5.hours = [(a4.started + n * hour, 4, 1024 ** 3) for n in range(3)]
+        a5.hour_files = [(a4.started, 183_000_000, 1024 ** 3), (a4.started + hour, 2_000_000, 1024 ** 3),
+                         (a4.started + 2 * hour, 0, 1024 ** 3)]
+        a5.hour_kept = [(a4.started + n * hour, count) for n, count in enumerate(hour_kept)]
+        a5.speed = read_speed.Speed(
+            files=185_000_000, folders=None if kept is None else 10_500_000, kept=kept, measured=185_000_000,
+            seconds=2220.0, level="7x16", level_share=1.0, top="7x16", strengths={"2x16": 2220.0}, together=2.0,
+            note=read_speed.KEPT, rough=kept is None)
+        return story
+
+    def test_a_backup_row_tells_what_was_read_not_what_was_counted(self):
+        """2026-12-31 사용자 "백업 계정은 바뀐 폴더만 잰 건데 분당 파일 기대 대비는 이게 맞나 싶음, 지나치게 높음" -
+        읽지도 않은 1.8억 개까지 시간으로 나눠 '분당 1,260만개' 라 했다."""
+
+        from smvwp.gui import overview_page as module
+
+        self.page.show_night(self.backup_story())
+        table = self.page.night_table
+        self.assertEqual(self.texts(1, module.N_FILES), ["164만", "전체 1.9억"])
+        self.assertIn("1,640,000", table.cellWidget(1, module.N_FILES).toolTip())
+        self.assertIn("185,000,000", table.cellWidget(1, module.N_FILES).toolTip())
+        self.assertIn("폴더 12", table.cellWidget(1, module.N_FILES).toolTip())
+        self.assertEqual(self.texts(1, module.N_SPEED), ["분당 폴더 28만개", "바뀐 폴더만"])
+        self.assertIn("바뀌었는지 확인", table.cellWidget(1, module.N_SPEED).toolTip())
+        self.assertEqual(self.texts(0, module.N_SPEED), ["분당 106만개", "기대만큼 93%"], "프로젝트는 그대로")
+
+    def test_a_backup_of_an_older_version_does_not_make_up_a_speed(self):
+        from smvwp.gui import overview_page as module
+
+        self.page.show_night(self.backup_story(kept=None, hour_kept=(None, None, None)))
+        table = self.page.night_table
+        self.assertEqual(self.texts(1, module.N_FILES), ["1.9억", "전체 · 읽은 수 모름"])
+        self.assertEqual(self.texts(1, module.N_SPEED), ["-", "바뀐 폴더만"])
+        self.assertIn("모릅니다", table.cellWidget(1, module.N_SPEED).toolTip())
+        grid = self.page.hours_grid
+        self.assertEqual(grid.rows[1].cells[0], (None, 1024 ** 3))
+        self.assertEqual(grid.cell_texts(1, 0), ("", "1.0TB"), "크기만")
+        self.assertEqual(grid.rows[1].total, "읽은 수 모름")
+        self.assertIn("모릅니다", grid.tips[(1, 0)])
+        self.assertEqual(grid.sums[0], (1_200_000, 1024 ** 2 + 1024 ** 3), "모르는 것은 세지 않는다")
+        self.assertFalse(grid.grab().isNull())
+
+    def test_a_backup_in_the_hour_card(self):
+        """칸은 그 시간에 읽은 것 - 센 것이 아니다. 하나도 안 바뀌었으면 '그대로'."""
+
+        self.page.show_night(self.backup_story(hour_kept=(181_360_000, 2_000_000, 0)))
+        grid = self.page.hours_grid
+        self.assertEqual(grid.rows[1].cells, {0: (1_640_000, 1024 ** 3), 1: (0, 1024 ** 3), 2: (0, 1024 ** 3)})
+        self.assertEqual([grid.cell_texts(1, column) for column in range(4)],
+                         [("164만", "1.0TB"), ("그대로", "1.0TB"), ("그대로", "1.0TB"), ("", "")])
+        self.assertEqual(grid.rows[1].total, "파일 164만")
+        self.assertEqual(grid.sums[0], (1_200_000 + 1_640_000, 1024 ** 2 + 1024 ** 3))
+        self.assertIn("파일 164만개 읽음 · 전체 1.8억개", grid.tips[(1, 0)])
+        self.assertNotIn("분당", grid.tips[(1, 0)])
+        self.assertIn("다시 읽은 파일 없음", grid.tips[(1, 1)])
+        self.assertIn("재지 않음", grid.tips[(1, 4)])
+        self.assertFalse(grid.grab().isNull())
+        self.page.show_night(self.backup_story(kept=185_000_000, hour_kept=(183_000_000, 2_000_000, 0)))
+        self.assertEqual(self.page.hours_grid.rows[1].total, "그대로", "하나도 안 바뀐 밤 - '파일 0' 은 못 잰 것으로 읽힌다")
+        self.assertIn("이 실행에서 그대로 (전체 1.9억)", self.page.hours_grid.rows[1].tip)
+        self.assertNotIn("전체", self.page.hours_grid.rows[0].tip, "프로젝트는 다 읽는다")
 
     def test_a_narrow_window_moves_the_table_sideways_and_clips_nothing(self):
         """좁은 창에서 결과 알약이 잘렸다 - 마지막 열이 남는 폭이 모자라도 거기까지 줄었다."""

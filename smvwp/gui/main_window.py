@@ -2215,7 +2215,7 @@ class MainWindow(QMainWindow):
             label.style().polish(label)
 
     def _show_scan_tile_detail(self) -> None:
-        """한 바퀴 타일의 설명 - 도는 중이면 어디를 재는지, 아니면 상태별 계정 수."""
+        """한 바퀴 타일의 설명 - 도는 중이면 어디를 재는지, 다 돌았으면 다음 바퀴가 언제인지, 아니면 상태별 계정 수."""
 
         scan = self.tiles["scan"]
         state = self._scan_banner
@@ -2230,6 +2230,9 @@ class MainWindow(QMainWindow):
         overview = self._overview
         if overview is None:
             scan.detail.setText("")
+            return
+        if overview.next_start is not None:
+            scan.detail.setText(i18n.t("shell.status.next_pass", when=scan_overview.next_start_text(overview)))
             return
         scan.detail.setText(i18n.t(
             "home.tile.scan_legend",

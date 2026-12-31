@@ -489,9 +489,7 @@ def _night_order(report: Report, data_dir: Path, config, lines: List[str]) -> No
     with read_only(store.db_path(data_dir)) as conn:
         samples = store.latest_samples(conn, [account.account_id for account in config.accounts])
     overview = scan_overview.build(snapshot, config, samples)
-    lines.append(f"이번 바퀴: 끝 {overview.count(scan_overview.DONE)} · 하는 중 "
-                 f"{overview.count(scan_overview.DOING)} · 대기 {overview.count(scan_overview.WAITING)}"
-                 f" · 못 봄 {overview.count(scan_overview.UNSEEN)}  (시간으로 {overview.percent}%)")
+    pass_lines(report, overview, config, lines)
     # 하루 한 바퀴 되나 (`daily_pass` - 2026-12-16 "꼭 하루 한 바퀴 돌릴 수 있는지").
     from . import daily_pass
 
@@ -506,9 +504,19 @@ def _night_order(report: Report, data_dir: Path, config, lines: List[str]) -> No
         lines.append(f"  {item.order:>3}. {item.name}  {_STATES.get(item.state, item.state)}"
                      f"  까닭={_REASONS.get(item.reason, item.reason)}"
                      f"  디렉터리 {item.done_dirs}/{item.total_dirs}{'(어림)' if item.estimated_total else ''}")
-    # 남은 것 중 백업 - 밤은 프로젝트 몫부터 돌므로(판 .13.1) 아침에 남은 것이 백업뿐인지 본다.
-    from . import health
 
+
+def pass_lines(report: Report, overview, config, lines: List[str]) -> None:
+    """이번 바퀴를 어디까지 돌았나 - 글 한 줄과 코드 `B<끝>-<남음>-<못 봄>-<남은 것 중 백업>`. 다 돌았으면 다음 바퀴는 언제."""
+
+    from . import health, scan_overview
+
+    when = scan_overview.next_start_text(overview)
+    lines.append(f"이번 바퀴: 끝 {overview.count(scan_overview.DONE)} · 하는 중 "
+                 f"{overview.count(scan_overview.DOING)} · 대기 {overview.count(scan_overview.WAITING)}"
+                 f" · 못 봄 {overview.count(scan_overview.UNSEEN)}  (시간으로 {overview.percent}%)"
+                 + (f" · 다음 바퀴 {when}" if when else ""))
+    # 남은 것 중 백업 - 밤은 프로젝트 몫부터 돌므로(판 .13.1) 아침에 남은 것이 백업뿐인지 본다.
     by_id = {account.account_id: account for account in config.accounts}
     backups_left = sum(1 for item in overview.remaining
                        if item.account_id in by_id and health.looks_like_backup(by_id[item.account_id]))

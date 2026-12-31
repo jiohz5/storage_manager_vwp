@@ -98,6 +98,8 @@ class Block:
     hours: List[Tuple[datetime, int, int]] = field(default_factory=list)
     # 그 실행에서 시간마다 결과에 넣은 파일 `[(정시, 파일, KB)]` - 끊긴 폴더의 끝난 조각까지 (`scan_store.unit_files`)
     hour_files: List[Tuple[datetime, int, int]] = field(default_factory=list)
+    # 그 파일 가운데 바뀌지 않은 폴더라 다시 읽지 않은 것 `[(정시, 파일 또는 모르면 None)]` - 백업 계정만 (`hour_reads`)
+    hour_kept: List[Tuple[datetime, Optional[int]]] = field(default_factory=list)
     # 결과의 까닭 `(열쇠, 값)` - 화면 글 `night.why.<열쇠>` (`explain`)
     why: Tuple[str, Dict[str, str]] = ("", {})
     # 지금 재는 계정이면 이번 바퀴의 `(잰 폴더, 잴 폴더)` · 지금까지 든 시간 · 남은 시간 (초, `live` 만 채운다)
@@ -121,6 +123,19 @@ class Block:
         """이 실행이 결과에 넣은 파일 (시간대별 합)."""
 
         return sum(files for _hour, files, _kb in self.hour_files)
+
+    def hour_reads(self) -> List[Tuple[datetime, Optional[int], int, int]]:
+        """시간마다 정말로 읽은 파일 `[(정시, 읽은 파일 또는 모르면 None, 센 파일, KB)]`.
+
+        백업 계정은 바뀌지 않은 폴더의 파일을 기억에서 꺼내 센다 - 그것까지 '읽은 파일' 이라 하면 한 시간에 4억 개를 읽은
+        계정이 된다 (2026-12-31 실기). 몇 개를 꺼냈는지 남기지 않던 판이 잰 시간은 모른다."""
+
+        kept = dict(self.hour_kept)
+        out = []
+        for hour, files, kb in self.hour_files:
+            aside = kept.get(hour) if self.backup else 0
+            out.append((hour, None if aside is None else files - aside, files, kb))
+        return out
 
     def time_split(self) -> List[Tuple[str, float]]:
         """`[(걷기|안전장치로 섬|넣기|쉼|이름|그밖, 초)]` - 계정이 시작해서 끝나기까지 + 이름 목록. 모르면 빈 것."""
@@ -621,7 +636,7 @@ def _add_speed(data_dir: Path, story: Story, run, rows, events, tests, unit_file
             block.files, block.kept_files, block.measured_files = told["files"], told["kept"], told.get("measured")
             block.items, block.walk_seconds, block.held_seconds = told["items"], told["walk"], told["held"]
         elif block.files is None:
-            counted = [(when, files) for when, files, _kb in unit_files(
+            counted = [(when, files) for when, files, _kb, _kept in unit_files(
                 block.account_id, row["started_at"], _until(row, story)) if files is not None]
             if counted:
                 found[block.account_id] = read_speed.Found(sum(files for _when, files in counted),
@@ -669,19 +684,23 @@ def week_usage(data_dir: Path, events) -> Optional[object]:
 
 @dataclass
 class Pace:
-    """계정 하나의 한 바퀴에 밤이 몇 번 드나 (현황 '이 밤 계정마다' 의 '이 바퀴' · '한 바퀴' 칸).
+    """계정 하나의 한 바퀴에 밤이 몇 번 드나 (현황 '지난밤 - 계정마다' 의 '이 바퀴' · '한 바퀴' 칸).
+
+    **그 밤에 재던 바퀴**의 것이다. 그 바퀴를 끝냈으면 다음 바퀴로 넘어갔어도 100% 다 - 예전에는 지금 바퀴의 진행(0%)을
+    보여, 밤마다 다 끝내는 계정이 `0% · 이 밤 +1%` 였다 (2026-12-31 실기).
 
     지난 바퀴를 재는 데 **실제로 든 시간**으로 낸다 (`pass_time`). 예전에는 이 밤에 잰 폴더 수의 빠르기로 냈다 - 이 밤에
     작은 폴더만 쟀으면 하룻밤, 큰 폴더 몇 개만 쟀으면 일흔 밤이 나왔다."""
 
-    total: int                 # 이번 바퀴에 잴 폴더
-    done: int                  # 이번 바퀴에 잰 폴더 (이 밤 것 포함)
+    total: int                 # 한 바퀴에 잴 폴더
+    done: int                  # 그 바퀴에 잰 폴더 (이 밤 것 포함)
     tonight: int               # 이 밤에 잰 폴더
     worked_hours: float        # 이 밤에 그 계정을 잰 시간
     night_hours: float         # 밤 시간창의 길이
     full_seconds: float = 0.0  # 한 바퀴에 드는 시간 (모르면 0)
-    left_seconds: float = 0.0  # 이번 바퀴에 남은 시간
-    share: float = 0.0         # 이번 바퀴를 얼마나 왔나 (0 ~ 1)
+    left_seconds: float = 0.0  # 그 바퀴에 남은 시간
+    share: float = 0.0         # 그 바퀴를 얼마나 왔나 (0 ~ 1)
+    whole: bool = False        # 그 바퀴를 처음부터 끝까지 이 밤에 쟀다
 
     def _nights(self, seconds: float) -> int:
         return -(-int(round(seconds)) // max(1, int(self.night_hours * 3600)))
@@ -700,17 +719,28 @@ class Pace:
 
     @property
     def tonight_fraction(self) -> float:
-        """이 바퀴 가운데 이 밤에 잰 몫 (앞 바퀴를 끝내고 새 바퀴로 넘어갔으면 넘는 몫은 자른다)."""
+        """그 바퀴 가운데 이 밤에 잰 몫. 앞 밤들에 잰 것이 있으면 이 밤에 아무리 오래 걸렸어도 다는 아니다."""
 
+        if self.whole:
+            return self.share
         if self.full_seconds > 0:
-            return min(self.share, self.worked_hours * 3600 / self.full_seconds)
-        return min(self.share, self.tonight / self.total) if self.total else 0.0
+            part = self.worked_hours * 3600 / self.full_seconds
+        else:
+            part = self.tonight / self.total if self.total else 0.0
+        return min(self.share, part, NOT_ALL)
+
+
+# 앞 밤들에 잰 것이 있는 바퀴에서 이 밤의 몫은 이보다 크지 않다.
+NOT_ALL = 0.99
 
 
 def pace(block: Block, total: int, done: int, night_hours: float, now: Optional[datetime] = None,
-         full_seconds: float = 0.0, left_seconds: float = 0.0, share: Optional[float] = None) -> Optional[Pace]:
+         full_seconds: float = 0.0, left_seconds: float = 0.0, share: Optional[float] = None,
+         last_completed_at: Optional[datetime] = None) -> Optional[Pace]:
     """`block` 의 계정이 한 바퀴에 밤이 몇 번 드나. 이 밤에 못 돌았으면 None. `full_seconds` 는 지난 바퀴에 실제로 든
-    시간 (모르면 0), `share` 는 이번 바퀴를 얼마나 왔나 (없으면 폴더 수로)."""
+    시간 (모르면 0), `share` · `left_seconds` 는 재다 만 바퀴를 얼마나 왔고 얼마나 남았나 (`share` 가 없으면 폴더 수로).
+
+    그 밤에 끝냈거나 그 뒤의 실행이 마저 끝냈으면(`last_completed_at`) 그 바퀴는 다 돈 것이다."""
 
     if block.started is None:
         return None
@@ -718,11 +748,16 @@ def pace(block: Block, total: int, done: int, night_hours: float, now: Optional[
     if seconds is None:
         seconds = max(0.0, ((now or datetime.now()) - block.started).total_seconds())
     total = max(int(total or 0), int(done or 0))
-    if share is None:
+    finished = block.outcome == OUT_DONE or (last_completed_at is not None and last_completed_at >= block.started)
+    if finished:
+        done, share, left_seconds = total, 1.0, 0.0
+    elif share is None:
         share = min(1.0, int(done or 0) / total) if total else 0.0
     return Pace(total=total, done=int(done or 0), tonight=block.tonight_dirs or int(block.done_dirs or 0),
                 worked_hours=seconds / 3600.0, night_hours=night_hours, full_seconds=float(full_seconds or 0.0),
-                left_seconds=float(left_seconds or 0.0), share=share)
+                left_seconds=float(left_seconds or 0.0), share=share,
+                whole=block.outcome == OUT_DONE and block.reason != scan_order.REASON_RESUME
+                and block.why[0] not in WHY_JOINED_KINDS)
 
 
 def colors(story: "Story", palette: Sequence[str], other: str) -> Dict[str, str]:
@@ -751,7 +786,7 @@ def _add_hours(data_dir: Path, story: Story, rows) -> Dict[str, list]:
     """계정마다 그 실행에서 시간마다 끝낸 폴더 (체크포인트의 `scanned_at`)와 결과에 넣은 파일. 끝 기록이 없는(도는 중 ·
     끊긴) 계정은 잰 폴더 수도 이것으로 채운다. 못 읽어도 이야기는 선다.
 
-    읽은 결과 줄을 돌려준다 `{계정: [(때, 파일, KB)]}` (`scan_store.unit_files`)."""
+    읽은 결과 줄을 돌려준다 `{계정: [(때, 파일, KB, 다시 읽지 않은 파일)]}` (`scan_store.unit_files`)."""
 
     started = {row["account_id"]: (row["started_at"], _until(row, story), row["status"])
                for row in rows if row["started_at"]}
@@ -776,7 +811,8 @@ def _add_hours(data_dir: Path, story: Story, rows) -> Dict[str, list]:
                     if until and status != journal.RUNNING:
                         _HOURS_CACHE[key] = held
                 hours, units[block.account_id] = held
-                block.hour_files = _files_by_hour(units[block.account_id])
+                block.hour_files, kept = _files_by_hour(units[block.account_id])
+                block.hour_kept = kept if block.backup else []
                 for hour, dirs, kb in hours:
                     local = _local(f"{hour}:00:00+00:00")
                     if local is not None:
@@ -790,15 +826,19 @@ def _add_hours(data_dir: Path, story: Story, rows) -> Dict[str, list]:
     return units
 
 
-def _files_by_hour(units) -> List[Tuple[datetime, int, int]]:
-    hours: Dict[datetime, List[int]] = {}
-    for when, files, kb in units:
+def _files_by_hour(units) -> Tuple[list, list]:
+    """`(시간마다 [(정시, 파일, KB)], 시간마다 [(정시, 다시 읽지 않은 파일)])` - 하나라도 모르면 그 시간은 None."""
+
+    hours: Dict[datetime, list] = {}
+    for when, files, kb, kept in units:
         local = _local(when)
         if local is not None and files is not None:
-            tally = hours.setdefault(_floor(local), [0, 0])
+            tally = hours.setdefault(_floor(local), [0, 0, 0])
             tally[0] += files
             tally[1] += kb
-    return [(hour, files, kb) for hour, (files, kb) in sorted(hours.items())]
+            tally[2] = None if kept is None or tally[2] is None else tally[2] + kept
+    told = sorted(hours.items())
+    return [(hour, files, kb) for hour, (files, kb, _kept) in told], [(hour, kept) for hour, (_files, _kb, kept) in told]
 
 
 def _clock(moment: Optional[datetime]) -> str:

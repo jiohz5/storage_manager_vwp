@@ -944,7 +944,7 @@ class SummaryPage(QWidget):
         whole = story
         if account_id:
             story = story.only(account_id)
-        self.night_title.setText(i18n.t(f"night.title.{story.mode}"))
+        self.night_title.setText(run_history.run_name(story))
         self.night_when.setText(self._night_when(story))
         missing = whole.journaled and not story.journaled
         self.night_note.setVisible(not story.journaled)
@@ -1025,9 +1025,7 @@ class SummaryPage(QWidget):
         if speed is None or speed.count is None:
             return []
         tip = read_speed.tip(speed)
-        chips = [(i18n.t("rate.files", count=read_speed.files_text(speed)), "soft", tip)]
-        if speed.per_minute is not None:
-            chips.append((read_speed.rate_text(speed), "soft", tip))
+        chips = [(text, "soft", tip) for text in (read_speed.files_line(speed), read_speed.rate_text(speed)) if text != "-"]
         level, verdict = read_speed.level_chip(speed), read_speed.verdict_chip(speed)
         if level is not None:
             note = read_speed.level_note(speed)

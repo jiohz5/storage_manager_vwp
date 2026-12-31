@@ -1144,7 +1144,7 @@ class ScanTab(QFrame):
                 self.overview_page.show_overview(self.overview, config.settings, config)
             self.overview_page.show_history(getattr(self._scan_snapshot, "history", None))
             self.overview_page.show_live(getattr(self._scan_snapshot, "live", None), self._scan_worker.is_running())
-            # 이 밤 계정마다 (2026-12-17) - 고른 계정의 줄을 짚는다.
+            # 지난밤 - 계정마다 (2026-12-17) - 고른 계정의 줄을 짚는다.
             self.overview_page.show_night(getattr(self._scan_snapshot, "night", None),
                                           self.scan_account_combo.currentData() or "")
         elif index == TAB_GUIDE:

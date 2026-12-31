@@ -92,6 +92,7 @@ from . import (
 # 이름에 해야** 그 모듈 안의 호출이 따라온다.
 from .scan_status import (
     OWNERS_SHOWN,
+    PASS_PREVIOUS_KEY,
     PASS_STARTED_KEY,
     SUMMARY_FORMAT,
     AccountScanSnapshot,
@@ -106,7 +107,7 @@ from .scan_status import (
 )
 
 __reexported__ = (
-    OWNERS_SHOWN, PASS_STARTED_KEY, SUMMARY_FORMAT, AccountScanSnapshot,
+    OWNERS_SHOWN, PASS_PREVIOUS_KEY, PASS_STARTED_KEY, SUMMARY_FORMAT, AccountScanSnapshot,
     StatusSnapshot, _settled_parts, _stored_summary, _summary_key, get_status_snapshot,
     outdated_summaries, save_summaries, save_summary,
 )
@@ -3369,8 +3370,9 @@ def _advance_pass(data_dir: Path, config: config_module.AppConfig) -> None:
 def advance_pass(data_dir: Path, config: config_module.AppConfig, now: Optional[datetime] = None) -> Optional[str]:
     """'모든 계정 한 바퀴' 의 시작을 남긴다 (`scan_overview` 참고). 남긴 값을 준다.
 
-    볼 수 있는 계정이 모두 이번 바퀴에 끝났으면 지금이 다음 바퀴의 시작이다. 아직
-    남긴 적이 없으면 화면이 어림하던 값(가장 오래전 완료)을 남긴다. 경로를 못 본
+    볼 수 있는 계정이 모두 이번 바퀴에 끝났으면 지금이 다음 바퀴의 시작이다. 그 바퀴의 시작도 함께 남긴다
+    (`PASS_PREVIOUS_KEY`) - 다 돈 바퀴는 다음 시간창이 열릴 때까지 100% 로 보여야 한다. 아직
+    남긴 적이 없으면 화면이 어림하던 값(가장 오래전 완료)을 남기고, 모두 한 밤에 끝냈으면 그것이 한 바퀴다. 경로를 못 본
     계정은 기다리지 않는다 - 경로가 돌아오기 전에는 잴 수 없다. 담기는 위치가 없어 재지 않는
     백업 계정도 (`scan_roots`)."""
 
@@ -3397,8 +3399,12 @@ def advance_pass(data_dir: Path, config: config_module.AppConfig, now: Optional[
                 if moment(state.last_completed_at) == oldest
             )
         begun = moment(start)
-        if visible and all(stamp is not None and stamp > begun for stamp in finished):
+        whole = bool(visible) and None not in finished
+        if whole and (all(stamp > begun for stamp in finished)
+                      or stored is None and len({scan_window.cycle_of(stamp, config.settings) for stamp in finished}) == 1):
             start = _utc_iso(now or datetime.now())
+            if stored is not None:
+                scan_store.set_meta(conn, PASS_PREVIOUS_KEY, stored)
         if start != stored:
             scan_store.set_meta(conn, PASS_STARTED_KEY, start)
     return start

@@ -725,6 +725,37 @@ class LiveTests(_Data):
         self.assertEqual((row.name, row.done_dirs, row.total_dirs, row.run_dirs, round(row.fraction, 2)),
                          ("b", 30, 50, 10, 0.6))
 
+    def test_a_backup_shows_the_changed_folders_it_read(self):
+        """'최근 7일' · '지금 도는 스캔' - 읽지 않은 파일을 분당에 넣지 않는다 (2026-12-31)."""
+
+        from smvwp import read_speed
+        from smvwp.gui.run_history import SpeedCell
+        from smvwp.qt.QtWidgets import QLabel
+        from tests.test_gui_smoke import _app
+
+        _app()
+        kept = read_speed.Speed(files=189_000_000, folders=10_500_000, kept=187_360_000, measured=189_000_000, seconds=2220.0,
+                                level="7x16", level_share=1.0, top="7x16", note=read_speed.KEPT)
+        row = run_history.Row("b", "b", True, journal.DONE, spans=[(at(24, 1), at(24, 2))], seconds=3600.0, done_dirs=12,
+                              speeds=[kept])
+        text, tip = run_history.row_files(row)
+        self.assertEqual(text, "164만 (전체 1.9억)")
+        self.assertIn("1,640,000", tip)
+        self.assertIn("189,000,000", tip)
+        self.assertEqual(read_speed.brief(kept), "파일 1.9억개 가운데 164만개 읽음 · 분당 폴더 28만개")
+        cell = SpeedCell(read_speed.rate_text(kept), kept)
+        self.addCleanup(cell.deleteLater)
+        self.assertEqual([label.text() for label in cell.findChildren(QLabel)], ["분당 폴더 28만개", "바뀐 폴더만"])
+        self.assertIn("바뀌었는지 확인", cell.toolTip())
+        # 옛 판의 기록 - 몇 개를 읽었는지 모른다
+        kept.kept, kept.folders, kept.rough = None, None, True
+        self.assertEqual(run_history.row_files(row)[0], "전체 1.9억")
+        self.assertEqual(read_speed.brief(kept), "파일 1.9억개")
+        cell = SpeedCell(read_speed.rate_text(kept), kept)
+        self.addCleanup(cell.deleteLater)
+        self.assertEqual([label.text() for label in cell.findChildren(QLabel)], ["-", "바뀐 폴더만"])
+        self.assertIn("모릅니다", cell.toolTip())
+
     def test_the_percentage_in_the_header_is_by_time(self):
         def snap(name, whole, spent=0.0, left=None):
             return SimpleNamespace(account_id=name, pass_seconds=whole, spent_seconds=spent, eta_seconds=left,

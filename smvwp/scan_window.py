@@ -222,6 +222,13 @@ def cycle_key(
     return key if key is not None else now.strftime("%Y-%m-%d")
 
 
+def cycle_of(moment: datetime, settings) -> str:
+    """`cycle_key` 를 설정의 시간창으로."""
+
+    return cycle_key(moment, int(getattr(settings, "detail_scan_window_start_hour", DEFAULT_START_HOUR)),
+                     int(getattr(settings, "detail_scan_window_end_hour", DEFAULT_END_HOUR)), weekend_through(settings))
+
+
 def window_opened_at(
     now: datetime, start_hour: int = DEFAULT_START_HOUR, end_hour: int = DEFAULT_END_HOUR,
     weekend: bool = False,

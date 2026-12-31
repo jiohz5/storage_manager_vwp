@@ -17,10 +17,18 @@
 
 그래서 계정이 돈 동안을 세기가 같은 조각으로 나눠, 조각마다의 기대를 시간으로 더한다 (`_stays`).
 
+## 백업 계정 - 센 파일과 읽은 파일
+
+백업 계정은 폴더마다 바뀌었나만 묻고, 바뀌지 않은 폴더의 파일은 다시 읽지 않고 기억에서 꺼내 센다 (`dir_memo`).
+2026-12-31 첫 판은 그 파일까지 시간으로 나눠, 바뀐 폴더에서 수십만 개를 읽은 백업이 '분당 1,260만개' 였다 (사용자
+"백업 계정은 바뀐 폴더만 잰 건데 분당 파일 기대 대비는 이게 맞나 싶음, 지나치게 높음"). 이제 빠르기는 **정말로 읽은
+파일**(`Speed.read`)로만 낸다. 그래도 들인 시간은 거의 다 폴더를 묻는 데 갔으므로, 백업의 빠르기는 '분당 폴더' 로 말하고
+부하 시험과 견주지 않는다 (`KEPT`). 몇 개를 꺼냈는지 남기지 않은 옛 판의 기록이면 모른다고 한다.
+
 ## 견주지 않는 때 (`Speed.note`)
 
-백업 계정은 바뀌지 않은 폴더를 다시 읽지 않는다 (`dir_memo`) - 파일 수는 다 세지만 읽은 것이 아니다. 부하 시험을 한 적이
-없거나, 읽은 시간이 1분도 안 되거나, 세기가 기록에 없으면 빠르기만 말한다.
+바뀐 폴더만 읽은 백업 말고도, 부하 시험을 한 적이 없거나, 읽은 시간이 1분도 안 되거나, 세기가 기록에 없으면 빠르기만
+말한다.
 """
 
 from __future__ import annotations
@@ -47,7 +55,7 @@ LIKE_USUAL = 0.25
 USUAL_RUNS = 2
 # 이보다 짧게 읽었으면 견주지 않는다 (초).
 LEAST_SECONDS = 60.0
-# 파일의 이만큼을 기억에서 꺼냈으면 '읽은 빠르기' 가 아니다.
+# 파일의 이만큼을 기억에서 꺼냈으면 견줄 빠르기가 아니다 - 들인 시간이 파일이 아니라 폴더를 묻는 데 갔다.
 KEPT_SHARE = 0.2
 # 폴더 하나에 파일이 평균 이만큼이면 스레드를 늘려도 빨라지지 않는다 - 폴더 하나는 한 스레드가 읽는다.
 FLAT_FILES = 5_000
@@ -71,10 +79,10 @@ NO_LEVEL = "no_level"
 class Speed:
     """계정 하나가 한 실행에서 얼마나 빨리 읽었나."""
 
-    files: Optional[int] = None        # 읽은 파일 (기억에서 꺼낸 것까지)
-    folders: Optional[int] = None      # 읽은 폴더 - 결과 줄에서 센 것(`rough`)이면 모른다
-    kept: Optional[int] = None         # 읽은 파일 가운데 바뀌지 않아 기억에서 꺼낸 것
-    measured: Optional[int] = None     # 읽은 파일 가운데 결과가 된 것 - 15분에 끊긴 폴더는 못 끝낸 곳을 다시 읽는다
+    files: Optional[int] = None        # 센 파일 (기억에서 꺼낸 것까지 - 정말로 읽은 것은 `read`)
+    folders: Optional[int] = None      # 들른 폴더 - 결과 줄에서 센 것(`rough`)이면 모른다
+    kept: Optional[int] = None         # 센 파일 가운데 바뀌지 않은 폴더라 기억에서 꺼낸 것
+    measured: Optional[int] = None     # 센 파일 가운데 결과가 된 것 - 15분에 끊긴 폴더는 못 끝낸 곳을 다시 읽는다
     seconds: float = 0.0               # 읽는 데 든 시간 (안전장치로 선 동안은 뺀 것)
     held: float = 0.0                  # 안전장치로 선 시간
     level: str = ""                    # 그동안의 세기 - 가장 오래 간 것 ("7x16")
@@ -92,16 +100,36 @@ class Speed:
     note: str = ""                     # 견주지 않은 까닭
 
     @property
+    def known(self) -> bool:
+        """무엇을 얼마 동안 했는지 아나 - 백업이면 몇 개를 정말로 읽었는지는 몰라도 (`read`)."""
+
+        return bool(self.files) and self.seconds > 0
+
+    @property
     def count(self) -> Optional[int]:
-        """화면의 '파일 몇 개' - 잰 파일 (다시 읽은 몫은 두 번 세지 않는다)."""
+        """잰 파일 (다시 읽은 몫은 두 번 세지 않는다)."""
 
         return self.files if self.measured is None else self.measured
 
     @property
-    def per_minute(self) -> Optional[float]:
-        """분당 파일 - 다시 읽은 것도 읽은 것이다."""
+    def read(self) -> Optional[int]:
+        """정말로 읽은 파일. 바뀐 폴더만 읽은 백업인데 몇 개를 꺼냈는지 남기지 않은 기록이면 None."""
 
-        return self.files * 60 / self.seconds if self.files and self.seconds > 0 else None
+        if self.files is None or (self.kept is None and self.note == KEPT):
+            return None
+        return self.files - (self.kept or 0)
+
+    @property
+    def per_minute(self) -> Optional[float]:
+        """분당 읽은 파일 - 15분에 끊겨 다시 읽은 것도 읽은 것이다."""
+
+        return self.read * 60 / self.seconds if self.known and self.read is not None else None
+
+    @property
+    def folders_per_minute(self) -> Optional[float]:
+        """분당 폴더 - 바뀐 폴더만 읽는 백업의 빠르기."""
+
+        return self.folders * 60 / self.seconds if self.known and self.folders is not None else None
 
     @property
     def expected_per_minute(self) -> Optional[float]:
@@ -319,7 +347,7 @@ def _speed(block, stay: _Stay, curve: Optional[Curve], top: str, seen: Optional[
         speed.folders = int(block.items or 0) - block.files
     elif seen is not None:
         speed.files, speed.rough = seen.files, True
-    if speed.per_minute is None:
+    if not speed.known:
         return speed
     speed.note = _why_not(block, speed, curve)
     if speed.note:
@@ -329,9 +357,9 @@ def _speed(block, stay: _Stay, curve: Optional[Curve], top: str, seen: Optional[
                          for name, seconds in stay.strengths.items()) / spent
     speed.tested, speed.test_host = curve.tested, curve.host
     if speed.folders is not None:
-        speed.ratio = (speed.files + speed.folders) / speed.seconds / speed.expected
+        speed.ratio = (speed.read + speed.folders) / speed.seconds / speed.expected
     else:
-        speed.ratio = speed.files / speed.seconds / (speed.expected * curve.files_share)
+        speed.ratio = speed.read / speed.seconds / (speed.expected * curve.files_share)
     return speed
 
 
@@ -367,9 +395,10 @@ def compare(stories: Iterable, among: Optional[Iterable] = None) -> None:
 def joined(speeds: Iterable[Optional[Speed]]) -> Optional[Speed]:
     """한 밤에 여러 번 나눠 잰 계정 하나 (`run_history.Row`) - 파일과 시간은 더하고, 기대는 시간으로 고른다.
 
-    하나라도 견줄 수 없으면 견줄 수 있는 것끼리만 견준다. 계정끼리 더하는 것이 아니다."""
+    하나라도 견줄 수 없으면 견줄 수 있는 것끼리만 견준다 - 합쳐서 바뀐 폴더만 읽은 백업이면 견주지 않는다. 계정끼리 더하는
+    것이 아니다."""
 
-    known = [speed for speed in speeds if speed is not None and speed.per_minute is not None]
+    known = [speed for speed in speeds if speed is not None and speed.known]
     if len(known) < 2:
         return known[0] if known else None
     out = Speed(so_far=any(speed.so_far for speed in known), rough=any(speed.rough for speed in known))
@@ -384,11 +413,16 @@ def joined(speeds: Iterable[Optional[Speed]]) -> Optional[Speed]:
         for name, seconds in speed.strengths.items():
             out.strengths[name] = out.strengths.get(name, 0.0) + seconds
     out.together = sum(speed.together * speed.seconds for speed in known) / out.seconds
+    reads = [speed.read for speed in known]
     judged = [speed for speed in known if speed.ratio is not None]
-    if judged:
+    if None in reads:
+        out.kept, out.note = None, KEPT
+    elif out.files - sum(reads) >= out.files * KEPT_SHARE:
+        out.kept, out.note = out.files - sum(reads), KEPT
+    elif judged:
         # 기대한 양 = 읽은 양 / 비 - 더한 양끼리 견준다
-        wanted = sum(speed.files / speed.ratio for speed in judged)
-        out.ratio = sum(speed.files for speed in judged) / wanted if wanted else None
+        wanted = sum(speed.read / speed.ratio for speed in judged)
+        out.ratio = sum(speed.read for speed in judged) / wanted if wanted else None
     else:
         out.note = longest.note
     return out
@@ -402,17 +436,67 @@ VERDICT_CHIPS = {FAST: "tier_normal", GOOD: "tier_normal", SLOW: "tier_warn", CR
                  KEPT: "soft", NO_TEST: "soft", SHORT: "soft", NO_LEVEL: "soft"}
 
 
-def files_text(speed: Optional[Speed]) -> str:
-    """`6,000만`. 모르면 '-'."""
+def _read_count(speed: Speed) -> Optional[int]:
+    """읽은 파일 - 15분에 끊겨 다시 읽은 몫은 두 번 세지 않는다. 모르면 None (`Speed.read`)."""
 
-    return format_count(speed.count) if speed is not None else "-"
+    return None if speed.read is None else min(speed.read, speed.count)
+
+
+def files_text(speed: Optional[Speed]) -> str:
+    """읽은 파일 `6,000만`. 백업이 몇 개를 읽었는지 모르면 센 파일 (곁에 `whole_text`), 그것도 모르면 '-'."""
+
+    if speed is None:
+        return "-"
+    count = _read_count(speed)
+    return format_count(speed.count if count is None else count)
+
+
+def whole_text(speed: Optional[Speed]) -> str:
+    """읽은 파일 곁에 붙는 `전체 1.9억` - 바뀐 폴더만 읽은 백업만. 몇 개를 읽었는지 모르면 그렇다고. 다 읽었으면 빈 글."""
+
+    if speed is None or speed.count is None:
+        return ""
+    if speed.read is None:
+        return i18n.t("rate.whole_unknown")
+    return i18n.t("rate.whole", count=format_count(speed.count)) if speed.kept else ""
+
+
+def files_line(speed: Optional[Speed]) -> str:
+    """`파일 6,000만개` · 백업이면 `파일 1.9억개 가운데 164만개 읽음`. 모르면 빈 글."""
+
+    if speed is None or speed.count is None:
+        return ""
+    if speed.kept and speed.read is not None:
+        return i18n.t("rate.files_read" if speed.read else "rate.files_same", whole=format_count(speed.count),
+                      count=files_text(speed))
+    return i18n.t("rate.files", count=format_count(speed.count))
+
+
+def files_tip(speed: Speed) -> str:
+    """파일 칸의 툴팁 - 줄이지 않은 수."""
+
+    count = _read_count(speed)
+    if count is None:
+        return i18n.t("rate.exact_unknown", whole=f"{speed.count:,}")
+    if speed.kept:
+        return i18n.t("rate.exact_read", count=f"{count:,}", whole=f"{speed.count:,}")
+    return i18n.t("rate.exact", count=f"{count:,}")
 
 
 def rate_text(speed: Optional[Speed]) -> str:
-    """`분당 110만개`. 모르면 '-'."""
+    """`분당 110만개`. 바뀐 폴더만 읽은 백업은 `분당 폴더 28만개` - 들인 시간이 거의 다 폴더를 묻는 데 갔다. 모르면 '-'."""
 
-    rate = speed.per_minute if speed is not None else None
-    return "-" if rate is None else i18n.t("rate.per_minute", count=format_count(rate))
+    if speed is None:
+        return "-"
+    rate, key = ((speed.folders_per_minute, "rate.folders_per_minute") if speed.note == KEPT
+                 else (speed.per_minute, "rate.per_minute"))
+    return "-" if rate is None else i18n.t(key, count=format_count(rate))
+
+
+def brief(speed: Optional[Speed]) -> str:
+    """도는 스캔의 한 줄 `파일 2,400만개 · 분당 105만개` - 아는 것만."""
+
+    return " · ".join(part for part in (files_line(speed), rate_text(speed)) if part not in ("", "-"))
 
 
 def percent(ratio: float) -> int:
@@ -430,8 +514,10 @@ def verdict_chip(speed: Optional[Speed]) -> Optional[Tuple[str, str]]:
 
 
 def percent_chip(speed: Optional[Speed]) -> Optional[Tuple[str, str]]:
-    """자리가 좁은 표의 `(93%, 알약 종류)` - 견주지 않았으면 None (까닭은 툴팁에)."""
+    """자리가 좁은 표의 `(93%, 알약 종류)`. 바뀐 폴더만 읽은 백업은 그 말을, 다른 까닭으로 견주지 않았으면 None (툴팁에)."""
 
+    if speed is not None and speed.verdict == KEPT:
+        return verdict_chip(speed)
     if speed is None or speed.ratio is None:
         return None
     return i18n.t("rate.percent", percent=percent(speed.ratio)), VERDICT_CHIPS[speed.verdict]
@@ -442,9 +528,7 @@ def line(speed: Optional[Speed]) -> str:
 
     if speed is None or speed.count is None:
         return ""
-    parts = [i18n.t("rate.files", count=files_text(speed))]
-    if speed.per_minute is not None:
-        parts.append(rate_text(speed))
+    parts = [brief(speed)]
     if speed.level:
         note = level_note(speed)
         parts.append(f"{speed.level} ({note})" if note else speed.level)
@@ -499,11 +583,19 @@ def _strengths_line(speed: Speed) -> str:
 def tip(speed: Optional[Speed]) -> str:
     """툴팁 - 몇 개를 얼마 동안, 기대는 어디서 나왔나, 느리면 짐작되는 까닭."""
 
-    if speed is None or speed.per_minute is None:
+    if speed is None or not speed.known:
         return i18n.t("rate.tip.none")
-    lines = [i18n.t("rate.tip.read" if speed.folders else "rate.tip.read_files", files=format_count(speed.files),
-                    folders=format_count(speed.folders or 0), took=length_text(speed.seconds),
-                    rate=format_count(speed.per_minute))]
+    took = length_text(speed.seconds)
+    if speed.read is None or (speed.note == KEPT and speed.folders is None):
+        lines = [i18n.t("rate.tip.counted", files=format_count(speed.files), took=took)]
+    else:
+        key = "read" if speed.folders else "read_files"
+        if speed.note == KEPT:
+            key = "looked" if speed.read else "looked_same"
+        lines = [i18n.t(f"rate.tip.{key}", files=format_count(speed.read), folders=format_count(speed.folders or 0), took=took,
+                        rate=format_count(speed.folders_per_minute if speed.note == KEPT else speed.per_minute))]
+    if speed.kept and speed.note != KEPT:
+        lines.append(i18n.t("rate.tip.kept", files=format_count(speed.files), kept=format_count(speed.kept)))
     if speed.ratio is not None:
         tested = to_local(speed.tested)
         lines.append(i18n.t(
@@ -511,8 +603,8 @@ def tip(speed: Optional[Speed]) -> str:
             date=f"{tested:%m/%d}" if tested is not None else "?", host=speed.test_host or "?"))
         lines.append(i18n.t("rate.tip.normal", enough=percent(ENOUGH)))
     elif speed.note == KEPT:
-        lines.append(i18n.t("rate.tip.kept", files=format_count(speed.files), kept=format_count(speed.kept))
-                     if speed.kept is not None else i18n.t("rate.tip.kept_unknown"))
+        lines.append(i18n.t("rate.tip.kept_unknown" if speed.read is None else "rate.tip.kept_note",
+                            files=format_count(speed.files)))
     elif speed.note:
         lines.append(i18n.t(f"rate.tip.{speed.note}"))
     if speed.usual is not None and speed.verdict in (USUAL, SLOW, CRAWL):
@@ -525,7 +617,7 @@ def tip(speed: Optional[Speed]) -> str:
     if speed.held >= LEAST_SECONDS:
         lines.append(i18n.t("rate.tip.held", took=length_text(speed.held)))
     again = speed.files - speed.count
-    if again > speed.files * AGAIN_SHARE:
+    if speed.note != KEPT and again > speed.files * AGAIN_SHARE:
         lines.append(i18n.t("rate.tip.again", count=format_count(again)))
     if speed.rough:
         lines.append(i18n.t("rate.tip.rough"))
@@ -539,7 +631,7 @@ def code_token(story) -> str:
     읽은 것을 모르면 빈 글 (`feedback` 이 푼다). 판정의 금(`ENOUGH` · `BARELY`)을 실기의 값으로 맞추려고 받는다."""
 
     speeds = [block.speed for block in (story.blocks if story is not None else ())
-              if block.speed is not None and block.speed.per_minute is not None]
+              if block.speed is not None and block.speed.known]
     if not speeds:
         return ""
     spent: Dict[str, float] = {}

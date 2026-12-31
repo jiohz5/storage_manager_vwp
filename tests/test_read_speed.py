@@ -260,18 +260,37 @@ class SpeedTests(unittest.TestCase):
         self.assertEqual((nothing.verdict, nothing.level), ("", "7x16"), "아직 빠르기는 몰라도 세기는 안다")
 
     def test_a_backup_that_kept_its_folders_is_not_judged(self):
-        """바뀌지 않은 폴더는 다시 읽지 않는다 - 부하 시험과 견줄 빠르기가 아니다."""
+        """바뀌지 않은 폴더는 다시 읽지 않는다 - 부하 시험과 견줄 빠르기가 아니다. 읽지 않은 파일을 분당에 넣으면 안 된다
+        (2026-12-31 사용자 "백업 계정은 바뀐 폴더만 잰 건데 분당 파일 기대 대비는 이게 맞나 싶음, 지나치게 높음")."""
 
         block = _block("b", NIGHT, NIGHT + HOUR, share="backup", items=90_000_000, files=80_000_000,
-                       kept_files=70_000_000, walk_seconds=3600.0, held_seconds=0.0)
+                       kept_files=74_000_000, walk_seconds=3600.0, held_seconds=0.0)
         speed = self.tell(_story(block))["b"]
-        self.assertEqual((speed.verdict, speed.kept), (read_speed.KEPT, 70_000_000))
+        self.assertEqual((speed.verdict, speed.kept, speed.read), (read_speed.KEPT, 74_000_000, 6_000_000))
+        self.assertEqual((speed.per_minute, speed.ratio), (100_000.0, None), "읽은 600만개만 - 예전에는 133만개")
+        self.assertEqual(speed.folders_per_minute, 10_000_000 / 60, "들인 시간은 폴더마다 바뀌었나 묻는 데")
         first = _block("b", NIGHT, NIGHT + HOUR, share="backup", items=70_000_000, files=66_000_000,
                        kept_files=0, walk_seconds=3600.0, held_seconds=0.0)
         self.assertEqual(self.tell(_story(first))["b"].verdict, read_speed.GOOD, "첫 바퀴는 다 읽는다")
         old = _block("b", NIGHT, NIGHT + HOUR, share="backup", items=0, walk_seconds=3600.0)
         speed = self.tell(_story(old), found={"b": read_speed.Found(files=9_000_000, last=NIGHT + HOUR)})["b"]
         self.assertEqual(speed.verdict, read_speed.KEPT, "옛 줄은 얼마나 읽었는지 모른다")
+        self.assertEqual((speed.read, speed.per_minute, speed.count, speed.known), (None, None, 9_000_000, True),
+                         "모르는 것을 분당 몇 개라 하지 않는다")
+
+    def test_a_backup_with_a_few_kept_folders_is_judged_by_what_it_read(self):
+        """열에 하나를 기억에서 꺼낸 백업 - 그 몫만큼 빠르게 보이면 안 된다."""
+
+        block = _block("b", NIGHT, NIGHT + HOUR, share="backup", items=70_000_000, files=66_000_000,
+                       kept_files=6_000_000, walk_seconds=3600.0, held_seconds=0.0)
+        speed = self.tell(_story(block))["b"]
+        self.assertEqual((speed.verdict, speed.per_minute), (read_speed.GOOD, 1_000_000.0))
+        self.assertAlmostEqual(speed.ratio, 64_000_000 / 3600 / 23_800, msg="읽은 6천만 + 폴더 4백만")
+        # 하나도 안 바뀐 밤
+        still = _block("b", NIGHT, NIGHT + HOUR, share="backup", items=70_000_000, files=66_000_000,
+                       kept_files=66_000_000, walk_seconds=600.0, held_seconds=0.0)
+        speed = self.tell(_story(still))["b"]
+        self.assertEqual((speed.read, speed.per_minute, speed.folders_per_minute), (0, 0.0, 400_000.0))
 
     def test_no_verdict_without_a_test_or_on_a_blink(self):
         whole = _block("a", NIGHT, NIGHT + HOUR, items=1_000_000, files=900_000, walk_seconds=3600.0,
@@ -354,6 +373,23 @@ class JoinedTests(unittest.TestCase):
         self.assertIsNone(read_speed.joined([None]))
         self.assertIsNone(read_speed.joined([]))
 
+    def test_two_runs_of_a_backup(self):
+        """읽은 것은 읽은 것끼리, 폴더는 폴더끼리 더한다."""
+
+        kept = _speed(ratio=None, kept=57_000_000, note=read_speed.KEPT)
+        whole = read_speed.joined([kept, kept])
+        self.assertEqual((whole.read, whole.per_minute, whole.note), (6_000_000, 50_000.0, read_speed.KEPT))
+        self.assertEqual(whole.folders_per_minute, 100_000.0)
+        # 하나는 다 읽었고 하나는 폴더만 봤다 - 합쳐서 반을 읽지 않았으니 견주지 않는다
+        whole = read_speed.joined([_speed(ratio=0.9), kept])
+        self.assertEqual((whole.verdict, whole.ratio, whole.read), (read_speed.KEPT, None, 63_000_000))
+        # 하나가 몇 개를 읽었는지 모르는 옛 기록이면 합도 모른다
+        unknown = _speed(ratio=None, kept=None, folders=None, note=read_speed.KEPT, rough=True)
+        for pair in ([unknown, kept], [_speed(ratio=0.9), unknown]):
+            whole = read_speed.joined(pair)
+            self.assertEqual((whole.read, whole.per_minute, whole.verdict), (None, None, read_speed.KEPT))
+            self.assertEqual(whole.count, 120_000_000)
+
     def test_a_run_that_could_not_be_compared_does_not_spoil_the_other(self):
         whole = read_speed.joined([_speed(ratio=0.8), _speed(1000, 20.0, None, note=read_speed.SHORT)])
         self.assertEqual((whole.count, whole.note), (60_001_000, ""))
@@ -380,6 +416,27 @@ class TextTests(unittest.TestCase):
         self.assertEqual((read_speed.files_text(None), read_speed.rate_text(None), read_speed.line(None)), ("-", "-", ""))
         self.assertIsNone(read_speed.verdict_chip(None))
 
+    def test_a_backup_says_what_it_read_and_how_fast_it_looked(self):
+        """읽은 파일 · 전체 · 분당 폴더 - 읽지 않은 파일을 읽은 것처럼 말하지 않는다."""
+
+        kept = _speed(189_000_000, 2220.0, None, folders=10_500_000, kept=187_360_000, note=read_speed.KEPT)
+        self.assertEqual((read_speed.files_text(kept), read_speed.whole_text(kept)), ("164만", "전체 1.9억"))
+        self.assertEqual(read_speed.rate_text(kept), "분당 폴더 28만개")
+        self.assertEqual(read_speed.verdict_chip(kept), ("바뀐 폴더만", "soft"))
+        self.assertEqual(read_speed.percent_chip(kept), ("바뀐 폴더만", "soft"), "좁은 표에서도 까닭을")
+        self.assertEqual(read_speed.line(kept),
+                         "파일 1.9억개 가운데 164만개 읽음 · 분당 폴더 28만개 · 7x16 (3개 함께) · 바뀐 폴더만")
+        # 옛 기록 - 몇 개를 읽었는지 모른다
+        old = _speed(189_000_000, 2220.0, None, folders=None, kept=None, note=read_speed.KEPT, rough=True)
+        self.assertEqual((read_speed.files_text(old), read_speed.whole_text(old)), ("1.9억", "전체 · 읽은 수 모름"))
+        self.assertEqual((read_speed.rate_text(old), read_speed.percent_chip(old)), ("-", ("바뀐 폴더만", "soft")))
+        self.assertEqual(read_speed.line(old), "파일 1.9억개 · 7x16 (3개 함께) · 바뀐 폴더만")
+        self.assertIn("몇 개를 읽었는지는 모릅니다", read_speed.tip(old))
+        self.assertNotIn("분당", read_speed.tip(old))
+        # 다 읽은 계정은 전체를 따로 말할 것이 없다
+        self.assertEqual(read_speed.whole_text(_speed()), "")
+        self.assertEqual((read_speed.whole_text(None), read_speed.files_line(None)), ("", ""))
+
     def test_every_verdict_says_what_it_is(self):
         for ratio, more, text in ((1.3, {}, "빠름 130%"), (0.55, {}, "느림 55%"), (0.34, {}, "많이 느림 34%"),
                                   (0.55, {"usual": 0.5}, "늘 이쯤 55%"), (None, {"note": read_speed.KEPT}, "바뀐 폴더만"),
@@ -395,8 +452,17 @@ class TextTests(unittest.TestCase):
                      "평균 12만개", "안전장치로 선 시간 10분", "다시 읽은 파일 100만개"):
             self.assertIn(word, slow)
         kept = read_speed.tip(_speed(ratio=None, kept=50_000_000, note=read_speed.KEPT))
-        self.assertIn("6,000만개 가운데 5,000만개는", kept)
+        for word in ("폴더 600만개", "바뀌었는지 확인", "파일 1,000만개만 다시 읽음", "1시간", "전체 파일은 6,000만개"):
+            self.assertIn(word, kept)
+        self.assertNotIn("가운데", kept, "'4.1억개 가운데 4.1억개는 그대로' 는 말이 아니다 - 줄인 수로는 같아 보인다")
+        few = read_speed.tip(_speed(kept=6_000_000))
+        self.assertIn("파일 6,000만개 가운데 600만개는 폴더가 그대로라", few)
+        self.assertIn("분당 파일 90만개", few)
+        still = _speed(ratio=None, kept=60_000_000, note=read_speed.KEPT)
+        self.assertIn("다시 읽은 파일 없음", read_speed.tip(still))
+        self.assertEqual(read_speed.files_line(still), "파일 6,000만개 · 다시 읽은 것 없음", "'0개 읽음' 은 못 읽은 것 같다")
         self.assertNotIn("기대한 것은", kept)
+        self.assertNotIn("분당 파일", kept, "읽은 파일로 나눈 빠르기도 이 계정의 빠르기가 아니다")
         self.assertIn("부하 시험", read_speed.tip(_speed(ratio=None, note=read_speed.NO_TEST)))
         self.assertIn("기록이 없습니다", read_speed.tip(None))
 
@@ -405,12 +471,15 @@ class TextTests(unittest.TestCase):
                   for ratio, note in ((1.3, ""), (0.9, ""), (0.5, ""), (0.2, ""), (None, read_speed.KEPT),
                                       (None, read_speed.NO_TEST), (None, read_speed.SHORT), (None, read_speed.NO_LEVEL))
                   for usual in (None, 0.2, 0.5)]
-        speeds += [_speed(level="4x16"), _speed(level_share=0.6), _speed(together=1.0), _speed(folders=None)]
+        speeds += [_speed(level="4x16"), _speed(level_share=0.6), _speed(together=1.0), _speed(folders=None),
+                   _speed(ratio=None, note=read_speed.KEPT, kept=59_000_000), _speed(kept=6_000_000),
+                   _speed(ratio=None, note=read_speed.KEPT, kept=None, folders=None)]
         for language in ("ko", "en"):
             i18n.set_language(language)
             for speed in speeds:
                 told = "\n".join((read_speed.tip(speed), read_speed.level_tip(speed), read_speed.line(speed),
-                                  read_speed.level_note(speed), read_speed.verdict_chip(speed)[0]))
+                                  read_speed.level_note(speed), read_speed.verdict_chip(speed)[0],
+                                  read_speed.whole_text(speed), read_speed.rate_text(speed)))
                 self.assertNotIn("rate.", told, (language, speed))
                 self.assertNotIn("{", told, (language, speed))
 
@@ -432,6 +501,8 @@ class CodeTests(unittest.TestCase):
 
     def test_nothing_to_compare_with(self):
         self.assertEqual(self.told(_speed(ratio=None, note=read_speed.NO_TEST)), "R7x16-x")
+        self.assertEqual(self.told(_speed(ratio=None, note=read_speed.KEPT, kept=None)), "R7x16-x",
+                         "몇 개를 읽었는지 몰라도 어느 세기였는지는 안다")
         self.assertEqual((self.told(), self.told(None), read_speed.code_token(None)), ("", "", ""))
 
     def test_the_decoder_reads_it(self):
@@ -569,6 +640,40 @@ class CountedFromMemoryTests(_Scan):
         first, second = self.night(28), self.night(29)
         self.assertEqual((first["files"], first["kept_files"]), (20, 0))
         self.assertEqual((second["files"], second["kept_files"]), (20, 20))
+        self.assertEqual(self.units(), [(20, 20)], "재는 단위마다도 남긴다 - 시간대별 표가 쓴다")
+
+    def units(self):
+        """마지막 바퀴의 재는 단위마다 `(파일, 그 가운데 기억에서 꺼낸 것)`."""
+
+        with scan_store.session(self.data_dir) as conn:
+            last = scan_store.account_states(conn)[self.account.account_id].last_completed_generation
+            return [(row["file_count"], row["kept_files"]) for row in
+                    scan_store.results.unit_rows(conn, self.account.account_id, last, "file_count, kept_files")]
+
+    def test_a_folder_that_changed_is_read_and_the_others_are_not(self):
+        config_module.set_backup_roots(self.config, self.account.account_id, [str(self.root / "a"), str(self.root / "b")])
+        self.night(28)
+        (self.root / "a" / "x" / "new.dat").write_bytes(b"x")
+        os.utime(self.root / "a" / "x", (1_700_000_500, 1_700_000_500))
+        row = self.night(29)
+        self.assertEqual((row["files"], row["kept_files"]), (41, 30), "바뀐 폴더 하나의 열하나만 읽었다")
+        self.assertEqual(sorted(self.units()), [(20, 20), (21, 10)])
+        block = night_story.load(self.data_dir, []).blocks[0]
+        self.assertEqual((block.speed.read, block.tonight_files), (11, 41))
+        self.assertEqual([(count, whole) for _hour, count, whole, _kb in block.hour_reads()], [(11, 41)])
+
+
+class NothingKeptTests(_Scan):
+    def test_a_project_has_no_memory_so_the_column_stays_empty(self):
+        """프로젝트는 폴더 기억을 쓰지 않는다 - 수백만 줄에 0 을 적지 않고, 읽은 수는 파일 수 그대로다."""
+
+        self.night()
+        with scan_store.session(self.data_dir) as conn:
+            kept = [row["kept_files"] for row in conn.execute("SELECT kept_files FROM baseline_results")]
+        self.assertEqual(set(kept), {None})
+        block = night_story.load(self.data_dir, []).blocks[0]
+        self.assertEqual(block.hour_kept, [])
+        self.assertEqual([(count, whole) for _hour, count, whole, _kb in block.hour_reads()], [(40, 40)])
 
 
 class ReadingBoardTests(_Scan):
@@ -645,7 +750,7 @@ class _Nights(unittest.TestCase):
         night_story._HOURS_CACHE.clear()
         loadtest.save(self.data_dir, REAL)
 
-    def run_of(self, run_id, start, end, rows, threads=16, lanes=7):
+    def run_of(self, run_id, start, end, rows, threads=16, lanes=7, share=journal.SHARE_PROJECT):
         """`rows` 는 `(계정, 상태, 시작, 끝, {열: 값})`."""
 
         with scan_store.session(self.data_dir) as conn:
@@ -655,7 +760,7 @@ class _Nights(unittest.TestCase):
                          (_iso(start), _iso(end) if end else None, "completed" if end else "running", lanes, threads,
                           run_id))
             journal.plan(conn, run_id, [
-                journal.PlanRow(name, name, position, 0, 0, "v", journal.SHARE_PROJECT, scan_order.REASON_AGE, False)
+                journal.PlanRow(name, name, position, 0, 0, "v", share, scan_order.REASON_AGE, False)
                 for position, (name, *_rest) in enumerate(rows)])
             for name, status, begun, ended, values in rows:
                 columns = {"status": status, "started_at": _iso(begun), "ended_at": _iso(ended) if ended else None,
@@ -665,13 +770,13 @@ class _Nights(unittest.TestCase):
             conn.commit()
 
     def results(self, account, generation, rows, completed=True):
-        """`rows` 는 `(폴더, 때, 파일, KB, 깊이)`."""
+        """`rows` 는 `(폴더, 때, 파일, KB, 깊이[, 그 가운데 기억에서 꺼낸 파일])`."""
 
         with scan_store.session(self.data_dir) as conn:
-            for path, when, files, kb, depth in rows:
+            for path, when, files, kb, depth, *kept in rows:
                 conn.execute("INSERT INTO baseline_results (account_id, generation, path, size_kb, completed_at, "
-                             "depth, file_count) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                             (account, generation, path, kb, _iso(when), depth, files))
+                             "depth, file_count, kept_files) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                             (account, generation, path, kb, _iso(when), depth, files, *(kept or [None])))
                 if depth == 0:
                     conn.execute("INSERT INTO scan_checkpoints (account_id, kind, generation, path, depth, status, "
                                  "size_kb, scanned_at) VALUES (?, 'baseline', ?, ?, 0, 'done', ?, ?)",
@@ -766,6 +871,39 @@ class StoryTests(_Nights):
             conn.commit()
         block = night_story.load(self.data_dir, []).blocks[0]
         self.assertEqual(block.hour_files, [(NIGHT, 100, 1000), (NIGHT + HOUR, 40, 500)])
+
+    def test_a_backup_hour_by_hour_says_what_was_read(self):
+        """바뀐 폴더에서 읽은 것 - 새벽 두 시 칸이 '4.1억' 이라 하면 두 시간 만에 4억 개를 읽은 것으로 보인다."""
+
+        done = {**self.NEW, "items": 70_000_000, "files": 60_000_000, "measured_files": 60_000_000,
+                "kept_files": 59_000_000}
+        self.run_of("r1", NIGHT, NIGHT + 8 * HOUR, [("b", journal.DONE, NIGHT, NIGHT + 3 * HOUR, done)],
+                    share=journal.SHARE_BACKUP)
+        self.results("b", 1, [("/b/1", NIGHT + 20 * MINUTE, 40_000_000, 1000, 0, 39_000_000),
+                              ("/b/2", NIGHT + 30 * MINUTE, 5_000_000, 100, 0, 5_000_000),
+                              ("/b/3", NIGHT + 70 * MINUTE, 15_000_000, 500, 0, 15_000_000),
+                              ("/b/4", NIGHT + 130 * MINUTE, 9, 5, 0, None)])
+        night_view.write(self.data_dir)
+        for story in (night_story.load(self.data_dir, []), night_view.read(self.data_dir)[0]):
+            block = story.blocks[0]
+            self.assertEqual(block.hour_files, [(NIGHT, 45_000_000, 1100), (NIGHT + HOUR, 15_000_000, 500),
+                                                (NIGHT + 2 * HOUR, 9, 5)], "센 파일은 그대로 (옛 창도 읽는다)")
+            self.assertEqual(block.hour_kept, [(NIGHT, 44_000_000), (NIGHT + HOUR, 15_000_000), (NIGHT + 2 * HOUR, None)])
+            self.assertEqual(block.hour_reads(), [(NIGHT, 1_000_000, 45_000_000, 1100), (NIGHT + HOUR, 0, 15_000_000, 500),
+                                                  (NIGHT + 2 * HOUR, None, 9, 5)], "모르는 시간은 모른다고")
+            self.assertEqual(block.speed.read, 1_000_000)
+
+    def test_hours_of_a_backup_measured_by_an_older_version(self):
+        """판 .31.1 까지의 결과 줄에는 꺼낸 수가 없다 - 센 파일을 읽은 것이라 하지 않는다."""
+
+        self.run_of("r1", NIGHT, NIGHT + 8 * HOUR, [("b", journal.DONE, NIGHT, NIGHT + HOUR, self.NEW)],
+                    share=journal.SHARE_BACKUP)
+        self.results("b", 1, [("/b/1", NIGHT + 20 * MINUTE, 40_000_000, 1000, 0)])
+        block = night_story.load(self.data_dir, []).blocks[0]
+        self.assertEqual(block.hour_reads(), [(NIGHT, None, 40_000_000, 1000)])
+        # 옛 판의 수집이 쓴 파일에는 칸조차 없다
+        block.hour_kept = []
+        self.assertEqual(block.hour_reads(), [(NIGHT, None, 40_000_000, 1000)])
 
     def test_a_run_that_was_killed_is_counted_only_until_it_died(self):
         """끝을 못 적은 줄 - 다음 실행이 이어서 잰 것까지 그 실행이 읽은 것으로 세면 안 된다."""

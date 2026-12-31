@@ -65,6 +65,7 @@ def _story(body: Optional[dict]) -> Optional["night_story.Story"]:
         block = _fields(night_story.Block, item)
         for key in ("hours", "hour_files"):
             block[key] = [(datetime.fromisoformat(hour), count, kb) for hour, count, kb in block.get(key) or []]
+        block["hour_kept"] = [(datetime.fromisoformat(hour), kept) for hour, kept in block.get("hour_kept") or []]
         if block.get("speed") is not None:
             block["speed"] = read_speed.Speed(**_fields(read_speed.Speed, block["speed"]))
         block["why"] = (block["why"][0], dict(block["why"][1])) if block.get("why") else ("", {})
@@ -102,7 +103,7 @@ def tell(data_dir: Path) -> Tuple[Optional["night_story.Story"], List["night_sto
 
 
 def other_run(night, live_id: str) -> bool:
-    """도는 실행을 맨 위 '지금 도는 스캔' 에 따로 보일 것인가 - cron 의 밤 실행이면 '이 밤 계정마다' 가 이미 그것이다.
+    """도는 실행을 맨 위 '지금 도는 스캔' 에 따로 보일 것인가 - cron 의 밤 실행이면 '지난밤 - 계정마다' 가 이미 그것이다.
     낮 실행과 사람이 연 것은 (밤 · 휴일에 골라 돌린 것도 - 고르면 '맨 위에서 봅니다' 라고 말한다) 보인다."""
 
     return bool(live_id) and (night is None or night.run_id != live_id or night.mode == night_story.MODE_DAY

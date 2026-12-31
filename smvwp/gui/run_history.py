@@ -53,7 +53,7 @@ class SpeedCell(QWidget):
         if chip is not None:
             box.addWidget(_chip(*chip), 0, Qt.AlignTop)
         box.addStretch(1)
-        if speed is not None and speed.per_minute is not None:
+        if speed is not None and speed.known:
             tip = "\n".join(part for part in (read_speed.tip(speed), read_speed.level_tip(speed).split("\n")[0]) if part)
             for widget in (self, *self.findChildren(QLabel)):
                 widget.setToolTip(tip)
@@ -380,7 +380,7 @@ class LiveCard(QFrame):
             else:
                 left = f"{run_history.clock(row.started)} → {run_history.clock(row.ended)}" if row.started else "-"
             left_label = _label("muted", left)
-            speed = SpeedCell(self._speed_text(row.speed), row.speed, chip=read_speed.verdict_chip(row.speed))
+            speed = SpeedCell(read_speed.brief(row.speed), row.speed, chip=read_speed.verdict_chip(row.speed))
             for column, widget in enumerate((name, chip, bar, speed, left_label)):
                 self.grid.addWidget(widget, index, column, Qt.AlignVCenter)
             speed.setVisible(row.speed is not None and row.speed.count is not None)
@@ -395,15 +395,6 @@ class LiveCard(QFrame):
             notes.append(i18n.t("live.note.window"))
         self.note.setVisible(bool(notes))
         self.note.setText(" ".join(notes))
-
-    @staticmethod
-    def _speed_text(speed) -> str:
-        """`파일 2,400만개 · 분당 105만개` - 여기까지 읽은 것."""
-
-        if speed is None or speed.count is None:
-            return ""
-        parts = [i18n.t("rate.files", count=read_speed.files_text(speed))]
-        return " · ".join(parts + ([read_speed.rate_text(speed)] if speed.per_minute is not None else []))
 
     @property
     def done(self) -> int:

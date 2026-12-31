@@ -264,7 +264,7 @@ class SummaryNightTests(unittest.TestCase):
     def test_the_night_is_drawn_as_a_timeline_with_share_and_outcome_chips(self):
         self.page.show_night(self.story())
         self.assertFalse(self.page.night_box.isHidden())
-        self.assertIn("지난밤", self.page.night_title.text())
+        self.assertEqual(self.page.night_title.text(), "12/15(화) 밤", "보름 전 것을 '지난밤' 이라 하지 않는다")
         chips = self.chip_texts()
         for text in ("프로젝트 1", "백업 2", "끝냄 1", "이어서 1", "못 미침 1", "함께 최대 1"):
             self.assertIn(text, chips)
@@ -319,6 +319,23 @@ class SummaryNightTests(unittest.TestCase):
         self.assertFalse([text for text in self.chip_texts() if text in told])
         self.page.show_night(story, "b1", "pd_backup")
         self.assertFalse([text for text in self.chip_texts() if "분당" in text], "모르면 말하지 않는다")
+
+    def test_a_chosen_backup_says_how_many_it_read_again(self):
+        """2026-12-31 사용자 "백업 계정은 바뀐 폴더만 잰 건데 분당 파일 … 지나치게 높음"."""
+
+        story = self.story()
+        story.blocks[1].speed = read_speed.Speed(
+            files=189_000_000, folders=10_500_000, kept=187_360_000, measured=189_000_000, seconds=2220.0, level="7x16",
+            level_share=1.0, top="7x16", strengths={"1x16": 2220.0}, together=1.0, note=read_speed.KEPT)
+        self.page.show_night(story, "b1", "pd_backup")
+        told = ["파일 1.9억개 가운데 164만개 읽음", "분당 폴더 28만개", "7x16 · 혼자", "바뀐 폴더만"]
+        self.assertEqual([text for text in self.chip_texts() if text in told], told)
+        old = story.blocks[1].speed          # 옛 판의 기록 - 몇 개를 읽었는지 모른다
+        old.kept, old.folders, old.rough = None, None, True
+        self.page.show_night(story, "b1", "pd_backup")
+        chips = self.chip_texts()
+        self.assertIn("파일 1.9억개", chips)
+        self.assertFalse([text for text in chips if "분당" in text])
 
     def test_a_run_without_journal_says_it_starts_next_scan(self):
         self.page.show_night(self.story(journaled=False))

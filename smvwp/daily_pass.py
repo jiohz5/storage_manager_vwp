@@ -352,11 +352,11 @@ def _follow_projects(result: DailyPass, overview: scan_overview.Overview, items,
         return
     opens, closes, holiday = ahead[0]
     lanes, per_volume = scan_overview.window_lanes(settings, holiday)
-    cycle = _cycle(opens, settings)
+    cycle = scan_window.cycle_of(opens, settings)
     works = []
     for account in runnable:
         item, row = items[account.account_id], rows[account.account_id]
-        if item.last_completed_at is not None and _cycle(item.last_completed_at, settings) == cycle:
+        if item.last_completed_at is not None and scan_window.cycle_of(item.last_completed_at, settings) == cycle:
             row.done_at = item.last_completed_at     # 한 창에 두 번 재지 않는다 (`_skip_done_tonight`)
             continue
         works.append(night_plan.Work(account.account_id, account.name, max(60.0, item.work_seconds),
@@ -364,7 +364,7 @@ def _follow_projects(result: DailyPass, overview: scan_overview.Overview, items,
     # 프로젝트가 비운 갈래에서 백업이 이어 돈다 - 그 자리도 갈래 그림에 놓는다.
     then = [work for work in _works(backups, seconds)
             if items[work.account_id].last_completed_at is None
-            or _cycle(items[work.account_id].last_completed_at, settings) != cycle]
+            or scan_window.cycle_of(items[work.account_id].last_completed_at, settings) != cycle]
     urgent = {account.account_id for account in runnable if items[account.account_id].urgent}
     result.next = WindowPlan(opens, closes, holiday, lanes, per_volume,
                              night_plan.fill(opens, closes, works, volumes, lanes, per_volume, then, urgent),
@@ -402,13 +402,6 @@ def _follow_projects(result: DailyPass, overview: scan_overview.Overview, items,
     result.rows = sorted(rows.values(), key=lambda row: (
         row.unseen, row.done_at is not None, row.turn is None, row.turn.start if row.turn else last,
         row.turn.lane if row.turn else 0, items[row.account_id].place or 0))
-
-
-def _cycle(moment: datetime, settings) -> str:
-    """그 시각이 속한 하루 (주말 · 공휴일이면 한 구간) 의 이름 - `scan_window.cycle_key`."""
-
-    start_hour, end_hour = scan_plan.window_hours(settings)
-    return scan_window.cycle_key(moment, start_hour, end_hour, scan_window.weekend_through(settings))
 
 
 def _levers(result: DailyPass, projects, backups, seconds, volumes, settings, parallel: int, threads: int,
@@ -689,6 +682,15 @@ def _days(days: float) -> str:
 
 def percent(share: float) -> int:
     return int(round(share * 100))
+
+
+def backup_text(share: float) -> str:
+    """백업이 하루에 도는 몫 `하루에 한 바퀴의 62%` - 두 바퀴가 넘으면 바퀴 수로 (바뀐 폴더만 보는 백업은 하루에 열다섯 바퀴도
+    돈다 - '한 바퀴의 1503%' 는 읽히지 않는다)."""
+
+    if share >= 2:
+        return i18n.t("daily.backup.passes", count=int(share))
+    return i18n.t("daily.backup.text", percent=percent(share))
 
 
 def code_text(daily: DailyPass) -> str:

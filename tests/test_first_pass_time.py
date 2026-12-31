@@ -12,7 +12,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
-from smvwp import config as config_module, daily_pass, first_pass, night_story, scan_status, scan_store, store
+from smvwp import (
+    config as config_module, daily_pass, first_pass, night_story, scan_overview, scan_status, scan_store, store,
+)
 from smvwp.scan_store import run_accounts as journal
 from tests.test_pass_time import START
 from tests.test_scan_overview import entry, overview
@@ -131,6 +133,32 @@ class BeforeTheFirstFolderTests(unittest.TestCase):
     def test_without_its_own_count_the_middle_of_the_others(self):
         self.assertAlmostEqual(self.full(1_000_000, mount="/u").full_seconds, 11 * HOUR)
         self.assertAlmostEqual(self.full(None).full_seconds, 11 * HOUR)
+
+    def test_the_pace_of_a_backup_is_not_lent(self):
+        """백업은 바뀌지 않은 폴더의 파일을 다시 읽지 않는다 - 그 빠르기를 빌리면 새 프로젝트가 몇 분이면 된다고 나온다
+        (2026-12-31)."""
+
+        last = "2026-12-30T03:00:00"
+        rows = [entry("a", last=last, pass_seconds=10 * HOUR, current_files=20_000_000),
+                entry("k1", last=last, pass_seconds=HOUR, current_files=200_000_000),
+                entry("k2", last=last, pass_seconds=HOUR, current_files=200_000_000), entry("new")]
+        accounts = [config_module.Account(name=row.account_id, path=f"/u/{row.account_id}", account_id=row.account_id)
+                    for row in rows]
+        for account in accounts[1:3]:
+            account.kind, account.backup_roots = config_module.ACCOUNT_KIND_BACKUP, [f"{account.path}/in"]
+        sample = SimpleNamespace(ok=True, used_kb=10, mount_point="/u/new", quota_used_kb=None, inode_used=10_000_000)
+        told = scan_overview.build(SimpleNamespace(accounts=rows, is_running=False, pass_started_at=None),
+                                   config_module.AppConfig(settings=config_module.Settings(), accounts=accounts),
+                                   {"new": sample}, now=self.NOW)
+        by_name = {item.name: item for item in told.accounts}
+        self.assertAlmostEqual(by_name["new"].full_seconds, 5 * HOUR, delta=60)
+        self.assertEqual([by_name[name].backup for name in ("a", "k1", "new")], [False, True, False])
+        self.assertEqual(scan_overview.pass_facts(by_name["a"]), [], "잰 기간을 모르면 말하지 않는다")
+        for item in (by_name["a"], by_name["k1"]):
+            item.period_end, item.guessed = self.NOW, False
+        self.assertEqual(scan_overview.pass_facts(by_name["a"]), ["지난 바퀴: 파일 2,000만개를 재는 데 10시간"])
+        self.assertEqual(scan_overview.pass_facts(by_name["k1"]),
+                         ["지난 바퀴: 1시간 - 파일 2.0억개 가운데 바뀐 폴더의 것만 다시 읽었습니다"])
 
     def test_the_tip_says_whose_pace_it_is(self):
         row = daily_pass.Row(account_id="new", name="new", volume="v", full_seconds=HOUR, guessed=True, borrowed=True)

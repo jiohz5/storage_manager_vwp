@@ -1,6 +1,6 @@
-"""상세 스캔 탭의 '현황' - 지금 도는 스캔, 모든 계정 한 바퀴, 이 밤 계정마다, 스캔 일정, 완료 일정, 계정별, 최근 7일.
+"""상세 스캔 탭의 '현황' - 지금 도는 스캔, 모든 계정 한 바퀴, 지난밤 - 계정마다, 스캔 일정, 완료 일정, 계정별, 최근 7일.
 
-'이 밤 계정마다' (2026-12-17) - 사용자 "현황에 잘 안 보여, 어떤 계정이 이 밤에 얼마나 돌았는지인데".
+'지난밤 - 계정마다' (2026-12-17) - 사용자 "현황에 잘 안 보여, 어떤 계정이 이 밤에 얼마나 돌았는지인데".
 마지막 밤 · 주말 실행(도는 중이면 지금 것)에서 계정마다 한 줄: 몫 · 때 · 파일 · 분당 파일 · 세기 · 이 바퀴 ·
 결과 (`night_story`). 합친 값이 아니라 계정별 - 화면 머리에서 고른 계정의 줄을 짚는다 (`mark_account`).
 파일 수와 빠르기 (2026-12-31 사용자 "파일이 몇 개고 분당 몇 개의 파일을 어느 세기로, 기대되는 속도로 읽었는지도") 는
@@ -93,7 +93,7 @@ COLUMN_KEYS = (
 )
 (COL_ACCOUNT, COL_PROGRESS, COL_PERIOD, COL_LAST, COL_SIZE, COL_UNREAD, COL_NEXT) = range(7)
 
-# '이 밤 계정마다' 표
+# '지난밤 - 계정마다' 표
 NIGHT_COLUMN_KEYS = ("overview.night.col.account", "overview.night.col.share", "overview.night.col.span",
                      "overview.night.col.files", "overview.night.col.speed", "overview.night.col.level",
                      "overview.night.col.pass", "overview.night.col.nights", "overview.night.col.result")
@@ -309,7 +309,7 @@ class OverviewPage(QWidget):
         self._settings = None
         self._config = None   # 하루 한 바퀴 카드가 계정의 볼륨을 본다 (`daily_pass`)
         self._cron = None   # `cron_status.CronStatus` - 상세 스캔 탭이 30초마다 읽어 넘긴다
-        self._story = None   # `night_story.Story` - 이 밤 계정마다 (`show_night`)
+        self._story = None   # `night_story.Story` - 지난밤 - 계정마다 (`show_night`)
         self._history = None # `night_story.history` - 최근 이레의 실행들 (`show_history`)
         self._live = None    # 지금 도는 낮 · 손으로 연 실행 (`show_live`)
         self._marked = ""    # 화면 머리에서 고른 계정 (`mark_account`)
@@ -344,7 +344,7 @@ class OverviewPage(QWidget):
 
     # -- 짜기 ------------------------------------------------------------
     def _build_live(self):
-        """지금 도는 스캔 - 낮 스캔과 손으로 연 스캔 (밤 실행은 '이 밤 계정마다' 가 보인다)."""
+        """지금 도는 스캔 - 낮 스캔과 손으로 연 스캔 (밤 실행은 '지난밤 - 계정마다' 가 보인다)."""
 
         self.live_title = _label("sectionTitle")
         self.live_card = LiveCard(_head("play", self.live_title), self.live_title)
@@ -420,7 +420,7 @@ class OverviewPage(QWidget):
         return card
 
     def _build_night(self):
-        """이 밤 계정마다 - 계정마다 한 줄 (몫 · 때 · 파일 · 분당 파일과 기대 대비 · 세기 · 이 바퀴 · 한 바퀴 · 결과)."""
+        """지난밤 - 계정마다 - 계정마다 한 줄 (몫 · 때 · 파일 · 분당 파일과 기대 대비 · 세기 · 이 바퀴 · 한 바퀴 · 결과)."""
 
         card, section = _card()
         self.night_title = _label("sectionTitle")
@@ -608,7 +608,7 @@ class OverviewPage(QWidget):
         self.guard_chip.setText(i18n.t("plan.guard"))
         self.guard_chip.setToolTip(i18n.t("accounts.night_guard_hint"))
         for key, caption_key in (("started", "overview.pass.started"),
-                                 ("finish", "overview.pass.finish"),
+                                 ("finish", "overview.pass.finish"),       # 다 돌았으면 `_show_pass` 가 다음 바퀴로 바꾼다
                                  ("stalest", "overview.pass.stalest")):
             self.pass_stats[key][0].setText(i18n.t(caption_key))
         self.legend_tip.set_text(i18n.t("overview.legend.width"))
@@ -656,7 +656,7 @@ class OverviewPage(QWidget):
         self._show_night()
 
     def show_night(self, story, account_id: str = "") -> None:
-        """이 밤 계정마다 - 상세 스캔 탭이 스냅샷의 `night` 와 고른 계정을 넘긴다."""
+        """지난밤 - 계정마다 - 상세 스캔 탭이 스냅샷의 `night` 와 고른 계정을 넘긴다."""
 
         self._story = story
         self._marked = account_id or ""
@@ -688,7 +688,7 @@ class OverviewPage(QWidget):
         self.live_card.show_live(story, self._overview, self._colors(), mine, slower)
 
     def mark_account(self, account_id: str) -> None:
-        """화면 머리에서 고른 계정의 줄을 세 표(이 밤 계정마다 · 하루 한 바퀴 · 계정별)에서 짚는다 - 신호 없이."""
+        """화면 머리에서 고른 계정의 줄을 세 표(지난밤 - 계정마다 · 하루 한 바퀴 · 계정별)에서 짚는다 - 신호 없이."""
 
         self._marked = account_id or ""
         for table, column, role in ((self.night_table, N_ACCOUNT, ACCOUNT_ROLE),
@@ -724,7 +724,7 @@ class OverviewPage(QWidget):
         table.blockSignals(True)
         table.setRowCount(0)
         if story is None:
-            self.night_title.setText(i18n.t("overview.night.title_none"))
+            self.night_title.setText(i18n.t("overview.night.title", when=i18n.t("night.title.night")))
             self.night_when.setVisible(False)
             self.night_empty.setText(i18n.t("overview.night.empty"))
             self.night_empty.setVisible(True)
@@ -732,9 +732,7 @@ class OverviewPage(QWidget):
             table.blockSignals(False)
             self._show_hours()
             return
-        when = i18n.t(f"night.title.{story.mode}")
-        self.night_title.setText(i18n.t("overview.night.title_now") if story.running
-                                 else i18n.t("overview.night.title", when=when))
+        self.night_title.setText(i18n.t("overview.night.title", when=self._run_name(story)))
         # 휴일 구간은 사나흘 이어진다 - 시각만으로는 어느 날인지 모른다
         dated = story.started if story.mode == night_story.MODE_WEEKEND else None
         if story.running:
@@ -774,11 +772,12 @@ class OverviewPage(QWidget):
                 table.setItem(row, N_PASS, QTableWidgetItem(
                     "-" if item is None else scan_overview.progress_text(item)))
             else:
+                doing = item.state == scan_overview.DOING
                 pace = night_story.pace(
-                    block, item.total_dirs, item.done_dirs, self._night_hours(), story.now,
-                    full_seconds=0.0 if item.borrowed else item.full_seconds, share=item.fraction,
-                    left_seconds=item.work_seconds if item.state == scan_overview.DOING else 0.0)
-                table.setCellWidget(row, N_PASS, self._pass_bar(item, pace, palette[block.account_id]))
+                    block, item.total_dirs, item.done_dirs if doing else 0, self._night_hours(), story.now,
+                    full_seconds=0.0 if item.borrowed else item.full_seconds, share=item.fraction if doing else 0.0,
+                    left_seconds=item.work_seconds, last_completed_at=item.last_completed_at)
+                self._show_pass_part(row, pace, story, palette[block.account_id])
             self._show_nights(row, pace)
             self._show_result(row, block)
         self._fit_widget_columns(table, range(N_SHARE, N_RESULT))
@@ -838,20 +837,27 @@ class OverviewPage(QWidget):
     def _percent(fraction: float) -> int:
         return int(round(fraction * 100))
 
-    def _pass_bar(self, item, pace, color: str) -> PassBar:
-        """이 바퀴 - 앞서 잰 몫은 옅게, 이 밤 몫은 짙게. 글은 `38% · 이 밤 +12%`."""
+    def _show_pass_part(self, row: int, pace, story, color: str) -> None:
+        """이 바퀴 - 그때 재던 바퀴를 얼마나 왔고 (앞서 잰 몫은 옅게) 그 실행의 몫이 얼마인가 (짙게). `100% · 지난밤 +100%`.
 
-        done = item.fraction
-        if pace is None or not pace.tonight:
-            bar = PassBar(done, 0.0, color, f"{self._percent(done)}%", stacked=True)
+        2026-12-31 까지는 `이 밤 +1%` 였다 - 아침에 읽으면 오늘 밤으로 읽힌다 (사용자 "오늘은 평일이고 오늘 밤도 돌 텐데?")."""
+
+        if pace is None:           # 시작하지 못했다
+            self._none(row, N_PASS)
+            return
+        done, tonight = scan_overview.percent_of(pace.share), pace.tonight_fraction
+        if tonight > 0:
+            when = i18n.t("overview.night.part.running") if story.running else self._run_name(story)
+            text = i18n.t("overview.night.pass_text", done=done, when=when, tonight=scan_overview.percent_of(tonight))
         else:
-            tonight = pace.tonight_fraction
-            bar = PassBar(done - tonight, tonight, color, i18n.t(
-                "overview.night.pass_text", done=self._percent(done), tonight=max(1, self._percent(tonight))),
-                          stacked=True)
-        bar.setToolTip(i18n.t("overview.night.pass_tip", done=f"{item.done_dirs:,}", total=f"{item.total_dirs:,}",
-                              tonight=f"{pace.tonight if pace else 0:,}"))
-        return bar
+            text = i18n.t("rate.percent", percent=done)
+        bar = PassBar(pace.share - tonight, tonight, color, text, stacked=True)
+        bar.setToolTip(i18n.t("overview.night.pass_tip", done=done, tonight=scan_overview.percent_of(tonight),
+                              dirs=f"{pace.tonight:,}", total=f"{pace.total:,}"))
+        self.night_table.setCellWidget(row, N_PASS, bar)
+
+    def _run_name(self, story) -> str:
+        return run_history.run_name(story, self._overview.now if self._overview is not None else None)
 
     def _show_nights(self, row: int, pace) -> None:
         """한 바퀴 - 이 밤 빠르기로 밤 몇 번 (알약) · 남은 밤."""
@@ -900,15 +906,20 @@ class OverviewPage(QWidget):
             [_label("", run_history.span_text(block.started, block.ended, dated))], below, tip))
 
     def _show_files(self, row: int, block) -> None:
-        """읽은 파일, 아래에 잰 폴더 (재는 단위 - 남은 것이 있으면 그것도)."""
+        """읽은 파일, 아래에 잰 폴더 (재는 단위 - 남은 것이 있으면 그것도). 바뀐 폴더만 읽은 백업은 아래에 전체 파일."""
 
         speed, below, tips = block.speed, [], []
+        whole = read_speed.whole_text(speed)
         if speed is not None and speed.count is not None:
-            tips.append(i18n.t("overview.night.files_tip", files=f"{speed.count:,}"))
+            tips.append(read_speed.files_tip(speed))
+        if whole:
+            below.append(_label("caption", whole if not block.left_dirs else i18n.t(
+                "history.files_left", files=whole, left=f"{block.left_dirs:,}")))
         if block.done_dirs is not None:
-            below.append(_label("caption", i18n.t(
-                "overview.night.units_left" if block.left_dirs else "overview.night.units",
-                done=f"{block.done_dirs:,}", left=f"{block.left_dirs or 0:,}")))
+            if not whole:
+                below.append(_label("caption", i18n.t(
+                    "overview.night.units_left" if block.left_dirs else "overview.night.units",
+                    done=f"{block.done_dirs:,}", left=f"{block.left_dirs or 0:,}")))
             tips.append(i18n.t("night.tip.dirs", done=block.done_dirs or 0, failed=block.failed_dirs or 0,
                                partial=block.partial_dirs or 0, left=block.left_dirs or 0))
         if not tips:
@@ -918,10 +929,11 @@ class OverviewPage(QWidget):
             [_label("", read_speed.files_text(speed))], below, "\n".join(tips)))
 
     def _show_speed(self, row: int, block) -> None:
-        """분당 파일과 기대 대비, 아래에 막대 - 세로 금이 부하 시험에서 그 세기로 기대한 빠르기."""
+        """분당 파일과 기대 대비, 아래에 막대 - 세로 금이 부하 시험에서 그 세기로 기대한 빠르기. 바뀐 폴더만 읽은 백업은 분당
+        폴더 (`read_speed.rate_text`)."""
 
         speed = block.speed
-        if speed is None or speed.per_minute is None:
+        if speed is None or not speed.known:
             self._none(row, N_SPEED, read_speed.tip(speed) if block.started is not None else "")
             return
         top, below, tip = [_label("", read_speed.rate_text(speed))], [], read_speed.tip(speed)
@@ -957,7 +969,8 @@ class OverviewPage(QWidget):
 
     def _show_hours(self) -> None:
         """시간대별 - 계정마다 한 줄, 시간마다 한 칸. 이 밤에 잰 계정만, 시작한 차례로. 칸은 파일 수 (걸리는 시간을 정하는
-        것이 파일 수다) - 모르는 계정이 하나라도 있으면 모두 폴더 수로 (한 표에 섞지 않는다)."""
+        것이 파일 수다) - 모르는 계정이 하나라도 있으면 모두 폴더 수로 (한 표에 섞지 않는다). 백업 계정은 바뀐 폴더에서
+        읽은 것만 (`Block.hour_reads`) - 전체 파일은 툴팁에."""
 
         story = self._story
         blocks = [block for block in (story.blocks if story is not None else ()) if block.hours or block.hour_files]
@@ -980,38 +993,48 @@ class OverviewPage(QWidget):
             return formatting.format_count(count) if by_files else f"{count:,}"
 
         blocks.sort(key=lambda block: (block.started or datetime.max, block.position))
+        wholes = {}
         for block in blocks:
-            cells = {index[hour]: (count, kb) for hour, count, kb in (block.hour_files if by_files else block.hours)
-                     if hour in index}
+            told = block.hour_reads() if by_files else [(hour, count, count, kb) for hour, count, kb in block.hours]
+            cells = {index[hour]: (count, kb) for hour, count, _whole, kb in told if hour in index}
+            wholes[block.account_id] = {hour: whole for hour, _count, whole, _kb in told}
             item = coverage.get(block.account_id)
             share = ""
             if item is not None and item.total_dirs:
                 share = i18n.t("overview.hours.of_pass",
                                share=max(1, self._percent(min(1.0, block.tonight_dirs / item.total_dirs))))
-            count, kb = (sum(cell[part] for cell in cells.values()) for part in (0, 1))
-            size = formatting.format_kb(kb)
+            counts, whole = [count for count, _kb in cells.values()], sum(wholes[block.account_id].values())
+            size = formatting.format_kb(sum(kb for _count, kb in cells.values()))
+            zero = i18n.t("overview.hours.same") if by_files and block.backup else ""
+            total = (i18n.t("overview.hours.files_unknown") if None in counts
+                     else zero if zero and not sum(counts) else i18n.t(unit, count=amount(sum(counts))))
+            told = total if not zero or (None not in counts and sum(counts) == whole) \
+                else f"{total} ({i18n.t('rate.whole', count=amount(whole))})"
             tip = i18n.t("overview.hours.row_tip", name=block.name, result=i18n.t(f"night.result.{block.result}"),
-                         amount=i18n.t(unit, count=amount(count)), size=size)
-            rows.append(HourRow(block.account_id, block.name, palette[block.account_id], cells,
-                                i18n.t(unit, count=amount(count)), f"{size} · {share}" if share else size, tip))
-        total_count, total_kb = (sum(cell[part] for row in rows for cell in row.cells.values()) for part in (0, 1))
+                         amount=told, size=size)
+            rows.append(HourRow(block.account_id, block.name, palette[block.account_id], cells, total,
+                                f"{size} · {share}" if share else size, tip, zero=zero))
+        total_count, total_kb = (sum(cell[part] or 0 for row in rows for cell in row.cells.values()) for part in (0, 1))
         now_index = None
         if story.running and story.now is not None:
             now_index = index.get(story.now.replace(minute=0, second=0, microsecond=0))
 
         by_id = {block.account_id: block for block in blocks}
 
-        def cell_tip(row, hour, count, kb):
+        def cell_tip(row, hour, cell):
             span = f"{hour:%m/%d %H}:00 – {(hour + timedelta(hours=1)):%H}:00"
-            if not count:
+            if cell is None:
                 return i18n.t("overview.hours.cell_none", name=row.name, span=span)
+            count, kb = cell
+            block, whole = by_id[row.account_id], wholes[row.account_id].get(hour)
+            key = "cell_dirs" if not by_files else "cell_unknown" if count is None else "cell_files" if count == whole \
+                else "cell_read" if count else "cell_same"
             lines = [f"{row.name} · {span}",
-                     i18n.t("overview.hours.cell_files" if by_files else "overview.hours.cell_dirs",
-                            count=amount(count), size=formatting.format_kb(kb))]
-            block = by_id[row.account_id]
+                     i18n.t(f"overview.hours.{key}", count=amount(count or 0), whole=amount(whole or 0),
+                            size=formatting.format_kb(kb))]
             if by_files:
                 minutes = self._minutes_in(block, hour, story)
-                if minutes >= HOUR_TOLD:
+                if minutes >= HOUR_TOLD and count == whole:      # 바뀐 폴더만 읽은 시간의 분당 파일은 빠르기가 아니다
                     lines.append(i18n.t("overview.hours.cell_rate", minutes=int(round(minutes)),
                                         rate=formatting.format_count(count / minutes)))
                 dirs = next((dirs for at, dirs, _kb in block.hours if at == hour), 0)
@@ -1048,7 +1071,8 @@ class OverviewPage(QWidget):
         self.pass_percent.setToolTip(i18n.t("overview.pass.percent_tip"))
         self.pass_counts.setText(scan_overview.pass_counts_text(overview))
         self.pass_stats["started"][1].setText(scan_overview.started_text(overview))
-        finish = self.pass_stats["finish"][1]
+        caption, finish = self.pass_stats["finish"][:2]
+        caption.setText(scan_overview.finish_label(overview))
         finish.setText(scan_overview.finish_text(overview))
         finish.setStyleSheet(
             f"font-weight: {theme.WEIGHT_HEAVY}; font-size: {theme.FONT_SUBTITLE}px; color: {theme.ACCENT};"
@@ -1117,7 +1141,7 @@ class OverviewPage(QWidget):
                          day_hours=f"{daily.day_hours:g}", day_need=scan_plan.left_text(daily.day_seconds),
                          day=daily_pass.percent(day))
             self.backup_bar.set_parts([(night, theme.SCAN_DONE), (day, theme.SCAN_DOING)], tip)
-            self.backup_text.setText(i18n.t("daily.backup.text", percent=daily_pass.percent(daily.backup_share)))
+            self.backup_text.setText(daily_pass.backup_text(daily.backup_share))
         else:
             self.backup_bar.set_parts([], "")
             self.backup_text.setText(i18n.t("daily.backup.none"))
@@ -1306,9 +1330,8 @@ class OverviewPage(QWidget):
             box.bar.chosen.connect(self.account_selected.emit)
             self.nights_row.addWidget(box, 1)
             self.night_boxes.append(box)
-        done = overview.count(scan_overview.DONE)
-        self.schedule_scope.setText(i18n.t("overview.schedule.scope", left=len(overview.remaining), done=done))
-        self.schedule_scope.setVisible(bool(overview.nights) and done > 0)
+        self.schedule_scope.setText(scan_overview.scope_text(overview))
+        self.schedule_scope.setVisible(bool(self.schedule_scope.text()))
         extra = len(overview.nights) - NIGHTS_SHOWN
         if overview.beyond:
             self.schedule_more.setText(scan_overview.finish_text(overview))

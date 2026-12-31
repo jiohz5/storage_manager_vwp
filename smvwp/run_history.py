@@ -251,6 +251,24 @@ def title(stretch: Stretch, now: datetime) -> str:
     return text
 
 
+def run_name(story: Story, now: Optional[datetime] = None) -> str:
+    """실행 하나를 부르는 말 - 어젯밤에 시작했으면 `지난밤`, 그 전이면 `12/25(금) 밤`, 낮에 돈 것은 `12/30(수) 낮`.
+
+    2026-12-31 까지 휴일 구간의 실행은 언제나 '지난 주말' 이었다 - 신정 연휴 아침에 어젯밤 것을 그렇게 부르면 일주일 전
+    주말로 읽힌다. 같은 날 사용자가 '이 밤' 을 오늘 밤으로 읽은 것과 같은 일이라, 헷갈릴 수 있으면 날짜로 부른다."""
+
+    if story.running:
+        return i18n.t("night.title.now")
+    now = now or datetime.now()
+    started = story.started or now
+    if story.mode == night_story.MODE_DAY or (story.mode == night_story.MODE_WEEKEND and 6 <= started.hour < 18):
+        return i18n.t("history.title.day", day=scan_overview.day_text(started))
+    evening = started - timedelta(hours=12)        # 자정 뒤에 다시 띄운 실행도 그 전날 밤의 것
+    if (now.date() - evening.date()).days <= 1:
+        return i18n.t("night.title.night")
+    return i18n.t("history.title.night", day=scan_overview.day_text(evening))
+
+
 def clock(moment: Optional[datetime], beside: Optional[datetime] = None) -> str:
     """`06:00` - `beside` 와 날짜가 다르면 `12/24 06:00`."""
 
@@ -444,16 +462,21 @@ def row_dirs(row: Row) -> str:
 
 
 def row_files(row: Row) -> Tuple[str, str]:
-    """읽은 파일 `(5.0억 · 남은 폴더 300, 툴팁)`. 파일 수를 모르는 옛 실행이면 잰 폴더로."""
+    """읽은 파일 `(5.0억 · 남은 폴더 300, 툴팁)`. 바뀐 폴더만 읽은 백업은 `164만 (전체 1.9억)`, 파일 수를 모르는 옛
+    실행이면 잰 폴더로."""
 
     dirs = row_dirs(row)
     speed = row.speed
     if speed is None or speed.count is None:
         return ("-" if dirs == "-" else i18n.t("history.dirs", dirs=dirs)), ""
-    tip = i18n.t("overview.night.files_tip", files=f"{speed.count:,}")
+    tip = read_speed.files_tip(speed)
     if dirs != "-":
         tip += "\n" + i18n.t("overview.night.units", done=dirs)
-    files = read_speed.files_text(speed)
+    files, whole = read_speed.files_text(speed), read_speed.whole_text(speed)
+    if speed.read is None:
+        files = i18n.t("rate.whole", count=files)
+    elif whole:
+        files = f"{files} ({whole})"
     if row.left_dirs and row.result != OUT_DONE:
         files = i18n.t("history.files_left", files=files, left=f"{row.left_dirs:,}")
     return files, tip

@@ -340,7 +340,7 @@ class DailyCardTests(unittest.TestCase):
         self.page.show_overview(overview, config.settings, config)
         self.assertEqual(self.page.daily_verdict.text(), "프로젝트는 밤에 · 백업은 낮까지")
         self.assertEqual(self.page.backup_label.text(), "백업 · 남은 밤 + 낮")
-        self.assertRegex(self.page.backup_text.text(), r"하루에 한 바퀴의 \d+%")
+        self.assertEqual(self.page.backup_text.text(), "하루에 2바퀴 몫")
         self.assertEqual(len(self.page.backup_bar.parts), 2)
         self.assertGreater(self.page.backup_bar.parts[0][0], 0.0, "프로젝트 뒤 남은 밤 (2026-12-29)")
         self.assertIn("남은 밤", self.page.backup_bar.toolTip())
