@@ -283,6 +283,19 @@ crontab -l | grep storage_manager_vwp
 
 값은 마지막으로 끝까지 잰 바퀴의 것이다. 순회 엔진(`scan_engine` python, 기본)만 모은다.
 
+### run 폴더의 이름이 다르면
+
+이름에 `_run_` 이 든 폴더를 run 으로 본다. 파트마다 이름이 다르면 설정 파일에서 고친다.
+
+```json
+"run_dir_marks": ["_run_", "_job_"],
+"run_stage_dirs": ["BACKUP", "CROSSCHECK", "SIGNOFF", "OPUS", "CCOM"],
+"run_backup_dir": "BACKUP"
+```
+
+`run_stage_dirs` 는 run 바로 아래의 단계 폴더(작업 차례대로), `run_backup_dir` 는 그 가운데 백업본을 두는 곳이다. 고친 뒤
+첫 바퀴에는 새로 알아본 run 이 지난 스캔과 견줘지지 않는다.
+
 ### 계정 안이 궁금할 때
 
 계정 표는 "LAYOUT 이 420GB" 까지만 말한다. 그 안이 궁금하면 상세 스캔 탭의
@@ -838,6 +851,18 @@ record_process_cmdline: false
 ```
 
 ---
+
+## 결과를 엑셀 · 다른 도구로 - `smvwp_cli.py export`
+
+창이 읽는 것과 같은 결과를 CSV 나 JSON 으로 적는다. 저장소를 건드리지 않고, 보기 전용인 사람도 쓸 수 있다.
+
+```csh
+smvwp_cli.py export runs --account <계정 이름> --out runs.csv
+smvwp_cli.py export owners --format json
+```
+
+무엇을: `accounts` · `runs` · `growth` · `files` · `dirs` · `owners` · `verify`. 크기는 KB, 모르는 값은 빈칸이다. 있는 파일은
+덮어쓰지 않는다. 줄마다 계정 이름이 붙고 계정을 더한 줄은 없다.
 
 ## 누가 이 도구를 쓰는가 - `smvwp_cli.py usage`
 

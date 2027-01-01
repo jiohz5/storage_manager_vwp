@@ -82,6 +82,7 @@ from . import (
     scan_window,
     search_index,
     verify_files,
+    workflow,
     sqlite_db,
     store,
     tiers,
@@ -2096,6 +2097,7 @@ def _run_lane_job(job: _LaneJob) -> Optional[AccountOutcome]:
     """자식 프로세스에서 - 계정 하나. 시작하기 전에 멈출 때가 됐으면 None."""
 
     _child_logging(job)
+    workflow.use(job.settings)          # 새 프로세스다 - 설정을 읽는 길을 지나지 않았다
     _on_the_side("부모 지켜보기", _watch_parent)
     data_dir = Path(job.data_dir)
     checked = {"at": None, "lost": False}
@@ -2966,6 +2968,7 @@ def _scan_under_lock(
     """
 
     settings = config.settings
+    workflow.use(settings)
     scan_lock.clear_stop_request(data_dir)
 
     _ready_the_db(data_dir, config)

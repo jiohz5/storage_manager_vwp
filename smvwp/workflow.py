@@ -30,19 +30,48 @@ mtime에 기대지 않으므로 "안의 파일만 바뀌고 디렉터리 mtime�
 
 from __future__ import annotations
 
-from typing import Iterable, List
+from typing import Iterable, List, NamedTuple, Tuple
 
 # `*_run_*`의 실질적 의미는 "이름 어딘가에 _run_ 이 있다"이다. glob으로 쓰면
 # 양끝의 `*`가 빈 문자열도 받으므로 결국 부분 문자열 검사와 같다 - 그러면
 # fnmatch를 거치지 않고 직접 검사하는 편이 읽기 쉽고 빠르다.
-RUN_DIR_MARKER = "_run_"
+DEFAULT_RUN_MARKS = ("_run_",)
 
 # 의뢰서 워크플로의 고정 단계 디렉터리. 순서는 실제 작업 흐름을 따른다.
-STAGE_DIR_NAMES = ("BACKUP", "CROSSCHECK", "SIGNOFF", "OPUS", "CCOM")
+DEFAULT_STAGE_DIRS = ("BACKUP", "CROSSCHECK", "SIGNOFF", "OPUS", "CCOM")
 
 # 프로젝트 계정의 백업본이 놓이는 자리. 나중에 "이 내용이 연결된 백업 계정에도
 # 있는가"를 대조할 때 기준이 되는 이름이라 따로 이름을 붙여 둔다.
-BACKUP_STAGE_DIR = "BACKUP"
+DEFAULT_BACKUP_DIR = "BACKUP"
+
+
+class Rules(NamedTuple):
+    run_marks: Tuple[str, ...] = DEFAULT_RUN_MARKS
+    stage_dirs: Tuple[str, ...] = DEFAULT_STAGE_DIRS
+    backup_dir: str = DEFAULT_BACKUP_DIR
+
+
+# 이 프로세스가 쓰는 규칙. 이름을 보는 자리가 순회 안쪽부터 화면까지 퍼져 있어 인자로 넘기지 않고 여기 하나 둔다 -
+# 대신 **프로세스마다** `use` 를 불러야 한다: 설정을 읽을 때(`config.load_config`), 갈래 프로세스(`nightly_scan`),
+# 백업 대조 프로세스(`health`). 새 프로세스를 띄우는 길을 더하면 거기서도 부른다.
+_rules = Rules()
+
+
+def use(settings) -> None:
+    """설정의 이름 규칙을 쓴다 (`run_dir_marks` · `run_stage_dirs` · `run_backup_dir`)."""
+
+    global _rules
+    _rules = Rules(tuple(getattr(settings, "run_dir_marks", None) or DEFAULT_RUN_MARKS),
+                   tuple(getattr(settings, "run_stage_dirs", None) or DEFAULT_STAGE_DIRS),
+                   getattr(settings, "run_backup_dir", None) or DEFAULT_BACKUP_DIR)
+
+
+def stage_names() -> Tuple[str, ...]:
+    return _rules.stage_dirs
+
+
+def backup_dir_name() -> str:
+    return _rules.backup_dir
 
 
 def normalize(path: str) -> str:
@@ -67,7 +96,10 @@ def is_run_dir(name: str) -> bool:
     경로가 아니라 이름을 받는다. 경로로 검사하면 상위 어딘가에 `_run_`이 든
     디렉터리가 있을 때 그 아래 전부가 과제로 잡힌다."""
 
-    return RUN_DIR_MARKER in (name or "")
+    marks = _rules.run_marks
+    if len(marks) == 1:                 # 순회가 폴더마다 부른다 - 거의 늘 하나다
+        return marks[0] in (name or "")
+    return any(mark in (name or "") for mark in marks)
 
 
 def is_run_path(path: str) -> bool:
@@ -111,7 +143,7 @@ def display_label(run_path: str, account_path: str) -> str:
 def stage_dirs_in(paths: Iterable[str], run_path: str) -> List[str]:
     """run 디렉터리 **바로 아래**에 있는 표준 단계 디렉터리 이름들.
 
-    `STAGE_DIR_NAMES` 순서(실제 작업 흐름)를 유지한다 - 알파벳순으로 정렬하면
+    `stage_names()` 순서(실제 작업 흐름)를 유지한다 - 알파벳순으로 정렬하면
     사람이 아는 순서와 어긋나 읽는 데 품이 든다. 표준에 없는 작업 디렉터리는
     현장마다 달라 목록으로 만들 수 없으므로 여기서 세지 않는다."""
 
@@ -126,10 +158,10 @@ def stage_dirs_in(paths: Iterable[str], run_path: str) -> List[str]:
         if "/" in remainder:  # 한 단계 아래만 본다
             continue
         present.add(remainder)
-    return [name for name in STAGE_DIR_NAMES if name in present]
+    return [name for name in _rules.stage_dirs if name in present]
 
 
 def backup_dir_for(run_path: str) -> str:
     """run 디렉터리에 대응하는 BACKUP 경로 (존재 여부는 확인하지 않는다)."""
 
-    return normalize(run_path) + "/" + BACKUP_STAGE_DIR
+    return normalize(run_path) + "/" + _rules.backup_dir

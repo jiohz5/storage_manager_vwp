@@ -21,7 +21,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
-from . import atomic, i18n, paths
+from . import atomic, i18n, paths, workflow
 from .verify_files import DEFAULT_RULES as DEFAULT_VERIFY_RULES
 
 logger = logging.getLogger(__name__)
@@ -274,6 +274,11 @@ class Settings:
     # 검증별 - 이름 규칙 `[{kind, log, result}]` (`verify_files`, 2026-12-13 사용자 결정). 순회가
     # 이미 읽는 이름에 맞춰 볼 뿐이라 부하가 늘지 않는다. 설정 파일에서 고친다.
     verify_rules: List[dict] = field(default_factory=lambda: [dict(rule) for rule in DEFAULT_VERIFY_RULES])
+    # 폴더 이름 규칙 (`workflow`) - 이름에 이 글이 들면 run 폴더, run 바로 아래의 단계 폴더들(작업 차례대로), 그 가운데
+    # 백업본을 두는 곳. 파트마다 이름이 다르면 설정 파일에서 고친다. 고친 뒤 첫 바퀴는 run 이 모두 '모름' 으로 나온다.
+    run_dir_marks: List[str] = field(default_factory=lambda: list(workflow.DEFAULT_RUN_MARKS))
+    run_stage_dirs: List[str] = field(default_factory=lambda: list(workflow.DEFAULT_STAGE_DIRS))
+    run_backup_dir: str = workflow.DEFAULT_BACKUP_DIR
     detail_task_timeout_seconds: int = DEFAULT_DETAIL_TASK_TIMEOUT_SECONDS
     detail_scan_keep_generations: int = DEFAULT_DETAIL_SCAN_KEEP_GENERATIONS
     detail_scan_top_n: int = DEFAULT_DETAIL_SCAN_TOP_N
@@ -639,6 +644,15 @@ def verify_rule_list(value) -> List[dict]:
     return rules
 
 
+def name_list(key: str, value) -> List[str]:
+    """폴더 이름(조각) 목록 - 빈 글이나 `/` 가 들면 안 된다 (빈 글은 모든 이름에 들어 있다)."""
+
+    if not isinstance(value, list) or not value or not all(
+            isinstance(item, str) and item.strip() and "/" not in item for item in value):
+        raise ConfigError(f"{key}는 폴더 이름의 배열이어야 합니다 (빈 것 · '/' 가 든 것은 안 됩니다)")
+    return [item.strip() for item in value]
+
+
 def _settings_from_dict(raw: dict) -> Settings:
     known = Settings.__dataclass_fields__
     values = {key: value for key, value in raw.items() if key in known}
@@ -678,6 +692,9 @@ def _settings_from_dict(raw: dict) -> Settings:
         raise ConfigError("quota_command는 문자열 배열이어야 합니다")
     settings.detail_scan_holidays = holiday_list(settings.detail_scan_holidays)
     settings.verify_rules = verify_rule_list(settings.verify_rules)
+    settings.run_dir_marks = name_list("run_dir_marks", settings.run_dir_marks)
+    settings.run_stage_dirs = name_list("run_stage_dirs", settings.run_stage_dirs)
+    settings.run_backup_dir = name_list("run_backup_dir", [settings.run_backup_dir])[0]
     # 두 값의 관계. 범위 하나로는 말할 수 없어 따로 본다.
     if settings.full_critical_hours >= settings.full_warn_hours:
         raise ConfigError("full_critical_hours는 full_warn_hours보다 작아야 합니다")
@@ -742,6 +759,7 @@ def load_config(data_dir: Path, read_only: Optional[bool] = None) -> AppConfig:
     except ConfigError as exc:
         # 어느 파일을 고치면 되는지 같이 말한다 - 위의 형식 오류와 같은 꼴.
         raise ConfigError(f"{file_path}: {exc}") from exc
+    workflow.use(settings)
     accounts = []
     seen_ids = set()
     changed = False

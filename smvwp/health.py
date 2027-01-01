@@ -374,7 +374,7 @@ def backup_item_names(sizes: Dict[str, int]) -> Set[str]:
     names: Set[str] = set()
     for path in sizes:
         parent, _, name = workflow.normalize(path).rpartition("/")
-        if not name or workflow.basename(parent) != workflow.BACKUP_STAGE_DIR:
+        if not name or workflow.basename(parent) != workflow.backup_dir_name():
             continue
         if workflow.is_run_path(parent.rpartition("/")[0]):
             names.add(name)
@@ -626,6 +626,7 @@ def _check_all_entry(data_dir: str, config, sender, waiting: bool) -> None:
 
     try:
         try:
+            workflow.use(config.settings)       # 새 프로세스다 - 설정을 읽는 길을 지나지 않았다
             answer = ("ok", _check_all(Path(data_dir), config, None, waiting=waiting))
         except Exception as exc:  # 창 쪽에서 다시 낸다
             answer = ("error", exc)

@@ -817,6 +817,36 @@ def _num(value, digits=1, suffix="") -> str:
     return "-" if value is None else f"{value:,.{digits}f}{suffix}"
 
 
+def command_export(args) -> int:
+    """스캔 결과를 CSV · JSON 으로 - 창이 읽는 것과 같은 스냅샷이라 저장소를 건드리지 않는다."""
+
+    from smvwp import export, scan_view
+
+    data_dir = _resolve_or_fail(args.data_dir)
+    snapshot = scan_view.load(data_dir, config_module.load_config(data_dir))
+    try:
+        columns, rows = export.rows_of(args.what, snapshot, args.account or ())
+    except export.UnknownAccount as exc:
+        print(f"ERROR: 그런 계정이 없습니다: {exc}", file=sys.stderr)
+        return 1
+    text = export.text_of(columns, rows, args.format)
+    if not args.out:
+        sys.stdout.write(text)
+        return 0
+    try:
+        # 남의 파일을 덮어쓰지 않는다 ("x"). 엑셀은 BOM 이 있어야 한글을 읽는다.
+        with open(args.out, "x", encoding="utf-8-sig" if args.format == "csv" else "utf-8", newline="") as handle:
+            handle.write(text)
+    except FileExistsError:
+        print(f"ERROR: 이미 있는 파일입니다 (덮어쓰지 않습니다): {args.out}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"ERROR: {args.out} 에 쓸 수 없습니다: {exc.strerror or exc}", file=sys.stderr)
+        return 1
+    print(f"{len(rows):,}줄: {args.out}")
+    return 0
+
+
 def command_load(args) -> int:
     from smvwp import formatting, loadreport, scan_store
     from smvwp.reports import pad
@@ -1634,6 +1664,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--limit", type=int, default=15, help="작업 목록 줄 수 (기본 15)"
     )
     load.set_defaults(func=command_load)
+
+    from smvwp import export as export_module
+
+    export = sub.add_parser(
+        "export", help="스캔 결과를 CSV · JSON 으로 (읽기 전용)", formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="\n".join(f"  {name:<9} {table.about}" for name, table in export_module.TABLES.items()))
+    _add_data_dir(export)
+    export.add_argument("what", choices=list(export_module.TABLES), help="무엇을")
+    export.add_argument("--account", action="append", help="이 계정만 (이름, 여러 번 적을 수 있음)")
+    export.add_argument("--format", choices=export_module.FORMATS, default="csv", help="기본 csv")
+    export.add_argument("--out", help="쓸 파일 (없으면 화면에). 있는 파일은 덮어쓰지 않습니다")
+    export.set_defaults(func=command_export)
 
     status = sub.add_parser("status", help="지금 제대로 돌고 있나 (수집·홈 결과 파일·야간 스캔)")
     _add_data_dir(status)

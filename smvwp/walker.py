@@ -866,7 +866,7 @@ class ParallelWalker:
             return False
         if self._is_task_run(node):
             return True
-        return (os.path.basename(node.path) == workflow.BACKUP_STAGE_DIR
+        return (os.path.basename(node.path) == workflow.backup_dir_name()
                 and self._is_task_run(node.parent))
 
     def _keep_chain(self, node: _Node) -> None:

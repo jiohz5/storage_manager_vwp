@@ -790,7 +790,7 @@ def _append_new_tasks_section(
                 body.append(f"    {workflow.display_label(path, account.path)}  ({_fmt_kb(row['size_kb'])})")
                 stages = workflow.stage_dirs_in(
                     laps.at(conn, account.account_id, generation,
-                            [f"{path}/{name}" for name in workflow.STAGE_DIR_NAMES], "path"), path)
+                            [f"{path}/{name}" for name in workflow.stage_names()], "path"), path)
                 if stages:
                     body.append(f"      {i18n.t('reports.new_task_stages', stages=', '.join(stages))}")
                 body.append(f"      {path}")
