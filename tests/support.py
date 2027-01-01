@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from typing import Callable, Dict, List, Sequence
 
 
@@ -103,6 +104,22 @@ def top_level_windows():
     from smvwp.qt import sip
 
     return {sip.unwrapinstance(widget) for widget in widgets.QApplication.topLevelWidgets()}
+
+
+def remove_when_free(folder, seconds: float = 10.0) -> None:
+    """임시 폴더를 지운다 - 창의 읽기 스레드가 아직 DB 를 쥐고 있으면 놓을 때까지.
+
+    윈도우는 열린 파일을 못 지우고, 파이썬 3.10 의 `ignore_cleanup_errors` 는 이때 나는 오류를 다 삼키지 못한다."""
+
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            folder.cleanup()
+            return
+        except PermissionError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.05)
 
 
 def drop_new_windows(before) -> int:

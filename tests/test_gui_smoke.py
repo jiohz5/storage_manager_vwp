@@ -23,6 +23,7 @@
 
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -36,7 +37,7 @@ except ImportError:  # pragma: no cover - PyQt5 없는 환경
     HAVE_QT = False
 
 from smvwp import config as config_module
-from tests.support import caption_shown, drop_new_windows, said, top_level_windows
+from tests.support import caption_shown, drop_new_windows, remove_when_free, said, top_level_windows
 
 _APP = None
 
@@ -111,11 +112,20 @@ class _GuiCase(unittest.TestCase):
         from smvwp import usage_log
 
         usage_log.flush(timeout=5.0)
-        self.tmp.cleanup()
+        remove_when_free(self.tmp)
 
 
 @unittest.skipUnless(HAVE_QT, "PyQt5 없음")
 class GuiCaseCleanupTests(unittest.TestCase):
+    def test_a_file_still_held_by_a_reader_is_waited_for(self):
+        folder = tempfile.TemporaryDirectory()
+        held = open(Path(folder.name) / "scan.db-journal", "w")
+        timer = threading.Timer(0.5, held.close)
+        timer.start()
+        remove_when_free(folder)
+        timer.join()
+        self.assertFalse(Path(folder.name).exists())
+
     def test_windows_a_test_made_are_deleted_and_older_ones_stay(self):
         """닫은 창이 프로세스 끝까지 남으면 테마 시험 하나가 4~5분 걸렸다 (`drop_new_windows`)."""
 
