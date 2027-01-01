@@ -1168,9 +1168,10 @@ def finish_generation(conn, data_dir: Path, account, generation: int, settings,
         sqlite_db.let_go(conn)
         logger.exception("바뀐 곳을 남기지 못했습니다: %s", account.name)
     # run 대장 - 지워도 남는 run 마다의 한 줄 (`run_ledger`). 백업 계정은 사본이라 적지 않는다.
-    if not roots and not account.kind_is_backup:
+    if not roots:
         try:
-            run_ledger.record(conn, data_dir, account.account_id, generation, account.path, finished)
+            if not account.kind_is_backup:
+                run_ledger.record(conn, data_dir, account.account_id, generation, account.path, finished)
         except Exception:
             sqlite_db.let_go(conn)
             logger.warning("run 대장을 적지 못했습니다: %s", account.name, exc_info=True)
