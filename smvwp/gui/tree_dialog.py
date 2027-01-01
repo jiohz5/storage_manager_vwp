@@ -42,7 +42,6 @@ from ..qt.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
-    QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -155,7 +154,7 @@ class TreeDialog(QDialog):
         self._data_dir = data_dir
         self._config = config
         self.setWindowTitle(i18n.t("tree.title"))
-        self.resize(940, 620)
+        self.resize(1100, 760)
 
         self._loader = _TreeLoader(data_dir, self)
         self._loader.account_paths = {
@@ -233,26 +232,15 @@ class TreeDialog(QDialog):
         list_box.addLayout(list_tools)
         self.viewer = None
 
-        self.tree = QTreeWidget()
-        self.tree.setColumnCount(len(COLUMN_KEYS))
-        self.tree.setHeaderLabels([
-            i18n.t(key, days=self._config.settings.detail_scan_cold_days) for key in COLUMN_KEYS
-        ])
-        self.tree.setUniformRowHeights(True)   # 행 높이를 재지 않아 훨씬 가볍다
-        self.tree.setAlternatingRowColors(False)
-        header = self.tree.header()
-        header.setStretchLastSection(False)
-        # 열거값은 클래스에서 꺼낸다 - PySide6 는 인스턴스(`header.Stretch`)로는 못 꺼낸다.
-        header.setSectionResizeMode(0, QHeaderView.Stretch)
-        header.setSectionResizeMode(COL_SIZE, QHeaderView.ResizeToContents)
+        self.tree = widgets.read_only_tree(
+            [i18n.t(key, days=self._config.settings.detail_scan_cold_days) for key in COLUMN_KEYS],
+            right=(COL_SIZE, COL_SHARE, COL_CHANGE, COL_FILES, COL_COLD))
         # 비중·증감 칸에는 막대가 들어간다 (`widgets.CellDelegate`) - 내용 폭에 맞추면
         # 막대가 글자 밑에 숨는다.
-        header.setSectionResizeMode(COL_FILES, QHeaderView.ResizeToContents)
+        header = self.tree.header()
         for column, width in ((COL_SHARE, 150), (COL_CHANGE, 170), (COL_COLD, 170)):
             header.setSectionResizeMode(column, QHeaderView.Interactive)
             self.tree.setColumnWidth(column, width)
-        # 크기 칸의 단위 알약 (`widgets.UnitDelegate`) - 막대 칸은 아래 것이 이긴다.
-        self.tree.setItemDelegate(widgets.UnitDelegate(self.tree))
         self.cells = widgets.ChangeBarDelegate(self.tree)
         for column in (COL_SHARE, COL_CHANGE, COL_COLD):
             self.tree.setItemDelegateForColumn(column, self.cells)

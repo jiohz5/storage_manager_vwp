@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from ..qt.QtCore import QRectF, Qt
-from ..qt.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPen, QPixmap
+from ..qt.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from ..qt.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -213,9 +213,7 @@ class ReportsDialog(QDialog):
         self.tabs.addTab(self.view_scroll, i18n.t("reports.view.tab_view"))
 
         self.viewer = QPlainTextEdit()
-        self.viewer.setReadOnly(True)
-        # 보고서는 열을 맞춰 쓰므로 고정폭 글꼴이 아니면 표가 어긋난다.
-        self.viewer.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        widgets.dress_fixed(self.viewer)   # 보고서는 띄어쓰기로 열을 맞춰 쓴다
         self.tabs.addTab(self.viewer, i18n.t("reports.view.tab_raw"))
 
         # 왼쪽 날짜 목록 (점검 9) - 날마다 그날 가장 무거운 등급의 점.
@@ -367,7 +365,7 @@ class ReportsDialog(QDialog):
             body = QLabel(report_view.body_html(section.lines, theme.CHANGE_UP))
             body.setTextFormat(Qt.RichText)
             # 칸을 띄어쓰기로 맞춘 글 - 고정폭 (앱 QSS 의 글꼴이 서식 글의 글꼴을 덮으므로 칸에 직접).
-            body.setStyleSheet(f"font-family: monospace; font-size: {theme.FONT_CAPTION + 1}px;")
+            body.setStyleSheet(f"font-family: {theme.FIXED_FAMILY}; font-size: {theme.FONT_CAPTION + 1}px;")
             body.setWordWrap(True)
             body.setTextInteractionFlags(Qt.TextSelectableByMouse)
             card.box.addWidget(body)

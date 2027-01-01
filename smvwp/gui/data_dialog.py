@@ -17,7 +17,6 @@ from ..qt.QtWidgets import (
     QLabel,
     QProgressBar,
     QPushButton,
-    QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -121,19 +120,11 @@ class DataFolderDialog(QDialog):
         loading_box.addWidget(self.loading_bar, 1)
         root.addWidget(self.loading_row)
 
-        self.tree = QTreeWidget()
-        self.tree.setColumnCount(len(COLUMN_KEYS))
-        self.tree.setHeaderLabels([i18n.t(key) for key in COLUMN_KEYS])
-        self.tree.setRootIsDecorated(True)
-        self.tree.setUniformRowHeights(True)
-        header = self.tree.header()
-        header.setSectionResizeMode(COL_ITEM, QHeaderView.Stretch)
-        for column in (COL_COUNT, COL_SINCE, COL_KEEP):
-            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+        self.tree = widgets.read_only_tree([i18n.t(key) for key in COLUMN_KEYS], COL_ITEM,
+                                           right=(COL_SIZE, COL_COUNT))
         # 크기 칸에는 가장 큰 것 대비 막대 - 무엇이 데이터 폴더를 먹는지 읽지 않고 보이게.
-        header.setSectionResizeMode(COL_SIZE, QHeaderView.Interactive)
+        self.tree.header().setSectionResizeMode(COL_SIZE, QHeaderView.Interactive)
         self.tree.setColumnWidth(COL_SIZE, 180)
-        self.tree.setItemDelegateForColumn(COL_SIZE, widgets.CellDelegate(self.tree))
         root.addWidget(self.tree, 1)
 
         note = QLabel(i18n.t("data.note"))

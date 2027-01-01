@@ -12,7 +12,7 @@ from typing import List, Optional
 
 from ..qt import sip
 from ..qt.QtCore import QEasingCurve, QEvent, QObject, QRectF, QSize, Qt, QVariantAnimation, pyqtSignal
-from ..qt.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter
+from ..qt.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter, QSyntaxHighlighter, QTextCharFormat, QTextFormat
 from ..qt.QtWidgets import (
     QApplication,
     QFrame,
@@ -25,6 +25,7 @@ from ..qt.QtWidgets import (
     QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
+    QTreeWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -383,6 +384,71 @@ def read_only_table(columns=0, headers=None, row_height: int = 30,
     return table
 
 
+def read_only_tree(headers, stretch_column: int = 0, right=()) -> QTreeWidget:
+    """읽기 전용 나무 표 하나 - **이 프로그램의 나무 표는 전부 이것으로** (`read_only_table` 의 짝, 2027-01).
+
+    폴더 펼쳐 보기 · run 안 보기 · 데이터 폴더가 저마다 만들어 꾸밈이 하나도 없었다 - 각진 테두리, 18px 줄이라
+    증감 막대가 글자 위 취소선처럼 보이고, 안쪽 여백이 칸 폭에 안 들어가 파일 수가 '1,899,…' 로 잘렸다.
+    `right` 는 숫자 칸 - 머리글도 값과 같은 쪽에 선다."""
+
+    tree = QTreeWidget()
+    tree.setColumnCount(len(headers))
+    tree.setHeaderLabels(list(headers))
+    tree.setUniformRowHeights(True)   # 행 높이를 재지 않아 훨씬 가볍다
+    tree.setSelectionMode(QTreeWidget.SingleSelection)
+    tree.setEditTriggers(QTreeWidget.NoEditTriggers)
+    tree.setTextElideMode(Qt.ElideMiddle)
+    for column in right:
+        tree.headerItem().setTextAlignment(column, Qt.AlignRight | Qt.AlignVCenter)
+    tree.setItemDelegate(UnitDelegate(tree))
+    header = tree.header()
+    header.setStretchLastSection(False)
+    # 열거값은 클래스에서 꺼낸다 - PySide6 는 인스턴스(`header.Stretch`)로는 못 꺼낸다.
+    header.setSectionResizeMode(QHeaderView.ResizeToContents)
+    header.setSectionResizeMode(stretch_column, QHeaderView.Stretch)
+    return tree
+
+
+class HangulCells(QSyntaxHighlighter):
+    """고정폭 글에서 한글 한 자가 꼭 두 칸을 차지하게 (`formatting.text_width` 와 같은 셈).
+
+    고정폭 글꼴(DejaVu Sans Mono)에는 한글이 없어 앱 글꼴이 대신 그리는데 그 폭이 두 칸보다 좁다 - '3일 전' ·
+    '변화 없음' 이 든 줄부터 뒤 칸이 왼쪽으로 밀려, 띄어쓰기로 맞춘 목록과 보고서가 어긋났다 (2027-01).
+    글은 그대로 두고 자간만 넓힌다 - 긁어 붙인 글은 전과 같다."""
+
+    WIDE = re.compile("[\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3]+")
+
+    def __init__(self, view):
+        super().__init__(view.document())
+        self._view = view
+
+    def highlightBlock(self, text: str) -> None:  # noqa: N802 - Qt 규약
+        found = list(self.WIDE.finditer(text))
+        if not found:
+            return
+        font = QFont(self._view.font())
+        cell = QFontMetrics(font).horizontalAdvance("0")
+        font.setPixelSize(font.pixelSize() + 1)   # 한글을 한 치 크게 - 두 칸을 자간으로만 채우면 글이 성기다
+        wide = QTextCharFormat()
+        wide.setProperty(QTextFormat.FontPixelSize, font.pixelSize())
+        wide.setFontLetterSpacingType(QFont.AbsoluteSpacing)
+        wide.setFontLetterSpacing(2 * cell - QFontMetrics(font).horizontalAdvance("가"))
+        for match in found:
+            self.setFormat(match.start(), match.end() - match.start(), wide)
+
+
+def dress_fixed(view, size: int = 0) -> None:
+    """띄어쓰기로 칸을 맞춘 글을 보이는 창(`QPlainTextEdit`) - 고정폭 글꼴, 줄 바꿈 없이, 한글은 두 칸.
+
+    앱 스타일시트의 글꼴이 위젯 글꼴을 덮으므로 위젯에 직접 준다."""
+
+    view.setReadOnly(True)
+    view.setLineWrapMode(type(view).NoWrap)
+    view.setStyleSheet(f"font-family: {theme.FIXED_FAMILY}; font-size: {size or theme.FONT_CAPTION + 1}px;")
+    view.ensurePolished()
+    view.hangul = HangulCells(view)
+
+
 def sort_rows(table: QTableWidget, column: int, order=Qt.DescendingOrder) -> None:
     """다 채운 표의 정렬을 켠다 - 사람이 머리글을 눌러 바꾼 차례면 그대로, 아니면 `column` 으로. 줄은 한 번만 세운다.
 
@@ -714,6 +780,9 @@ class CellDelegate(QStyledItemDelegate):
         selected = bool(opt.state & QStyle.State_Selected)
         # 바탕·선택·초점은 스타일이 그대로 그린다 (QSS 의 선택색). 글자만 비워 둔다.
         opt.text = ""
+        backdrop = index.data(Qt.BackgroundRole)
+        if backdrop is not None and not selected:
+            painter.fillRect(option.rect, backdrop)   # QSS 로 `::item` 을 꾸미면 Qt 는 이것을 그리지 않는다
         paint_hover(painter, option, index)
         style = opt.widget.style() if opt.widget is not None else QApplication.style()
         style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
@@ -722,7 +791,8 @@ class CellDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.Antialiasing)
         value = index.data(self.VALUE_ROLE)
         if value and self.scale > 0 and not selected:
-            back = opt.rect.adjusted(self.INSET, 7, -self.INSET, -7)
+            edge = min(7, max(2, (opt.rect.height() - 14) // 2))   # 낮은 줄에서도 글자보다 낮지 않게
+            back = opt.rect.adjusted(self.INSET, edge, -self.INSET, -edge)
             width = max(2.0, back.width() * min(1.0, abs(value) / self.scale))
             # 옅은 면 색은 어두운 화면에서 바탕과 거의 같아 막대가 안 보였다. 변화 색을
             # 비쳐 보이게 깔면 두 화면 모두에서 읽힌다 (등급 색은 쓰지 않는다 - 위험이 아니다).

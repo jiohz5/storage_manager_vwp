@@ -572,6 +572,10 @@ RADIUS_CARD = "16px"  # 카드
 # `::item` 세로 패딩에서 빠진다 - 그 패딩이 글자뿐 아니라 **칸 위젯의 기하까지**
 # 밀어 넣기 때문이다. 테마와 화면이 같은 문자열을 봐야 하므로 여기 한 곳에 둔다.
 TABLE_WITH_WIDGETS = "cellWidgetTable"
+# 고정폭 글꼴 - 반입 장비에 있을 법한 차례로 (폐쇄망이라 더 깔 수 없다). 한글은 앱 글꼴이 대신 그린다.
+FIXED_FONTS = ("DejaVu Sans Mono", "Liberation Mono", "D2Coding", "NanumGothicCoding", "Consolas",
+               "Courier New")
+FIXED_FAMILY = ", ".join([f'"{name}"' for name in FIXED_FONTS] + ["monospace"])
 # 그 표의 칸 안쪽 좌우 여백 - 칸 위젯은 이만큼 좁아진다 (칸 폭을 위젯에 맞출 때 더한다).
 CELL_WIDGET_PAD = 8
 
@@ -1023,7 +1027,7 @@ QSpinBox::up-button, QSpinBox::down-button {{
 QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background: {SURFACE_SUNKEN}; }}
 
 /* ---------- 표 ---------- */
-QTableWidget, QListWidget {{
+QTableWidget, QTreeWidget, QListWidget {{
     background: {SURFACE};
     border: 1px solid {BORDER};
     border-top-color: {EDGE_DARK};
@@ -1031,6 +1035,8 @@ QTableWidget, QListWidget {{
     outline: none;
 }}
 QTableWidget::item, QListWidget::item {{ padding: 9px 8px; border: none; }}
+/* 나무 표 - 좌우 여백은 표와 같다 (`widgets.CellDelegate.PAD`), 세로는 겹겹이 펼쳐 보는 표라 조금 낮게 */
+QTreeWidget::item {{ padding: 6px 8px; border: none; }}
 /* 줄마다 아주 옅은 가로선 - 세로 격자는 없다 (`widgets.read_only_table(row_lines=True)`, 2026-12-21).
  * 넓은 표에서 눈이 줄을 잃지 않게. 마우스가 올라간 줄 전체 강조는 `widgets.RowHover`. */
 QTableWidget[rowLines="true"]::item {{ border-bottom: 1px solid {BORDER}; }}
@@ -1048,7 +1054,7 @@ QFrame#rowActions QToolButton:hover {{ background: {ACCENT_SOFT}; }}
  * 가로 패딩은 남긴다. 글자 칸이 격자에 딱 붙는 것을 막아 준다.
  * 글자는 어차피 세로 가운데 정렬이라 세로 패딩이 없어도 자리가 같다. */
 QTableWidget#{TABLE_WITH_WIDGETS}::item {{ padding: 0px {CELL_WIDGET_PAD}px; }}
-QTableWidget::item:selected, QListWidget::item:selected {{
+QTableWidget::item:selected, QTreeWidget::item:selected, QListWidget::item:selected {{
     background: {ACCENT_SOFT};
     color: {TEXT};
 }}

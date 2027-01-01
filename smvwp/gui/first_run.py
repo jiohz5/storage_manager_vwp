@@ -57,7 +57,7 @@ class FirstRunDialog(QDialog):
         status = QLabel(diagnostics.format_report(result))
         status.setWordWrap(True)
         status.setStyleSheet(
-            f"font-family: monospace; font-size: {theme.FONT_CAPTION}px; padding: 8px; "
+            f"font-family: {theme.FIXED_FAMILY}; font-size: {theme.FONT_CAPTION}px; padding: 8px; "
             f"border-radius: 8px; background: {theme.GOOD_SOFT if result['ok'] else theme.WARN_SOFT};"
         )
         root.addWidget(status)

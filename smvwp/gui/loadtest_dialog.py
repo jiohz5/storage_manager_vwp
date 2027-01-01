@@ -57,8 +57,6 @@ BAR_WIDTH = 130
 # 바꿔 그린다 (옮겨 칠 글자가 달라 보이면 안 된다). 없는 이름을 주면 Qt 가 화면 글꼴로 떨어진다.
 # 요약 · 이 장비 사양 · 단계마다 (옛 결과 파일에는 사양 줄이 없다 - 그때는 둘)
 CODE_LINES = 3
-CODE_FONTS = ("DejaVu Sans Mono", "Liberation Mono", "D2Coding", "NanumGothicCoding", "Consolas",
-              "Courier New")
 # 단계 줄 카드의 높이 상한 - 넘으면 스크롤 (깊은 시험은 스무 줄 남짓, 1080 화면에 '지금' 카드 · 베스트 ·
 # 코드와 함께 들어가게)
 ROWS_MAX_HEIGHT = 330
@@ -74,7 +72,7 @@ def _families() -> List[str]:
 
 def code_family(families: Optional[List[str]] = None) -> str:
     available = set(_families() if families is None else families)
-    return next((name for name in CODE_FONTS if name in available), "monospace")
+    return next((name for name in theme.FIXED_FONTS if name in available), "monospace")
 
 
 def _pct(value) -> str:

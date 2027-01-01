@@ -161,7 +161,7 @@ class SpeedDialog(QDialog):
         self.probe_line = QLineEdit(scan_speed.probe_command(target))
         self.probe_line.setReadOnly(True)
         self.probe_line.setObjectName("commandBox")
-        self.probe_line.setStyleSheet(f"font-family: monospace; font-size: {theme.FONT_CAPTION + 1}px;")
+        self.probe_line.setStyleSheet(f"font-family: {theme.FIXED_FAMILY}; font-size: {theme.FONT_CAPTION + 1}px;")
         self.probe_line.setCursorPosition(0)
         self.probe_line.setToolTip(self.probe_line.text() + "\n\n" + i18n.t("speed.probe_tip"))
         row.addWidget(self.probe_line, 1)

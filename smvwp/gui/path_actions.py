@@ -40,7 +40,7 @@ from typing import Callable, Dict, Iterable, List, Mapping, Optional, Set
 
 from ..qt import sip
 from ..qt.QtCore import QPoint, Qt, QTimer, pyqtSignal
-from ..qt.QtGui import QColor, QFontDatabase
+from ..qt.QtGui import QColor
 from ..qt.QtWidgets import (
     QApplication,
     QDialog,
@@ -1267,13 +1267,7 @@ class ListViewer(QDialog):
         heading.setWordWrap(True)
         box.addWidget(heading)
         self.text = QPlainTextEdit()
-        self.text.setReadOnly(True)
-        self.text.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self.text.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
-        # 앱 스타일시트의 글꼴이 위젯 글꼴을 덮는다 - 고정폭이 아니면 칸 줄이 어긋난다.
-        self.text.setStyleSheet(
-            'QPlainTextEdit { font-family: "DejaVu Sans Mono", "Liberation Mono", '
-            '"D2Coding", "NanumGothicCoding", "Consolas", "Courier New", monospace; }')
+        widgets.dress_fixed(self.text)
         self.text.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
         self.text.setPlainText(text)
         box.addWidget(self.text, 1)

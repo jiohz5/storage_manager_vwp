@@ -15,7 +15,6 @@ from ..qt.QtWidgets import (
     QLabel,
     QPushButton,
     QTableWidgetItem,
-    QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -130,19 +129,12 @@ class RunInsidePanel(QFrame):
             head.addWidget(chip)
             self.legend_chips.append(chip)
         box.addLayout(head)
-        self.tree = QTreeWidget()
-        self.tree.setColumnCount(len(INSIDE_COLUMN_KEYS))
-        self.tree.setUniformRowHeights(True)
-        self.tree.setSelectionMode(QTreeWidget.SingleSelection)
-        self.tree.setEditTriggers(QTreeWidget.NoEditTriggers)
+        self.tree = widgets.read_only_tree([i18n.t(key) for key in INSIDE_COLUMN_KEYS], IN_FOLDER,
+                                           right=(IN_SIZE, IN_SHARE, IN_FILES, IN_COLD, IN_TOUCHED))
         self.cells = widgets.ChangeBarDelegate(self.tree)
         self.tree.setItemDelegate(self.cells)
         header = self.tree.header()
-        header.setStretchLastSection(False)
-        header.setSectionResizeMode(IN_FOLDER, QHeaderView.Stretch)
-        for column in (IN_SHARE, IN_FILES, IN_TOUCHED):
-            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
-        for column, width in ((IN_SIZE, 150), (IN_COLD, 110)):
+        for column, width in ((IN_SIZE, 170), (IN_COLD, 120)):
             header.setSectionResizeMode(column, QHeaderView.Interactive)
             self.tree.setColumnWidth(column, width)
         self.tree.itemDoubleClicked.connect(self._open_terminal)

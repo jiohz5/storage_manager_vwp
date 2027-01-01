@@ -291,7 +291,7 @@ class GuidePage(QWidget):
         self.commands.setReadOnly(True)
         self.commands.setObjectName("commandBox")
         self.commands.setFixedHeight(66)
-        self.commands.setStyleSheet(f"font-family: monospace; font-size: {theme.FONT_CAPTION + 1}px;")
+        self.commands.setStyleSheet(f"font-family: {theme.FIXED_FAMILY}; font-size: {theme.FONT_CAPTION + 1}px;")
         command_row.addWidget(self.commands, 1)
         right.addLayout(command_row)
         body.addWidget(detail, 1)

@@ -156,7 +156,7 @@ class ReportIssueDialog(QDialog):
         self.line.setReadOnly(True)
         self.line.setObjectName("commandBox")
         self.line.setMinimumHeight(36)
-        self.line.setStyleSheet(f"font-family: monospace; font-size: {theme.FONT_BODY}px; "
+        self.line.setStyleSheet(f"font-family: {theme.FIXED_FAMILY}; font-size: {theme.FONT_BODY}px; "
                                 f"font-weight: {theme.WEIGHT_HEAVY};")
         self.line.setCursorPosition(0)
         row.addWidget(self.line, 1)

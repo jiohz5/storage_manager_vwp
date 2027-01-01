@@ -33,7 +33,7 @@ from ..qt.QtWidgets import (
 
 from .. import __version__, applog, diagnostics, i18n, qt
 from ..scheduler import ThreadWorker
-from . import icons, theme
+from . import icons, theme, widgets
 from .overview_widgets import Chip
 
 
@@ -95,9 +95,7 @@ class DiagnosticsDialog(QDialog):
         root.addWidget(self.crash_label)
 
         self.body = QPlainTextEdit()
-        self.body.setReadOnly(True)
-        self.body.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self.body.setStyleSheet(f"font-family: monospace; font-size: {theme.FONT_CAPTION + 1}px;")
+        widgets.dress_fixed(self.body)
         root.addWidget(self.body, 1)
 
         buttons = QHBoxLayout()
