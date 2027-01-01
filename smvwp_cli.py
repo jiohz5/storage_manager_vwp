@@ -720,6 +720,8 @@ def command_prepare(args) -> int:
         # '최근 늘어난 곳' 은 바퀴 끝마다 쌓는데, 업데이트 전 기록(결과 표의 두 바퀴 · 폴더 이력)으로
         # 미리 - 다음 스캔까지 비어 있지 않게 (2026-12-16).
         ("최근 늘어난 곳 채우기", lambda: f"{nightly_scan.fill_recent(data_dir, config)}줄"),
+        # '과제 이력' 도 다음 바퀴를 기다리지 않게 - 지금 있는 run 들로 대장을 시작한다 (2027-01-02).
+        ("run 대장 시작하기", lambda: f"{nightly_scan.fill_ledgers(data_dir, config)}개 계정"),
         # 서버 부하 창은 지난 날의 작업 · 마운트 요약을 이 묶음에서 읽는다 - 수집기도 15분마다
         # 조금씩 하지만, 업데이트 뒤 밀린 날(최대 90일)을 한 번에.
         ("서버 부하 날마다 묶기", lambda: f"{_roll_server_days(data_dir)}일"),
@@ -820,10 +822,16 @@ def _num(value, digits=1, suffix="") -> str:
 def command_export(args) -> int:
     """스캔 결과를 CSV · JSON 으로 - 창이 읽는 것과 같은 스냅샷이라 저장소를 건드리지 않는다."""
 
-    from smvwp import export, scan_view
+    from smvwp import export, run_ledger, scan_view
 
     data_dir = _resolve_or_fail(args.data_dir)
     snapshot = scan_view.load(data_dir, config_module.load_config(data_dir))
+    if args.what == "history":
+        for entry in snapshot.accounts:
+            try:
+                entry.ledger = run_ledger.view(run_ledger.load(data_dir, entry.account_id))
+            except (OSError, ValueError) as exc:
+                print(f"{entry.account_name}: 과제 이력을 읽지 못했습니다 - {exc}", file=sys.stderr)
     try:
         columns, rows = export.rows_of(args.what, snapshot, args.account or ())
     except export.UnknownAccount as exc:

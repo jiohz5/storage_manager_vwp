@@ -108,7 +108,7 @@ def _unit_of(path: str, units: Dict[str, Optional[str]], account_path: str) -> O
     return None
 
 
-def _run_rows(conn, account_id: str, generation: int, account_path: str,
+def run_rows(conn, account_id: str, generation: int, account_path: str,
               left_out: Optional[dict] = None) -> Dict[str, sqlite3.Row]:
     """그 세대의 과제 run 줄 `{경로: 줄}`. 경로만 훑어 run 을 찾고 (인덱스만 읽는다) 그 줄만 가져온다.
 
@@ -154,7 +154,7 @@ def _under_any(path: str, roots: Iterable[str]) -> bool:
     return any(path == root or path.startswith(root + "/") for root in roots)
 
 
-def _unseen_roots(conn, account_id: str, generation: int) -> List[str]:
+def unseen_roots(conn, account_id: str, generation: int) -> List[str]:
     """그 세대가 아예 못 잰 체크포인트들 - 그 아래는 있었는지 없었는지 모른다."""
 
     return [
@@ -218,9 +218,9 @@ def new_runs(conn, account_id: str, generation: Optional[int], previous_generati
 
     if not generation or not laps.exists(conn, account_id, previous_generation):
         return [], 0
-    current = _run_rows(conn, account_id, generation, account_path)
+    current = run_rows(conn, account_id, generation, account_path)
     known = laps.at(conn, account_id, previous_generation, current, "path")
-    unseen = _unseen_roots(conn, account_id, previous_generation)
+    unseen = unseen_roots(conn, account_id, previous_generation)
     rest = [path for path in current if path not in known]
     found = [current[path] for path in rest
              if surely_absent(conn, account_id, previous_generation, path, account_path, unseen)]
@@ -245,15 +245,15 @@ def run_folders(conn, account_id: str, generation: Optional[int],
              "change_kb": 0, **left_out}
     if not generation:
         return empty
-    current = _run_rows(conn, account_id, generation, account_path, left_out)
+    current = run_rows(conn, account_id, generation, account_path, left_out)
     previous: Dict[str, sqlite3.Row] = {}
     compared = False
     if previous_generation:
-        previous = _run_rows(conn, account_id, previous_generation, account_path)
+        previous = run_rows(conn, account_id, previous_generation, account_path)
         compared = bool(previous) or laps.exists(conn, account_id, previous_generation)
 
     rows: List[dict] = []
-    unseen_before = _unseen_roots(conn, account_id, previous_generation) if compared else []
+    unseen_before = unseen_roots(conn, account_id, previous_generation) if compared else []
     for path, row in current.items():
         kb = row["size_kb"] or 0
         if not compared:
@@ -266,7 +266,7 @@ def run_folders(conn, account_id: str, generation: Optional[int],
         else:
             rows.append(_row(path, row, kb, None, RUN_NOTE_UNKNOWN))
     if compared:
-        unseen_now = _unseen_roots(conn, account_id, generation)
+        unseen_now = unseen_roots(conn, account_id, generation)
         for path, row in previous.items():
             if path not in current and surely_absent(conn, account_id, generation, path,
                                                      account_path, unseen_now):

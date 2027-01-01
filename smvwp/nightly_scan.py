@@ -75,6 +75,7 @@ from . import (
     reports,
     loadstat,
     servermon,
+    run_ledger,
     scan_lock,
     scan_now,
     scan_order,
@@ -839,6 +840,23 @@ def fill_recent(data_dir: Path, config: config_module.AppConfig) -> int:
     return added
 
 
+def fill_ledgers(data_dir: Path, config: config_module.AppConfig) -> int:
+    """대장이 아직 없는 계정을 마지막으로 끝낸 바퀴로 시작한다 (업데이트 준비). 시작한 계정 수."""
+
+    filled = 0
+    with scan_store.session(data_dir) as conn:
+        for account in config_module.enabled_accounts(config):
+            if account.kind_is_backup or run_ledger.path_for(data_dir, account.account_id).exists():
+                continue
+            state = scan_store.get_account_state(conn, account.account_id)
+            if not state.last_completed_generation:
+                continue
+            filled += bool(run_ledger.record(
+                conn, data_dir, account.account_id, state.last_completed_generation, account.path,
+                state.last_completed_at))
+    return filled
+
+
 def backfill_scan_usage(data_dir: Path, config: config_module.AppConfig) -> int:
     """이 규칙 전에 끝난 스캔에 그때의 사용량을 채운다. 채운 계정 수를 준다.
 
@@ -1149,6 +1167,13 @@ def finish_generation(conn, data_dir: Path, account, generation: int, settings,
     except Exception:
         sqlite_db.let_go(conn)
         logger.exception("바뀐 곳을 남기지 못했습니다: %s", account.name)
+    # run 대장 - 지워도 남는 run 마다의 한 줄 (`run_ledger`). 백업 계정은 사본이라 적지 않는다.
+    if not roots and not account.kind_is_backup:
+        try:
+            run_ledger.record(conn, data_dir, account.account_id, generation, account.path, finished)
+        except Exception:
+            sqlite_db.let_go(conn)
+            logger.warning("run 대장을 적지 못했습니다: %s", account.name, exc_info=True)
     if not same_scope:
         try:
             scan_store.set_meta(conn, scope_key, scope)

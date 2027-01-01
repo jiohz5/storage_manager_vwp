@@ -7,6 +7,7 @@
 | `overview_page` · `summary_page` · `recent_page` | 현황 · 요약 · 최근 늘어난 곳 |
 | `accounts_page` · `guide_page` · `growth_page` | 계정별 · 정리 지침 · 용량 변화 |
 | `files_page` · `runs_page` | 큰 파일 · 큰 폴더, run 폴더별 · run 안 보기 |
+| `history_page` | 과제 이력 (`run_ledger`) |
 | `owners_page` · `people_page` · `verify_page` · `unread_page` | 사람별(표 · 모아 보기) · 검증별 · 못 읽은 곳 |
 
 **쪽은 그리기만 한다** - 무엇을 그릴지(스냅샷, 고른 계정)는 탭(`scan_tab`)이 넘겨 주고, 사람이 고른 것은 신호로
@@ -32,11 +33,12 @@ from .empty_state import EmptyState
 # 검증별(`verify_page`, 2026-12-13)은 모든 계정을 가로지르는 쪽이라 맨 끝.
 # 최근 늘어난 곳(`recent_page`, 2026-12-16)도 모든 계정을 가로지르는 요약이라 요약 바로 다음.
 # 못 읽은 곳 · 뺀 곳(`unread_page`, 2026-12-29)은 맨 끝에 더했다.
+# 과제 이력(`history_page`, 2027-01-02)은 run 폴더별 바로 다음 - 지금 있는 run, 그다음 지난 것까지.
 TAB_KEYS = ["scan.tab.overview", "scan.tab.summary", "scan.tab.recent", "scan.tab.accounts",
             "scan.tab.guide", "scan.tab.growth", "scan.tab.large", "scan.tab.dirs", "scan.tab.runs",
-            "scan.tab.owners", "scan.tab.verify", "scan.tab.unread"]
+            "scan.tab.history", "scan.tab.owners", "scan.tab.verify", "scan.tab.unread"]
 (TAB_OVERVIEW, TAB_SUMMARY, TAB_RECENT, TAB_ACCOUNTS, TAB_GUIDE, TAB_GROWTH, TAB_LARGE, TAB_DIRS,
- TAB_RUNS, TAB_OWNERS, TAB_VERIFY, TAB_UNREAD) = range(12)
+ TAB_RUNS, TAB_HISTORY, TAB_OWNERS, TAB_VERIFY, TAB_UNREAD) = range(13)
 
 
 # 살펴볼 것 한 줄을 누르면 어느 탭으로 가나.

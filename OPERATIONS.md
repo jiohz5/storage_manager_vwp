@@ -852,6 +852,17 @@ record_process_cmdline: false
 
 ---
 
+## 과제 이력 - 지운 run 도 한 줄은 남는다
+
+상세 스캔 › `과제 이력` 은 run 마다 있던 동안(막대)과 검증한 날(점), 지금 크기와 가장 컸을 때를 보인다. 바퀴가 끝날 때 스캔이
+이미 남긴 것에서 골라 데이터 폴더의 `ledger/<계정 id>.json` 에 적는다 - 파일서버에 더 묻지 않는다.
+
+- 업데이트 준비(`prepare`, `setup_cron.csh` 가 부른다)가 지금 있는 run 들로 시작한다. 그 전에 지운 run 은 없다.
+- 시작할 때 이미 있던 run 은 `2026-12-24 이전` 처럼 적는다. 남아 있는 검증 로그가 더 이르면 그 날짜다.
+- 이번 바퀴가 그 자리를 못 열어 봤으면 지운 것으로 치지 않는다.
+- 백업 계정은 적지 않는다. 누가 일했는지도 적지 않는다.
+- 계정 하나에 run 5,000개까지 (넘으면 없어진 지 오래된 것부터). 파일이 깨졌으면 `…broken-…json` 으로 옆에 두고 새로 시작한다.
+
 ## 결과를 엑셀 · 다른 도구로 - `smvwp_cli.py export`
 
 창이 읽는 것과 같은 결과를 CSV 나 JSON 으로 적는다. 저장소를 건드리지 않고, 보기 전용인 사람도 쓸 수 있다.
@@ -861,7 +872,7 @@ smvwp_cli.py export runs --account <계정 이름> --out runs.csv
 smvwp_cli.py export owners --format json
 ```
 
-무엇을: `accounts` · `runs` · `growth` · `files` · `dirs` · `owners` · `verify`. 크기는 KB, 모르는 값은 빈칸이다. 있는 파일은
+무엇을: `accounts` · `runs` · `history` (과제 이력) · `growth` · `files` · `dirs` · `owners` · `verify`. 크기는 KB, 모르는 값은 빈칸이다. 있는 파일은
 덮어쓰지 않는다. 줄마다 계정 이름이 붙고 계정을 더한 줄은 없다.
 
 ## 누가 이 도구를 쓰는가 - `smvwp_cli.py usage`

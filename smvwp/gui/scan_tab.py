@@ -50,13 +50,14 @@ from .. import nightly_scan, path_check, pick_scan, procio, scan_digest, scan_he
 from .. import cleanup_guide, qt, scan_window, unread, usage_log
 from ..scheduler import NightlyScanWorker, ScanStatusWorker, ThreadWorker
 from .guide_page import GuidePage
+from .history_page import HistoryPage
 from .accounts_page import AccountsPage
 from .empty_state import EmptyState
 from .files_page import LargeDirsPage, LargeFilesPage
 from .growth_page import GrowthPage
 from .overview_page import OverviewPage
 from .page_parts import (
-    TAB_ACCOUNTS, TAB_DIRS, TAB_GROWTH, TAB_GUIDE, TAB_KEYS, TAB_LARGE, TAB_OVERVIEW, TAB_OWNERS, TAB_RECENT, TAB_RUNS,
+    TAB_ACCOUNTS, TAB_DIRS, TAB_GROWTH, TAB_GUIDE, TAB_HISTORY, TAB_KEYS, TAB_LARGE, TAB_OVERVIEW, TAB_OWNERS, TAB_RECENT, TAB_RUNS,
     TAB_SUMMARY, TAB_UNREAD, TAB_VERIFY, entry_for,
 )
 from .people_page import PeoplePage
@@ -467,6 +468,8 @@ class ScanTab(QFrame):
         self.runs_page = RunsPage()
         self.runs_page.enable_inside(True)
         self.runs_page.run_selected.connect(self._on_run_selected)
+        # 과제 이력 - 지운 run 까지, 언제 돌았고 얼마나 컸나 (`run_ledger`, 2027-01-02).
+        self.history_page = HistoryPage()
         # 사람별 - 고른 계정을 사람으로 나눈다 (2026-12-17 - 예전에는 모든 계정을 사람으로 모았다).
         self.owners_page = PeoplePage()
         # 검증별 - 고른 계정의 DRC · LVS 같은 검증 (2026-12-13, 2026-12-17 계정 하나). 결과 파일은 누를
@@ -482,7 +485,7 @@ class ScanTab(QFrame):
         self._pages = (
             self.overview_page, self.summary_page, self.recent_page, self.accounts_page,
             self.guide_page, self.growth_page, self.large_page, self.dirs_page, self.runs_page,
-            self.owners_page, self.verify_page, self.unread_page,
+            self.history_page, self.owners_page, self.verify_page, self.unread_page,
         )
         for page, key in zip(self._pages, TAB_KEYS):
             self.detail_stack.addWidget(page)
@@ -814,6 +817,9 @@ class ScanTab(QFrame):
             shown = (entry.account_id, entry.account_name, entry.current_measured_kb,
                      entry.runs) if entry is not None else None
             return (account, path_check.version(), shown)
+        if index == TAB_HISTORY:
+            account = self._selected_account()
+            return account, (getattr(snapshot, "ledgers", None) or {}).get(account.account_id if account else None)
         if index in self.ACCOUNT_PAGES:
             account = self._selected_account()
             # 새로고침이 없어진 것을 찾으면 그 줄이 '없어짐' 으로 바뀌어야 한다 (`recheck_paths`).
@@ -871,6 +877,8 @@ class ScanTab(QFrame):
             self.runs_page.cold_days = self._get_config().settings.detail_scan_cold_days
             self.runs_page.show_account(self._scan_snapshot, self._selected_account(),
                                         self._get_config().accounts)
+        elif index == TAB_HISTORY:
+            self.history_page.show_account(getattr(self._scan_snapshot, "ledgers", None), self._selected_account())
         elif index == TAB_OWNERS:
             self.owners_page.show_account(self._scan_snapshot, self._selected_account())
         elif index == TAB_VERIFY:

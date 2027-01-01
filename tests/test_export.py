@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import smvwp_cli
-from smvwp import config, export
+from smvwp import config, export, run_ledger
 
 
 def entry(name, **parts):
@@ -41,6 +41,8 @@ class RowTests(unittest.TestCase):
         full = entry("가", growth=[{"path": "/a", "current_kb": 5, "previous_kb": 2}], large_dirs=[["/a", 5, 2, None, False]],
                      verify=[["/a/drc.log", "DRC", "log", 1, 1_800_000_000]], runs=self.snapshot.accounts[0].runs,
                      large_files=[("/a/x", 1, 1, True)], owners=[{"name": "k", "uid": 1, "size_kb": 1, "file_count": 1}])
+        full.ledger = run_ledger.view(run_ledger.merge(run_ledger.empty(), "2027-01-03", [
+            run_ledger.Seen("/a/1_run_a", 5, checks={"DRC": ["2027-01-02"]})]))
         for what in export.TABLES:
             with self.subTest(what):
                 columns, rows = export.rows_of(what, SimpleNamespace(accounts=[full]))

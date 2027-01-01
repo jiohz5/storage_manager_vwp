@@ -322,6 +322,8 @@ class StatusSnapshot:
     live: Optional[object] = None
     # '최근 늘어난 곳' 의 재료 (`recent_growth.History`) - 창의 상태 작업자가 붙인다.
     recent: Optional[object] = None
+    # '과제 이력' `{계정 id: run_ledger.View}` - 위와 같다.
+    ledgers: Optional[dict] = None
 
 
 def _settled_parts(conn, state, current_gen, previous_gen, top_n, max_depth,

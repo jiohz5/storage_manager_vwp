@@ -314,6 +314,8 @@ class ScanStatusWorker(ThreadWorker):
         self._night = (None, (None, None, None), 0.0)
         # (계정마다 끝낸 세대, 최근 늘어난 곳 재료, 읽은 때) - `_attach_recent`.
         self._recent = (None, None, 0.0)
+        # {계정 id: (대장 파일의 (시각, 크기), 화면이 그릴 모양)} - `_attach_ledgers`.
+        self._ledgers: dict = {}
         # (실행, (_, _, 지금 도는 이야기), 읽은 때) - 도는 동안 더 자주 (`LIVE_EVERY`).
         self._live = ("", (None, None, None), 0.0)
 
@@ -332,6 +334,7 @@ class ScanStatusWorker(ThreadWorker):
         )
         self._attach_night(snapshot)
         self._attach_recent(snapshot)
+        self._attach_ledgers(snapshot)
         return snapshot
 
     NIGHT_EVERY = 60.0
@@ -362,6 +365,29 @@ class ScanStatusWorker(ThreadWorker):
             self._recent = (key, history, now)
         try:
             snapshot.recent = history
+        except AttributeError:  # pragma: no cover - 흉내 낸 스냅샷
+            pass
+
+    def _attach_ledgers(self, snapshot) -> None:
+        """'과제 이력' 을 붙인다 - 계정마다 파일이 바뀌었을 때만 다시 읽는다. 못 읽은 계정은 비워 둔다 (`run_ledger`)."""
+
+        from . import run_ledger
+
+        for entry in getattr(snapshot, "accounts", None) or ():
+            place = run_ledger.path_for(self._data_dir, entry.account_id)
+            try:
+                stat = place.stat()
+                mark = (stat.st_mtime_ns, stat.st_size)
+                if self._ledgers.get(entry.account_id, (None,))[0] != mark:
+                    self._ledgers[entry.account_id] = (mark, run_ledger.view(
+                        run_ledger.load(self._data_dir, entry.account_id)))
+            except FileNotFoundError:
+                self._ledgers.pop(entry.account_id, None)
+            except Exception:  # 못 읽어도 나머지 화면은 선다
+                logger.debug("과제 이력을 읽지 못했습니다", exc_info=True)
+                self._ledgers.pop(entry.account_id, None)
+        try:
+            snapshot.ledgers = {account_id: kept for account_id, (_mark, kept) in self._ledgers.items() if kept}
         except AttributeError:  # pragma: no cover - 흉내 낸 스냅샷
             pass
 

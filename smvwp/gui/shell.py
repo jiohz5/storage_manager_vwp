@@ -50,7 +50,7 @@ HOME, SCAN, REPORTS, ACCOUNTS = "home", "scan", "report", "accounts"
 SCAN_PAGE_ICONS = {
     "scan.tab.overview": "gauge", "scan.tab.summary": "layers", "scan.tab.recent": "trend",
     "scan.tab.accounts": "users", "scan.tab.guide": "listcheck", "scan.tab.growth": "bars",
-    "scan.tab.large": "file", "scan.tab.dirs": "folder", "scan.tab.runs": "play", "scan.tab.owners": "user",
+    "scan.tab.large": "file", "scan.tab.dirs": "folder", "scan.tab.runs": "play", "scan.tab.history": "clock", "scan.tab.owners": "user",
     "scan.tab.verify": "shield", "scan.tab.unread": "noentry",
 }
 # 도구마다 칸 색 (`hue` 가 받는 이름 - 구역 · 등급 · 변화) - 오류 보고는 경보 색.

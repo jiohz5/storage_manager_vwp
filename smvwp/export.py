@@ -79,11 +79,24 @@ def _verify(entry) -> Iterable[tuple]:
         yield path, kind, role, size_kb, _moment(stamp)
 
 
+def _history(entry) -> Iterable[tuple]:
+    """`entry.ledger` 는 명령이 붙인다 (`run_ledger.View`) - 스냅샷에는 없다."""
+
+    for line in getattr(getattr(entry, "ledger", None), "lines", ()):
+        checks = sorted({day for days in line.checks.values() for day in days})
+        yield (line.path, line.start.isoformat(), line.known_start, None if line.gone else line.last.isoformat(),
+               line.gone.isoformat() if line.gone else None, line.kb, line.peak, line.peak_at.isoformat(), len(checks),
+               checks[-1].isoformat() if checks else None, " ".join(line.stages))
+
+
 TABLES: Dict[str, Table] = {
     "accounts": Table("계정마다 잰 용량 · 증감 · 파일 수", (
         "measured_kb", "previous_kb", "change_kb", "files", "dirs", "completed_at", "failed_dirs"), _accounts),
     "runs": Table("run 폴더마다 크기와 지난 스캔 대비", (
         "path", "size_kb", "previous_kb", "change_kb", "state", "files", "cold_kb", "newest"), _runs),
+    "history": Table("과제 이력 - 지운 run 까지", (
+        "path", "start", "start_known", "last_seen", "deleted", "size_kb", "largest_kb", "largest_on", "check_days",
+        "last_check", "stages"), _history),
     "growth": Table("용량이 변한 폴더", ("path", "size_kb", "previous_kb", "change_kb"), _growth),
     "files": Table("큰 파일", ("path", "size_kb", "previous_kb", "compared"), _files),
     "dirs": Table("바로 든 파일이 큰 폴더", ("path", "size_kb", "files", "previous_kb", "compared"), _dirs),
