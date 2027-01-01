@@ -18,12 +18,12 @@ from ..qt.QtWidgets import (
     QWidget,
 )
 
-from .. import formatting, i18n, night_story, scan_digest, tiers
+from .. import formatting, i18n, night_story, scan_digest, scan_headline, tiers
 from .. import path_fit, read_speed, run_history, unread
 from . import overview_widgets, theme, visuals, widgets
 from .page_parts import (
     FINDING_ACCOUNT_ROLE, FINDING_CHIPS, FINDING_TABS, FINDING_TAB_ROLE, RUN_LOOKS, TAB_GROWTH, TAB_OVERVIEW,
-    missing_text, page_box, status_text,
+    missing_text, page_box,
 )
 
 
@@ -225,7 +225,7 @@ class SummaryPage(QWidget):
             )
             self.card_run.set_hue(look[0])
             self.card_run.set_chips(
-                [(status_text(digest.run_status), look[1])] if digest.run_status else [])
+                [(scan_headline.status_text(digest.run_status), look[1])] if digest.run_status else [])
         else:
             # 아직 한 번도 안 끝났다. '-' 를 세우고 무엇을 하면 되는지 적는다 -
             # 빈 카드는 고장으로 읽힌다.

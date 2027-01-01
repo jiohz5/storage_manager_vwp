@@ -132,56 +132,6 @@ class TierBadgeTests(unittest.TestCase):
         self.assertNotIn("None", text)
 
 
-class ScanCpuTextTests(unittest.TestCase):
-    """직전 스캔의 CPU 사용량 한 줄."""
-
-    def test_no_run_is_empty(self):
-        self.assertEqual(formatting.scan_cpu_text(None), "")
-
-    def test_missing_columns_are_empty_not_a_crash(self):
-        """옛 DB 에는 이 열들이 없다 - 그때 창이 죽으면 안 된다."""
-
-        self.assertEqual(formatting.scan_cpu_text({}), "")
-
-    def test_null_values_are_empty(self):
-        row = {
-            "cpu_top_percent_avg": None,
-            "cpu_top_percent_peak": None,
-            "cpu_system_percent_avg": None,
-        }
-        self.assertEqual(formatting.scan_cpu_text(row), "")
-
-    def test_cpu_numbers_appear(self):
-        row = {
-            "cpu_top_percent_avg": 42.4,
-            "cpu_top_percent_peak": 180.6,
-            "cpu_system_percent_avg": 3.25,
-        }
-        text = formatting.scan_cpu_text(row)
-        self.assertIn("42", text)
-        self.assertIn("181", text)   # 반올림
-        self.assertNotIn("None", text)
-
-    def test_memory_is_appended_when_present(self):
-        row = {
-            "cpu_top_percent_avg": 10.0,
-            "cpu_top_percent_peak": 20.0,
-            "cpu_system_percent_avg": 1.0,
-            "rss_peak_kb": 150 * 1024,
-            "memory_peak_percent": 0.5,
-        }
-        text = formatting.scan_cpu_text(row)
-        self.assertIn("MB", text)
-
-    def test_memory_columns_missing_still_gives_the_cpu_part(self):
-        row = {
-            "cpu_top_percent_avg": 10.0,
-            "cpu_top_percent_peak": 20.0,
-            "cpu_system_percent_avg": 1.0,
-        }
-        self.assertIn("10", formatting.scan_cpu_text(row))
-
-
 class TooltipTests(unittest.TestCase):
     class FakeAccount:
         path = "/user/cae/projA"
@@ -345,16 +295,10 @@ class LanguageTests(unittest.TestCase):
     def test_formatting_follows_the_current_language(self):
         """언어를 바꿨는데 서식만 옛 언어로 남으면 화면이 섞인다."""
 
-        row = {
-            "cpu_top_percent_avg": 10.0,
-            "cpu_top_percent_peak": 20.0,
-            "cpu_system_percent_avg": 1.0,
-        }
         i18n.set_language("ko")
-        korean = formatting.scan_cpu_text(row)
+        korean = formatting.format_forecast_cell(_forecast("too_far", "not_growing"))
         i18n.set_language("en")
-        english = formatting.scan_cpu_text(row)
-        self.assertNotEqual(korean, english)
+        self.assertNotEqual(korean, formatting.format_forecast_cell(_forecast("too_far", "not_growing")))
 
     def test_a_dash_stays_a_dash_in_both_languages(self):
         """빈 값 표기는 번역하지 않는다 - 표에서 자리만 흔들린다."""

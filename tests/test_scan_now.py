@@ -396,7 +396,7 @@ class StatusTitleTests(_Gui):
         self.assertNotIn("밤", card.title.text())
 
     def test_the_kind_comes_from_the_running_row(self):
-        from smvwp.gui.scan_tab import running_kind
+        from smvwp.scan_headline import running_kind
 
         self.assertEqual(running_kind({"status": "running", "triggered_by": "daytime"}), "daytime")
         self.assertEqual(running_kind({"status": "completed", "triggered_by": "cron"}), "")
@@ -467,16 +467,16 @@ class ScanTabHeadTests(_Gui):
         return tab
 
     def doing(self, tab):
-        return [chip.text() for chip in tab.speed_chips if chip.kind == "doing"]
+        return [chip.text() for chip in tab.status_card.speed_chips if chip.kind == "doing"]
 
     def test_the_strength_sits_next_to_run_now(self):
         """세팅하고 바로 실행 - 세기 알약 셋과 '스캔 세기' 단추가 실행 단추 곁에."""
 
         tab = self.tab()
-        self.assertEqual(len(tab.speed_chips), 3)
-        self.assertEqual(tab.speed_btn.text(), i18n.t("now.speed.btn"))
+        self.assertEqual(len(tab.status_card.speed_chips), 3)
+        self.assertEqual(tab.status_card.speed_btn.text(), i18n.t("now.speed.btn"))
         settings = self.config.settings
-        texts = " ".join(chip.text() for chip in tab.speed_chips)
+        texts = " ".join(chip.text() for chip in tab.status_card.speed_chips)
         self.assertIn(i18n.t("load.speed.day", volumes=settings.daytime_parallel_volumes,
                              workers=settings.daytime_walk_workers), texts)
 
@@ -494,20 +494,20 @@ class ScanTabHeadTests(_Gui):
 
     def test_while_running_our_extra_load_shows_and_the_running_strength_is_painted(self):
         tab = self.tab()
-        self.assertTrue(tab.now_strip.isHidden())
+        self.assertTrue(tab.status_card.now_strip.isHidden())
         tab._running = True
         tab._on_now_ready(self.now(mode="weekend", daytime=False))
-        self.assertFalse(tab.now_strip.isHidden())
-        texts = " ".join(tab.now_strip.chip_texts())
+        self.assertFalse(tab.status_card.now_strip.isHidden())
+        texts = " ".join(tab.status_card.now_strip.chip_texts())
         self.assertIn(i18n.t("now.chip.ours", pct="320", cores="3.2"), texts)
         self.assertIn(i18n.t("now.chip.others", pct="30"), texts)
         self.assertEqual(len(self.doing(tab)), 1)
         self.assertIn("주말", self.doing(tab)[0])
-        self.assertIn(i18n.t("now.speed.running_tip"), [c for c in tab.speed_chips if c.kind == "doing"][0].toolTip())
+        self.assertIn(i18n.t("now.speed.running_tip"), [c for c in tab.status_card.speed_chips if c.kind == "doing"][0].toolTip())
 
         tab._running = False
         tab._on_now_ready(None)
-        self.assertTrue(tab.now_strip.isHidden())
+        self.assertTrue(tab.status_card.now_strip.isHidden())
 
     def test_the_strength_chips_keep_their_own_width(self):
         """cron 줄이 비어 숨으면 알약 셋이 줄을 다 차지해 늘어났다."""
@@ -515,14 +515,14 @@ class ScanTabHeadTests(_Gui):
         from smvwp.qt.QtWidgets import QApplication
 
         tab = self.tab()
-        tab.cron_status_label.setVisible(False)
+        tab.status_card.show_cron("")
         tab.resize(1300, 700)
         tab.show()
         self.addCleanup(tab.hide)
         QApplication.processEvents()
-        for chip in tab.speed_chips:
+        for chip in tab.status_card.speed_chips:
             self.assertLessEqual(chip.width(), chip.sizeHint().width() + 2)
-        for left, right in zip(tab.speed_chips, tab.speed_chips[1:]):
+        for left, right in zip(tab.status_card.speed_chips, tab.status_card.speed_chips[1:]):
             self.assertLessEqual(right.x() - left.geometry().right(), 12, "알약 사이가 벌어졌습니다")
 
     def test_saving_the_strength_tells_the_window(self):

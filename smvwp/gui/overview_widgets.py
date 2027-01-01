@@ -102,6 +102,44 @@ class Chip(QLabel):
                          QFontMetrics(font).elidedText(self.text(), Qt.ElideRight, room))
 
 
+class ChipRow(QWidget):
+    """알약 한 줄 - 자리가 모자라면 저마다 조금씩 줄어든다 ('…'). 창의 최소 폭을 키우지 않는다."""
+
+    LEAST = 44
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self._row = QHBoxLayout(self)
+        self._row.setContentsMargins(0, 0, 0, 0)
+        self._row.setSpacing(6)
+        self._row.addStretch(1)
+        self.chips: List[Chip] = []
+
+    def texts(self) -> List[str]:
+        return [chip.text() for chip in self.chips]
+
+    def set_chips(self, specs: Sequence[Tuple[str, str, str]]) -> None:
+        """`(글, 알약 종류, 툴팁)` 들. 있던 알약은 다시 쓴다 (몇 초마다 부른다). 없으면 줄이 사라진다."""
+
+        while len(self.chips) > len(specs):
+            chip = self.chips.pop()
+            self._row.removeWidget(chip)
+            chip.hide()
+            chip.deleteLater()
+        while len(self.chips) < len(specs):
+            chip = Chip(parent=self)
+            chip.setMinimumWidth(self.LEAST)
+            chip.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+            self._row.insertWidget(len(self.chips), chip)
+            self.chips.append(chip)
+        for chip, (text, kind, tip) in zip(self.chips, specs):
+            chip.setText(text)
+            chip.set_kind(kind)
+            chip.setToolTip(tip)
+        self.setVisible(bool(specs))
+
+
 class SegmentBar(QWidget):
     """칸 여럿을 한 줄에 - 칸마다 폭(무게)과 채운 비율.
 

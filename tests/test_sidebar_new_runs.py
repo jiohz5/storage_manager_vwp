@@ -15,7 +15,7 @@ from tests.test_gui_smoke import _GuiCase, _app
 
 class NewRunCountTests(unittest.TestCase):
     def test_counts_new_runs_over_every_account(self):
-        from smvwp.gui.scan_tab import new_run_count
+        from smvwp.scan_headline import new_run_count
 
         snapshot = SimpleNamespace(accounts=[
             SimpleNamespace(runs={"new": 2}), SimpleNamespace(runs={}), SimpleNamespace(runs=None),

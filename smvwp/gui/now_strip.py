@@ -12,26 +12,15 @@ from typing import List, Optional, Tuple
 from ..qt.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from .. import formatting, freshness, i18n, scan_now
+from ..scan_headline import kind_text
 from ..scheduler import ThreadWorker
 from . import visuals
 from .overview_widgets import Chip
 
-KIND_KEYS = {
-    "cron": "scan.kind.cron",
-    "daytime": "scan.kind.daytime",
-    "gui": "scan.kind.gui",
-    "terminal": "scan.kind.terminal",
-}
 # 판정 -> 알약 색 (`loadwatch.LEVEL_*`).
 VERDICT_CHIPS = {"ok": "tier_normal", "watch": "tier_warn", "busy": "tier_alert"}
 
 ChipSpec = Tuple[str, str, str]   # (글, 알약 종류, 툴팁)
-
-
-def kind_text(triggered_by: str) -> str:
-    """`scan_runs.triggered_by` -> '밤 스캔' · '낮 스캔' · '창에서 연 스캔' · '터미널에서 연 스캔'."""
-
-    return i18n.t(KIND_KEYS.get(str(triggered_by or ""), "scan.kind.other"))
 
 
 def elapsed_text(seconds: Optional[float]) -> str:

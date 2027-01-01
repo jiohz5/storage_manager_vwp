@@ -199,7 +199,7 @@ class ViewOnlyWindowCronTests(_Folder):
         # 읽는 사이 이 계정의 것이 들어와도 그리는 것은 관리자의 것.
         tab._cron_status = cron_status.CronStatus(available=True)
         tab._render_cron_status()
-        self.assertIn("jioh", tab.cron_status_label.text())
+        self.assertIn("jioh", tab.status_card.cron_label.text())
         self.assertEqual(tab.overview_page._cron.owner, "jioh")
 
 

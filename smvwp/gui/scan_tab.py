@@ -38,18 +38,15 @@ from ..qt.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
-    QProgressBar,
     QPushButton,
-    QSizePolicy,
     QStackedWidget,
     QTabBar,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from .. import auto_scan, config as config_module, cron_status, formatting, i18n
-from .. import nightly_scan, path_check, pick_scan, procio, run_history, scan_digest, scan_overview, scan_store
+from .. import nightly_scan, path_check, pick_scan, procio, scan_digest, scan_headline, scan_overview, scan_store
 from .. import cleanup_guide, qt, scan_window, unread, usage_log
 from ..scheduler import NightlyScanWorker, ScanStatusWorker, ThreadWorker
 from .guide_page import GuidePage
@@ -60,17 +57,17 @@ from .growth_page import GrowthPage
 from .overview_page import OverviewPage
 from .page_parts import (
     TAB_ACCOUNTS, TAB_DIRS, TAB_GROWTH, TAB_GUIDE, TAB_KEYS, TAB_LARGE, TAB_OVERVIEW, TAB_OWNERS, TAB_RECENT, TAB_RUNS,
-    TAB_SUMMARY, TAB_UNREAD, TAB_VERIFY, entry_for, status_text,
+    TAB_SUMMARY, TAB_UNREAD, TAB_VERIFY, entry_for,
 )
 from .people_page import PeoplePage
 from .recent_page import RecentPage
 from .runs_page import RunsPage
 from .scan_progress_dialog import ScanProgressDialog
+from .status_card import StatusCard
 from .summary_page import SummaryPage
-from .overview_widgets import Chip
 from .unread_page import UnreadPage
 from .verify_page import VerifyPage
-from . import dialogs, icons, now_strip, path_actions, stall_watch, theme
+from . import dialogs, now_strip, path_actions, stall_watch, theme
 
 logger = logging.getLogger(__name__)
 
@@ -167,29 +164,6 @@ class BannerState:
     # 도는 스캔의 종류 (`scan_runs.triggered_by` - cron·daytime·gui·terminal). 옆 메뉴 칸이
     # '밤 스캔 도는 중' 만 쓰던 것 - 낮 스캔도 그렇게 보였다 (2026-12-08).
     kind: str = ""
-
-
-def running_kind(latest, mine: bool = False, story=None) -> str:
-    """도는 스캔의 종류. 도는 실행의 이야기(`story` - 잠금을 쥔 실행을 바로 읽은 것)가 있으면 그것, 없으면 마지막
-    실행 행이 '도는 중' 일 때 그 행의 것 (결과 파일은 30초마다라 막 시작한 실행이 아직 없다). 그것도 없으면
-    모른다(빈 글). 이 창이 띄운 것이면 'gui'."""
-
-    if mine:
-        return "gui"
-    if story is not None and story.triggered_by:
-        return story.triggered_by
-    if latest and str(latest.get("status") or "") == "running":
-        return str(latest.get("triggered_by") or "")
-    return ""
-
-
-def new_run_count(snapshot) -> int:
-    """지난 스캔 뒤 새로 생긴 과제 run 폴더 수 - 모든 계정 (옆 메뉴 'run 폴더' 의 '새 N')."""
-
-    if snapshot is None:
-        return 0
-    return sum(int((getattr(entry, "runs", None) or {}).get("new") or 0)
-               for entry in (getattr(snapshot, "accounts", None) or ()))
 
 
 class ScanTab(QFrame):
@@ -365,17 +339,8 @@ class ScanTab(QFrame):
     def retranslate(self) -> None:
         self.scan_account_label.setText(i18n.t("scan.account_label"))
         self._sync_scan_account_combo()
-        self.scan_run_btn.setText(i18n.t("scan.btn.run_now"))
-        self.scan_run_btn.setToolTip(i18n.t("scan.btn.run_now_tooltip"))
-        self.scan_stop_btn.setText(i18n.t("scan.btn.stop"))
-        self.scan_stop_btn.setToolTip(i18n.t("scan.btn.stop_tooltip"))
-        self.scan_detail_btn.setText(i18n.t("scan.btn.progress"))
-        self.scan_detail_btn.setToolTip(i18n.t("scan.btn.progress_tooltip"))
-        self.speed_btn.setText(i18n.t("now.speed.btn"))
-        self.speed_btn.setToolTip(i18n.t("now.speed.btn_tip"))
+        self.status_card.retranslate()
         self.show_speed()
-        self.compact_warn_chip.setText(i18n.t("scan.status.cron_warn"))
-        self._apply_status_mode()
         self.tree_btn.setText(i18n.t("tree.btn.open"))
         for page in self._pages:
             page.retranslate()
@@ -428,135 +393,12 @@ class ScanTab(QFrame):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(theme.GAP_SECTION)
-        self.status_card = QFrame()
-        self.status_card.setObjectName("card")
-        self.status_card.setProperty("hue", "scan")
+        self.status_card = StatusCard()
+        self.status_card.speed_asked.connect(self._open_speed)
+        self.status_card.progress_asked.connect(self._open_scan_progress)
+        self.status_card.run_asked.connect(self._trigger_scan_now)
+        self.status_card.stop_asked.connect(self._request_scan_stop)
         outer.addWidget(self.status_card)
-
-        box = QVBoxLayout(self.status_card)
-        box.setContentsMargins(16, 14, 16, 12)
-        box.setSpacing(4)
-
-        # -- 머리: 지금 상태 한 줄 + 동작 --------------------------------
-        #
-        # 예전에는 "상세 스캔 - 밤마다 ..." 제목을 세웠는데 바깥 탭 이름과 같은
-        # 말이었다. 그 자리에 **지금 상태**를 세운다 - 이 화면을 열면 가장
-        # 먼저 묻는 것이다.
-        head = QHBoxLayout()
-        head.setSpacing(8)
-        self.scan_headline_label = QLabel()
-        self.scan_headline_label.setObjectName("sectionTitle")
-        head.addWidget(self.scan_headline_label)
-        # 접힌 한 줄에만 - 지금 쓰는(쓸) 세기 알약 하나와 cron 경고 (`_apply_status_mode`).
-        self.compact_speed_chip = Chip("", "doing")
-        self.compact_speed_chip.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.compact_speed_chip.setVisible(False)
-        head.addWidget(self.compact_speed_chip)
-        self.compact_warn_chip = Chip("", "tier_warn")
-        self.compact_warn_chip.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.compact_warn_chip.setVisible(False)
-        head.addWidget(self.compact_warn_chip)
-        head.addStretch(1)
-
-        self.scan_detail_btn = QPushButton()
-        self.scan_detail_btn.setProperty("role", "open")
-        self.scan_detail_btn.clicked.connect(self._open_scan_progress)
-        self.scan_run_btn = QPushButton()
-        self.scan_run_btn.setProperty("role", "run")
-        self.scan_run_btn.clicked.connect(self._trigger_scan_now)
-        self.scan_stop_btn = QPushButton()
-        # 중지는 되돌릴 수 없는 성격의 동작이라 색으로 구분해 둔다 (강제 종료는
-        # 아니지만, 실수로 누르면 진행 중인 밤을 날린다).
-        self.scan_stop_btn.setObjectName("danger")
-        self.scan_stop_btn.clicked.connect(self._request_scan_stop)
-        # 세기를 바꾸는 단추는 실행 단추 곁에 (2026-12-08 "실행 쪽에도 부하 설정이 보였으면 -
-        # 세팅하고 바로 실행"). 세기 알약은 아래 cron 줄 앞에 선다.
-        self.speed_btn = QPushButton()
-        self.speed_btn.setProperty("role", "open")
-        self.speed_btn.setIcon(icons.icon("gauge", theme.TEXT_MUTED))
-        self.speed_btn.clicked.connect(self._open_speed)
-        for button in (self.speed_btn, self.scan_detail_btn, self.scan_run_btn, self.scan_stop_btn):
-            head.addWidget(button)
-        # 표가 있는 쪽에서 카드를 펼치고 접는 작은 단추 (2026-12-21) - 현황 · 요약에서는 숨는다.
-        self.status_toggle = QToolButton()
-        self.status_toggle.setObjectName("statusToggle")
-        self.status_toggle.setAutoRaise(True)
-        self.status_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.status_toggle.setCursor(Qt.PointingHandCursor)
-        self.status_toggle.clicked.connect(self._toggle_status)
-        head.addWidget(self.status_toggle)
-        box.addLayout(head)
-
-        # 아래는 표가 있는 쪽에서 접히는 몫 (`status_details`, 2026-12-21 사용자 "이용자한테 어떻게
-        # 사용성이 다가올까"). 모든 쪽 맨 위에 110px 남짓한 카드가 서서 900 높이 창에서 표가 열한 줄만
-        # 보였고, 같은 것이 옆 메뉴 아래 상태 칸에도 있다. 접으면 머리 한 줄 + 지금 세기 알약 하나.
-        self.status_details = QWidget()
-        self.status_details.setObjectName("statusDetails")
-        details = QVBoxLayout(self.status_details)
-        details.setContentsMargins(0, 0, 0, 0)
-        details.setSpacing(4)
-        box.addWidget(self.status_details)
-        # 사람이 펼쳐 둔 것 - 표 쪽을 옮겨 다녀도 그대로, 다시 접을 때까지.
-        self._status_open = False
-        self._cron_warn_text = ""
-
-        # 도는 동안 - 우리가 서버에 얼마나 얹었나 (몇 초마다 잰 우리 CPU · 서버 바쁨 · 다른 작업 ·
-        # NFS · 판정). 무슨 스캔이 몇으로 어디를 - 는 '진행 보기'.
-        self.now_strip = now_strip.NowStrip(strength=False)
-        self.now_strip.setVisible(False)
-        details.addWidget(self.now_strip)
-
-        # 숫자들. 한 줄에 모자라면 접힌다 - 잘라 버리면 뒤쪽 CPU 가 안 보인다.
-        self.scan_status_label = QLabel()
-        self.scan_status_label.setObjectName("muted")
-        self.scan_status_label.setWordWrap(True)
-        details.addWidget(self.scan_status_label)
-        # 첫 읽기 동안 계정을 몇째까지 읽었나. 그다음부터는 기억해 둔 값으로
-        # 금방 끝나므로 보이지 않는다 (`ScanStatusWorker`).
-        self.first_load_bar = QProgressBar()
-        self.first_load_bar.setTextVisible(False)
-        self.first_load_bar.setFixedHeight(6)
-        self.first_load_bar.setRange(0, 0)
-        box.addWidget(self.first_load_bar)
-
-        # 지금 어느 경로를 훑고 있는지. 한 디렉터리가 몇 분씩 걸릴 수 있어서
-        # "실행 중"만 떠 있으면 멈춘 것인지 진행 중인지 구분되지 않는다.
-        self.scan_current_label = QLabel()
-        self.scan_current_label.setObjectName("caption")
-        self.scan_current_label.setWordWrap(True)
-        self.scan_current_label.setVisible(False)
-        details.addWidget(self.scan_current_label)
-
-        # cron 등록 여부. 야간 스캔이 안 도는 가장 흔한 이유가 "등록이 안 된
-        # 것"인데, 그 사실은 아무 데도 드러나지 않아 사람은 프로그램이 고장 난
-        # 줄 안다. 다음 날 아침 보고서가 비어 있어야 알아채고, 그때는 이미
-        # 하룻밤을 버린 뒤다.
-        #
-        # 그 앞에 세기 알약 셋 - 평일 밤 · 주말 밤 · 낮. 지금 실행하면 쓰는 것(도는 중이면 쓰고
-        # 있는 것)에 ▶ 와 색. 줄을 따로 세우면 1080 화면 세로 예산을 넘는다 (`ScanTabHeightTests`).
-        schedule = QHBoxLayout()
-        schedule.setSpacing(6)
-        self.speed_chips = [Chip("", "soft") for _row in now_strip.SPEED_ROWS]
-        for chip in self.speed_chips:
-            # 글 폭만 - cron 줄이 비어 숨으면 알약 셋이 줄을 다 차지해 늘어났다.
-            chip.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-            schedule.addWidget(chip)
-        self.cron_status_label = QLabel()
-        self.cron_status_label.setObjectName("caption")
-        self.cron_status_label.setWordWrap(True)
-        schedule.addWidget(self.cron_status_label, 1)
-        # cron 글이 숨으면 남는 폭은 여기로 - 없으면 알약 사이가 벌어진다.
-        schedule.addStretch()
-        details.addLayout(schedule)
-
-        # 도는 동안만 보이는 진행 막대. 분모가 도중에 늘 수 있다는 사실은
-        # 상태 줄 툴팁에 적는다 (DESIGN.md 1부 "과장하지 않는 UI").
-        self.scan_progress = QProgressBar()
-        self.scan_progress.setRange(0, 0)
-        self.scan_progress.setTextVisible(False)
-        self.scan_progress.setFixedHeight(6)
-        self.scan_progress.setVisible(False)
-        box.addWidget(self.scan_progress)
 
         # -- 쪽 번호 (띠는 숨김) + 계정 고르기 ---------------------------------
         self.detail_tabs = QTabBar(self)
@@ -661,36 +503,15 @@ class ScanTab(QFrame):
             paths = getattr(page, "paths", None)
             if isinstance(paths, path_actions.PathTable) and paths.owner_column is not None:
                 paths.on_owner = self._open_person
-        self.detail_tabs.currentChanged.connect(self._apply_status_mode)
+        self.detail_tabs.currentChanged.connect(self._fold_status)
         self.detail_tabs.setCurrentIndex(TAB_OVERVIEW)
-        self._apply_status_mode()
+        self._fold_status()
 
-    # -- 맨 위 상태 카드 접기 ----------------------------------------------
-    # 현황 · 요약은 '지금 어디까지' 를 보러 오는 쪽이라 카드를 다 편다. 나머지(표가 있는 쪽)는 접는다.
+    # 현황 · 요약은 '지금 어디까지' 를 보러 오는 쪽이라 맨 위 카드를 다 편다. 나머지(표가 있는 쪽)는 접는다.
     STATUS_FULL_PAGES = (TAB_OVERVIEW, TAB_SUMMARY)
 
-    def status_folded(self) -> bool:
-        return self.current_page() not in self.STATUS_FULL_PAGES and not self._status_open
-
-    def _toggle_status(self) -> None:
-        self._status_open = not self._status_open
-        self._apply_status_mode()
-
-    def _apply_status_mode(self, *_args) -> None:
-        """표 쪽이면 카드를 머리 한 줄로 - 지금 세기 알약 하나와 (있으면) cron 경고 알약을 그 줄에."""
-
-        if not hasattr(self, "detail_tabs"):
-            return   # 아직 짓는 중
-        table_page = self.current_page() not in self.STATUS_FULL_PAGES
-        folded = self.status_folded()
-        self.status_details.setVisible(not folded)
-        self.status_toggle.setVisible(table_page)
-        self.status_toggle.setText(i18n.t("scan.status.less" if self._status_open else "scan.status.more"))
-        self.status_toggle.setIcon(icons.icon("up" if self._status_open else "down", theme.TEXT_MUTED, 14))
-        self.status_toggle.setToolTip(i18n.t("scan.status.toggle_tip"))
-        self.compact_speed_chip.setVisible(folded and bool(self.compact_speed_chip.text()))
-        self.compact_warn_chip.setVisible(folded and bool(self._cron_warn_text))
-        self.status_card.layout().setContentsMargins(16, 10 if folded else 14, 16, 8 if folded else 12)
+    def _fold_status(self, *_args) -> None:
+        self.status_card.set_table_page(self.current_page() not in self.STATUS_FULL_PAGES)
 
     def _on_unread_opened(self, account_id: str) -> None:
         """현황 · 계정별 표의 '못 읽은 곳' -> 그 계정의 목록."""
@@ -708,25 +529,6 @@ class ScanTab(QFrame):
 
         self.detail_tabs.setCurrentIndex(TAB_OWNERS)
         self.owners_page.select_person(name)
-
-    def _current_target_text(self, latest_run) -> str:
-        """지금 훑고 있는 경로 한 줄."""
-
-        if not latest_run:
-            return ""
-        try:
-            path = latest_run["current_path"]
-            account_id = latest_run["current_account_id"]
-        except (KeyError, IndexError):
-            return ""
-        if not path:
-            return ""
-        account = config_module.find_account(self._get_config(), account_id) if account_id else None
-        return i18n.t(
-            "scan.current_target",
-            account=account.name if account else i18n.t("common.none"),
-            path=path,
-        )
 
     def _open_tree(self) -> None:
         """지금 고른 계정을 펼쳐 보는 창.
@@ -793,124 +595,30 @@ class ScanTab(QFrame):
         self._status_worker.refresh_async()
 
     def _on_scan_status_failed(self, message: str) -> None:
-        self.first_load_bar.setVisible(False)
-        self.scan_status_label.setText(i18n.t("scan.status_error", message=message))
+        self.status_card.show_failed(message)
 
     def _on_scan_status_progress(self, index: int, total: int, _key: str) -> None:
         """첫 읽기 동안만 보여 준다 - 이미 그린 것이 있으면 조용히 새로 읽는다."""
 
-        if self._scan_snapshot is not None:
-            return
-        self.first_load_bar.setRange(0, total)
-        self.first_load_bar.setValue(index - 1)
-        self.first_load_bar.setVisible(True)
-        self.scan_status_label.setText(
-            i18n.t("scan.loading_accounts", index=index, total=total)
-        )
+        if self._scan_snapshot is None:
+            self.status_card.show_loading(index, total)
 
     def _on_scan_status_ready(self, snapshot) -> None:
         """백그라운드가 읽어 온 스냅샷을 화면에 그린다 (GUI 스레드)."""
 
         stall_watch.mark("상세 스캔 상태")
-        self.first_load_bar.setVisible(False)
         self._scan_snapshot = snapshot
-        self.new_runs_changed.emit(new_run_count(snapshot))
+        self.new_runs_changed.emit(scan_headline.new_run_count(snapshot))
         self._tell_unread()
-        running = snapshot.is_running or self._scan_worker.is_running()
-
-        latest = snapshot.latest_run
-        pending_total = sum(
-            item.pending_baseline_count for item in snapshot.accounts
-        )
-        done_total = sum(item.baseline_done for item in snapshot.accounts)
-        total_total = sum(item.baseline_total for item in snapshot.accounts)
-        # 낮 · 손으로 연 스캔이면 그것이 맡은 계정들만 (계정 둘을 골라 돌려도 모든 계정의 진행이 보였다).
-        live = getattr(snapshot, "live", None) if running else None
-        if live is not None:
-            done_total, total_total = run_history.live_totals(live, snapshot.accounts)
-        # 머리 한 줄 - 지금 도는가(무슨 스캔이), 안 돈다면 지난번은 어떻게 끝났나.
-        night = getattr(snapshot, "night", None)
-        story = live or (night if night is not None and night.running else None)
-        # 진행률은 시간으로 - 폴더 수로는 작은 폴더 수백 개를 먼저 재고 90% 라 한다 (`run_history.time_share`).
-        share = run_history.time_share(snapshot.accounts, story if running else None)
-        if share is None and total_total:      # 시간을 모른다 (판을 바꾼 직후) - 폴더 수로
-            share = min(1.0, done_total / total_total)
-        percent = int(share * 100) if share is not None else None
-        kind = running_kind(latest, self._scan_worker.is_running(), story) if running else ""
-        if running:
-            kind_name = run_history.run_kind(live) if live is not None else now_strip.kind_text(kind)
-            headline = (
-                i18n.t("scan.headline.running_pct", kind=kind_name, percent=percent)
-                if percent is not None
-                else i18n.t("scan.headline.running", kind=kind_name)
-            )
-        elif latest:
-            # 상태 이름('중지됨') 대신 왜 끝났는지 - '밤 시간 끝' · '모두 끝냄' · '2개 못 끝냄' (`run_history`).
-            last = next(iter(getattr(snapshot, "history", None) or ()), None)
-            ended = (run_history.ending(last).chip if last is not None and last.run_id == latest.get("run_id")
-                     else status_text(latest["status"]))
-            headline = i18n.t("scan.headline.idle", status=ended)
-        else:
-            headline = i18n.t("scan.headline.never")
-        self.scan_headline_label.setText(headline)
-
-        # 그 밑의 숫자들.
-        #
-        # 진행률을 숫자와 막대로 함께 보여준다. 분모(total)는 진행 중 늘어날
-        # 수 있지만 (시간 초과로 디렉터리를 쪼개면 작업이 추가된다) 그 사실을
-        # **툴팁에 적어 두면** 숫자를 지어내는 것이 아니다. 문장에 매번 붙여
-        # 두었더니 상태 줄이 두 줄로 접혀 탭 자리를 먹었다.
-        parts = []
-        if percent is not None:
-            self.scan_progress.setRange(0, 100)
-            self.scan_progress.setValue(percent)
-        else:
-            self.scan_progress.setRange(0, 0)
-        if total_total:
-            parts.append(i18n.t("scan.progress_counts", done=done_total, total=total_total,
-                                percent="-" if percent is None else f"{percent}%"))
-        # 멈춰 있어도 남은 작업은 보여 준다 - 아침에 멈춘 밤은 다음 밤에
-        # 이어서 돈다는 뜻이다.
-        if pending_total:
-            parts.append(i18n.t("scan.pending_tasks", count=pending_total))
-        if latest:
-            parts.append(
-                i18n.t(
-                    "scan.latest_started",
-                    started_at=formatting.local_minute_text(latest["started_at"]),
-                )
-            )
-        if snapshot.window_description:
-            parts.append(snapshot.window_description)
-        cpu_text = formatting.scan_cpu_text(latest)
-        if cpu_text:
-            parts.append(cpu_text)
-        self.scan_status_label.setText("  ·  ".join(parts))
-        self.scan_status_label.setToolTip(
-            i18n.t("scan.progress_tip") if total_total else ""
-        )
-
-        # 지금 어느 경로를 훑고 있는지. `du` 하나가 몇 분씩 걸릴 수 있어서,
-        # "실행 중"만 떠 있으면 멈춘 것인지 진행 중인지 구분되지 않는다.
-        current = self._current_target_text(latest) if running else ""
-        self.scan_current_label.setText(current)
-        self.scan_current_label.setVisible(bool(current))
-
+        names = {account.account_id: account.name for account in self._get_config().accounts}
+        head = scan_headline.of(snapshot, self._scan_worker.is_running(), names)
+        self.status_card.show_headline(head)
+        running = head.running
         # 홈 탭 배너는 창의 것이다. 값만 넘기고 그리기는 창이 한다 -
         # 탭이 다른 탭의 위젯을 직접 만지면 둘을 따로 옮길 수 없게 된다.
-        path = ""
-        if running and latest:
-            try:
-                path = latest["current_path"] or ""
-            except (KeyError, IndexError):
-                path = ""
         self.banner_changed.emit(
-            BannerState(running=running, path=path, done=done_total, total=total_total, kind=kind)
+            BannerState(running=running, path=head.path, done=head.done, total=head.total, kind=head.kind)
         )
-
-        # 막대는 도는 동안에만 보인다. 멈춰 있는데도 계속 떠 있으면 "뭔가
-        # 돌고 있나?"라는 오해를 만든다.
-        self.scan_progress.setVisible(running)
 
         # 도는 동안만 촘촘히 본다. 멈춰 있으면 30초로 늦춰 NFS 부담을 줄인다.
         wanted = SCAN_STATUS_REFRESH_MS if running else SCAN_STATUS_IDLE_REFRESH_MS
@@ -918,9 +626,10 @@ class ScanTab(QFrame):
             self._scan_status_timer.start(wanted)
 
         # 낮 cron 스캔이 도는 중이면 그것을 멈추고 고른 계정을 먼저 잴 수 있다 (`_trigger_scan_now`).
-        self._running_kind = kind
-        self.scan_run_btn.setEnabled((not running or kind == nightly_scan.TRIGGER_DAYTIME) and not self._view_only)
-        self.scan_stop_btn.setEnabled(running and not self._view_only)
+        self._running_kind = head.kind
+        self.status_card.allow(
+            run=(not running or head.kind == nightly_scan.TRIGGER_DAYTIME) and not self._view_only,
+            stop=running and not self._view_only)
         self._running = running
         # 우리 몫 - 도는 동안만 (`view/now/` 작은 파일 몇 개, 작업 스레드).
         if running:
@@ -1366,9 +1075,7 @@ class ScanTab(QFrame):
         if overview_page is not None:
             overview_page.set_cron_status(status)
         if status is None:
-            self.cron_status_label.setVisible(False)
-            self._cron_warn_text = ""
-            self._apply_status_mode()
+            self.status_card.show_cron("")
             return
         auto = self._get_config().settings.gui_auto_nightly_scan
         key = cron_status.summary_key(status)
@@ -1376,31 +1083,13 @@ class ScanTab(QFrame):
         # 경고하면 "고치라"는 잘못된 신호가 된다.
         if auto and key == "cron.nightly_missing":
             key = "cron.nightly_by_gui"
-        self.cron_status_label.setText(i18n.t(key, user=status.owner))
-        warn = key in ("cron.none", "cron.nightly_missing")
-        # 접힌 한 줄에서도 보이게 - 밤 스캔이 안 도는 가장 흔한 까닭이다.
-        self._cron_warn_text = self.cron_status_label.text() if warn else ""
-        self.compact_warn_chip.setToolTip(self._cron_warn_text)
-        self._apply_status_mode()
-        label = self.cron_status_label
-        label.setObjectName("captionWarn" if warn else "caption")
-        # objectName 을 바꿔도 **이미 그려진 위젯**은 스타일을 다시 안 고른다.
-        # 이 라벨이 그렇다 - 첫 렌더 때는 cron 상태가 아직 안 와서 이름을 안
-        # 바꾸고, 이름은 30초 뒤 타이머에서 바뀐다. `setStyleSheet("")` 로
-        # 되물리려 했었는데 빈 스타일시트가 그대로 빈 것이면 Qt 는 아무것도
-        # 하지 않는다. unpolish/polish 가 정식 방법이다.
-        style = label.style()
-        style.unpolish(label)
-        style.polish(label)
-        label.setVisible(True)
+        self.status_card.show_cron(i18n.t(key, user=status.owner), key in ("cron.none", "cron.nightly_missing"))
 
     def set_view_only(self, view_only: bool) -> None:
         """보기 전용 - 스캔 단추를 끄고 스스로 시작하지 않는다 (데이터 폴더에 쓸 수 없다)."""
 
         self._view_only = bool(view_only)
-        for button in (self.scan_run_btn, self.scan_stop_btn):
-            button.setEnabled(False)
-            button.setToolTip(i18n.t("scan.view_only_tip") if view_only else button.toolTip())
+        self.status_card.set_view_only(self._view_only)
         if self._view_only:
             # 이 계정의 crontab 은 비어 있다 - '수집 없음 · 밤 없음' 경고 대신 '관리자의 cron'.
             self._cron_status = self._admin_cron()
@@ -1415,25 +1104,13 @@ class ScanTab(QFrame):
         running = bool(mode)
         if not mode:
             mode = nightly_scan.planned_mode(settings, (clock or datetime.now)())
-        compact = ("", "")
-        for chip, (text, kind, tip) in zip(self.speed_chips, now_strip.speed_chips(settings, mode, running)):
-            chip.setText(text)
-            chip.set_kind(kind)
-            chip.setToolTip(tip)
-            if kind == "doing":
-                compact = (text, tip)
-        # 접힌 한 줄의 세기 알약 - 지금 쓰는(쓸) 것 하나만.
-        self.compact_speed_chip.setText(compact[0])
-        self.compact_speed_chip.setToolTip(compact[1])
-        self._apply_status_mode()
+        self.status_card.show_speed(now_strip.speed_chips(settings, mode, running))
 
     def _on_now_ready(self, now) -> None:
         """지금 도는 스캔 - 없거나(다른 장비의 옛 판 등) 멈췄으면 알약 줄을 숨긴다."""
 
         self._now = now if self._running else None
-        self.now_strip.setVisible(self._now is not None)
-        if self._now is not None:
-            self.now_strip.show_now(self._now)
+        self.status_card.show_now(self._now)
         self.show_speed()
 
     def _open_speed(self) -> None:
@@ -1503,7 +1180,7 @@ class ScanTab(QFrame):
         elif summary.picked:
             self.status_message.emit(pick_scan.finished_text(summary))
         else:
-            self.status_message.emit(i18n.t("scan.finished", status=status_text(summary.status)))
+            self.status_message.emit(i18n.t("scan.finished", status=scan_headline.status_text(summary.status)))
         self.refresh()
 
     def _on_scan_failed(self, message: str) -> None:

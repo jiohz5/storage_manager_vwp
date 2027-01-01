@@ -1329,6 +1329,9 @@ STRINGS = {
         "- {system}% of the whole machine"
     ),
     "scan.memory_usage": "Memory peak {peak} ({percent}% of the machine)",
+    "scan.fact.cpu": "CPU {system}% of the machine",
+    "scan.fact.cpu_top": "CPU {avg}% on average",
+    "scan.fact.memory": "Memory {peak}",
     "scan.failed_warning": "! {count} path(s) could not be measured - if there is no permission, ask the folder's owner for read access.",
     "scan.failed_more": "  ... and {count} more (all of them are under 'Not read · left out')",
     "reports.scan_progress_heading": "[Detail scan progress]",

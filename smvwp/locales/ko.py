@@ -1351,6 +1351,9 @@ STRINGS = {
         "· 장비 전체의 {system}%"
     ),
     "scan.memory_usage": "메모리 최대 {peak} (장비 전체의 {percent}%)",
+    "scan.fact.cpu": "CPU 장비의 {system}%",
+    "scan.fact.cpu_top": "CPU 평균 {avg}%",
+    "scan.fact.memory": "메모리 {peak}",
     "scan.failed_warning": "⚠ 경로 {count}곳은 크기를 재지 못했습니다 - 권한 없음이면 그 폴더 주인에게 읽기 권한을 받으세요.",
     "scan.failed_more": "  … 외 {count}곳 (전부는 '못 읽은 곳 · 뺀 곳' 에)",
     "reports.scan_progress_heading": "[상세 스캔 진행 상황]",

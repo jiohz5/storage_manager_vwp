@@ -789,7 +789,7 @@ class ScanStatusCard(QFrame):
         self._running = running
         self.mark.set_solid(running)
         if running:
-            from .now_strip import kind_text
+            from ..scan_headline import kind_text
 
             # 무슨 스캔인가 - 낮에 '밤 스캔 도는 중' 이 떠서 등록만 된 것인지 헷갈렸다 (2026-12-08).
             self.title.setText(i18n.t("shell.status.running", kind=kind_text(getattr(banner, "kind", ""))))

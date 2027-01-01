@@ -374,7 +374,7 @@ class ButtonTests(unittest.TestCase):
                         "run_id": "r", "status": "running", "triggered_by": kind, "started_at": "2026-12-22T01:00:00+00:00",
                         "ended_at": None, "current_path": None, "current_account_id": None})
                 self.tab._on_scan_status_ready(snapshot)
-                self.assertEqual(self.tab.scan_run_btn.isEnabled(), usable)
+                self.assertEqual(self.tab.status_card.run_btn.isEnabled(), usable)
 
     def test_after_a_picked_run_the_line_says_what_came_of_it(self):
         summary = nightly_scan.RunSummary(started=True, status="completed", picked=1, accounts=[

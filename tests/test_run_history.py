@@ -707,7 +707,7 @@ class LiveTests(_Data):
         snapshot = SimpleNamespace(is_running=False, accounts=[], window_description="", pass_started_at=None, night=None,
                                    recent=None, live=None, latest_run=latest, history=night_story.history(self.data_dir))
         tab._on_scan_status_ready(snapshot)
-        self.assertEqual(tab.scan_headline_label.text(), "대기 중 · 지난 실행: 밤 시간 끝")
+        self.assertEqual(tab.status_card.headline.text(), "대기 중 · 지난 실행: 밤 시간 끝")
 
     def test_the_progress_bar_counts_only_this_runs_accounts(self):
         entries = [SimpleNamespace(account_id="a", current_dirs=8, baseline_done=0, baseline_total=0),

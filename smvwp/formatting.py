@@ -465,49 +465,6 @@ def size_tooltip(sample) -> str:
     )
 
 
-def scan_cpu_text(latest_run) -> str:
-    """직전 스캔이 이 장비 CPU를 얼마나 썼는지.
-
-    상세 스캔이 얼마나 무거운지는 계정 크기·파일 수·파일시스템에 따라
-    달라서 **미리 예측할 수 없다.** 대신 실제로 돈 결과를 남겨 두면 다음
-    실행 전에 "지난번엔 이 정도였다"로 판단할 수 있다.
-
-    `top` 기준(코어 1개 = 100%)을 함께 적는 이유: 사용자가 top을 띄워 놓고
-    대조할 때 숫자가 맞아야 하기 때문."""
-
-    if not latest_run:
-        return ""
-    try:
-        avg = latest_run["cpu_top_percent_avg"]
-        peak = latest_run["cpu_top_percent_peak"]
-        system_avg = latest_run["cpu_system_percent_avg"]
-    except (KeyError, IndexError):
-        return ""
-    if avg is None or peak is None:
-        return ""
-    text = i18n.t(
-        "scan.cpu_usage",
-        avg=f"{avg:.0f}",
-        peak=f"{peak:.0f}",
-        system=f"{system_avg:.1f}" if system_avg is not None else "-",
-    )
-
-    # 메모리는 최고치만 붙인다. "스캔이 메모리를 위협했나"에 답하는 것은
-    # 평균이 아니라 순간 최대다.
-    try:
-        rss_kb = latest_run["rss_peak_kb"]
-        mem_pct = latest_run["memory_peak_percent"]
-    except (KeyError, IndexError):
-        return text
-    if rss_kb:
-        text += "  |  " + i18n.t(
-            "scan.memory_usage",
-            peak=format_kb(rss_kb),
-            percent=f"{mem_pct:.1f}" if mem_pct is not None else "-",
-        )
-    return text
-
-
 def text_width(text: str) -> int:
     """고정폭 글꼴에서 차지하는 칸 수 - 한글은 두 칸이다 (붙여 넣은 목록의 줄 맞춤)."""
 

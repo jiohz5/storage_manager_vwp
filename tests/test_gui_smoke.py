@@ -447,11 +447,11 @@ class MainWindowSmokeTests(_GuiCase):
         tab = self.window._scan_tab
         tab._cron_status = cron_status.CronStatus(available=True, collector=True, nightly=False)
         tab._render_cron_status()
-        self.assertEqual(tab.cron_status_label.objectName(), "captionWarn")
+        self.assertEqual(tab.status_card.cron_label.objectName(), "captionWarn")
 
         tab._cron_status = cron_status.CronStatus(available=True, collector=True, nightly=True)
         tab._render_cron_status()
-        self.assertEqual(tab.cron_status_label.objectName(), "caption")
+        self.assertEqual(tab.status_card.cron_label.objectName(), "caption")
 
     def test_the_crontab_reaches_the_plan_card(self):
         """crontab 을 읽으면 현황 쪽 '스캔 일정' 알약도 같은 것으로 (2026-12-07)."""
@@ -619,13 +619,13 @@ class CronStatusRefreshTests(_GuiCase):
             self.tab._check_cron_async()
             self._settle()
         self.tab._render_cron_status()
-        self.assertEqual(self.tab.cron_status_label.objectName(), "captionWarn")
+        self.assertEqual(self.tab.status_card.cron_label.objectName(), "captionWarn")
 
         with patch.object(cron_status, "read_status", return_value=self._status(True)):
             self.tab._check_cron_async()
             self._settle()
         self.tab._render_cron_status()
-        self.assertEqual(self.tab.cron_status_label.objectName(), "caption")
+        self.assertEqual(self.tab.status_card.cron_label.objectName(), "caption")
 
     def test_pressing_scan_rechecks_cron(self):
         """방금 등록하고 누르는 경우가 가장 흔하다 - 그 순간 다시 봐야 한다."""
@@ -959,7 +959,7 @@ class ScanDigestSmokeTests(_GuiCase):
     def test_an_unknown_run_status_is_shown_as_is(self):
         """번역이 없는 상태값이 `digest.status.xyz` 로 뜨면 읽는 사람이 당황한다."""
 
-        from smvwp.gui.scan_pages import status_text
+        from smvwp.scan_headline import status_text
 
         self.assertEqual(status_text("weird_state"), "weird_state")
 
@@ -1335,9 +1335,9 @@ class ScanTabLayoutTests(_GuiCase):
         self.assertEqual(self.tab.scan_account_combo.currentData(), bak.account_id)
 
     def test_the_headline_says_running_with_the_percentage(self):
-        self.assertIn("90%", self.tab.scan_headline_label.text())
-        self.assertNotIn("scan.", self.tab.scan_headline_label.text())
-        self.assertNotIn("scan.", self.tab.scan_status_label.text())
+        self.assertIn("90%", self.tab.status_card.headline.text())
+        self.assertNotIn("scan.", self.tab.status_card.headline.text())
+        self.assertNotIn("scan.", " ".join(self.tab.status_card.facts.texts()))
 
 
 class HomeLayoutTests(_GuiCase):
@@ -2471,9 +2471,9 @@ class LoadingProgressTests(_GuiCase):
     def test_the_scan_tab_counts_accounts_on_its_first_read(self):
         tab = self.window._scan_tab
         tab._on_scan_status_progress(3, 12, "")
-        self.assertFalse(tab.first_load_bar.isHidden())
-        self.assertEqual(tab.first_load_bar.value(), 2)
-        self.assertIn("3/12", tab.scan_status_label.text())
+        self.assertFalse(tab.status_card.loading_bar.isHidden())
+        self.assertEqual(tab.status_card.loading_bar.value(), 2)
+        self.assertIn("3/12", tab.status_card.note.text())
 
 
 class OverviewPageTests(_GuiCase):
@@ -3337,10 +3337,10 @@ class ButtonRoleTests(_GuiCase):
         window = MainWindow(self.data_dir, self.config)
         self.addCleanup(window.close)
         tab = window._scan_tab
-        self.assertEqual(tab.scan_detail_btn.property("role"), "open")
-        self.assertEqual(tab.scan_run_btn.property("role"), "run")
+        self.assertEqual(tab.status_card.progress_btn.property("role"), "open")
+        self.assertEqual(tab.status_card.run_btn.property("role"), "run")
         self.assertEqual(tab.tree_btn.property("role"), "open")
-        self.assertEqual(tab.scan_stop_btn.objectName(), "danger")
+        self.assertEqual(tab.status_card.stop_btn.objectName(), "danger")
         self.assertEqual(window.collect_btn.objectName(), "primary")
 
     def test_every_role_has_its_own_look(self):
@@ -4445,8 +4445,8 @@ class ViewOnlyTests(_GuiCase):
             with patch("smvwp.auto_scan.should_start", return_value=True):
                 tab._maybe_start_nightly_scan()
         run.assert_not_called()
-        self.assertFalse(tab.scan_run_btn.isEnabled())
-        self.assertFalse(tab.scan_stop_btn.isEnabled())
+        self.assertFalse(tab.status_card.run_btn.isEnabled())
+        self.assertFalse(tab.status_card.stop_btn.isEnabled())
 
     def test_a_writable_folder_still_collects(self):
         window = self.window(view_only=False)

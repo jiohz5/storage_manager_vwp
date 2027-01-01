@@ -193,8 +193,7 @@ class TabBoundaryTests(unittest.TestCase):
         """창이 탭 내부 위젯을 직접 만지면 탭을 고칠 때마다 창이 깨진다."""
 
         text = self._source("main_window.py")
-        for name in ("scan_status_label", "scan_progress", "scan_run_btn",
-                     "growth_table", "scan_accounts_table"):
+        for name in ("scan_headline", "run_btn", "stop_btn", "growth_table", "scan_accounts_table"):
             self.assertNotIn(
                 f"self.{name}", text, f"창이 스캔 탭 위젯({name})을 직접 만집니다"
             )
@@ -564,8 +563,10 @@ class CardStyleTests(unittest.TestCase):
         self.assertIn("QFrame", bases, "ScanTab 이 QFrame 이 아니면 카드 스타일이 안 붙습니다")
 
     def test_scan_tab_asks_for_the_card_style(self):
+        card = (GUI / "status_card.py").read_text(encoding="utf-8")
+        self.assertIn("class StatusCard(QFrame):", card)
+        self.assertIn('self.setObjectName("card")', card)
         text = (GUI / "scan_tab.py").read_text(encoding="utf-8")
-        self.assertIn('self.status_card.setObjectName("card")', text)
         self.assertIn('pages_card.setObjectName("card")', text)
 
     def test_card_style_targets_qframe_only(self):
@@ -582,9 +583,9 @@ class RepolishTests(unittest.TestCase):
     하지 않아, cron 경고가 빨간색으로 안 켜졌다."""
 
     def test_cron_label_is_repolished_after_renaming(self):
-        text = (GUI / "scan_tab.py").read_text(encoding="utf-8")
-        self.assertIn("style.unpolish(label)", text)
-        self.assertIn("style.polish(label)", text)
+        text = (GUI / "status_card.py").read_text(encoding="utf-8")
+        self.assertIn("style.unpolish(self.cron_label)", text)
+        self.assertIn("style.polish(self.cron_label)", text)
         # 주석이 아니라 **코드**에서 빈 스타일시트 호출이 없어야 한다.
         tree = ast.parse(text)
         empty_calls = [

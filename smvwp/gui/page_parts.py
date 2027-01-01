@@ -61,18 +61,6 @@ RUN_LOOKS = {
 }
 
 
-def status_text(status) -> str:
-    """실행 상태를 사람 말로. 모르는 값은 그대로 보여 준다.
-
-    탭 머리("대기 중 · 지난 실행: …")와 요약 카드가 같이 쓴다."""
-
-    if not status:
-        return i18n.t("common.none")
-    key = f"digest.status.{status}"
-    text = i18n.t(key)
-    return status if text == key else text
-
-
 def format_duration(seconds: float) -> str:
     """남은 시간을 사람이 읽는 단위로. 항상 **두 자리 이내**로 줄인다.
 

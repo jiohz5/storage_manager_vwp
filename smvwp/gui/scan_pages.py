@@ -20,7 +20,7 @@ from .page_parts import (  # noqa: F401
     TAB_ACCOUNTS, TAB_DIRS, TAB_GROWTH, TAB_GUIDE, TAB_KEYS, TAB_LARGE, TAB_OVERVIEW, TAB_OWNERS, TAB_RECENT,
     TAB_RUNS, TAB_SUMMARY, TAB_UNREAD, TAB_VERIFY, entry_for, fit_table, format_duration, missing_chips,
     missing_text, page_box, page_caption, page_table, partial_parts, removed_chip, removed_item, root_note,
-    root_path_item, scan_failure_text, share_size_item, stack_parts, status_text,
+    root_path_item, scan_failure_text, share_size_item, stack_parts,
 )
 from .growth_page import (  # noqa: F401
     GROWTH_COLUMN_KEYS, GROWTH_DELTA, GROWTH_FOCUS, GROWTH_OWNER, GROWTH_PATH, GROWTH_SIZE, GROWTH_TREND, GrowthPage,

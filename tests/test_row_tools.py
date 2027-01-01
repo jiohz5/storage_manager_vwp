@@ -293,14 +293,14 @@ class StatusStripTests(_GuiCase):
         tab = self.tab
         for index in (TAB_OVERVIEW, TAB_SUMMARY):
             tab.show_page(index)
-            self.assertTrue(tab.status_details.isVisibleTo(tab), "현황 · 요약은 다 보인다")
-            self.assertFalse(tab.status_toggle.isVisibleTo(tab))
+            self.assertTrue(tab.status_card.details.isVisibleTo(tab), "현황 · 요약은 다 보인다")
+            self.assertFalse(tab.status_card.toggle.isVisibleTo(tab))
         full = tab.status_card.sizeHint().height()
         tab.show_page(TAB_LARGE)
-        self.assertFalse(tab.status_details.isVisibleTo(tab))
-        self.assertTrue(tab.status_toggle.isVisibleTo(tab))
-        self.assertTrue(tab.compact_speed_chip.isVisibleTo(tab), "지금 쓰는 세기는 한 줄 안에")
-        self.assertTrue(tab.compact_speed_chip.text())
+        self.assertFalse(tab.status_card.details.isVisibleTo(tab))
+        self.assertTrue(tab.status_card.toggle.isVisibleTo(tab))
+        self.assertTrue(tab.status_card.compact_speed.isVisibleTo(tab), "지금 쓰는 세기는 한 줄 안에")
+        self.assertTrue(tab.status_card.compact_speed.text())
         self.assertLess(tab.status_card.sizeHint().height(), full - 30)
 
     def test_opening_the_details_stays_open_across_table_pages_until_folded(self):
@@ -308,14 +308,14 @@ class StatusStripTests(_GuiCase):
 
         tab = self.tab
         tab.show_page(TAB_LARGE)
-        tab.status_toggle.click()
-        self.assertTrue(tab.status_details.isVisibleTo(tab))
+        tab.status_card.toggle.click()
+        self.assertTrue(tab.status_card.details.isVisibleTo(tab))
         tab.show_page(TAB_DIRS)
-        self.assertTrue(tab.status_details.isVisibleTo(tab), "사람이 펼친 것은 그대로")
-        tab.status_toggle.click()
-        self.assertFalse(tab.status_details.isVisibleTo(tab))
+        self.assertTrue(tab.status_card.details.isVisibleTo(tab), "사람이 펼친 것은 그대로")
+        tab.status_card.toggle.click()
+        self.assertFalse(tab.status_card.details.isVisibleTo(tab))
         tab.show_page(TAB_OVERVIEW)
-        self.assertTrue(tab.status_details.isVisibleTo(tab))
+        self.assertTrue(tab.status_card.details.isVisibleTo(tab))
 
     def test_an_owner_chosen_on_a_table_opens_the_people_page(self):
         from smvwp.gui.scan_pages import TAB_LARGE, TAB_OWNERS
