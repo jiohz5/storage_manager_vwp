@@ -15,9 +15,11 @@ from ..qt.QtGui import QColor, QFont, QPainter, QTextCharFormat
 from ..qt.QtWidgets import (
     QCalendarWidget,
     QHBoxLayout,
+    QLabel,
     QMenu,
     QPushButton,
     QToolButton,
+    QVBoxLayout,
     QWidget,
     QWidgetAction,
 )
@@ -85,6 +87,60 @@ class _Calendar(QCalendarWidget):
         painter.restore()
 
 
+class CalendarBox(QWidget):
+    """달력과 그 머리줄 `« ‹ 2027년 2월 › »` (2027-01-02 "선택한 월을 이동할 수 없다").
+
+    Qt 달력의 머리줄은 달 이름이 메뉴를, 해가 입력칸을 띄운다. 이 달력은 이미 메뉴 안이라 창 위의 창 위의 창이 되고,
+    해를 한 번 누르면 그다음 '다음 달' 누름을 입력칸이 닫히면서 삼켰다. 여기서는 단추 넷뿐이고 띄우는 것이 없다.
+    달력 위에서 휠을 굴려도 달이 넘어간다 (Qt 기본)."""
+
+    STEPS = (("prev_year", -12), ("prev_month", -1), ("next_month", 1), ("next_year", 12))
+
+    def __init__(self, calendar: QCalendarWidget, parent=None):
+        super().__init__(parent)
+        self.calendar = calendar
+        calendar.setNavigationBarVisible(False)
+        head = QWidget()
+        head.setObjectName("calendarHead")
+        row = QHBoxLayout(head)
+        row.setContentsMargins(4, 3, 4, 3)
+        row.setSpacing(2)
+        self.label = QLabel()
+        self.label.setObjectName("calendarTitle")
+        self.label.setAlignment(Qt.AlignCenter)
+        self.buttons = {}
+        for name, months in self.STEPS:
+            button = QToolButton()
+            button.setFixedSize(32, 28)
+            button.setAutoRepeat(True)          # 누르고 있으면 죽 넘어간다
+            button.setCursor(Qt.PointingHandCursor)
+            if abs(months) == 1:
+                button.setIcon(icons.icon("back" if months < 0 else "chev", theme.TEXT))
+            else:
+                button.setText("\u00ab" if months < 0 else "\u00bb")
+            button.setToolTip(i18n.t(f"accounts.holidays.{name}"))
+            button.setAccessibleName(button.toolTip())
+            button.clicked.connect(lambda _checked=False, months=months: self.step(months))
+            self.buttons[name] = button
+            if name == "next_month":
+                row.addWidget(self.label, 1)
+            row.addWidget(button)
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+        box.addWidget(head)
+        box.addWidget(calendar)
+        calendar.currentPageChanged.connect(self._say)
+        self._say(calendar.yearShown(), calendar.monthShown())
+
+    def step(self, months: int) -> None:
+        page = QDate(self.calendar.yearShown(), self.calendar.monthShown(), 1).addMonths(months)
+        self.calendar.setCurrentPage(page.year(), page.month())
+
+    def _say(self, year: int, month: int) -> None:
+        self.label.setText(i18n.t("accounts.holidays.month", year=year, month=month))
+
+
 class HolidayPicker(QWidget):
     """고른 공휴일. `dates()` 는 `"YYYY-MM-DD"` 글의 목록 (차례대로) - 설정에 그대로 쓴다."""
 
@@ -97,6 +153,8 @@ class HolidayPicker(QWidget):
         self._today = today
         self._days = set()
         self.calendar: Optional[QCalendarWidget] = None
+        # 마지막으로 보던 달 `(해, 달)` - 닫았다 열어도 거기서 잇는다 (예전에는 늘 첫 공휴일의 달로 돌아갔다).
+        self._page = None
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         self.button = QPushButton()
@@ -184,17 +242,15 @@ class HolidayPicker(QWidget):
         upcoming = self.upcoming()
         page = upcoming[0] if upcoming else self.today()
         calendar.setSelectedDate(QDate(page.year, page.month, page.day))
+        if self._page is not None:
+            calendar.setCurrentPage(*self._page)
         calendar.setToolTip(i18n.t("accounts.holidays.tip_pick"))
-        # 앞뒤 달 단추 - Qt 기본은 초록 화살표 그림이다.
-        for name, icon in (("qt_calendar_prevmonth", "back"), ("qt_calendar_nextmonth", "chev")):
-            button = calendar.findChild(QToolButton, name)
-            if button is not None:
-                button.setIcon(icons.icon(icon, theme.TEXT))
+        calendar.currentPageChanged.connect(self._keep_page)
         self.calendar = calendar
         self._paint_calendar()
         calendar.clicked.connect(lambda picked: self.toggle(_day(picked)))
         holder = QWidgetAction(menu)
-        holder.setDefaultWidget(calendar)
+        holder.setDefaultWidget(CalendarBox(calendar))
         menu.addAction(holder)
         if upcoming:
             menu.addSeparator()
@@ -209,6 +265,9 @@ class HolidayPicker(QWidget):
             menu.addSeparator()
             menu.addAction(i18n.t("accounts.holidays.remove_past", count=len(past)), self.remove_past)
         return menu
+
+    def _keep_page(self, year: int, month: int) -> None:
+        self._page = (year, month)
 
     def open_menu(self) -> None:
         menu = self.build_menu()

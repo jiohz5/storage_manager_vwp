@@ -1778,6 +1778,11 @@ STRINGS = {
     "accounts.holidays.remove_one": "✕  {day} 빼기",
     "accounts.holidays.more": "외 {count}일 - 달력에서 보기",
     "accounts.holidays.remove_past": "지난 날 {count}일 빼기",
+    "accounts.holidays.month": "{year}년 {month}월",
+    "accounts.holidays.prev_year": "지난해",
+    "accounts.holidays.prev_month": "지난달",
+    "accounts.holidays.next_month": "다음 달",
+    "accounts.holidays.next_year": "다음 해",
     "accounts.auto_scan": "야간 자동 스캔 (이 창이 켜져 있을 때)",
     "accounts.auto_scan_hint": (
         "이 창이 켜져 있으면 야간 시간창(기본 22시)에 상세 스캔을 스스로 "
