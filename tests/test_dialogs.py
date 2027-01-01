@@ -198,10 +198,16 @@ class RunTests(unittest.TestCase):
         from smvwp.qt.QtCore import QPoint
         from smvwp.qt.QtWidgets import QMenu
 
-        menu = QMenu(self.owner)
+        class Menu(QMenu):
+            """PySide6 의 `QMenu.exec` 는 클래스에서 바꿔 끼워도 진짜가 불린다 (정적 메서드와 이름이 같아 따로 찾는다) -
+            진짜 메뉴가 떠서 CI 가 30분을 기다렸다 (2027-01-02)."""
+
+            def exec(self, _at):
+                return action
+
+        menu = Menu(self.owner)
         action = menu.addAction("복사")
-        with patch.object(QMenu, "exec", lambda _self, _at: action):
-            self.assertIs(self.dialogs.pop_up(menu, QPoint(1, 1)), action)
+        self.assertIs(self.dialogs.pop_up(menu, QPoint(1, 1)), action)
         _settle()
         self.assertTrue(self.gone(menu))
 
