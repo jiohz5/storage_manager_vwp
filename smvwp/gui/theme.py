@@ -1221,6 +1221,7 @@ QPushButton#segment:checked {{
    흰 콤보 상자가 칸마다 서 있던 것 (점검 13). 성격 색은 단추 역할 색을 빌린다 - 프로젝트 파랑,
    데이터 백업 청록, 미지정은 점선. */
 QPushButton#chipButton {{
+    margin: 3px 0;   /* 줄마다 위아래로 떨어지게 - 칸을 꽉 채워 서로 붙어 있었다 */
     background: {SURFACE_SUNKEN}; color: {TEXT_MUTED}; border: 1px dashed {BORDER_STRONG};
     border-radius: 11px; padding: 3px 22px 3px 10px; min-height: 0px;
     font-size: {FONT_CAPTION + 1}px; font-weight: {WEIGHT_BOLD};

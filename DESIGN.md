@@ -385,9 +385,14 @@ storage_manager_vwp/
     gui/                                            # 화면 (Qt 의존 - smvwp/qt 를 거쳐 PyQt5 또는 PySide6)
       fonts/                                         # 번들 폰트 (Pretendard, OFL 1.1)
       theme.py                                        # 폰트·팔레트·타이포·QSS
-      main_window.py                                  # 창 - 홈 탭, 메뉴, 신호 배선
+      main_window.py                                  # 창 - 메뉴, 쪽 바꾸기, 신호 배선
+      home_page.py · home_table.py · home_tiles.py · home_cards.py   # 홈 (표 · 타일 · 카드)
       scan_tab.py                                     # 야간 상세 스캔 탭 (창과는 신호로만)
-      scan_pages.py                                   # 그 탭의 하위 쪽 넷 - 그리기만, 고른 것은 신호로
+      status_card.py                                  # 그 탭의 머리 카드 (글은 Qt 없는 scan_headline.py)
+      *_page.py                                       # 그 탭의 하위 쪽, 쪽마다 파일 하나 - 쪽끼리는 서로 모른다
+      page_parts.py                                   # 쪽들이 함께 쓰는 것 (쪽 번호 · 표 · 제목 줄 · 빈 쪽)
+      table_fit.py · fold_row.py · empty_state.py     # 좁은 표의 접기 · 단추 줄 접기 · 빈 자리의 말
+      dialogs.py                                      # 대화상자 · 메뉴를 여는 유일한 길
       unread_page.py                                  # 그 탭의 '못 읽은 곳 · 뺀 곳'
       account_detail_dialog.py                         # 계정 하나를 한 창에서 (홈에서 더블클릭)
       action_dialog.py                                 # '무엇부터 할까' 한 줄의 안내 창
@@ -921,7 +926,7 @@ cooldown은 "같은 이야기를 반복하지 않는다"는 규칙이고 대부�
 - 표 칸은 `widgets.CellDelegate` 하나가 그린다 - 증감 막대(예전 `ChangeBarDelegate`),
   비중·크기 막대, 알약(새 폴더·없어짐·`지난번 못 잼`·`목록에 없던 파일`), 두 색 경로
   (폴더 흐리게, 파일 이름 굵게). 칸 위젯이 아니라 델리게이트라 Qt 정렬이 그대로다.
-- 줄이 몇 개뿐인 표는 줄 수만큼만 선다 (`scan_pages.fit_table`) - 빈 흰 면이 화면 반을
+- 줄이 몇 개뿐인 표는 줄 수만큼만 선다 (`page_parts.fit_table`) - 빈 흰 면이 화면 반을
   차지했다.
 
 ### 재설계 검토 뒤 첫 묶음 - 순회, 문턱, 순서 (2026-11)
@@ -1032,7 +1037,7 @@ finish_generation`) 측정 단위 줄을 계정 바로 아래 폴더로 모아 �
 **계정 화면의 같은 표 두 벌을 하나로.** 계정 상세 창은 큰 파일·용량 변화 표를 따로
 그렸다 - 한쪽을 고칠 때마다 다른 쪽도 따로 고쳐야 했고(실제로 몇 번 한쪽만 고쳐졌다),
 요약 띠·막대·추세 칸은 상세 스캔 탭에만 있었다. 이제 계정 상세 창이 상세 스캔 탭의 쪽
-(`scan_pages.GrowthPage`, `LargeFilesPage`)을 그대로 쓴다. 좁은 자리라 `compact` 로 칸을
+(`growth_page.GrowthPage`, `files_page.LargeFilesPage`)을 그대로 쓴다. 좁은 자리라 `compact` 로 칸을
 좁히고, 위에 이미 있는 계정 경로를 설명 줄에서 되풀이하지 않는다. 큰 파일 쪽은 이미
 만든 줄을 그리는 `show_files` 를 따로 두어 계정 상세의 읽기(`account_detail`)를 그대로
 받는다.
@@ -1075,7 +1080,7 @@ JSON 으로 쓴다. pickle 을 읽으면 데이터 폴더에 쓸 수 있는 누�
 `walker.WalkOutcome.owners`). 세대마다 계정에 사람 수만큼 몇 줄이다 (`baseline_owners`,
 세대와 함께 지움). 이름은 스캔한 장비의 계정 정보로 바꿔 남긴다 - 창은 다른 장비에 뜰
 수 있고 거기에 같은 사용자가 없을 수 있다. 화면: 상세 스캔 탭과 계정 상세의 '사람별'
-쪽 (`scan_pages.OwnersPage`), 안내 창의 "가장 많이 쓰는 사람" 한 줄. 요약 형식 7.
+쪽 (`owners_page.OwnersPage`), 안내 창의 "가장 많이 쓰는 사람" 한 줄. 요약 형식 7.
 
 ### 색 하나에 뜻 하나 - 위험, 변화, 자료 품질 (2026-11)
 

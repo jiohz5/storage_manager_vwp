@@ -54,7 +54,7 @@ class DiagnosticsDialog(QDialog):
     def __init__(self, data_dir: Optional[Path], parent=None, runner: Optional[ThreadWorker] = None):
         super().__init__(parent)
         self.setWindowTitle(i18n.t("diagnostics.title"))
-        self.setMinimumSize(640, 460)
+        self.resize(680, 480)
         self._report: Optional[diagnostics.ChildReport] = None
         self._runner = runner if runner is not None else DiagnosticsRunner(data_dir, self)
         self._runner.finished.connect(self._on_ready)
@@ -96,6 +96,7 @@ class DiagnosticsDialog(QDialog):
 
         self.body = QPlainTextEdit()
         widgets.dress_fixed(self.body)
+        self.body.setPlaceholderText(i18n.t("diagnostics.wait"))     # 도는 동안 빈 상자만 있었다
         root.addWidget(self.body, 1)
 
         buttons = QHBoxLayout()

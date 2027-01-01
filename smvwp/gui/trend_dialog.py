@@ -31,6 +31,7 @@ from ..qt.QtWidgets import (
 from .. import config as config_module
 from .. import formatting, i18n, store, tiers, trend
 from ..scheduler import ThreadWorker
+from . import shell
 from .trend_view import TrendChart
 
 # 고를 수 있는 기간. 90일은 표본 보존 기간(`sample_retention_days`)과 맞춘다 -
@@ -107,6 +108,7 @@ class TrendDialog(QDialog):
         self.range_combo.setCurrentIndex(1)
         self.range_combo.currentIndexChanged.connect(self._reload)
         top.addWidget(self.range_combo)
+        top.addWidget(shell.InfoTip(i18n.t("trend.note")))
         top.addStretch(1)
         root.addLayout(top)
 
@@ -117,12 +119,10 @@ class TrendDialog(QDialog):
         self.chart = TrendChart()
         root.addWidget(self.chart, 1)
 
-        self.note = QLabel(i18n.t("trend.note"))
-        self.note.setObjectName("caption")
-        self.note.setWordWrap(True)
-        root.addWidget(self.note)
-
         bottom = QHBoxLayout()
+        self.note = QLabel(i18n.t("trend.legend"))
+        self.note.setObjectName("caption")
+        bottom.addWidget(self.note)
         bottom.addStretch(1)
         self.close_btn = QPushButton(i18n.t("common.close"))
         self.close_btn.setProperty("role", "quiet")

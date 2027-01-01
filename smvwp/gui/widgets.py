@@ -1217,8 +1217,11 @@ class UsageBar(QWidget):
         tiers.EMERGENCY: "tier_emergency", tiers.FULL: "tier_full",
     }
 
-    def __init__(self, pct: Optional[float], tier: str, parent=None, show_tier: bool = False):
+    def __init__(self, pct: Optional[float], tier: str, parent=None, show_tier: bool = False, show_text: bool = True):
+        """`show_text=False` 면 막대만 - 바로 위에 같은 수가 크게 서 있는 곳 (계정 상세)."""
+
         super().__init__(parent)
+        self._show_text = show_text
         self._pct = pct
         self._tier = tier
         # 홈 표는 막대 오른쪽에 등급 글자를 알약으로 붙인다 - 색만으로는 경계값이
@@ -1242,13 +1245,14 @@ class UsageBar(QWidget):
         font = painter.font()
         font.setWeight(QFont.Bold)  # 숫자가 표에서 먼저 읽혀야 한다 (Qt 5 는 75, Qt 6 은 700)
         painter.setFont(font)
-        painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter, text)
+        if self._show_text:
+            painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter, text)
 
         if self._pct is None:
             painter.end()
             return
 
-        track_left = self.TEXT_WIDTH + 4
+        track_left = self.TEXT_WIDTH + 4 if self._show_text else 0
         reserve = self.PILL_WIDTH + 6 if self._pill else 0
         track_width = max(0, self.width() - track_left - 6 - reserve)
         room_for_bar = track_width >= self.BAR_LEAST

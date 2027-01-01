@@ -40,10 +40,14 @@ SPARK_INSET = 8
 SPARK_FILL_ALPHA = 0.16
 
 # 큰 그래프의 안쪽 여백 (왼쪽은 축 글자 자리).
-CHART_LEFT = 44
-CHART_RIGHT = 12
-CHART_TOP = 10
-CHART_BOTTOM = 26
+CHART_LEFT = 52
+CHART_RIGHT = 16
+CHART_TOP = 14
+CHART_BOTTOM = 28
+CHART_RADIUS = 12
+# 날짜 눈금 - 양 끝과, 이만큼씩 자리가 나면 그 사이 (많아야 셋)
+DATE_ROOM = 150
+DATES_BETWEEN = 3
 
 
 def _y_for(value: float, top: float, height: float) -> float:
@@ -184,7 +188,10 @@ class TrendChart(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 규약
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.fillRect(self.rect(), QColor(theme.SURFACE))
+        painter.setPen(QPen(QColor(theme.BORDER), 1))
+        painter.setBrush(QColor(theme.SURFACE))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), CHART_RADIUS, CHART_RADIUS)
+        painter.setBrush(Qt.NoBrush)
 
         plot = QRectF(
             CHART_LEFT, CHART_TOP,
@@ -261,10 +268,9 @@ class TrendChart(QWidget):
             painter.drawPolyline(QPolygonF(points))
 
     def _draw_dates(self, painter: QPainter, plot: QRectF, series) -> None:
-        """양끝 날짜만 적는다.
+        """양 끝의 날짜와, 자리가 나면 그 사이 몇 군데의 `12/16`.
 
-        눈금을 촘촘히 달면 좁은 창에서 글자가 겹친다. 이 그래프가 답하는 것은
-        "어디서 어디로 왔나"라 양끝이면 충분하다."""
+        양 끝만 적었더니 90일 그림에서 꺾인 곳이 언제인지 알 길이 없었다 (2027-01-02)."""
 
         painter.setPen(QColor(theme.TEXT_MUTED))
         left = formatting.local_date_text(
@@ -282,3 +288,14 @@ class TrendChart(QWidget):
             QRectF(plot.center().x(), y, plot.width() / 2, CHART_BOTTOM - 2),
             Qt.AlignRight | Qt.AlignVCenter, right,
         )
+        if series.started_at is None or series.ended_at is None:
+            return
+        between = min(DATES_BETWEEN, int(plot.width() // DATE_ROOM) - 1)
+        for step in range(1, between + 1):
+            share = step / (between + 1)
+            x = plot.left() + plot.width() * share
+            moment = formatting.to_local((series.started_at + (series.ended_at - series.started_at) * share).isoformat())
+            painter.setPen(QColor(theme.BORDER))
+            painter.drawLine(QPointF(x, plot.bottom()), QPointF(x, plot.bottom() + 4))
+            painter.setPen(QColor(theme.TEXT_MUTED))
+            painter.drawText(QRectF(x - 40, y, 80, CHART_BOTTOM - 2), Qt.AlignCenter, f"{moment:%m/%d}")

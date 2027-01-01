@@ -177,6 +177,7 @@ class SearchDialog(QDialog):
         bar.insertWidget(1, self.more_chip)
         root.addWidget(bar)
         root.addWidget(self.results, 1)
+        self._say(i18n.t("search.empty_query"))
 
         close_btn = QPushButton(i18n.t("common.close"))
         close_btn.setProperty("role", "quiet")
@@ -226,7 +227,7 @@ class SearchDialog(QDialog):
             self._next_task()
 
     def _on_failed(self, message: str) -> None:
-        self.status_label.setText(i18n.t("search.read_failed", message=message))
+        self._say(i18n.t("search.read_failed", message=message))
         self._next_task()
 
     # -- 상태 ---------------------------------------------------------
@@ -277,7 +278,7 @@ class SearchDialog(QDialog):
             self.list_chip.setToolTip(i18n.t("search.chip.list_tip"))
         self.list_chip.setVisible(True)
         if not self.status_label.text():
-            self.status_label.setText(i18n.t("search.empty_query"))
+            self._say(i18n.t("search.empty_query"))
 
     def _toggle_indexing(self) -> None:
         account = self._selected_account()
@@ -291,11 +292,11 @@ class SearchDialog(QDialog):
             return
         if account.search_indexing:
             # 따로 훑지 않는다 - 다음 밤 크기 순회가 이 계정을 끝까지 재면 목록이 생긴다.
-            self.status_label.setText(i18n.t("search.enabled", account=account.name))
+            self._say(i18n.t("search.enabled", account=account.name))
             self._refresh_state()
             return
         # 끄면 그 계정의 목록을 지운다 (이 도구가 만든 `names/` 안의 것만).
-        self.status_label.setText(i18n.t("search.disabled", account=account.name))
+        self._say(i18n.t("search.disabled", account=account.name))
         data_dir = self._data_dir
         keep = [item.account_id for item in self._config.accounts if item.search_indexing]
         self._submit("clear", lambda: search_index.prune(data_dir, keep))
@@ -309,19 +310,19 @@ class SearchDialog(QDialog):
         self.more_chip.setVisible(False)
         if not self._config.accounts:
             self._clear_results()
-            self.status_label.setText(i18n.t("search.no_account"))
+            self._say(i18n.t("search.no_account"))
             return
         if not accounts or not any(account.search_indexing for account in accounts):
             self._clear_results()
-            self.status_label.setText(i18n.t("search.not_indexed_hint"))
+            self._say(i18n.t("search.not_indexed_hint"))
             return
         query = self.query_edit.text().strip()
         if not query:
             self._clear_results()
-            self.status_label.setText(i18n.t("search.empty_query"))
+            self._say(i18n.t("search.empty_query"))
             return
 
-        self.status_label.setText(i18n.t("search.searching"))
+        self._say(i18n.t("search.searching"))
         limit = self._config.settings.search_result_limit
         whole_path = self.scope.current() == SCOPE_PATH
         data_dir = self._data_dir
@@ -333,6 +334,14 @@ class SearchDialog(QDialog):
                 should_stop=lambda: self._stopping)
 
         self._submit("search", find)
+
+    def _say(self, text: str) -> None:
+        """무슨 일이 있었는지 - 결과가 있으면 표 위 한 줄, 없으면 빈 표의 한가운데 (표만 비어 있으면 고장과 같다)."""
+
+        bare = not self.results.rowCount()
+        self.status_label.setText(text)
+        self.status_label.setVisible(not bare)
+        self.paths.say_empty(text if bare else "")
 
     def _clear_results(self) -> None:
         self.results.setRowCount(0)
@@ -355,7 +364,7 @@ class SearchDialog(QDialog):
         # 주인 칸이 '없음' 이다.
         self.paths.start_owners()
         self.more_chip.setVisible(found.truncated)
-        self.status_label.setText(self._result_text(query, found))
+        self._say(self._result_text(query, found))
 
     def _short(self, hit: search_index.Hit) -> str:
         """위치 칸 - 계정 경로를 뺀 나머지 (계정 칸이 따로 있다)."""

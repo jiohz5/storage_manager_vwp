@@ -206,7 +206,7 @@ class AccountDetailDialog(QDialog):
         for key in ("capacity", "free", "inode", "quota", "collected"):
             caption = QLabel(i18n.t(f"detail.{key}"))
             caption.setObjectName("caption")
-            value = QLabel("-")
+            value = widgets.SizedLabel("-")
             row = self.facts.rowCount()
             self.facts.addWidget(caption, row, 0)
             self.facts.addWidget(value, row, 1)
@@ -231,7 +231,7 @@ class AccountDetailDialog(QDialog):
         # 32.8 TB · 지난 스캔 대비 +2.1 TB" 한 줄 글이었다.
         value_row = QHBoxLayout()
         value_row.setSpacing(8)
-        self.scan_value = QLabel("-")
+        self.scan_value = widgets.SizedLabel("-")
         self.scan_value.setObjectName("statValue")
         value_row.addWidget(self.scan_value, 0, Qt.AlignBottom)
         self.scan_delta = Chip("", "soft")
@@ -418,7 +418,7 @@ class AccountDetailDialog(QDialog):
         )
         self.usage_label.setStyleSheet(f"color: {theme.tier_text(detail.tier)};")
         old = self.usage_bar
-        self.usage_bar = widgets.UsageBar(sample.byte_pct, detail.tier)
+        self.usage_bar = widgets.UsageBar(sample.byte_pct, detail.tier, show_text=False)
         self.usage_bar.setFixedHeight(18)
         # 숫자 바로 밑, 있던 자리에 끼운다.
         self._now_box.insertWidget(self._now_box.indexOf(old), self.usage_bar)
@@ -483,7 +483,12 @@ class AccountDetailDialog(QDialog):
         # 못 잰 곳이 있으면 숫자를 그대로 믿으면 안 된다.
         missing = missing_chips(scan, detail)
         self.scan_trouble.setVisible(bool(missing))
-        for text, _kind, tip in missing:
+        for text, kind, tip in missing:
+            look = "captionWarn" if kind == "tier_warn" else "caption"     # 작은 자리뿐이면 참고 - 경고색이 아니다
+            if self.scan_trouble.objectName() != look:
+                self.scan_trouble.setObjectName(look)
+                self.scan_trouble.style().unpolish(self.scan_trouble)
+                self.scan_trouble.style().polish(self.scan_trouble)
             self.scan_trouble.setText(text)
             self.scan_trouble.setToolTip(tip)
 

@@ -30,6 +30,7 @@ from .. import formatting
 from .. import i18n, scan_store
 from ..scheduler import ThreadWorker
 from . import now_strip, theme, widgets
+from .empty_state import TableNote
 
 COLUMN_KEYS = [
     "progress.col.path",
@@ -156,6 +157,7 @@ class ScanProgressDialog(QDialog):
             headers=[i18n.t(key) for key in COLUMN_KEYS],
             row_height=32, stretch_column=COL_PATH,
         )
+        self.table_note = TableNote(self.table)
         root.addWidget(self.table, 1)
 
         bottom = QHBoxLayout()
@@ -214,10 +216,12 @@ class ScanProgressDialog(QDialog):
         if account_id != self.account_combo.currentData():
             return   # 그사이 다른 계정을 골랐다 - 그쪽 결과가 곧 온다
         # 진행 중인 스캔은 아직 완료 시각이 없다 - 그때는 회차 번호로 물러난다.
+        label = formatting.scan_label(scan_at, generation)
+        self.table_note.say(i18n.t("progress.empty"))       # 줄이 있으면 스스로 숨는다
         self.summary_label.setText(
-            i18n.t(
+            i18n.t("progress.waiting", generation=label) if not counts["total"] else i18n.t(
                 "progress.summary",
-                generation=formatting.scan_label(scan_at, generation),
+                generation=label,
                 done=counts["done"],
                 pending=counts["pending"],
                 split=counts["split"],

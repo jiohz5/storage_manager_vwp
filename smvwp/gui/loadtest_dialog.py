@@ -305,7 +305,8 @@ class BestRow(QWidget):
         box.setSpacing(8)
         self.name_chip = Chip(i18n.t(f"loadtest.best.{period}"), "soft")
         self.name_chip.setToolTip(i18n.t(f"loadtest.best.{period}_tip"))
-        self.name_chip.setFixedWidth(BEST_NAME_WIDTH)
+        self.name_chip.setFixedWidth(max([BEST_NAME_WIDTH] + [
+            Chip(i18n.t(f"loadtest.best.{name}")).sizeHint().width() for name in ("day", "night", "weekend")]))
         box.addWidget(self.name_chip)
         self.key_chip = Chip("", "unseen")
         box.addWidget(self.key_chip)

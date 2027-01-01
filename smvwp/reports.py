@@ -153,7 +153,7 @@ def build_daily_report(
 
     lines: List[str] = []
     lines.append(f"Storage Manager VWP - {i18n.t('reports.daily')}")
-    lines.append(f"{now.isoformat(timespec='seconds')}")
+    lines.append(now.astimezone().isoformat(sep=" ", timespec="minutes"))
     lines.append("=" * 72)
     lines.append("")
     lines.append(i18n.t("dashboard.df_caveat"))

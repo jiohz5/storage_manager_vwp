@@ -290,12 +290,8 @@ STRINGS = {
     "trend.range": "최저 {low}% / 최고 {high}%",
     "trend.change": "기간 동안 {delta}%p",
     "trend.gaps": "표본이 없는 구간 {count}칸 (선이 끊긴 곳)",
-    "trend.note": (
-        "세로축은 0~100%로 고정입니다. 데이터에 맞춰 늘이면 78%에서 80%로 간 것이 "
-        "화면을 꽉 채워 큰일이 난 것처럼 보입니다. 점선은 주의(90%)와 경고(95%)입니다.\n"
-        "선이 끊긴 곳은 그때 수집기가 돌지 않은 것입니다 - 이어 그으면 없는 값을 "
-        "있는 것처럼 보여주게 되므로 끊어 둡니다."
-    ),
+    "trend.note": "세로축은 0~100%로 고정입니다. 데이터에 맞춰 늘이면 78%에서 80%로 간 것이 화면을 꽉 채워 큰일이 난 것처럼 보입니다. 점선은 주의(90%)와 경고(95%)입니다.\n선이 끊긴 곳은 그때 수집기가 돌지 않은 것입니다 - 이어 그으면 없는 값을 있는 것처럼 보여주게 되므로 끊어 둡니다.",
+    "trend.legend": "점선은 주의 90% · 경고 95%",
     # -- 무엇부터 할까: 줄을 눌렀을 때의 안내 -------------------
     "priority.hint": "줄을 누르면 지금 상황과 할 일을 자세히 봅니다",
     "guide.title": "{account} - 무엇을 하면 되나",
@@ -1336,7 +1332,7 @@ STRINGS = {
     "growth.focus.files": "이 폴더에 직접 있는 파일 ({delta})",
     "growth.focus.files_in": "{where}에 직접 있는 파일 ({delta})",
     "growth.focus.tip": "이 폴더의 변화 {total} 가운데 {delta}가 여기서 ({pct}%)",
-    "scan.nth": "{n}번째 스캔",
+    "scan.nth": "{n}번째",
     "scan.select_account": "볼 계정이 없습니다 - 계정을 등록하고 한 바퀴 재면 여기에 보입니다",
     "scan.no_baseline": "아직 끝낸 스캔이 없습니다 - 상세 스캔이 한 바퀴 끝나면 보입니다",
     "scan.growth_caption": "{current} 스캔을 {previous} 스캔과 견줌",
@@ -1631,10 +1627,9 @@ STRINGS = {
     "progress.reading": "읽는 중... (창은 그대로 쓸 수 있습니다)",
     "progress.title": "상세 스캔 진행 상황",
     "progress.btn.refresh": "새로고침",
-    "progress.summary": (
-        "{generation} 스캔 · 완료 {done} / 대기 {pending} / 분할 {split} / "
-        "실패 {error} (전체 {total})"
-    ),
+    "progress.summary": "{generation} 스캔 · 완료 {done} / 대기 {pending} / 분할 {split} / 실패 {error} (전체 {total})",
+    "progress.waiting": "{generation} 스캔을 기다립니다",
+    "progress.empty": "이 계정은 아직 시작한 폴더가 없습니다.\n다음 스캔이 재기 시작하면 끝낸 폴더가 차례로 나옵니다.",
     "progress.col.path": "경로",
     "progress.col.status": "상태",
     "progress.col.result": "결과",
@@ -1972,17 +1967,17 @@ STRINGS = {
     # -- 최초 실행 안내 ----------------------------------------
     "firstrun.title": "시작하기",
     "firstrun.heading": "Storage Manager VWP를 시작합니다",
-    "firstrun.body": (
-        "아직 등록된 계정이 없습니다. 아래 진단 결과를 확인한 뒤 모니터링할 "
-        "계정 경로를 등록하세요.\n\n"
-        "수집 데이터는 모니터링 대상과 분리된 다음 경로에 저장됩니다:\n{path}\n\n"
-        "모니터링 대상 경로에는 절대 쓰거나 삭제하지 않습니다."
-    ),
+    "firstrun.body": "지켜볼 계정을 등록하면 용량을 모으기 시작합니다.",
+    "firstrun.safe": "등록한 계정에는 쓰거나 지우지 않습니다",
+    "firstrun.data": "모은 값은 여기에: {path}",
+    "firstrun.detail": "점검 내용 보기",
+    "firstrun.detail_hide": "점검 내용 접기",
     "firstrun.add_account": "계정 등록하기",
     "firstrun.later": "나중에",
     # -- 진단 --------------------------------------------------
     "diagnostics.title": "진단 결과",
     "diagnostics.running": "점검 중…",
+    "diagnostics.wait": "Python · 화면 라이브러리 · 데이터 폴더를 점검하고 있습니다.\n화면 시험이 있으면 30초까지 걸립니다.",
     "diagnostics.ok": "이상 없음",
     "diagnostics.problems": "확인할 것 {count}",
     "diagnostics.unfinished": "점검 못 끝냄",

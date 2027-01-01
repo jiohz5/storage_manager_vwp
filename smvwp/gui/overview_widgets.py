@@ -97,7 +97,9 @@ class Chip(QLabel):
         painter.setRenderHint(QPainter.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         unseen = self.kind == "unseen"
-        painter.setPen(QPen(QColor(theme.TEXT_FAINT if unseen else background), 1,
+        # 조용한 알약은 창 바탕과 색이 같아 테두리가 없으면 글자만 떠 보인다.
+        edge = theme.TEXT_FAINT if unseen else theme.BORDER if self.kind == "soft" else background
+        painter.setPen(QPen(QColor(edge), 1,
                             Qt.DashLine if unseen else Qt.SolidLine))
         painter.setBrush(QColor(background))
         radius = min(self.RADIUS, rect.height() / 2)

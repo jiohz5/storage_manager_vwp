@@ -606,6 +606,7 @@ class PathTable:
             table.horizontalHeader().sectionClicked.connect(self._on_header_clicked)
         # 거르고 나니 한 줄도 없으면 - 빈 표만 두면 못 읽은 것과 구분되지 않는다.
         self.note = TableNote(table)
+        self._empty = ""
         # 줄 끝 단추 - 줄 강조(`widgets.RowHover`)가 있는 표만 (읽기 표는 다 있다).
         self.row_actions: Optional[RowActions] = (
             RowActions(self) if getattr(table, "row_hover", None) is not None else None)
@@ -684,10 +685,16 @@ class PathTable:
                     table.setRowHidden(row, not keep)
         self._show_filter_state()
 
+    def say_empty(self, text: str) -> None:
+        """줄이 하나도 없을 때 표 가운데에 적을 까닭."""
+
+        self._empty = text
+        self._show_filter_state()
+
     def _show_filter_state(self) -> None:
         """주인 단추 글 - `주인 고르기` / `주인 2명만`, 거르는 중이면 찾기 칸 툴팁에 남은 줄 수."""
 
-        self.note.say(i18n.t("paths.filter.nothing") if self.filtering and self.table.rowCount() else "")
+        self.note.say(i18n.t("paths.filter.nothing") if self.filtering and self.table.rowCount() else self._empty)
 
         if self.owner_btn is not None and not sip.isdeleted(self.owner_btn):
             pick = self.owner_pick

@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from ..qt.QtCore import Qt
+from ..qt.QtCore import QSize, Qt
 from ..qt.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -53,6 +53,8 @@ REACH_PARTS = {
 
 
 class SpeedDialog(QDialog):
+    LEAST_WIDTH = 640
+
     def __init__(self, data_dir: Path, view_only: bool = False, parent=None,
                  suggested: Optional[Dict[str, int]] = None):
         super().__init__(parent)
@@ -64,7 +66,6 @@ class SpeedDialog(QDialog):
         self._accounts = list(config.accounts)
         enabled = [account for account in config.accounts if account.enabled]
         self.setWindowTitle(i18n.t("speed.title"))
-        self.setMinimumWidth(640)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 16)
@@ -195,6 +196,8 @@ class SpeedDialog(QDialog):
             self.note.setText(i18n.t("speed.suggested"))
 
         self._show_reach()
+        # 최소 폭을 손으로 못박으면 안의 것이 요구하는 폭이 무시된다 - 단추와 알약이 겹치고 영어 이름이 잘렸다.
+        self.resize(self.sizeHint().expandedTo(QSize(self.LEAST_WIDTH, 0)))
 
     def values(self) -> Dict[str, object]:
         out: Dict[str, object] = {name: spin.value() for name, spin in self.spins.items()}
