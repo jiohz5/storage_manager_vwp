@@ -78,10 +78,10 @@ from . import dialogs, icons, shell, theme, widgets
 from .overview_widgets import Chip, LaneChart, LaneSpan, MiniBar, ProgressLine, SegmentBar
 from .visuals import ActionDelegate, ChangeList, CollectStrip
 from .scan_tab import ScanTab
-from .scan_pages import TAB_KEYS as SCAN_PAGE_KEYS
-from .scan_pages import TAB_GROWTH as SCAN_TAB_GROWTH
-from .scan_pages import TAB_RUNS as SCAN_TAB_RUNS
-from .scan_pages import TAB_UNREAD as SCAN_TAB_UNREAD
+from .page_parts import TAB_KEYS as SCAN_PAGE_KEYS
+from .page_parts import TAB_GROWTH as SCAN_TAB_GROWTH
+from .page_parts import TAB_RUNS as SCAN_TAB_RUNS
+from .page_parts import TAB_UNREAD as SCAN_TAB_UNREAD
 from .account_dialog import AccountDialog
 from .first_run import FirstRunDialog
 from .reports_dialog import ReportsDialog

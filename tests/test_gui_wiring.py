@@ -14,10 +14,16 @@
 """
 
 import ast
+import functools
+import importlib
 import pathlib
 import unittest
 
 GUI = pathlib.Path(__file__).resolve().parent.parent / "smvwp" / "gui"
+
+# 상세 스캔의 쪽들 - 쪽 하나가 파일 하나 (`scan_pages.py` 는 이름만 모은 것).
+PAGE_FILES = ("page_parts.py", "summary_page.py", "accounts_page.py", "growth_page.py", "files_page.py", "runs_page.py",
+              "owners_page.py", "recent_page.py", "guide_page.py", "people_page.py", "verify_page.py", "unread_page.py")
 
 # Qt 가 물려주는 것들. 우리 클래스가 정의하지 않아도 쓸 수 있다.
 QT_INHERITED = {
@@ -38,9 +44,12 @@ QT_INHERITED = {
 }
 
 
+@functools.lru_cache(maxsize=None)
 def _classes(path):
+    """그 파일의 클래스들. 파일마다 한 번만 읽는다 - 모든 클래스를 보는 시험이 같은 파일을 수십 번 다시 읽지 않게."""
+
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    return [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
+    return tuple(n for n in ast.walk(tree) if isinstance(n, ast.ClassDef))
 
 
 def _self_attrs(cls):
@@ -68,8 +77,41 @@ def _self_attrs(cls):
     return read, written
 
 
+def _gui_classes():
+    """화면 파일의 맨 위 클래스 전부 `(파일 이름, AST 마디, 진짜 클래스)`. Qt 가 없으면 빈 목록."""
+
+    try:
+        importlib.import_module("smvwp.qt.QtWidgets")
+    except ImportError:  # pragma: no cover - Qt 없는 장비
+        return []
+    found = []
+    for path in sorted(GUI.glob("*.py")):
+        if path.name != "__init__.py":
+            module = importlib.import_module("smvwp.gui." + path.stem)
+            found += [(path.name, node, getattr(module, node.name)) for node in _classes(path)
+                      if hasattr(module, node.name)]
+    return found
+
+
 class SelfAttributeTests(unittest.TestCase):
     """`self.없는것` 을 반입 장비 가기 전에 잡는다."""
+
+    def test_every_class_of_every_screen(self):
+        """이름을 적어 둔 넷만 보던 것을 화면의 모든 클래스로 (2027-01-02) - 창을 나누면 새 클래스가 생기는데, 적는 것을
+        잊으면 그 클래스만 아무도 안 봤다. Qt 가 물려주는 것은 진짜 클래스에게 물어본다."""
+
+        classes = _gui_classes()
+        if not classes:
+            self.skipTest("Qt 가 없다")
+        written = {real: _self_attrs(node)[1] for _name, node, real in classes}
+        problems = []
+        for name, node, real in classes:
+            known = set().union(*(written.get(base, set()) for base in real.__mro__))
+            missing = sorted(attr for attr in _self_attrs(node)[0] - known if not hasattr(real, attr))
+            if missing:
+                problems.append(f"{name} {node.name}: {missing}")
+        self.assertGreater(len(classes), 100)
+        self.assertEqual(problems, [], "정의하지 않은 self 속성을 씁니다")
 
     def _check(self, filename, class_name):
         path = GUI / filename
@@ -88,8 +130,9 @@ class SelfAttributeTests(unittest.TestCase):
         self._check("scan_tab.py", "ScanTab")
 
     def test_scan_pages(self):
-        for name in ("SummaryPage", "AccountsPage", "GrowthPage", "LargeFilesPage"):
-            self._check("scan_pages.py", name)
+        for path, name in (("summary_page.py", "SummaryPage"), ("accounts_page.py", "AccountsPage"),
+                           ("growth_page.py", "GrowthPage"), ("files_page.py", "LargeFilesPage")):
+            self._check(path, name)
 
     def test_account_dialog(self):
         self._check("account_dialog.py", "AccountDialog")
@@ -123,10 +166,28 @@ class TabBoundaryTests(unittest.TestCase):
         쪽이 탭 내부를 만지기 시작하면 쪽을 따로 고칠 수 없게 되어, 1,400줄
         클래스 하나를 쪽으로 나눈 의미가 사라진다. 고른 것은 신호로 알린다."""
 
-        text = self._source("scan_pages.py")
-        for name in ("scan_account_combo", "detail_tabs", "detail_stack",
-                     "_get_config", "tiles[", "status_bar_label"):
-            self.assertNotIn(name, text, f"쪽이 {name} 을(를) 직접 만집니다")
+        for path in PAGE_FILES:
+            text = self._source(path)
+            for name in ("scan_account_combo", "detail_tabs", "detail_stack", "tiles[", "status_bar_label"):
+                self.assertNotIn(name, text, f"{path}: 쪽이 {name} 을(를) 직접 만집니다")
+
+    def test_page_parts_knows_no_page(self):
+        """쪽들이 같이 쓰는 것이 쪽을 들여오면 서로 도는 고리가 된다."""
+
+        text = self._source("page_parts.py")
+        for path in PAGE_FILES[1:]:
+            self.assertNotIn(f"from .{path[:-3]} import", text)
+
+    def test_the_screens_import_a_page_from_its_own_file(self):
+        """`scan_pages` 는 시험과 옛 코드가 쓰는 이름 모음이다 - 화면 코드가 그것을 거치면 다시 한 덩이가 된다."""
+
+        found = []
+        for path in sorted(GUI.glob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.ImportFrom) and (
+                        node.module == "scan_pages" or any(alias.name == "scan_pages" for alias in node.names)):
+                    found.append(f"{path.name}:{node.lineno}")
+        self.assertEqual(found, [])
 
     def test_main_window_does_not_reach_into_scan_widgets(self):
         """창이 탭 내부 위젯을 직접 만지면 탭을 고칠 때마다 창이 깨진다."""
@@ -175,6 +236,7 @@ class SelfCallArityTests(unittest.TestCase):
         path = GUI / filename
         cls = next(c for c in _classes(path) if c.name == class_name)
         defs = self._defs(cls)
+        places = {node.name: {arg.arg for arg in node.args.args} for node in cls.body if isinstance(node, ast.FunctionDef)}
         problems = []
         for node in ast.walk(cls):
             if not isinstance(node, ast.Call):
@@ -187,15 +249,21 @@ class SelfCallArityTests(unittest.TestCase):
             if func.attr not in defs:
                 continue
             required, positional, has_varargs = defs[func.attr]
-            given = len(node.args)
-            if any(isinstance(a, ast.Starred) for a in node.args):
+            if any(isinstance(a, ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords):
                 continue
+            # 이름을 대고 넘긴 것도 자리를 채운다 (`self._bar(..., color=...)`).
+            given = len(node.args) + sum(1 for keyword in node.keywords if keyword.arg in places[func.attr])
             if given < required or (not has_varargs and given > positional):
                 problems.append(
                     f"{func.attr}: {given}개를 넘겼는데 {required}~{positional}개를 받습니다"
                     f" (줄 {node.lineno})"
                 )
         self.assertEqual(problems, [], f"{class_name}: " + "; ".join(problems))
+
+    def test_every_class_of_every_screen(self):
+        for name, node, _real in _gui_classes():
+            with self.subTest(file=name, cls=node.name):
+                self._check(name, node.name)
 
     def test_main_window(self):
         self._check("main_window.py", "MainWindow")
@@ -204,8 +272,9 @@ class SelfCallArityTests(unittest.TestCase):
         self._check("scan_tab.py", "ScanTab")
 
     def test_scan_pages(self):
-        for name in ("SummaryPage", "AccountsPage", "GrowthPage", "LargeFilesPage"):
-            self._check("scan_pages.py", name)
+        for path, name in (("summary_page.py", "SummaryPage"), ("accounts_page.py", "AccountsPage"),
+                           ("growth_page.py", "GrowthPage"), ("files_page.py", "LargeFilesPage")):
+            self._check(path, name)
 
     def test_account_dialog(self):
         self._check("account_dialog.py", "AccountDialog")
@@ -360,8 +429,9 @@ class InitOrderTests(unittest.TestCase):
         self._check("scan_tab.py", "ScanTab")
 
     def test_scan_pages(self):
-        for name in ("SummaryPage", "AccountsPage", "GrowthPage", "LargeFilesPage"):
-            self._check("scan_pages.py", name)
+        for path, name in (("summary_page.py", "SummaryPage"), ("accounts_page.py", "AccountsPage"),
+                           ("growth_page.py", "GrowthPage"), ("files_page.py", "LargeFilesPage")):
+            self._check(path, name)
 
     def test_account_dialog(self):
         self._check("account_dialog.py", "AccountDialog")

@@ -53,36 +53,22 @@ from .. import nightly_scan, path_check, pick_scan, procio, run_history, scan_di
 from .. import cleanup_guide, qt, scan_window, unread, usage_log
 from ..scheduler import NightlyScanWorker, ScanStatusWorker, ThreadWorker
 from .guide_page import GuidePage
+from .accounts_page import AccountsPage
+from .files_page import LargeDirsPage, LargeFilesPage
+from .growth_page import GrowthPage
 from .overview_page import OverviewPage
-from .recent_page import RecentPage
-from .unread_page import UnreadPage
-from .verify_page import VerifyPage
-from .scan_pages import (
-    TAB_ACCOUNTS,
-    TAB_DIRS,
-    TAB_GROWTH,
-    TAB_GUIDE,
-    TAB_LARGE,
-    TAB_KEYS,
-    TAB_OVERVIEW,
-    TAB_RECENT,
-    TAB_OWNERS,
-    TAB_RUNS,
-    TAB_SUMMARY,
-    TAB_UNREAD,
-    TAB_VERIFY,
-    _entry_for,
-    AccountsPage,
-    GrowthPage,
-    LargeDirsPage,
-    LargeFilesPage,
-    RunsPage,
-    SummaryPage,
-    status_text,
+from .page_parts import (
+    TAB_ACCOUNTS, TAB_DIRS, TAB_GROWTH, TAB_GUIDE, TAB_KEYS, TAB_LARGE, TAB_OVERVIEW, TAB_OWNERS, TAB_RECENT, TAB_RUNS,
+    TAB_SUMMARY, TAB_UNREAD, TAB_VERIFY, entry_for, status_text,
 )
 from .people_page import PeoplePage
+from .recent_page import RecentPage
+from .runs_page import RunsPage
 from .scan_progress_dialog import ScanProgressDialog
+from .summary_page import SummaryPage
 from .overview_widgets import Chip
+from .unread_page import UnreadPage
+from .verify_page import VerifyPage
 from . import dialogs, icons, now_strip, path_actions, stall_watch, theme
 
 logger = logging.getLogger(__name__)
@@ -622,7 +608,7 @@ class ScanTab(QFrame):
         self.detail_tabs.currentChanged.connect(self.page_changed)
 
         # 쪽은 그리기만 한다. 사람이 쪽에서 무엇을 고르면 신호로 알려 오고,
-        # 계정 선택과 탭 옮기기는 여기서 한다 (`scan_pages` 참고).
+        # 계정 선택과 탭 옮기기는 여기서 한다 (쪽은 신호로만 알린다).
         self.overview_page = OverviewPage()
         # 정리 지침 - 무엇부터 어떻게 비우나 (`cleanup_guide`). 다른 계정 쪽처럼 위 콤보로 고른
         # 계정 하나 (2026-12-17 '모든 계정' 은 없앴다 - "항상 모든 것은 선택한 계정 내에서").
@@ -1017,7 +1003,7 @@ class ScanTab(QFrame):
         owners = [item for item in config.accounts
                   if path == item.path.rstrip("/") or path.startswith(item.path.rstrip("/") + "/")]
         account = max(owners, key=lambda item: len(item.path), default=None)
-        entry = _entry_for(self._scan_snapshot, account.account_id) if account else None
+        entry = entry_for(self._scan_snapshot, account.account_id) if account else None
         generation = getattr(entry, "last_completed_generation", None)
         panel = self.runs_page.inside
         self._inside_wanted = (path, label, size_kb, min_kb)
@@ -1062,7 +1048,7 @@ class ScanTab(QFrame):
             return []
         account = self._selected_account()
         paths = []
-        entry = _entry_for(snapshot, account.account_id if account else None)
+        entry = entry_for(snapshot, account.account_id if account else None)
         if entry is not None:
             paths.extend(item[0] for item in (getattr(entry, "large_files", None) or ()))
             paths.extend(row[0] for row in (getattr(entry, "large_dirs", None) or ()))
@@ -1104,19 +1090,19 @@ class ScanTab(QFrame):
             # 요약의 run 목록은 **객체 그대로** 넣는다 - 같은 것이면 견주기가 곧 끝난다. 예전에는
             # 그릴지 볼 때마다 계정 전부의 `repr(entry.runs)` 를 만들었다.
             account = self._selected_account()
-            entry = _entry_for(snapshot, account.account_id if account else None)
+            entry = entry_for(snapshot, account.account_id if account else None)
             shown = (entry.account_id, entry.account_name, entry.current_measured_kb,
                      entry.runs) if entry is not None else None
             return (account, path_check.version(), shown)
         if index in self.ACCOUNT_PAGES:
             account = self._selected_account()
             # 새로고침이 없어진 것을 찾으면 그 줄이 '없어짐' 으로 바뀌어야 한다 (`recheck_paths`).
-            return (account, _entry_for(snapshot, account.account_id if account else None),
+            return (account, entry_for(snapshot, account.account_id if account else None),
                     path_check.version())
         if index == TAB_UNREAD:
             # 목록을 다시 읽을 까닭이 되는 것만 - 도는 동안 상태는 5초마다 새것이다.
             account = self._selected_account()
-            entry = _entry_for(snapshot, account.account_id if account else None)
+            entry = entry_for(snapshot, account.account_id if account else None)
             return (account, entry is not None, *(getattr(entry, name, None) for name in (
                 "last_completed_generation", "left_out", "failed_count", "unavailable_reason")),
                 tuple((item.name, item.path) for item in self._get_config().accounts), path_check.version())
@@ -1176,7 +1162,7 @@ class ScanTab(QFrame):
         elif index == TAB_UNREAD:
             account = self._selected_account()
             self.unread_page.show_account(
-                self._data_dir, account, _entry_for(self._scan_snapshot, account.account_id if account else None),
+                self._data_dir, account, entry_for(self._scan_snapshot, account.account_id if account else None),
                 self._get_config().accounts)
 
     def _draw_pages(self, everything: bool = False) -> None:
@@ -1233,7 +1219,7 @@ class ScanTab(QFrame):
         """고른 계정의 못 읽은 곳 · 뺀 곳 수 - 상태가 이미 센 것 (목록을 읽지 않는다)."""
 
         account = self._selected_account()
-        entry = _entry_for(self._scan_snapshot, account.account_id if account else None)
+        entry = entry_for(self._scan_snapshot, account.account_id if account else None)
         return unread.tally(entry, account.path) if entry is not None else unread.Tally()
 
     def _tell_unread(self) -> None:

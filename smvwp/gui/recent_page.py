@@ -296,7 +296,7 @@ class RecentPage(QWidget):
         return None
 
     def _open_account(self, row: int) -> None:
-        from .scan_pages import TAB_GROWTH, TAB_LARGE
+        from .page_parts import TAB_GROWTH, TAB_LARGE
 
         item = self._row_item(row)
         if item is None:

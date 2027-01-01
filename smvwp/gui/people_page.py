@@ -30,7 +30,7 @@ from ..qt.QtWidgets import (
 
 from .. import formatting, i18n, people
 from . import dialogs, path_actions, theme, visuals, widgets
-from .scan_pages import _caption, _page_box, _table, fit_table, stack_parts
+from .page_parts import fit_table, page_box, page_caption, page_table, stack_parts
 
 PEOPLE_COLUMN_KEYS = ["owners.col.name", "people.col.total", "owners.col.delta",
                       "people.col.accounts", "people.col.old"]
@@ -50,7 +50,7 @@ NAME_ROLE = Qt.UserRole + 50
 class PeoplePage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        layout = _page_box(self)
+        layout = page_box(self)
         self.stack = visuals.ShareStack()
         self.band = visuals.SummaryBand(self.stack)
         self.band.setVisible(False)
@@ -58,7 +58,7 @@ class PeoplePage(QWidget):
 
         row = QHBoxLayout()
         row.setSpacing(6)
-        self.caption = _caption()
+        self.caption = page_caption()
         self.caption.setToolTip(i18n.t("people.tip", days=people.OLD_DAYS))
         row.addWidget(self.caption, 1)
         self.one_btn = QPushButton(i18n.t("people.btn.one"))
@@ -73,7 +73,7 @@ class PeoplePage(QWidget):
         row.addWidget(self.all_btn)
         layout.addLayout(row)
 
-        table = _table(len(PEOPLE_COLUMN_KEYS))
+        table = page_table(len(PEOPLE_COLUMN_KEYS))
         header = table.horizontalHeader()
         header.setSectionResizeMode(PEOPLE_NAME, QHeaderView.ResizeToContents)
         for column, width in ((PEOPLE_TOTAL, 170), (PEOPLE_DELTA, 150)):
@@ -91,9 +91,9 @@ class PeoplePage(QWidget):
         # 위에 사람, 아래에 고른 사람의 정리 대상 - 좌우로 나누면 작은 창(886px)에서 두 표
         # 모두 옆으로 밀렸다. 사람 표는 줄 수에 맞추되 `PEOPLE_ROWS_SHOWN` 줄까지.
         layout.addWidget(table)
-        self.spots_caption = _caption()
+        self.spots_caption = page_caption()
         layout.addWidget(self.spots_caption)
-        spots = _table(len(SPOT_COLUMN_KEYS))
+        spots = page_table(len(SPOT_COLUMN_KEYS))
         header = spots.horizontalHeader()
         for column in (SPOT_KIND, SPOT_ACCOUNT, SPOT_AGE):
             header.setSectionResizeMode(column, QHeaderView.ResizeToContents)

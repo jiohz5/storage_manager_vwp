@@ -214,18 +214,19 @@ class LargeByRunPageTests(unittest.TestCase):
         self.page.deleteLater()
 
     def show(self):
-        from smvwp.gui import scan_pages
+        from smvwp import path_check
 
-        with patch.object(scan_pages.path_check, "is_gone", return_value=False), \
+        with patch.object(path_check, "is_gone", return_value=False), \
                 patch.object(self.page.paths.owners, "request"):
             self.page.show_files(_files(), "acct", ROOT, 40000)
 
     def test_the_run_view_shows_one_row_per_run_with_its_total_and_count(self):
+        from smvwp import formatting, path_check
         from smvwp.gui import scan_pages
 
         self.show()
         self.assertEqual(self.page.table.rowCount(), 4)
-        with patch.object(scan_pages.path_check, "is_gone", return_value=False), \
+        with patch.object(path_check, "is_gone", return_value=False), \
                 patch.object(self.page.paths.owners, "request"):
             self.page.mode.buttons["runs"].click()
         table = self.page.table
@@ -234,14 +235,14 @@ class LargeByRunPageTests(unittest.TestCase):
         self.assertFalse(self.page.paths.is_file_at(0), "터미널은 run 폴더에서")
         self.assertEqual(table.horizontalHeaderItem(scan_pages.LARGE_PATH).text(), i18n.t("large.col.group"))
         self.assertIn("2", table.item(0, scan_pages.LARGE_CHANGE).text())
-        self.assertEqual(table.item(0, scan_pages.LARGE_SIZE).text(), scan_pages.formatting.format_kb(11000))
+        self.assertEqual(table.item(0, scan_pages.LARGE_SIZE).text(), formatting.format_kb(11000))
         self.assertIn("run", self.page.caption.text())
 
     def test_asking_for_a_runs_files_goes_back_to_files_filtered_to_that_run(self):
-        from smvwp.gui import scan_pages
+        from smvwp import path_check
 
         self.show()
-        with patch.object(scan_pages.path_check, "is_gone", return_value=False), \
+        with patch.object(path_check, "is_gone", return_value=False), \
                 patch.object(self.page.paths.owners, "request"):
             self.page.mode.buttons["runs"].click()
             row = next(row for row in range(self.page.table.rowCount())

@@ -43,8 +43,13 @@ from ..qt.QtWidgets import (
 from .. import account_detail, config as config_module
 from .. import formatting, i18n, quota, tiers
 from ..scheduler import ThreadWorker
-from . import scan_pages, theme, widgets
+from . import theme, widgets
+from .files_page import LargeDirsPage, LargeFilesPage
+from .growth_page import GrowthPage
 from .overview_widgets import Chip
+from .owners_page import OwnersPage
+from .page_parts import missing_chips
+from .runs_page import RunsPage
 from .trend_view import TrendChart
 
 logger = logging.getLogger(__name__)
@@ -290,8 +295,8 @@ class AccountDetailDialog(QDialog):
         # 큰 파일·용량 변화는 상세 스캔 탭의 쪽을 그대로 쓴다 - 예전에는 같은 표를 여기
         # 따로 그려서, 한쪽을 고칠 때마다 다른 쪽도 따로 고쳐야 했다 (요약 띠·막대·추세
         # 칸은 한쪽에만 있었다).
-        self.large_page = scan_pages.LargeFilesPage(compact=True)
-        self.growth_page = scan_pages.GrowthPage(compact=True)
+        self.large_page = LargeFilesPage(compact=True)
+        self.growth_page = GrowthPage(compact=True)
         for page, tab_key in ((self.large_page, TAB_KEYS[TAB_LARGE]),
                               (self.growth_page, TAB_KEYS[TAB_GROWTH])):
             page.retranslate()
@@ -302,17 +307,17 @@ class AccountDetailDialog(QDialog):
         self.health_table = self._table(HEALTH_COLUMN_KEYS, TAB_KEYS[TAB_HEALTH])
         self.health_table.setItemDelegate(widgets.CellDelegate(self.health_table))
         # 사람별 - 상세 스캔 탭의 쪽을 그대로.
-        self.owners_page = scan_pages.OwnersPage(compact=True)
+        self.owners_page = OwnersPage(compact=True)
         self.owners_page.retranslate()
         self.stack.addWidget(self.owners_page)
         self.tabs.addTab(i18n.t("scan.tab.owners"))
         # 큰 폴더 - 바로 든 파일이 많은 폴더 (상세 스캔 탭의 쪽을 그대로).
-        self.dirs_page = scan_pages.LargeDirsPage(compact=True)
+        self.dirs_page = LargeDirsPage(compact=True)
         self.dirs_page.retranslate()
         self.stack.addWidget(self.dirs_page)
         self.tabs.addTab(i18n.t("scan.tab.dirs"))
         # run 폴더 - 과제 run 마다 합계와 지난 스캔 대비 (상세 스캔 탭의 쪽을 그대로).
-        self.runs_page = scan_pages.RunsPage(compact=True)
+        self.runs_page = RunsPage(compact=True)
         self.runs_page.retranslate()
         self.stack.addWidget(self.runs_page)
         self.tabs.addTab(i18n.t("scan.tab.runs"))
@@ -480,7 +485,7 @@ class AccountDetailDialog(QDialog):
         self.scan_label.setText("  ·  ".join(parts))
 
         # 못 잰 곳이 있으면 숫자를 그대로 믿으면 안 된다.
-        missing = scan_pages.missing_chips(scan, detail)
+        missing = missing_chips(scan, detail)
         self.scan_trouble.setVisible(bool(missing))
         for text, _kind, tip in missing:
             self.scan_trouble.setText(text)
