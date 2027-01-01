@@ -194,6 +194,9 @@ class SwappedFileTests(_Board):
         real, calls = Path.read_text, []
 
         def swapped(path, *args, **kwargs):
+            # 앞 시험이 남긴 스레드의 읽기는 세지 않는다 - 실패할 횟수를 먼저 써 버렸다 (2027-01-02, 자동 시험)
+            if self.data_dir not in path.parents:
+                return real(path, *args, **kwargs)
             calls.append(path)
             if len(calls) <= failures:
                 raise PermissionError(13, "swapped")
