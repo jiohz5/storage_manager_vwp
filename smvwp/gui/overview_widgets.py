@@ -155,7 +155,6 @@ class SegmentBar(QWidget):
         self.setMouseTracking(True)
         self.setMinimumHeight(height)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setStyleSheet("background: transparent;")
 
     def sizeHint(self) -> QSize:
         return QSize(400, self._height)
@@ -248,7 +247,6 @@ class TimelineBar(QWidget):
         self._spans: List[Tuple[datetime, datetime, str]] = []
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setFixedHeight(bar_height + (16 if show_axis else 0))
-        self.setStyleSheet("background: transparent;")
 
     def sizeHint(self) -> QSize:
         return QSize(260, self.height())
@@ -332,7 +330,6 @@ class RunTimeline(QWidget):
         self._hover = -1
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setStyleSheet("background: transparent;")
         self.setFixedHeight(self.LANE + self.AXIS + 2)
 
     def sizeHint(self) -> QSize:
@@ -505,7 +502,6 @@ class LaneChart(QWidget):
         self._hover = -1
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setStyleSheet("background: transparent;")
         self.setFixedHeight(self._height())
 
     def _height(self) -> int:
@@ -722,8 +718,6 @@ class WeekPlan(QWidget):
 
     def __init__(self, color_of=None, parent=None):
         super().__init__(parent)
-        self.setObjectName("weekPlan")
-        self.setStyleSheet("QWidget#weekPlan { background: transparent; }")
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         # 종류 -> 색. 그릴 때마다 묻는다 - 어두운 화면으로 바꿔도 따라가게.
@@ -833,7 +827,6 @@ class ProgressLine(QWidget):
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setFixedHeight(26)
-        self.setStyleSheet("background: transparent;")
 
     def sizeHint(self) -> QSize:
         return QSize(0, 26)
@@ -865,7 +858,6 @@ class MiniBar(QWidget):
         self._color = color
         self.text = text
         self.setMinimumWidth(self.TEXT_WIDTH + 10)
-        self.setStyleSheet("background: transparent;")
 
     def sizeHint(self) -> QSize:
         return QSize(self.TEXT_WIDTH + 140, 26)
@@ -898,7 +890,6 @@ class Swatch(QWidget):
         super().__init__(parent)
         self._color = color
         self.setFixedSize(size, size)
-        self.setStyleSheet("background: transparent;")
 
     @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
@@ -946,7 +937,6 @@ class FitBar(QWidget):
         self.setFixedHeight(11 if thin else self.HEIGHT)
         self.setMinimumWidth(120)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setStyleSheet("background: transparent;")
 
     def set_parts(self, parts: Sequence[Tuple[float, str]], tip: str = "") -> None:
         """`[(한 바퀴의 몇, 색)]`."""
@@ -1018,7 +1008,6 @@ class PassBar(QWidget):
         self._color = color
         self.text = text
         self.setMinimumWidth(self.TEXT_WIDTH + (4 if stacked else 90))
-        self.setStyleSheet("background: transparent;")
 
     def sizeHint(self) -> QSize:
         if not self.stacked:
@@ -1095,7 +1084,6 @@ class HourGrid(QWidget):
         self.tips = {}
         self.amount_text = formatting.format_count
         self.setMouseTracking(True)
-        self.setStyleSheet("background: transparent;")
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
 
     def set_grid(self, hours: Sequence[datetime], rows: Sequence[HourRow], sum_label: str,

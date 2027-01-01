@@ -188,7 +188,7 @@ class MainWindowSmokeTests(_GuiCase):
 
         from smvwp import i18n
         from smvwp.gui import shell
-        from smvwp.gui.scan_pages import TAB_OVERVIEW, TAB_RUNS, TAB_SUMMARY
+        from smvwp.gui.page_parts import TAB_OVERVIEW, TAB_RUNS, TAB_SUMMARY
 
         sidebar = self.window.sidebar
         sidebar.scan_head.click()
@@ -221,7 +221,7 @@ class MainWindowSmokeTests(_GuiCase):
         """찾기 칸은 홈 표에만 듣고, 계정 고르기는 상세 스캔의 모든 쪽에 선다 (2026-12-17 "항상 모든 것은
         선택한 계정 내에서"). 새로고침은 어느 쪽에서든 같은 자리에 있다."""
 
-        from smvwp.gui.scan_pages import TAB_KEYS, TAB_LARGE
+        from smvwp.gui.page_parts import TAB_KEYS, TAB_LARGE
 
         window = self.window
         window.resize(1840, 960)
@@ -255,7 +255,7 @@ class MainWindowSmokeTests(_GuiCase):
         """2026-12-08 '정리지침도 우측상단에 계정별로 보게 / 계정별 아래로 메뉴 위치 변경'."""
 
         from smvwp import i18n
-        from smvwp.gui.scan_pages import TAB_ACCOUNTS, TAB_GUIDE
+        from smvwp.gui.page_parts import TAB_ACCOUNTS, TAB_GUIDE
 
         window = self.window
         window.resize(1840, 960)
@@ -342,7 +342,7 @@ class MainWindowSmokeTests(_GuiCase):
         상태 칸까지 실제로 그려 본다."""
 
         from smvwp.gui import theme
-        from smvwp.gui.scan_pages import TAB_RUNS
+        from smvwp.gui.page_parts import TAB_RUNS
         from smvwp.gui.scan_tab import BannerState
 
         app = _app()
@@ -731,7 +731,7 @@ class LargeFilesTableTests(_GuiCase):
         from smvwp import tiers
         from smvwp.qt.QtGui import QColor
         from smvwp.gui import theme
-        from smvwp.gui.scan_pages import LARGE_PATH
+        from smvwp.gui.files_page import LARGE_PATH
 
         self._snapshot_with([("/a/huge", 500_000, 500_000)], measured_kb=1_000_000)
         item = self.tab.large_page.table.item(0, LARGE_PATH)
@@ -744,7 +744,7 @@ class LargeFilesTableTests(_GuiCase):
     def test_an_ordinary_file_is_not_marked(self):
         """전부 칠하면 아무것도 강조되지 않는다."""
 
-        from smvwp.gui.scan_pages import LARGE_PATH
+        from smvwp.gui.files_page import LARGE_PATH
 
         from smvwp import tiers
         from smvwp.qt.QtGui import QColor
@@ -763,7 +763,7 @@ class LargeFilesTableTests(_GuiCase):
 
         from smvwp import tiers
         from smvwp.gui import theme
-        from smvwp.gui.scan_pages import LARGE_CHANGE, LARGE_SHARE
+        from smvwp.gui.files_page import LARGE_CHANGE, LARGE_SHARE
 
         # 가짜 경로라 주인 찾기가 '없어짐' 으로 보고 줄을 흐리게 긋는다 (2026-12-18) - 여기서는 찾지 않고,
         # 앞 시험이 찾아 둔 것도 잊는다.
@@ -779,7 +779,7 @@ class LargeFilesTableTests(_GuiCase):
 
     def test_a_file_missing_from_the_previous_list_says_so(self):
         from smvwp import i18n
-        from smvwp.gui.scan_pages import LARGE_CHANGE
+        from smvwp.gui.files_page import LARGE_CHANGE
 
         i18n.set_language("ko")
         self._snapshot_with([("/a/new", 500_000, None)], measured_kb=10_000_000)
@@ -797,7 +797,7 @@ class LargeFilesTableTests(_GuiCase):
         """총량을 모를 때 0% 로 쓰면 '작다'고 잘못 읽힌다."""
 
         from smvwp import i18n
-        from smvwp.gui.scan_pages import LARGE_SHARE
+        from smvwp.gui.files_page import LARGE_SHARE
 
         i18n.set_language("ko")
         self._snapshot_with([("/a/x", 500_000, None)], measured_kb=None)
@@ -816,7 +816,7 @@ class ScanDigestSmokeTests(_GuiCase):
         super().setUp()
         from smvwp.gui.main_window import MainWindow
 
-        from smvwp.gui.scan_pages import TAB_SUMMARY
+        from smvwp.gui.page_parts import TAB_SUMMARY
 
         self.window = MainWindow(self.data_dir, self.config)
         self.tab = self.window._scan_tab
@@ -909,7 +909,7 @@ class ScanDigestSmokeTests(_GuiCase):
         self.assertEqual(page.growth_caption.text(), "가장 많이 바뀐 폴더")
 
     def test_the_folder_that_changed_most_is_named_and_opens_growth(self):
-        from smvwp.gui.scan_pages import TAB_GROWTH
+        from smvwp.gui.page_parts import TAB_GROWTH
 
         gb = 1024 * 1024
         root = self.tab._selected_account().path
@@ -1093,7 +1093,7 @@ class ScanTabHeightTests(_GuiCase):
     def test_the_detail_areas_are_tabs_not_a_stack(self):
         """현황·요약·계정별·증가 경로·큰 파일 - 한 범주가 한 탭."""
 
-        from smvwp.gui.scan_pages import TAB_KEYS
+        from smvwp.gui.page_parts import TAB_KEYS
 
         tabs = self.window._scan_tab.detail_tabs
         self.assertEqual(tabs.count(), len(TAB_KEYS))
@@ -1117,7 +1117,7 @@ class ScanTabHeightTests(_GuiCase):
         """"어디까지 스캔됐고 언제 끝나나" 가 이 탭을 여는 까닭이라 현황이 먼저
         열린다. 요약(카드 넷과 살펴볼 것)은 바로 옆 탭이다."""
 
-        from smvwp.gui.scan_pages import TAB_OVERVIEW, TAB_SUMMARY
+        from smvwp.gui.page_parts import TAB_OVERVIEW, TAB_SUMMARY
 
         tab = self.window._scan_tab
         self.assertEqual(tab.detail_tabs.currentIndex(), TAB_OVERVIEW)
@@ -1206,7 +1206,7 @@ class ScanTabLayoutTests(_GuiCase):
         """스캔 상태는 30초마다(도는 동안 5초마다) 새로 온다. 예전에는 올 때마다 여섯 쪽을
         전부 다시 그렸다 - 큰 파일 수백 줄과 주인 찾기까지. 그동안 단추가 굳었다."""
 
-        from smvwp.gui.scan_pages import TAB_GROWTH, TAB_LARGE
+        from smvwp.gui.page_parts import TAB_GROWTH, TAB_LARGE
 
         self.page(TAB_GROWTH)
         drawn = []
@@ -1237,7 +1237,7 @@ class ScanTabLayoutTests(_GuiCase):
     def test_growth_and_large_files_each_get_the_full_width(self):
         """반폭씩 나누면 경로 뒤쪽이 잘린다."""
 
-        from smvwp.gui.scan_pages import TAB_GROWTH, TAB_LARGE
+        from smvwp.gui.page_parts import TAB_GROWTH, TAB_LARGE
 
         full = self.tab.detail_stack.width()
         for index, table in ((TAB_GROWTH, self.tab.growth_page.table),
@@ -1275,7 +1275,7 @@ class ScanTabLayoutTests(_GuiCase):
         self.assertGreaterEqual(combo.height(), combo.sizeHint().height())
 
     def test_a_long_finding_wraps_instead_of_scrolling_sideways(self):
-        from smvwp.gui.scan_pages import TAB_SUMMARY
+        from smvwp.gui.page_parts import TAB_SUMMARY
 
         self.show(self.window.minimumSize().width(), 760)
         self.page(TAB_SUMMARY)
@@ -1290,7 +1290,7 @@ class ScanTabLayoutTests(_GuiCase):
 
     # -- 경로 ------------------------------------------------------------
     def test_paths_are_shown_under_the_account_with_the_full_path_on_hover(self):
-        from smvwp.gui.scan_pages import TAB_GROWTH
+        from smvwp.gui.page_parts import TAB_GROWTH
 
         self.page(TAB_GROWTH)
         account = self.tab._selected_account()
@@ -1304,7 +1304,7 @@ class ScanTabLayoutTests(_GuiCase):
     def test_clicking_a_finding_opens_that_accounts_tab(self):
         """요약에서 근거로 곧장 가는 길이 없으면 계정 이름을 외워 다시 찾아야 한다."""
 
-        from smvwp.gui.scan_pages import FINDING_ACCOUNT_ROLE, FINDING_TAB_ROLE, TAB_LARGE, TAB_SUMMARY
+        from smvwp.gui.page_parts import FINDING_ACCOUNT_ROLE, FINDING_TAB_ROLE, TAB_LARGE, TAB_SUMMARY
 
         bak = self.config.accounts[1]
         # 요약은 고른 계정 하나 (2026-12-17) - 위에서 bak 을 고르면 bak 의 살펴볼 것.
@@ -1325,7 +1325,7 @@ class ScanTabLayoutTests(_GuiCase):
         self.assertIn(bak.name, self.tab.large_page.list_title())
 
     def test_double_clicking_an_account_row_opens_its_growth_paths(self):
-        from smvwp.gui.scan_pages import TAB_ACCOUNTS, TAB_GROWTH
+        from smvwp.gui.page_parts import TAB_ACCOUNTS, TAB_GROWTH
 
         bak = self.config.accounts[1]
         self.page(TAB_ACCOUNTS)
@@ -2204,7 +2204,7 @@ class GrowthPageSortTests(_GuiCase):
 
     def setUp(self):
         super().setUp()
-        from smvwp.gui.scan_pages import GrowthPage
+        from smvwp.gui.growth_page import GrowthPage
 
         self.page = GrowthPage()
         self.page.retranslate()
@@ -2251,7 +2251,7 @@ class GrowthPageSortTests(_GuiCase):
 
         from smvwp.qt.QtCore import Qt
 
-        from smvwp.gui.scan_pages import GROWTH_PATH
+        from smvwp.gui.growth_page import GROWTH_PATH
 
         self.page.show_account(self.growth(), self.account)
         # 사람이 경로 헤더를 눌러 내림차순으로 바꾼다 (기본과 확실히 다른 순서).
@@ -2274,7 +2274,7 @@ class GrowthPageSortTests(_GuiCase):
         """지난번에 못 잰 곳의 크기 전체를 증가로 치면 없던 급증이 맨 위에 선다."""
 
         from smvwp import i18n, scan_store
-        from smvwp.gui.scan_pages import GROWTH_DELTA
+        from smvwp.gui.growth_page import GROWTH_DELTA
 
         root = self.account.path
         self.page.show_account(self.snapshot(growth=[
@@ -2294,7 +2294,7 @@ class GrowthPageSortTests(_GuiCase):
 
         from smvwp import tiers
         from smvwp.gui import theme
-        from smvwp.gui.scan_pages import GROWTH_DELTA
+        from smvwp.gui.growth_page import GROWTH_DELTA
 
         root = self.account.path
         self.page.show_account(self.snapshot(growth=[
@@ -2312,7 +2312,7 @@ class GrowthPageSortTests(_GuiCase):
 
     def test_the_focus_column_says_where_inside(self):
         from smvwp import i18n, scan_store
-        from smvwp.gui.scan_pages import GROWTH_FOCUS
+        from smvwp.gui.growth_page import GROWTH_FOCUS
 
         i18n.set_language("ko")
         root = self.account.path
@@ -2512,7 +2512,7 @@ class OverviewPageTests(_GuiCase):
 
     def test_double_clicking_an_account_shows_its_growth(self):
         from smvwp.gui.overview_page import ACCOUNT_ROLE
-        from smvwp.gui.scan_pages import TAB_GROWTH
+        from smvwp.gui.page_parts import TAB_GROWTH
 
         page = self.tab.overview_page
         page.table.cellDoubleClicked.emit(0, 0)
@@ -2889,7 +2889,7 @@ class HomePicturesTests(_GuiCase):
         나중에 재진 계정은 +910GB 가 아니라 +10GB). 줄을 누르면 그 계정의 용량 변화."""
 
         from smvwp import nightly_scan, scan_store
-        from smvwp.gui.scan_pages import TAB_GROWTH
+        from smvwp.gui.page_parts import TAB_GROWTH
         from tests import support
 
         proj, bak = self.config.accounts
@@ -3108,7 +3108,7 @@ class TrendColumnTests(_GuiCase):
     GB = 1024 * 1024
 
     def test_the_growth_table_draws_the_history_of_each_folder(self):
-        from smvwp.gui.scan_pages import GROWTH_TREND, GrowthPage
+        from smvwp.gui.growth_page import GROWTH_TREND, GrowthPage
         from smvwp.gui.widgets import CellDelegate
         from smvwp.nightly_scan import AccountScanSnapshot, StatusSnapshot
 
@@ -3255,7 +3255,7 @@ class OwnersPageTests(_GuiCase):
     GB = 1024 * 1024
 
     def test_owners_are_drawn_biggest_first_with_bars_and_change(self):
-        from smvwp.gui.scan_pages import OWNER_DELTA, OWNER_NAME, OWNER_SIZE, OwnersPage
+        from smvwp.gui.owners_page import OWNER_DELTA, OWNER_NAME, OWNER_SIZE, OwnersPage
         from smvwp.gui.widgets import CellDelegate
 
         page = OwnersPage()
@@ -3274,7 +3274,7 @@ class OwnersPageTests(_GuiCase):
 
     def test_no_owners_says_why(self):
         from smvwp import i18n
-        from smvwp.gui.scan_pages import OwnersPage
+        from smvwp.gui.owners_page import OwnersPage
 
         page = OwnersPage()
         self.addCleanup(page.close)
@@ -3284,7 +3284,7 @@ class OwnersPageTests(_GuiCase):
 
     def test_the_scan_tab_and_the_detail_window_both_have_it(self):
         from smvwp.gui.main_window import MainWindow
-        from smvwp.gui.scan_pages import TAB_KEYS, TAB_OWNERS
+        from smvwp.gui.page_parts import TAB_KEYS, TAB_OWNERS
 
         window = MainWindow(self.data_dir, self.config)
         self.addCleanup(window.close)
@@ -3572,7 +3572,7 @@ class PeoplePageTests(_GuiCase):
     def test_the_scan_tab_redraws_it_for_the_chosen_account(self):
         from smvwp.gui.main_window import MainWindow
         from smvwp.gui.people_page import PeoplePage
-        from smvwp.gui.scan_pages import TAB_OWNERS
+        from smvwp.gui.page_parts import TAB_OWNERS
 
         window = MainWindow(self.data_dir, self.config)
         self.addCleanup(window.close)
@@ -4695,14 +4695,14 @@ class OneWindowAtATimeTests(_GuiCase):
 
 class StackPartsTests(unittest.TestCase):
     def test_hundreds_of_parts_become_a_few_and_the_rest(self):
-        from smvwp.gui import scan_pages
+        from smvwp.gui import page_parts
 
         parts = [(300 - k, "accent", f"f{k}") for k in range(300)]
-        made = scan_pages.stack_parts(parts)
-        self.assertEqual(len(made), scan_pages.STACK_PARTS + 1)
-        self.assertEqual(made[-1][0], sum(p[0] for p in parts[scan_pages.STACK_PARTS:]))
+        made = page_parts.stack_parts(parts)
+        self.assertEqual(len(made), page_parts.STACK_PARTS + 1)
+        self.assertEqual(made[-1][0], sum(p[0] for p in parts[page_parts.STACK_PARTS:]))
         self.assertEqual(made[-1][1], "neutral")
-        self.assertEqual(scan_pages.stack_parts(parts[:3]), parts[:3])
+        self.assertEqual(page_parts.stack_parts(parts[:3]), parts[:3])
 
 
 class ScanProgressOffTheScreenThreadTests(_GuiCase):
@@ -4749,7 +4749,7 @@ class LargeDirsPageTests(_GuiCase):
 
     def setUp(self):
         super().setUp()
-        from smvwp.gui.scan_pages import LargeDirsPage
+        from smvwp.gui.files_page import LargeDirsPage
 
         self.root = "/acct"
         self.folder = "/acct/run/out"
@@ -4763,7 +4763,7 @@ class LargeDirsPageTests(_GuiCase):
 
     def test_folders_are_listed_biggest_first_with_counts_and_change(self):
         from smvwp import i18n
-        from smvwp.gui.scan_pages import DIR_AVG, DIR_CHANGE, DIR_FILES, DIR_PATH, DIR_SIZE
+        from smvwp.gui.files_page import DIR_AVG, DIR_CHANGE, DIR_FILES, DIR_PATH, DIR_SIZE
 
         self.page.show_dirs(self.rows, "proj", self.root, 1000 * self.GB)
         table = self.page.table
@@ -4795,7 +4795,7 @@ class LargeDirsPageTests(_GuiCase):
     def test_the_scan_tab_has_the_page_next_to_large_files(self):
         from smvwp.gui.main_window import MainWindow
         from smvwp import i18n
-        from smvwp.gui.scan_pages import TAB_DIRS, TAB_LARGE
+        from smvwp.gui.page_parts import TAB_DIRS, TAB_LARGE
 
         window = MainWindow(self.data_dir, self.config)
         self.addCleanup(window.close)
@@ -4807,7 +4807,7 @@ class LargeDirsPageTests(_GuiCase):
     def test_run_folders_come_right_after_big_folders(self):
         from smvwp.gui.main_window import MainWindow
         from smvwp import i18n
-        from smvwp.gui.scan_pages import TAB_DIRS, TAB_RUNS
+        from smvwp.gui.page_parts import TAB_DIRS, TAB_RUNS
 
         window = MainWindow(self.data_dir, self.config)
         self.addCleanup(window.close)
@@ -4829,7 +4829,7 @@ class PathTableTests(_GuiCase):
     def setUp(self):
         super().setUp()
         from smvwp.gui import path_actions
-        from smvwp.gui.scan_pages import LargeFilesPage
+        from smvwp.gui.files_page import LargeFilesPage
 
         path_actions.OwnerLookup._known.clear()
         self.root = Path(self.config.accounts[0].path)
@@ -4850,7 +4850,7 @@ class PathTableTests(_GuiCase):
     def wait_owners(self):
         import time
 
-        from smvwp.gui.scan_pages import LARGE_OWNER
+        from smvwp.gui.files_page import LARGE_OWNER
 
         table = self.page.table
         deadline = time.monotonic() + 5
@@ -4875,7 +4875,7 @@ class PathTableTests(_GuiCase):
         self.assertEqual(by_path[str(self.root / "gone.bin")], i18n.t("paths.owner.gone"))
 
     def _fill_owners(self, owners):
-        from smvwp.gui.scan_pages import LARGE_OWNER
+        from smvwp.gui.files_page import LARGE_OWNER
 
         table = self.page.table
         for row in range(table.rowCount()):
@@ -4922,7 +4922,7 @@ class PathTableTests(_GuiCase):
         import time
 
         from smvwp import i18n
-        from smvwp.gui.scan_pages import LARGE_AGE
+        from smvwp.gui.files_page import LARGE_AGE
         from smvwp.gui.widgets import CellDelegate
 
         i18n.set_language("ko")
@@ -5012,7 +5012,7 @@ class PathTableTests(_GuiCase):
 
     def test_size_column_is_wide_enough_for_the_unit(self):
         from smvwp.gui import widgets
-        from smvwp.gui.scan_pages import LARGE_SIZE
+        from smvwp.gui.files_page import LARGE_SIZE
 
         self.page.resize(1500, 800)
         self.page.show()
@@ -5026,7 +5026,7 @@ class PathTableTests(_GuiCase):
     def test_growth_table_has_the_same(self):
         import time
 
-        from smvwp.gui.scan_pages import GROWTH_OWNER, GrowthPage
+        from smvwp.gui.growth_page import GROWTH_OWNER, GrowthPage
         from smvwp.nightly_scan import AccountScanSnapshot, StatusSnapshot
 
         page = GrowthPage()

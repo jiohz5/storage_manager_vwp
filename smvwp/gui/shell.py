@@ -32,7 +32,6 @@ from ..qt.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
     QToolButton,
     QVBoxLayout,
@@ -769,7 +768,6 @@ class ScanStatusCard(QFrame):
         self.buttons = QWidget()
         self.buttons.setLayout(buttons)
         buttons.setContentsMargins(0, 0, 0, 0)
-        self.buttons.setStyleSheet("background: transparent;")
         self.buttons.setVisible(False)
         box.addWidget(self.buttons)
         self._running = False
@@ -851,19 +849,12 @@ class Sidebar(QFrame):
         outer.setSpacing(0)
 
         # 세로가 모자라면(1080 화면에 창 띠) 메뉴만 굴린다 - 아래 상태 칸은 늘 보인다.
-        scroll = QScrollArea()
-        scroll.setObjectName("sidebarScroll")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         holder = QWidget()
-        holder.setObjectName("sidebarBody")
         body = QVBoxLayout(holder)
         body.setContentsMargins(12, 10, 12, 4)
         body.setSpacing(4)
-        scroll.setWidget(holder)
-        scroll.viewport().setAutoFillBackground(False)
-        outer.addWidget(scroll, 1)
+        self.menu_scroll = widgets.clear_scroll(holder)
+        outer.addWidget(self.menu_scroll, 1)
 
         # 상표
         brand = QHBoxLayout()
@@ -931,7 +922,6 @@ class Sidebar(QFrame):
 
         # 아래 - 스캔 상태와 이 장비·판·어둡게·언어
         foot = QWidget()
-        foot.setObjectName("sidebarFoot")
         foot_box = QVBoxLayout(foot)
         foot_box.setContentsMargins(12, 5, 12, 9)
         foot_box.setSpacing(6)
@@ -1142,7 +1132,6 @@ class PageHeader(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("pageHeader")
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(16)

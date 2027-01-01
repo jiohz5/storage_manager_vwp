@@ -201,7 +201,7 @@ class RunTreeTests(unittest.TestCase):
 
     def setUp(self):
         from tests.test_gui_smoke import _app
-        from smvwp.gui.scan_pages import RunsPage
+        from smvwp.gui.runs_page import RunsPage
 
         _app()
         i18n.set_language("ko")
@@ -218,7 +218,7 @@ class RunTreeTests(unittest.TestCase):
 
     def test_rows_are_coloured_by_their_share_of_the_run(self):
         from smvwp.gui import theme, widgets
-        from smvwp.gui.scan_pages import IN_FOLDER, IN_SHARE, IN_SIZE, SHARE_LEVEL_ROLE
+        from smvwp.gui.runs_page import IN_FOLDER, IN_SHARE, IN_SIZE, SHARE_LEVEL_ROLE
         from smvwp.qt.QtCore import Qt
 
         panel = self.page.inside

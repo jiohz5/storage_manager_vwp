@@ -82,7 +82,7 @@ def _unread(page, account, found) -> None:
 def _pages():
     """`이름 -> (쪽 만들기, 보이기(쪽, 계정, 그 상태), 이름 칸)`."""
 
-    from smvwp.gui import people_page, recent_page, scan_pages, verify_page
+    from smvwp.gui import files_page, growth_page, people_page, recent_page, runs_page, verify_page
     from smvwp.gui.unread_page import COL_PATH, UnreadPage
 
     def snapshot(found):
@@ -94,15 +94,15 @@ def _pages():
         "recent": (recent_page.RecentPage,
                    lambda page, account, found: page.show_history(snapshot(found).recent, account, now=NOW),
                    recent_page.RECENT_PATH),
-        "growth": (scan_pages.GrowthPage,
-                   lambda page, account, found: page.show_account(snapshot(found), account), scan_pages.GROWTH_PATH),
-        "large": (scan_pages.LargeFilesPage,
-                  lambda page, account, found: page.show_account(snapshot(found), account), scan_pages.LARGE_PATH),
-        "dirs": (scan_pages.LargeDirsPage,
-                 lambda page, account, found: page.show_account(snapshot(found), account), scan_pages.DIR_PATH),
-        "runs": (scan_pages.RunsPage,
+        "growth": (growth_page.GrowthPage,
+                   lambda page, account, found: page.show_account(snapshot(found), account), growth_page.GROWTH_PATH),
+        "large": (files_page.LargeFilesPage,
+                  lambda page, account, found: page.show_account(snapshot(found), account), files_page.LARGE_PATH),
+        "dirs": (files_page.LargeDirsPage,
+                 lambda page, account, found: page.show_account(snapshot(found), account), files_page.DIR_PATH),
+        "runs": (runs_page.RunsPage,
                  lambda page, account, found: page.show_account(snapshot(found), account, [ACCOUNT]),
-                 scan_pages.RUN_NAME),
+                 runs_page.RUN_NAME),
         "people": (people_page.PeoplePage,
                    lambda page, account, found: page.show_account(snapshot(found), account), people_page.PEOPLE_NAME),
         "verify": (verify_page.VerifyPage,
@@ -203,7 +203,7 @@ class PageLayoutTests(unittest.TestCase):
     def test_the_accounts_page_keeps_its_names_too(self):
         """계정별 - 재는 중 · 끝남 · 대기가 섞여 칸이 가장 많을 때."""
 
-        from smvwp.gui.scan_pages import SCAN_ACCT_NAME, AccountsPage
+        from smvwp.gui.accounts_page import SCAN_ACCT_NAME, AccountsPage
 
         accounts = [config_module.Account(name=f"soc_alpha_project_{at:02d}", path=f"/user/vol{at}", account_id=f"a{at}",
                                           kind="backup" if at == 8 else "project") for at in range(9)]

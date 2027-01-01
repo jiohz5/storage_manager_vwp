@@ -418,7 +418,6 @@ class ScanTab(QFrame):
 
         # 계정 고르기 - 창에서는 화면 머리 오른쪽에 선다 (`lend_account_bar`).
         self.account_bar = QWidget()
-        self.account_bar.setObjectName("accountBar")
         strip = QHBoxLayout(self.account_bar)
         strip.setContentsMargins(0, 0, 0, 0)
         strip.setSpacing(8)
@@ -436,7 +435,6 @@ class ScanTab(QFrame):
         strip.addWidget(self.scan_account_combo, 0, Qt.AlignVCenter)
         strip.addWidget(self.tree_btn, 0, Qt.AlignVCenter)
         self._pages_head_holder = QWidget()
-        self._pages_head_holder.setObjectName("accountBar")
         self._pages_head = QHBoxLayout(self._pages_head_holder)
         self._pages_head.setContentsMargins(0, 0, 0, 0)
         self._pages_head.addStretch(1)
@@ -444,7 +442,6 @@ class ScanTab(QFrame):
         pages_box.addWidget(self._pages_head_holder)
 
         self.detail_stack = QStackedWidget()
-        self.detail_stack.setObjectName("subPages")
         pages_box.addWidget(self.detail_stack, 1)
         from .shell import PageFade
 

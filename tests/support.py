@@ -146,6 +146,35 @@ def caption_shown(label) -> str:
     return QLabel.text(label) + "\n" + label.toolTip()
 
 
+def boxes_on(widget) -> list:
+    """`widget` 안에서 카드 위에 **창 바탕색 네모** 로 뜬 것들의 이름 - 안쪽 네 귀퉁이는 창 바탕색인데 바로 바깥은 아니다.
+
+    앱 전체 규칙(`QWidget {background: 창 바탕}`)이 카드에 얹은 것에도 걸려, 밝은 화면에서는 회색 · 어두운 화면에서는
+    검은 네모가 된다. 라벨만 빼 두어 체크 칸 · 펼침 단추 · 스크롤바 자리 · 굴리는 판이 그랬다 (2027-01 화면 점검)."""
+
+    from smvwp.gui import theme
+    from smvwp.qt.QtCore import QPoint, QRect
+    from smvwp.qt.QtGui import QColor
+    from smvwp.qt.QtWidgets import QWidget
+
+    image, ground = widget.grab().toImage(), QColor(theme.BG).rgb()
+    whole = QRect(0, 0, image.width(), image.height())
+    found = []
+    for child in widget.findChildren(QWidget):
+        seen = child.visibleRegion().boundingRect()
+        if not child.isVisible() or seen.width() < 8 or seen.height() < 8:
+            continue
+        at = QRect(child.mapTo(widget, seen.topLeft()), seen.size()).adjusted(2, 2, -2, -2)
+        inside = (at.topLeft(), at.topRight(), at.bottomLeft(), at.bottomRight())
+        outside = [point for point in (QPoint(at.left() - 4, at.center().y()), QPoint(at.right() + 4, at.center().y()),
+                                       QPoint(at.center().x(), at.top() - 4), QPoint(at.center().x(), at.bottom() + 4))
+                   if whole.contains(point)]
+        if all(whole.contains(point) and image.pixel(point) == ground for point in inside) \
+                and sum(image.pixel(point) != ground for point in outside) >= max(1, len(outside) - 1):
+            found.append(f"{type(child).__name__} {child.objectName() or '-'} < {type(child.parentWidget()).__name__}")
+    return sorted(set(found))
+
+
 def round_of(*accounts, next_start=None):
     """이번 바퀴의 현황 하나 (`scan_overview.Overview`) - 쪽이 받는 것만.
 

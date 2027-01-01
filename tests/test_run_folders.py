@@ -335,7 +335,7 @@ class PageTests(_Case):
         self.save(2, SECOND, failed=["/acct/locked"])
         nightly_scan.save_summaries(self.data_dir, self.config)
         self.snapshot = nightly_scan.get_status_snapshot(self.data_dir, self.config)
-        from smvwp.gui.scan_pages import RunsPage
+        from smvwp.gui.runs_page import RunsPage
 
         self.page = RunsPage()
         self.page.retranslate()
@@ -346,17 +346,17 @@ class PageTests(_Case):
         return [table.item(row, column).text() for row in range(table.rowCount())]
 
     def test_one_line_per_run_with_its_total_and_change(self):
-        from smvwp.gui import scan_pages
+        from smvwp.gui import runs_page
 
         self.page.show_account(self.snapshot, self.config.accounts[0], self.config.accounts)
-        names = self.cells(scan_pages.RUN_NAME)
+        names = self.cells(runs_page.RUN_NAME)
         self.assertEqual(len(names), 6)
         self.assertEqual(names[0], "taskA / 00_run_a")
         self.assertIn("grp … y / 02_run_deep", names)
-        self.assertTrue(self.page.table.isColumnHidden(scan_pages.RUN_ACCOUNT))
-        changes = dict(zip(names, self.cells(scan_pages.RUN_CHANGE)))
+        self.assertTrue(self.page.table.isColumnHidden(runs_page.RUN_ACCOUNT))
+        changes = dict(zip(names, self.cells(runs_page.RUN_CHANGE)))
         self.assertEqual(changes["newtask / 00_run_n"], "새로 만들어짐")
-        sizes = dict(zip(names, self.cells(scan_pages.RUN_SIZE)))
+        sizes = dict(zip(names, self.cells(runs_page.RUN_SIZE)))
         self.assertEqual(sizes["old / 09_run_old"], "지워짐")
 
     def test_the_band_counts_new_grown_and_deleted(self):
@@ -372,12 +372,12 @@ class PageTests(_Case):
     def test_there_is_no_all_accounts_table(self):
         """2026-12-17 "항상 모든 것은 선택한 계정 내에서" - 계정 칸은 늘 숨고, 고른 계정의 run 만."""
 
-        from smvwp.gui import scan_pages
+        from smvwp.gui import runs_page
 
         other = config_module.Account(name="other", path="/acct", account_id="a1")
         self.page.show_account(self.snapshot, self.config.accounts[0], [self.config.accounts[0], other])
         self.assertFalse(hasattr(self.page, "all_check"))
-        self.assertTrue(self.page.table.isColumnHidden(scan_pages.RUN_ACCOUNT))
+        self.assertTrue(self.page.table.isColumnHidden(runs_page.RUN_ACCOUNT))
         self.assertEqual(self.page.table.rowCount(), 6)
 
     def test_the_list_can_be_handed_over(self):

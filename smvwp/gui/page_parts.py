@@ -1,6 +1,16 @@
 """상세 스캔 쪽들이 같이 쓰는 것 - 쪽 번호, 쪽의 틀, 칸 만들기, 못 읽은 곳 알약.
 
-여기는 어느 쪽도 모른다. 쪽 파일들이 이것을 쓰고, 이것은 쪽을 들여오지 않는다."""
+쪽 하나가 파일 하나다 (2027-01-02 에 `scan_pages.py` 2,874줄을 나눴다):
+
+| 파일 | 쪽 |
+|---|---|
+| `overview_page` · `summary_page` · `recent_page` | 현황 · 요약 · 최근 늘어난 곳 |
+| `accounts_page` · `guide_page` · `growth_page` | 계정별 · 정리 지침 · 용량 변화 |
+| `files_page` · `runs_page` | 큰 파일 · 큰 폴더, run 폴더별 · run 안 보기 |
+| `owners_page` · `people_page` · `verify_page` · `unread_page` | 사람별(표 · 모아 보기) · 검증별 · 못 읽은 곳 |
+
+**쪽은 그리기만 한다** - 무엇을 그릴지(스냅샷, 고른 계정)는 탭(`scan_tab`)이 넘겨 주고, 사람이 고른 것은 신호로
+알린다. 쪽은 다른 쪽도, 탭의 계정 고르기도 모른다. 여기는 어느 쪽도 들여오지 않는다."""
 
 from __future__ import annotations
 
@@ -89,7 +99,6 @@ def format_duration(seconds: float) -> str:
 def page_box(page: QWidget) -> QVBoxLayout:
     """쪽 하나의 틀. 위쪽 설명 한 줄 + 나머지 전부를 쓰는 내용."""
 
-    page.setObjectName("subPage")
     layout = QVBoxLayout(page)
     layout.setContentsMargins(0, 12, 0, 0)
     layout.setSpacing(8)

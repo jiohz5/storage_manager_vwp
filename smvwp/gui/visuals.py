@@ -61,7 +61,6 @@ class DeltaBar(QWidget):
         self._values: Optional[Tuple[int, int]] = None
         self.setFixedHeight(self.HEIGHT)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setStyleSheet("background: transparent;")
 
     def sizeHint(self) -> QSize:
         return QSize(320, self.HEIGHT)
@@ -121,7 +120,6 @@ class ShareStack(QWidget):
         self.setMouseTracking(True)
         self.setFixedHeight(self.HEIGHT)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setStyleSheet("background: transparent;")
 
     def sizeHint(self) -> QSize:
         return QSize(320, self.HEIGHT)
@@ -190,7 +188,6 @@ class CollectStrip(QWidget):
         self.chip = chip
         self.compact = False   # 좁은 표에서는 글자와 알약만 (`set_compact`)
         self.setToolTip(tooltip)
-        self.setStyleSheet("background: transparent;")
 
     def set_compact(self, compact: bool) -> None:
         if self.compact != compact:
@@ -272,7 +269,6 @@ class ChangeList(QWidget):
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setStyleSheet("background: transparent;")
 
     def set_rows(self, rows: Sequence[Tuple[str, str, int, str]]) -> None:
         self._rows = list(rows)

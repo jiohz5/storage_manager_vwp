@@ -205,7 +205,7 @@ class LargeByRunPageTests(unittest.TestCase):
     def setUp(self):
         _app()
         i18n.set_language("ko")
-        from smvwp.gui.scan_pages import LargeFilesPage
+        from smvwp.gui.files_page import LargeFilesPage
 
         self.page = LargeFilesPage()
         self.page.resize(1200, 700)
@@ -222,7 +222,7 @@ class LargeByRunPageTests(unittest.TestCase):
 
     def test_the_run_view_shows_one_row_per_run_with_its_total_and_count(self):
         from smvwp import formatting, path_check
-        from smvwp.gui import scan_pages
+        from smvwp.gui import files_page
 
         self.show()
         self.assertEqual(self.page.table.rowCount(), 4)
@@ -233,9 +233,9 @@ class LargeByRunPageTests(unittest.TestCase):
         self.assertEqual(table.rowCount(), 3)
         self.assertEqual(self.page.paths.path_at(0), RUN_A)
         self.assertFalse(self.page.paths.is_file_at(0), "터미널은 run 폴더에서")
-        self.assertEqual(table.horizontalHeaderItem(scan_pages.LARGE_PATH).text(), i18n.t("large.col.group"))
-        self.assertIn("2", table.item(0, scan_pages.LARGE_CHANGE).text())
-        self.assertEqual(table.item(0, scan_pages.LARGE_SIZE).text(), formatting.format_kb(11000))
+        self.assertEqual(table.horizontalHeaderItem(files_page.LARGE_PATH).text(), i18n.t("large.col.group"))
+        self.assertIn("2", table.item(0, files_page.LARGE_CHANGE).text())
+        self.assertEqual(table.item(0, files_page.LARGE_SIZE).text(), formatting.format_kb(11000))
         self.assertIn("run", self.page.caption.text())
 
     def test_asking_for_a_runs_files_goes_back_to_files_filtered_to_that_run(self):
@@ -288,7 +288,7 @@ class StatusStripTests(_GuiCase):
         super().tearDown()
 
     def test_table_pages_fold_the_status_card_to_one_line(self):
-        from smvwp.gui.scan_pages import TAB_LARGE, TAB_OVERVIEW, TAB_SUMMARY
+        from smvwp.gui.page_parts import TAB_LARGE, TAB_OVERVIEW, TAB_SUMMARY
 
         tab = self.tab
         for index in (TAB_OVERVIEW, TAB_SUMMARY):
@@ -304,7 +304,7 @@ class StatusStripTests(_GuiCase):
         self.assertLess(tab.status_card.sizeHint().height(), full - 30)
 
     def test_opening_the_details_stays_open_across_table_pages_until_folded(self):
-        from smvwp.gui.scan_pages import TAB_DIRS, TAB_LARGE, TAB_OVERVIEW
+        from smvwp.gui.page_parts import TAB_DIRS, TAB_LARGE, TAB_OVERVIEW
 
         tab = self.tab
         tab.show_page(TAB_LARGE)
@@ -318,7 +318,7 @@ class StatusStripTests(_GuiCase):
         self.assertTrue(tab.status_card.details.isVisibleTo(tab))
 
     def test_an_owner_chosen_on_a_table_opens_the_people_page(self):
-        from smvwp.gui.scan_pages import TAB_LARGE, TAB_OWNERS
+        from smvwp.gui.page_parts import TAB_LARGE, TAB_OWNERS
 
         tab = self.tab
         tab.show_page(TAB_LARGE)

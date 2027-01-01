@@ -27,7 +27,6 @@ from ..qt.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
     QTableWidgetItem,
     QVBoxLayout,
@@ -180,7 +179,6 @@ class GuidePage(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("subPage")
         self._guide: Optional[cleanup_guide.Guide] = None
         self._step = cleanup_guide.STEP_BACKED_UP
         self._items: List[cleanup_guide.GuideItem] = []
@@ -199,7 +197,6 @@ class GuidePage(QWidget):
         layout.addWidget(self.empty, 1)
 
         self.body = QWidget()
-        self.body.setObjectName("subPage")
         body = QHBoxLayout(self.body)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(14)
@@ -219,15 +216,9 @@ class GuidePage(QWidget):
             cards.addWidget(card)
         cards.addStretch(1)
         holder = QWidget()
-        holder.setObjectName("subPage")
         holder.setLayout(cards)
         # 카드 다섯 장이 창 최소 높이를 끌어올리지 않게 - 낮은 화면에서는 굴린다.
-        self.card_scroll = QScrollArea()
-        self.card_scroll.setWidgetResizable(True)
-        self.card_scroll.setFrameShape(QFrame.NoFrame)
-        self.card_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.card_scroll.setStyleSheet("QScrollArea { background: transparent; }")
-        self.card_scroll.setWidget(holder)
+        self.card_scroll = widgets.clear_scroll(holder)
         self.card_scroll.setFixedWidth(300)
         body.addWidget(self.card_scroll)
 

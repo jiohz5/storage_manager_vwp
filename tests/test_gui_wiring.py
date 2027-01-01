@@ -21,7 +21,7 @@ import unittest
 
 GUI = pathlib.Path(__file__).resolve().parent.parent / "smvwp" / "gui"
 
-# 상세 스캔의 쪽들 - 쪽 하나가 파일 하나 (`scan_pages.py` 는 이름만 모은 것).
+# 상세 스캔의 쪽들 - 쪽 하나가 파일 하나.
 PAGE_FILES = ("page_parts.py", "summary_page.py", "accounts_page.py", "growth_page.py", "files_page.py", "runs_page.py",
               "owners_page.py", "recent_page.py", "guide_page.py", "people_page.py", "verify_page.py", "unread_page.py")
 
@@ -191,15 +191,17 @@ class TabBoundaryTests(unittest.TestCase):
         for path in PAGE_FILES[1:]:
             self.assertNotIn(f"from .{path[:-3]} import", text)
 
-    def test_the_screens_import_a_page_from_its_own_file(self):
-        """`scan_pages` 는 시험과 옛 코드가 쓰는 이름 모음이다 - 화면 코드가 그것을 거치면 다시 한 덩이가 된다."""
+    def test_no_page_file_knows_another_page(self):
+        """쪽이 쪽을 들여오면 다시 한 덩이가 된다 - 같이 쓸 것은 `page_parts` 로, 쪽끼리 잇는 것은 탭(`scan_tab`)이."""
 
+        pages = {path[:-3] for path in PAGE_FILES[1:]}
         found = []
-        for path in sorted(GUI.glob("*.py")):
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                if isinstance(node, ast.ImportFrom) and (
-                        node.module == "scan_pages" or any(alias.name == "scan_pages" for alias in node.names)):
-                    found.append(f"{path.name}:{node.lineno}")
+        for path in sorted(pages):
+            for node in ast.walk(ast.parse(self._source(f"{path}.py"))):
+                names = [node.module] if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module \
+                    else [alias.name for alias in node.names] if isinstance(node, ast.ImportFrom) and node.level == 1 \
+                    else []
+                found += [(path, name) for name in names if name in pages and name != path]
         self.assertEqual(found, [])
 
     def test_main_window_does_not_reach_into_scan_widgets(self):

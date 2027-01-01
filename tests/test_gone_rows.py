@@ -35,7 +35,7 @@ class GoneRowTests(unittest.TestCase):
     def setUp(self):
         from tests.test_gui_smoke import _app
         from smvwp.gui import path_actions
-        from smvwp.gui.scan_pages import LargeFilesPage
+        from smvwp.gui.files_page import LargeFilesPage
 
         _app()
         i18n.set_language("ko")
@@ -61,7 +61,7 @@ class GoneRowTests(unittest.TestCase):
 
     def wait_owners(self):
         from tests.test_gui_smoke import _app
-        from smvwp.gui.scan_pages import LARGE_OWNER
+        from smvwp.gui.files_page import LARGE_OWNER
 
         table = self.page.table
         deadline = time.monotonic() + 5
@@ -85,7 +85,7 @@ class GoneRowTests(unittest.TestCase):
 
     def test_the_gone_row_is_struck_through_and_says_so(self):
         from smvwp.gui import path_actions, theme
-        from smvwp.gui.scan_pages import LARGE_AGE, LARGE_OWNER, LARGE_PATH, LARGE_SIZE
+        from smvwp.gui.files_page import LARGE_AGE, LARGE_OWNER, LARGE_PATH, LARGE_SIZE
 
         self.show()
         self.wait_owners()
@@ -106,7 +106,7 @@ class GoneRowTests(unittest.TestCase):
     def test_drawn_again_the_gone_row_goes_last_and_out_of_the_total(self):
         """다시 그리면 (화면은 기억의 판이 바뀌면 다시 그린다) 새로고침에서 본 것과 같게."""
 
-        from smvwp.gui.scan_pages import LARGE_PATH, LARGE_SIZE
+        from smvwp.gui.files_page import LARGE_PATH, LARGE_SIZE
 
         version = path_check.version()
         self.show()
@@ -129,7 +129,7 @@ class GoneRowTests(unittest.TestCase):
 
     def test_a_path_that_came_back_is_no_longer_struck(self):
         from smvwp.gui import path_actions
-        from smvwp.gui.scan_pages import LARGE_PATH
+        from smvwp.gui.files_page import LARGE_PATH
 
         self.show()
         self.wait_owners()

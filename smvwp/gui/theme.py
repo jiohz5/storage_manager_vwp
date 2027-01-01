@@ -785,17 +785,15 @@ def stylesheet(arrows: "dict | None" = None) -> str:
     danger_face, danger_top, danger_bottom = _raised(DANGER_SOFT, raised["danger"])
     return _arrow_rules(arrows or {}) + _hue_rules() + f"""
 /* ---------- 전역 ---------- */
+/* 바탕은 창만 칠한다. 모든 위젯에 창 바탕을 주었더니 카드에 얹은 판 · 체크 칸 · 펼침 단추 · 스크롤바 자리마다 창 바탕색
+   네모가 떴고(어두운 화면에서는 검은 네모), 그때마다 그 위젯에 '투명' 을 적어 마흔 곳이 넘었다 (2027-01 화면 점검). */
 QWidget {{
-    background: {BG};
     color: {TEXT};
     font-family: {stack};
     font-size: {FONT_BODY}px;
 }}
 QMainWindow, QDialog {{ background: {BG}; }}
-
-/* 라벨은 자기 배경을 칠하지 않는다. 위의 QWidget 규칙을 그대로 두면 카드
-   위에 얹힌 글자마다 창 배경색 띠가 깔려 줄무늬처럼 보인다. */
-QLabel {{ background: transparent; }}
+QAbstractScrollArea::corner {{ background: transparent; border: none; }}
 
 /* 알림·펼친 메뉴처럼 떠 있는 것 - 위 테두리를 밝게 (그림자는 `visuals.float_shadow`). */
 QToolTip {{
@@ -1109,9 +1107,6 @@ QTabBar#subTabs::tab:selected {{
 }}
 QTabBar#subTabs::tab:hover:!selected {{ color: {TEXT}; }}
 QFrame#subTabsRule {{ background: {BORDER}; border: none; }}
-/* 하위 탭의 쪽들은 카드의 면을 그대로 쓴다. 전역 `QWidget` 규칙을 두면
-   쪽마다 창 배경색이 깔려 카드 안에 판이 하나 더 생긴다. */
-QStackedWidget#subPages, QWidget#subPage {{ background: transparent; }}
 
 /* ---------- 머리줄 (홈·상세 스캔 이동) ---------- */
 QFrame#nav {{ background: {INPUT_BG}; border: 1px solid {BORDER}; border-top-color: {EDGE_DARK}; border-radius: 12px; }}
@@ -1146,6 +1141,11 @@ QToolButton#disclosure {{
     color: {TEXT};
 }}
 QToolButton#disclosure:hover {{ color: {ACCENT}; }}
+/* 상태 카드의 '자세히' - 옆 단추들과 높이가 같고 더 조용하다 */
+QToolButton#statusToggle {{
+    border: none; border-radius: 8px; padding: 7px 8px; color: {TEXT_MUTED}; font-weight: {WEIGHT_BOLD};
+}}
+QToolButton#statusToggle:hover {{ background: {ACCENT_SOFT}; color: {ACCENT}; }}
 
 /* ---------- 진행 막대 ---------- */
 /* 가라앉은 홈에 밝게 차오르는 막대. 얇게 둬서 "일하는 중"만 알린다. */
@@ -1187,9 +1187,7 @@ QFrame#sidebar {{
     background: {sidebar_face};
     border: none; border-right: 1px solid {SIDEBAR_EDGE};
 }}
-QScrollArea#sidebarScroll, QWidget#sidebarBody, QWidget#sidebarFoot,
-QWidget#pageHeader, QWidget#mainArea, QFrame#scanArea, QWidget#accountBar,
-QWidget#statusDetails {{ background: transparent; border: none; }}
+QFrame#scanArea {{ background: transparent; border: none; }}
 QLabel#navGroup {{ color: {TEXT_FAINT}; font-size: {FONT_CAPTION}px; font-weight: {WEIGHT_BOLD}; }}
 QLabel#brandName {{ color: {TEXT}; font-size: {FONT_SUBTITLE}px; font-weight: {WEIGHT_HEAVY}; }}
 QLabel#navStatusTitle {{ color: {TEXT}; font-size: {FONT_CAPTION + 1}px; font-weight: {WEIGHT_BOLD}; }}

@@ -17,7 +17,7 @@ from typing import Callable, List, Optional, Sequence, Set, Tuple
 
 from ..qt.QtCore import QLineF, QRectF, Qt, pyqtSignal
 from ..qt.QtGui import QColor, QPainter, QPainterPath, QPen
-from ..qt.QtWidgets import QFrame, QScrollArea, QSizePolicy, QToolTip, QWidget
+from ..qt.QtWidgets import QScrollArea, QSizePolicy, QToolTip, QWidget
 
 from .. import formatting, i18n, loadreport, scan_window
 from . import theme, widgets
@@ -60,8 +60,6 @@ class DayChart(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("dayChart")
-        self.setStyleSheet("QWidget#dayChart { background: transparent; }")
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -369,13 +367,8 @@ class DayScroll(QScrollArea):
     def __init__(self, chart: DayChart, parent=None):
         super().__init__(parent)
         self._chart = chart
-        self.setWidgetResizable(True)
-        self.setFrameShape(QFrame.NoFrame)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        widgets.clear_scroll(chart, area=self)
         self.setAlignment(Qt.AlignTop)
-        self.setStyleSheet("QScrollArea { background: transparent; }")
-        self.viewport().setStyleSheet("background: transparent;")
-        self.setWidget(chart)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 규약
         super().resizeEvent(event)
@@ -390,8 +383,6 @@ class HourAxis(QWidget):
 
     def __init__(self, chart: DayChart, parent=None):
         super().__init__(parent)
-        self.setObjectName("hourAxis")
-        self.setStyleSheet("QWidget#hourAxis { background: transparent; }")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setFixedHeight(self.HEIGHT)
         self._chart = chart

@@ -67,7 +67,7 @@ class AccountsBandTests(unittest.TestCase):
     def test_the_accounts_band_shows_the_pass_not_a_sum_of_their_sizes(self):
         _app()
         i18n.set_language("ko")
-        from smvwp.gui.scan_pages import AccountsPage
+        from smvwp.gui.accounts_page import AccountsPage
 
         page = AccountsPage()
         try:

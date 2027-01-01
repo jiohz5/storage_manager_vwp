@@ -215,7 +215,7 @@ class StatusTests(_Scanned):
         """'처음 잰 때부터 끝낸 때까지 28시간' 만 말하던 카드 - 밤을 건너면 실제로 잰 시간보다 훨씬 길다."""
 
         _app()
-        from smvwp.gui.scan_pages import SummaryPage
+        from smvwp.gui.summary_page import SummaryPage
 
         page = SummaryPage()
         self.addCleanup(page.deleteLater)
@@ -322,7 +322,7 @@ class SharedShareTests(unittest.TestCase):
     def test_the_accounts_page_band_goes_by_time_or_by_folders(self):
         _app()
         i18n.set_language("ko")
-        from smvwp.gui.scan_pages import AccountsPage
+        from smvwp.gui.accounts_page import AccountsPage
 
         page = AccountsPage()
         self.addCleanup(page.deleteLater)

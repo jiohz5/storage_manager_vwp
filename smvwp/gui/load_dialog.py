@@ -337,8 +337,6 @@ class LoadDialog(QDialog):
 
         # 우리 스캔이 얹은 것 - 스캔 중과 없을 때를 나란히 (`loadreport.split_by_scan`).
         self.impact_row = QWidget()
-        self.impact_row.setObjectName("impactRow")
-        self.impact_row.setStyleSheet("QWidget#impactRow { background: transparent; }")
         impact = QHBoxLayout(self.impact_row)
         impact.setContentsMargins(0, 0, 0, 0)
         impact.setSpacing(6)

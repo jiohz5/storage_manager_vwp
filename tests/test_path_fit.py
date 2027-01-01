@@ -150,7 +150,7 @@ class CellTests(unittest.TestCase):
 
     def test_the_summary_names_the_run_of_a_common_file_name(self):
         from smvwp import scan_digest
-        from smvwp.gui.scan_pages import SummaryPage
+        from smvwp.gui.summary_page import SummaryPage
 
         finding = SimpleNamespace(kind=scan_digest.FINDING_LARGE_FILE, account="cae",
                                   path="/ifs/p/users/kim/m/05_run_1215_case02/output/d3plot01",

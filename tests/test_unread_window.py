@@ -39,7 +39,7 @@ class WindowTests(_GuiCase):
         self.tab.select_account(self.proj.account_id)
 
     def item(self):
-        from smvwp.gui.scan_pages import TAB_UNREAD
+        from smvwp.gui.page_parts import TAB_UNREAD
 
         return self.window.sidebar.scan_items[TAB_UNREAD]
 
@@ -69,7 +69,7 @@ class WindowTests(_GuiCase):
         self.assertEqual(self.item().toolTip(), "")
 
     def test_the_page_lists_the_night_that_just_ran(self):
-        from smvwp.gui.scan_pages import TAB_UNREAD
+        from smvwp.gui.page_parts import TAB_UNREAD
 
         self.go(TAB_UNREAD)
         self.assertEqual(self.shown(), ["secret", ".", ".snapshot", "run/.cache"])
@@ -82,7 +82,7 @@ class WindowTests(_GuiCase):
         self.assertTrue(page.body.isHidden())
 
     def test_the_summary_leads_to_each_list(self):
-        from smvwp.gui.scan_pages import TAB_SUMMARY, TAB_UNREAD
+        from smvwp.gui.page_parts import TAB_SUMMARY, TAB_UNREAD
 
         self.go(TAB_SUMMARY)
         summary = self.tab.summary_page
@@ -95,7 +95,7 @@ class WindowTests(_GuiCase):
         self.assertEqual(self.shown(), ["secret"])
 
     def test_the_finding_leads_here(self):
-        from smvwp.gui.scan_pages import FINDING_TABS, TAB_UNREAD
+        from smvwp.gui.page_parts import FINDING_TABS, TAB_UNREAD
 
         self.assertEqual({FINDING_TABS[kind] for kind in (scan_digest.FINDING_FAILED, scan_digest.FINDING_PARTIAL)},
                          {TAB_UNREAD}, "용량 변화 쪽에는 어디인지가 없다")
@@ -103,7 +103,7 @@ class WindowTests(_GuiCase):
     def test_the_overview_says_it_for_every_account_and_leads_here(self):
         from smvwp.gui.overview_page import COL_ACCOUNT, COL_UNREAD
         from smvwp.gui.overview_widgets import Chip
-        from smvwp.gui.scan_pages import TAB_OVERVIEW, TAB_UNREAD
+        from smvwp.gui.page_parts import TAB_OVERVIEW, TAB_UNREAD
 
         self.tab.select_account(self.bak.account_id)
         self.tab.show_page(TAB_OVERVIEW)
@@ -122,7 +122,8 @@ class WindowTests(_GuiCase):
     def test_the_other_pages_say_the_same_number(self):
         """'계정별' 은 '일부만 읽음 N곳', '용량 변화' 는 '덜 센 경로 N개' - 폴더 수라 이 쪽의 수와 달랐다."""
 
-        from smvwp.gui.scan_pages import SCAN_ACCT_NOTE, TAB_ACCOUNTS, TAB_GROWTH, TAB_OVERVIEW, TAB_UNREAD
+        from smvwp.gui.accounts_page import SCAN_ACCT_NOTE
+        from smvwp.gui.page_parts import TAB_ACCOUNTS, TAB_GROWTH, TAB_OVERVIEW, TAB_UNREAD
 
         self.tab.show_page(TAB_ACCOUNTS)
         table = self.tab.accounts_page.table

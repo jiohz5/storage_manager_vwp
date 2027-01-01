@@ -128,7 +128,6 @@ class SpeedDialog(QDialog):
         self.processes_check = QCheckBox(i18n.t("speed.field.scan_in_processes"))
         self.processes_check.setToolTip(i18n.t("speed.field.scan_in_processes.tip"))
         self.processes_check.setChecked(bool(self._settings.scan_in_processes))
-        self.processes_check.setStyleSheet("QCheckBox { background: transparent; }")
         grid.addWidget(self.processes_check, len(ROWS), 0, 1, 3)
         grid.setColumnStretch(2, 1)
         root.addWidget(card)

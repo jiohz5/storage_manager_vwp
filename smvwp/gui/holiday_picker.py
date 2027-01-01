@@ -94,8 +94,6 @@ class HolidayPicker(QWidget):
         super().__init__(parent)
         # 카드 면이 비치게 (색 없음). 이 위젯에만 - 이름 없이 걸면 자식인 메뉴 · 달력까지 번져
         # 날짜 칸이 투명(검정)이 됐다.
-        self.setObjectName("holidayPicker")
-        self.setStyleSheet("QWidget#holidayPicker { background: transparent; }")
         self._today = today
         self._days = set()
         self.calendar: Optional[QCalendarWidget] = None

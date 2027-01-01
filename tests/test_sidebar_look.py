@@ -34,7 +34,7 @@ class SidebarLookTests(unittest.TestCase):
 
     def sidebar(self):
         from smvwp.gui import shell
-        from smvwp.gui.scan_pages import TAB_KEYS
+        from smvwp.gui.page_parts import TAB_KEYS
 
         side = shell.Sidebar(TAB_KEYS, TOOLS)
         side.retranslate()
@@ -43,7 +43,7 @@ class SidebarLookTests(unittest.TestCase):
 
     def test_every_scan_page_has_its_own_icon(self):
         from smvwp.gui import icons
-        from smvwp.gui.scan_pages import TAB_KEYS
+        from smvwp.gui.page_parts import TAB_KEYS
 
         side = self.sidebar()
         names = [item.icon() for item in side.scan_items]

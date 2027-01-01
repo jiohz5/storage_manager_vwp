@@ -30,13 +30,11 @@ from ..qt.QtGui import QColor, QFont, QPainter
 from ..qt.QtWidgets import (
     QApplication,
     QDialog,
-    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -73,7 +71,6 @@ class BeforeAfterBar(QWidget):
         super().__init__(parent)
         self.pct = None
         self.after_pct = None
-        self.setStyleSheet("background: transparent;")
 
     def set_values(self, pct, after_pct=None) -> None:
         self.pct = pct
@@ -205,7 +202,6 @@ class StepList(QWidget):
             body.setTextInteractionFlags(Qt.TextSelectableByMouse)
             row.addWidget(body, 1)
             holder = QWidget()
-            holder.setObjectName("subPage")
             holder.setLayout(row)
             row.setContentsMargins(0, 0, 0, 0)
             self._box.addWidget(holder)
@@ -273,7 +269,6 @@ class ActionDialog(QDialog):
 
         # -- 왼쪽: 읽는 순서대로 ------------------------------------------
         text = QWidget()
-        text.setObjectName("subPage")
         text_box = QVBoxLayout(text)
         text_box.setContentsMargins(0, 0, 6, 0)
         text_box.setSpacing(6)
@@ -297,19 +292,12 @@ class ActionDialog(QDialog):
         text_box.addWidget(note)
         text_box.addStretch(1)
         # 글이 길어도 창이 늘지 않게 스크롤로 감싼다 (화면 세로가 1080 이다).
-        scroll = QScrollArea()
-        scroll.setObjectName("subPages")
-        scroll.setWidget(text)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setFixedWidth(TEXT_COLUMN_WIDTH)
-        self.text_scroll = scroll
-        body.addWidget(scroll)
+        self.text_scroll = widgets.clear_scroll(text)
+        self.text_scroll.setFixedWidth(TEXT_COLUMN_WIDTH)
+        body.addWidget(self.text_scroll)
 
         # -- 오른쪽: 근거와 확인 명령 ---------------------------------------
         self.right_panel = QWidget()
-        self.right_panel.setObjectName("subPage")
         right = QVBoxLayout(self.right_panel)
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(8)
@@ -352,7 +340,6 @@ class ActionDialog(QDialog):
         # 근거 표가 없는 안내는 명령 칸이 위로 붙는다 - 표가 빠진 자리가 비어 명령이
         # 창 가운데에 떠 있었다.
         self.right_filler = QWidget()
-        self.right_filler.setObjectName("subPage")
         right.addWidget(self.right_filler, 1)
         body.addWidget(self.right_panel, 1)
 

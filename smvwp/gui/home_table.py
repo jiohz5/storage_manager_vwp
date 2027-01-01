@@ -598,7 +598,6 @@ class AccountTable(QTableWidget):
         '하는 중 950/1000' 이 '= 중 950/10(' 로 잘렸다)."""
 
         container = QWidget()
-        container.setStyleSheet("background: transparent;")
         box = QHBoxLayout(container)
         box.setContentsMargins(4, 8, 2, 8)
         box.setSpacing(0)   # 틈은 `_gap` 으로 - 좁으면 틈부터 없어진다

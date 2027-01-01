@@ -34,7 +34,6 @@ from ..qt.QtWidgets import (
     QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
@@ -191,7 +190,6 @@ class ReportsDialog(QDialog):
 
         self.tabs = QTabWidget()
         holder = QWidget()
-        holder.setObjectName("subPage")
         self.cards_box = QVBoxLayout(holder)
         self.cards_box.setContentsMargins(0, 8, 8, 8)
         self.cards_box.setSpacing(12)
@@ -204,12 +202,7 @@ class ReportsDialog(QDialog):
         self.empty_label.setWordWrap(True)
         self.cards_box.addWidget(self.empty_label)
         self.cards_box.addStretch(1)
-        self.view_scroll = QScrollArea()
-        self.view_scroll.setWidgetResizable(True)
-        self.view_scroll.setFrameShape(QFrame.NoFrame)
-        self.view_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.view_scroll.setStyleSheet("QScrollArea { background: transparent; }")
-        self.view_scroll.setWidget(holder)
+        self.view_scroll = widgets.clear_scroll(holder)
         self.tabs.addTab(self.view_scroll, i18n.t("reports.view.tab_view"))
 
         self.viewer = QPlainTextEdit()

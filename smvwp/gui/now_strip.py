@@ -230,8 +230,6 @@ class NowStrip(QWidget):
 
     def __init__(self, parent=None, strength: bool = True, share_bar: bool = False):
         super().__init__(parent)
-        self.setObjectName("nowStrip")
-        self.setStyleSheet("QWidget#nowStrip { background: transparent; }")
         self._strength = strength
         box = QVBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)

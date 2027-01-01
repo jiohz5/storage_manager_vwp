@@ -111,7 +111,6 @@ class StatusCard(QFrame):
         """접히는 몫."""
 
         self.details = QWidget()
-        self.details.setObjectName("statusDetails")
         box = QVBoxLayout(self.details)
         box.setContentsMargins(0, 2, 0, 0)
         box.setSpacing(6)

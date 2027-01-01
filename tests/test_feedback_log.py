@@ -223,12 +223,12 @@ class SidebarReportTests(_gui_case()):
         """1080 화면에서 위아래 패널·창 띠를 빼고도 남는 높이. 진단·오류 보고가 옆 메뉴를
         굴려야 보이면 빨간 숫자가 '눈에 띄게' 가 아니다."""
 
-        from smvwp.qt.QtWidgets import QApplication, QScrollArea
+        from smvwp.qt.QtWidgets import QApplication
 
         self.window.show()
         self.window.resize(1600, 900)
         QApplication.processEvents()
-        scroll = self.window.sidebar.findChild(QScrollArea, "sidebarScroll")
+        scroll = self.window.sidebar.menu_scroll
         item = self.window.sidebar.tool_items["report"]
         bottom = item.mapTo(scroll.widget(), item.rect().bottomLeft()).y()
         self.assertLessEqual(bottom, scroll.viewport().height(),

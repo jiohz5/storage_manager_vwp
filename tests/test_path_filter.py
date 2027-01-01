@@ -145,7 +145,7 @@ class LargeFilesSortTests(unittest.TestCase):
     def setUp(self):
         _app()
         i18n.set_language("ko")
-        from smvwp.gui.scan_pages import LargeFilesPage
+        from smvwp.gui.files_page import LargeFilesPage
 
         self.page = LargeFilesPage()
         self.page.resize(1200, 700)
@@ -166,7 +166,7 @@ class LargeFilesSortTests(unittest.TestCase):
 
     def test_sorting_is_on_and_starts_biggest_first(self):
         from smvwp import path_check
-        from smvwp.gui import scan_pages
+        from smvwp.gui import files_page
 
         with patch.object(path_check, "is_gone", return_value=False), \
                 patch.object(self.page.paths.owners, "request"):
@@ -174,7 +174,7 @@ class LargeFilesSortTests(unittest.TestCase):
         self.assertTrue(self.page.table.isSortingEnabled())
         self.assertEqual(self.names(), ["a.gds", "c.gds", "b.gds"])
         # 변화 칸으로 - 새로 오른 b 는 크기 전부(500)가 는 몫, c 는 600, a 는 100
-        self.page.table.sortItems(scan_pages.LARGE_CHANGE, Qt.DescendingOrder)
+        self.page.table.sortItems(files_page.LARGE_CHANGE, Qt.DescendingOrder)
         self.assertEqual(self.names(), ["c.gds", "b.gds", "a.gds"])
         with patch.object(path_check, "is_gone", return_value=False), \
                 patch.object(self.page.paths.owners, "request"):

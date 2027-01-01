@@ -70,7 +70,6 @@ class Sparkline(QWidget):
         self.setMinimumSize(SPARK_WIDTH, SPARK_HEIGHT)
         # 칸 위젯은 표(행 색) 위에 얹힌다 - 자기 바탕을 칠하면 '추세' 칸만 창 바탕색 띠가 된다
         # (표를 다시 그린 뒤에 그랬다 - 전역 `QWidget {background}` 규칙. `UsageBar` 와 같이).
-        self.setStyleSheet("background: transparent;")
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt 규약
         return QSize(SPARK_WIDTH + 2 * SPARK_INSET, SPARK_HEIGHT)

@@ -324,7 +324,6 @@ class MainWindow(QMainWindow):
         self._build_header()
         frame.addWidget(self.sidebar)
         main_area = QWidget()
-        main_area.setObjectName("mainArea")
         outer = QVBoxLayout(main_area)
         outer.setContentsMargins(theme.PAD_CARD + 8, 20, theme.PAD_CARD + 8, theme.PAD_CARD)
         outer.setSpacing(theme.GAP_SECTION + 2)

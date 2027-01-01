@@ -297,7 +297,6 @@ class WhyPanel(QFrame):
         middle.addWidget(self.boxes, 0, Qt.AlignTop)
         middle.addSpacing(1)
         self.middle = QWidget()
-        self.middle.setObjectName("subPage")
         self.middle.setLayout(middle)
         middle.setContentsMargins(0, 0, 0, 0)
         self.middle.setMinimumHeight(self.boxes.height())
@@ -364,7 +363,6 @@ class UnreadPage(QWidget):
         """`inspect` 를 주면 (시험) 그 자리에서 바로 권한을 읽는다 - 없으면 작업 스레드에서."""
 
         super().__init__(parent)
-        self.setObjectName("subPage")
         self._inspect = inspect
         self._data_dir = None
         self._account = None
@@ -392,12 +390,10 @@ class UnreadPage(QWidget):
         layout.addWidget(self.empty, 1)
 
         self.body = QWidget()
-        self.body.setObjectName("subPage")
         body = QVBoxLayout(self.body)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(8)
         lead = QWidget()
-        lead.setObjectName("subPage")
         row = QHBoxLayout(lead)
         row.setContentsMargins(0, 0, 0, 0)
         self.groups = Segmented([(key, "") for key in FILTERS])

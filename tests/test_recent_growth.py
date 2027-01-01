@@ -501,7 +501,7 @@ class PageTests(unittest.TestCase):
         self.assertEqual(self.texts(RECENT_PATH), ["sim/run7", "lib/big.gds"])
 
     def test_right_click_goes_to_the_accounts_growth_or_large_files(self):
-        from smvwp.gui.scan_pages import TAB_GROWTH, TAB_LARGE
+        from smvwp.gui.page_parts import TAB_GROWTH, TAB_LARGE
 
         chosen = []
         self.page.chosen.connect(lambda account_id, tab: chosen.append((account_id, tab)))
@@ -557,7 +557,7 @@ class PageTests(unittest.TestCase):
         self.assertTrue(lines[0].startswith("proj · "), lines[0])
 
     def test_the_scan_tab_has_it_right_after_the_summary(self):
-        from smvwp.gui.scan_pages import TAB_KEYS, TAB_RECENT, TAB_SUMMARY
+        from smvwp.gui.page_parts import TAB_KEYS, TAB_RECENT, TAB_SUMMARY
 
         self.assertEqual(TAB_KEYS[TAB_RECENT], "scan.tab.recent")
         self.assertEqual(TAB_RECENT, TAB_SUMMARY + 1)

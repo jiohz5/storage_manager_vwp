@@ -51,7 +51,7 @@ class SidebarPillTests(_GuiCase):
         )
 
     def runs_item(self):
-        from smvwp.gui.scan_pages import TAB_RUNS
+        from smvwp.gui.page_parts import TAB_RUNS
 
         return self.window.sidebar.scan_items[TAB_RUNS]
 
@@ -70,7 +70,7 @@ class SidebarPillTests(_GuiCase):
         self.assertIsNone(self.runs_item().badge())
 
     def test_other_items_stay_plain(self):
-        from smvwp.gui.scan_pages import TAB_RUNS
+        from smvwp.gui.page_parts import TAB_RUNS
 
         self.window._scan_tab._on_scan_status_ready(self.snapshot(new=2))
         for index, item in enumerate(self.window.sidebar.scan_items):

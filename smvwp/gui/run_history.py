@@ -44,7 +44,6 @@ class SpeedCell(QWidget):
 
     def __init__(self, text: str, speed, parent=None, chip=None):
         super().__init__(parent)
-        self.setStyleSheet("background: transparent;")
         box = QHBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(6)
@@ -66,7 +65,6 @@ class _Name(QWidget):
 
     def __init__(self, rows, colors: Dict[str, str], chosen, parent=None):
         super().__init__(parent)
-        self.setStyleSheet("background: transparent;")
         self.setMaximumWidth(self.WIDTH)
         box = QHBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
@@ -154,7 +152,6 @@ class HistoryBox(QFrame):
         box.addLayout(self.chart_box)
         self.chart: Optional[LaneChart] = None
         self.detail = QWidget()
-        self.detail.setStyleSheet("background: transparent;")
         self.grid = QGridLayout(self.detail)
         self.grid.setContentsMargins(0, 4, 0, 0)
         self.grid.setHorizontalSpacing(14)
@@ -240,7 +237,6 @@ class HistoryList(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setStyleSheet("background: transparent;")
         self.filter = Segmented([(NIGHTS, ""), (DAYS, "")])
         self.filter.chosen.connect(lambda _key: self._rebuild())
         self._box = QVBoxLayout(self)

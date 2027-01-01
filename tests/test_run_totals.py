@@ -173,7 +173,7 @@ class BandTests(unittest.TestCase):
         _app()
 
     def test_runs_left_out_are_shown_as_chips(self):
-        from smvwp.gui.scan_pages import RunsPage
+        from smvwp.gui.runs_page import RunsPage
 
         i18n.set_language("ko")
         page = RunsPage()

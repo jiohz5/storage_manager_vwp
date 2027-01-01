@@ -288,7 +288,6 @@ class AccountDetailDialog(QDialog):
         column.addWidget(rule)
 
         self.stack = QStackedWidget()
-        self.stack.setObjectName("subPages")
         column.addWidget(self.stack, 1)
         self.tabs.currentChanged.connect(self.stack.setCurrentIndex)
 
@@ -325,7 +324,6 @@ class AccountDetailDialog(QDialog):
 
     def _table(self, column_keys, tab_key: str) -> QTableWidget:
         page = QWidget()
-        page.setObjectName("subPage")
         box = QVBoxLayout(page)
         box.setContentsMargins(0, 10, 0, 0)
 

@@ -44,7 +44,6 @@ from ..qt.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QScrollArea,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -304,7 +303,6 @@ class OverviewPage(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("subPage")
         self._overview: Optional[scan_overview.Overview] = None
         self._settings = None
         self._config = None   # 하루 한 바퀴 카드가 계정의 볼륨을 본다 (`daily_pass`)
@@ -316,15 +314,10 @@ class OverviewPage(QWidget):
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.NoFrame)
-        self.scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        body = QWidget()
+        self.scroll = widgets.clear_scroll(body, sideways=True)
         outer.addWidget(self.scroll)
 
-        body = QWidget()
-        body.setObjectName("subPage")
-        self.scroll.setWidget(body)
         box = QVBoxLayout(body)
         box.setContentsMargins(4, 12, 8, 12)
 
@@ -364,7 +357,9 @@ class OverviewPage(QWidget):
         number.setSpacing(12)
         self.pass_percent = _label("display", "-")
         number.addWidget(self.pass_percent, 0, Qt.AlignBottom)
-        self.pass_counts = _label("muted")
+        # 영어의 '0 of 53 directories · 0 of 9 accounts done' 이 1280 창에서 쪽 전체를 옆으로 밀었다 - 이 글이 먼저 준다.
+        self.pass_counts = widgets.ElidedLabel(natural_max=420)
+        self.pass_counts.setObjectName("muted")
         number.addWidget(self.pass_counts, 0, Qt.AlignBottom)
         number.addStretch(1)
         left.addLayout(number)
@@ -408,12 +403,9 @@ class OverviewPage(QWidget):
         section.addLayout(_head("clock", self.hours_title, self.hours_tip))
         self.hours_grid = HourGrid()
         self.hours_grid.account_clicked.connect(self.account_selected.emit)
-        self.hours_scroll = QScrollArea()
-        self.hours_scroll.setFrameShape(QFrame.NoFrame)
+        self.hours_scroll = widgets.clear_scroll(self.hours_grid, sideways=True)
         self.hours_scroll.setWidgetResizable(False)
-        self.hours_scroll.setStyleSheet("QScrollArea { background: transparent; }")
         self.hours_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.hours_scroll.setWidget(self.hours_grid)
         section.addWidget(self.hours_scroll)
         self.hours_empty = _label("caption", wrap=True)
         section.addWidget(self.hours_empty)
@@ -1429,7 +1421,6 @@ def _stack_cell(top, below=(), tip: str = "") -> QWidget:
     """표 칸 두 줄 - 위에 글 · 알약, 아래에 흐린 글 · 알약이나 막대 (`top` · `below` 는 위젯들). 툴팁은 칸 전체에."""
 
     container = QWidget()
-    container.setStyleSheet("background: transparent;")
     box = QVBoxLayout(container)
     box.setContentsMargins(4, 2, 4, 2)
     box.setSpacing(3)
@@ -1456,7 +1447,6 @@ def _chip_cell(text: str, kind: str, note: str = "", tip: str = "", note_first: 
     """표 칸 - 알약 하나, `note` 면 옆에 흐린 글 (`note_first` 면 글 먼저). 툴팁은 칸 전체에."""
 
     container = QWidget()
-    container.setStyleSheet("background: transparent;")
     box = QHBoxLayout(container)
     box.setContentsMargins(4, 6, 4, 6)
     box.setSpacing(6)

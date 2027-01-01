@@ -210,10 +210,10 @@ class ScreenTests(unittest.TestCase):
         return SimpleNamespace(**values)
 
     def test_the_warning_chip_names_the_reason_and_the_tooltip_the_place(self):
-        from smvwp.gui import scan_pages
+        from smvwp.gui import page_parts
 
         account = SimpleNamespace(account_id="a", name="eda", path="/data/eda")
-        (text, kind, tip), = scan_pages.missing_chips(self._entry(), account)
+        (text, kind, tip), = page_parts.missing_chips(self._entry(), account)
         self.assertEqual((text, kind), ("못 읽은 곳 6 · 권한 없음", "tier_warn"))
         self.assertIn("proj", tip)
         self.assertIn("locked", tip)
@@ -223,37 +223,37 @@ class ScreenTests(unittest.TestCase):
     def test_only_small_places_are_a_quiet_reference(self):
         """2026-12-21 사용자 "1GB 미만이면 그냥 참고 차원으로" - 이 화면들은 그 뒤에도 '일부만 읽음' 으로 알렸다."""
 
-        from smvwp.gui import scan_pages
+        from smvwp.gui import page_parts
 
         account = SimpleNamespace(account_id="a", name="eda", path="/data/eda")
         entry = self._entry(partial_details=[("/data/eda/proj", self.message, 200 * 1024)])
-        (text, kind, _tip), = scan_pages.missing_chips(entry, account)
+        (text, kind, _tip), = page_parts.missing_chips(entry, account)
         self.assertEqual((text, kind), ("참고 · 못 연 곳 6 · 권한 없음", "soft"))
-        self.assertEqual(scan_pages.missing_chips(self._entry(partial_paths=[], partial_details=[]), account), [])
+        self.assertEqual(page_parts.missing_chips(self._entry(partial_paths=[], partial_details=[]), account), [])
 
     def test_a_folder_never_measured_says_why_too(self):
-        from smvwp.gui import scan_pages
+        from smvwp.gui import page_parts
 
         account = SimpleNamespace(account_id="a", name="eda", path="/data/eda")
         entry = self._entry(partial_paths=[], partial_details=[], failed_count=1,
                             failed_paths=[("/data/eda/flat", "900초 내에 끝나지 않았고 하위 디렉터리도 없습니다")])
-        (text, _kind, tip), = scan_pages.missing_chips(entry, account)
+        (text, _kind, tip), = page_parts.missing_chips(entry, account)
         self.assertEqual(text, "못 읽은 곳 1 · 시간 초과")
         self.assertIn("/data/eda/flat", tip)
         self.assertNotIn("제외", tip, "폴더 하나를 스캔에서 빼는 설정은 없다")
 
     def test_an_old_view_without_details_still_counts(self):
-        from smvwp.gui import scan_pages
+        from smvwp.gui import page_parts
 
         account = SimpleNamespace(account_id="a", name="eda", path="/data/eda")
         entry = self._entry()
         del entry.partial_details
-        (text, _kind, tip), = scan_pages.missing_chips(entry, account)
+        (text, _kind, tip), = page_parts.missing_chips(entry, account)
         self.assertEqual(text, "못 읽은 곳 1", "'기타' 는 아무 말도 아니다")
         self.assertIn("proj", tip)
 
     def test_the_account_table_and_band_carry_the_details(self):
-        from smvwp.gui.scan_pages import AccountsPage, SCAN_ACCT_NOTE
+        from smvwp.gui.accounts_page import SCAN_ACCT_NOTE, AccountsPage
 
         page = AccountsPage()
         self.addCleanup(page.deleteLater)

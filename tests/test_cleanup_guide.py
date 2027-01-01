@@ -419,7 +419,7 @@ class RunsBackupColumnTests(_Gui):
     """run 폴더 표의 백업 칸 - run/BACKUP 아래가 백업 쪽 계정에 있나."""
 
     def page(self):
-        from smvwp.gui.scan_pages import RunsPage
+        from smvwp.gui.runs_page import RunsPage
 
         page = RunsPage()
         self.addCleanup(page.close)
@@ -429,20 +429,20 @@ class RunsBackupColumnTests(_Gui):
         return page
 
     def cells(self, page, column):
-        from smvwp.gui import scan_pages
+        from smvwp.gui import runs_page
 
         table = page.table
-        names = [table.item(row, scan_pages.RUN_NAME).text() for row in range(table.rowCount())]
+        names = [table.item(row, runs_page.RUN_NAME).text() for row in range(table.rowCount())]
         return dict(zip(names, (table.item(row, column) for row in range(table.rowCount()))))
 
     def test_each_run_shows_its_backup_state(self):
-        from smvwp.gui import scan_pages
+        from smvwp.gui import runs_page
         from smvwp.gui.widgets import CellDelegate
 
         page = self.page()
         page.set_health([run_health(health.BACKED_UP, "/p/t/01_run_a", mirror="/b/2026/t/gds"),
                          run_health(health.MISSING, "/p/t/02_run_b", missing=["gds"])])
-        cells = self.cells(page, scan_pages.RUN_BACKUP)
+        cells = self.cells(page, runs_page.RUN_BACKUP)
         # 알약은 백업 계정 쪽 한 마디, 옆 말은 BACKUP 크기 · 백업 쪽 크기 · 덮은 비율 (2026-12-07)
         self.assertEqual(cells["t / 01_run_a"].data(CellDelegate.CHIP_ROLE),
                          ("백업 계정 확인", "tier_normal"))
@@ -455,14 +455,14 @@ class RunsBackupColumnTests(_Gui):
         self.assertEqual(cells["t / 03_run_c"].text(), i18n.t("common.none"))
 
     def test_partial_coverage_and_no_backup_dir_say_how_much(self):
-        from smvwp.gui import scan_pages
+        from smvwp.gui import runs_page
         from smvwp.gui.widgets import CellDelegate
 
         page = self.page()
         page.set_health([run_health(health.PARTIAL, "/p/t/01_run_a", mirror="/b/t", mirror_kb=60 * GB),
                          run_health(health.NO_BACKUP_DIR, "/p/t/02_run_b", backup_kb=None),
                          run_health(health.NO_LINK, "/p/t/03_run_c")])
-        cells = self.cells(page, scan_pages.RUN_BACKUP)
+        cells = self.cells(page, runs_page.RUN_BACKUP)
         self.assertEqual(cells["t / 01_run_a"].text(), "BACKUP 있음 100.0 GB · 백업 쪽 60.0 GB (60%)")
         self.assertEqual(cells["t / 02_run_b"].text(), "BACKUP 아직 없음")
         self.assertEqual(cells["t / 02_run_b"].data(CellDelegate.CHIP_ROLE)[0], "BACKUP 아직 없음")
@@ -474,7 +474,7 @@ class RunsBackupColumnTests(_Gui):
 
         from smvwp.qt.QtWidgets import QApplication
 
-        from smvwp.gui.scan_pages import RunsPage
+        from smvwp.gui.runs_page import RunsPage
 
         page = RunsPage()
         self.addCleanup(page.close)
@@ -497,9 +497,9 @@ class RunsBackupColumnTests(_Gui):
         self.assertGreaterEqual(page.table.height(), int(page.height() * 0.7))
 
     def test_without_the_check_the_column_is_empty(self):
-        from smvwp.gui import scan_pages
+        from smvwp.gui import runs_page
 
-        cells = self.cells(self.page(), scan_pages.RUN_BACKUP)
+        cells = self.cells(self.page(), runs_page.RUN_BACKUP)
         self.assertEqual({cell.text() for cell in cells.values()}, {i18n.t("common.none")})
 
 
@@ -517,7 +517,7 @@ class RunInsideTests(_Gui):
     ]
 
     def page(self):
-        from smvwp.gui.scan_pages import RunsPage
+        from smvwp.gui.runs_page import RunsPage
 
         page = RunsPage()
         self.addCleanup(page.close)
@@ -622,7 +622,7 @@ class OwnerArrivalTests(_Gui):
     def page(self, count):
         from unittest.mock import patch
 
-        from smvwp.gui.scan_pages import RunsPage
+        from smvwp.gui.runs_page import RunsPage
 
         page = RunsPage()
         self.addCleanup(page.close)
@@ -632,7 +632,7 @@ class OwnerArrivalTests(_Gui):
         return page, rows
 
     def owners(self, page):
-        from smvwp.gui.scan_pages import RUN_OWNER
+        from smvwp.gui.runs_page import RUN_OWNER
 
         return {page.table.item(row, RUN_OWNER).text() for row in range(page.table.rowCount())}
 
@@ -711,7 +711,7 @@ class ScanTabGuideTests(_Gui):
         """2026-12-08 '계정별 아래로 메뉴 위치 변경' - 예전에는 현황 바로 다음이었다. 계정 하나를
         고르는 쪽들(정리 지침·용량 변화·큰 파일·큰 폴더·run 폴더)이 계정별 아래에 모인다."""
 
-        from smvwp.gui.scan_pages import TAB_ACCOUNTS, TAB_GUIDE, TAB_KEYS
+        from smvwp.gui.page_parts import TAB_ACCOUNTS, TAB_GUIDE, TAB_KEYS
 
         # 최근 늘어난 곳(2026-12-16)은 모든 계정을 가로지르는 요약이라 요약 바로 다음.
         self.assertEqual(TAB_KEYS, [
@@ -733,7 +733,7 @@ class ScanTabGuideTests(_Gui):
         '모든 계정' 단추는 없다."""
 
         from smvwp.gui.guide_page import COL_ACCOUNT
-        from smvwp.gui.scan_pages import TAB_GUIDE
+        from smvwp.gui.page_parts import TAB_GUIDE
 
         page = self.tab.guide_page
         self.assertFalse(hasattr(page, "all_check"))
@@ -755,7 +755,7 @@ class ScanTabGuideTests(_Gui):
         self.assertEqual(self.tab._guide_account_id(), "b1")
 
     def test_the_guide_shows_the_confirmed_backup_of_a_linked_account(self):
-        from smvwp.gui.scan_pages import TAB_GUIDE
+        from smvwp.gui.page_parts import TAB_GUIDE
 
         self.tab.show_page(TAB_GUIDE)
         self.ready()
@@ -767,7 +767,7 @@ class ScanTabGuideTests(_Gui):
         """2026-12-18 사용자 "매칭 안 된 계정은 별도의 백업 계정을 쓰는 것이 아니니 관련 표현도 제거" -
         예전에는 연결이 없어도 백업처럼 보이는 계정에서 찾아 '백업 확인' 에 실었다."""
 
-        from smvwp.gui.scan_pages import TAB_GUIDE
+        from smvwp.gui.page_parts import TAB_GUIDE
 
         self.config.accounts[0].backup_account_id = ""
         self.tab.show_page(TAB_GUIDE)

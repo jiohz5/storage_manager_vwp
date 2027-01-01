@@ -16,7 +16,6 @@ from ..qt.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -294,18 +293,10 @@ class TonightCard(QFrame):
         # 계정 줄은 카드 안의 스크롤 칸에 - 밤에 도는 계정이 스물이 넘으면 줄들이 오른쪽 칸
         # 세로에 눌려 서로 겹쳐 잘렸다 (2026-12-15 실기). 칸 높이는 `HomeColumn.fit` 이 정한다.
         inner = QWidget()
-        inner.setObjectName("tonightList")
-        inner.setStyleSheet("QWidget#tonightList { background: transparent; }")
         self.rows = QVBoxLayout(inner)
         self.rows.setContentsMargins(0, 0, 0, 0)
         self.rows.setSpacing(6)
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setStyleSheet("QScrollArea { background: transparent; }")
-        self.scroll.viewport().setAutoFillBackground(False)
-        self.scroll.setWidget(inner)
+        self.scroll = widgets.clear_scroll(inner)
         box.addWidget(self.scroll)
 
     def set_note(self, text: str) -> None:
@@ -382,7 +373,6 @@ class TonightCard(QFrame):
     def _row(self, slot, item, color: str, now) -> QWidget:
         row = QWidget()
         # 카드 위에 얹히는 줄이라 자기 바탕(창 바탕색)을 그리면 회색 띠가 된다.
-        row.setStyleSheet("background: transparent;")
         box = QHBoxLayout(row)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(10)

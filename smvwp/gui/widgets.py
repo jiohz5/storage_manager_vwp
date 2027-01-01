@@ -23,6 +23,7 @@ from ..qt.QtWidgets import (
     QHeaderView,
     QLabel,
     QPlainTextEdit,
+    QScrollArea,
     QSizePolicy,
     QStyle,
     QStyledItemDelegate,
@@ -235,7 +236,6 @@ def badge_cell(tier: str, pct: Optional[float]) -> QWidget:
     container = QWidget()
     # 전역 QSS의 QWidget 배경(창 배경색)이 흰 표 위에 회색 사각형으로 찍히는
     # 것을 막는다. 행 강조 색도 이 칸에서만 끊기면 안 된다.
-    container.setStyleSheet("background: transparent;")
     box = QHBoxLayout(container)
     box.setContentsMargins(6, 3, 6, 3)
     box.addStretch(1)
@@ -452,6 +452,23 @@ class HangulCells(QSyntaxHighlighter):
         wide.setFontLetterSpacing(2 * cell - QFontMetrics(font).horizontalAdvance("가"))
         for match in found:
             self.setFormat(match.start(), match.end() - match.start(), wide)
+
+
+def clear_scroll(inner: QWidget, sideways: bool = False, area: Optional[QScrollArea] = None) -> QScrollArea:
+    """`inner` 를 굴리는 자리 - 테두리도 바탕도 없이, 세로로만 (`sideways` 면 옆으로도).
+
+    Qt 의 `setWidget` 은 안쪽 위젯이 제 바탕을 칠하게 해 둔다 - 카드에 얹으면 창 바탕색 판이 하나 더 뜬다. 여덟 곳이
+    같은 꾸밈 글을 베껴 쓰고도 지난밤 그림 뒤는 회색 띠였다 (어두운 화면에서는 검은 띠)."""
+
+    area = area or QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.NoFrame)
+    if not sideways:
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    area.setWidget(inner)
+    for each in (area.viewport(), inner):
+        each.setAutoFillBackground(False)
+    return area
 
 
 def dress_fixed(view, size: int = 0) -> None:
@@ -1203,7 +1220,6 @@ class UsageBar(QWidget):
         # 좁은 표에서는 막대를 접고 숫자와 알약만 남는다 (`paintEvent`).
         self.setMinimumWidth(self.TEXT_WIDTH + (self.PILL_WIDTH if self._pill else 0))
         # 칸 위젯은 표 배경 위에 얹히므로 자기 배경을 그리면 안 된다.
-        self.setStyleSheet("background: transparent;")
 
     def sizeHint(self) -> QSize:
         return QSize(self.TEXT_WIDTH + 90, 26)
@@ -1310,8 +1326,6 @@ class StatCard(QFrame):
         # 알약은 남는 폭만 쓴다 - 모자라면 뒤의 것부터 숨긴다 (`_fit_chips`). 알약이 카드를
         # 넓히면 카드 넷의 폭이 들쭉날쭉해지고 창 최소 폭이 커졌다.
         self.chip_box = QWidget()
-        self.chip_box.setObjectName("statChips")
-        self.chip_box.setStyleSheet("QWidget#statChips { background: transparent; }")
         self.chip_box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.chips = QHBoxLayout(self.chip_box)
         self.chips.setContentsMargins(0, 0, 0, 0)

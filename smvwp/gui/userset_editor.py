@@ -37,8 +37,6 @@ class UsersetEditor(QWidget):
 
     def __init__(self, accounts=(), parent=None):
         super().__init__(parent)
-        self.setObjectName("usersetEditor")
-        self.setStyleSheet("QWidget#usersetEditor { background: transparent; }")
         self._accounts = list(accounts or ())
         self._filling = False
         box = QVBoxLayout(self)

@@ -46,7 +46,7 @@ def _digest(findings=(), growth=(), status="completed"):
 class SummaryVisualTests(unittest.TestCase):
     def setUp(self):
         _app()
-        from smvwp.gui.scan_pages import SummaryPage
+        from smvwp.gui.summary_page import SummaryPage
 
         self.page = SummaryPage()
         self.page.resize(1200, 700)
@@ -111,7 +111,7 @@ class SummaryVisualTests(unittest.TestCase):
         self.assertFalse(rows[0].data(ActionDelegate.CARD_ROLE))
 
     def test_account_changes_stand_beside_the_findings_as_bars(self):
-        from smvwp.gui.scan_pages import TAB_GROWTH
+        from smvwp.gui.page_parts import TAB_GROWTH
 
         self.page.show_digest(_digest(growth=[
             ("eda_pnr", 1210 * GB, 133 * GB), ("cae_sim", 620 * GB, 41 * GB),
@@ -190,7 +190,7 @@ def _account(account_id, name, kind="project"):
 class AccountsVisualTests(unittest.TestCase):
     def setUp(self):
         _app()
-        from smvwp.gui.scan_pages import AccountsPage
+        from smvwp.gui.accounts_page import AccountsPage
 
         self.page = AccountsPage()
         self.page.resize(1200, 700)
@@ -224,7 +224,7 @@ class AccountsVisualTests(unittest.TestCase):
 
         from datetime import datetime
 
-        from smvwp.gui.scan_pages import (
+        from smvwp.gui.accounts_page import (
             SCAN_ACCT_ETA, SCAN_ACCT_LAST, SCAN_ACCT_MEASURED, SCAN_ACCT_PENDING, SCAN_ACCT_PROGRESS)
         from smvwp.gui.widgets import CellDelegate
 
@@ -249,7 +249,7 @@ class AccountsVisualTests(unittest.TestCase):
         self.assertEqual(self.page.band.chip_texts(), ["다음 바퀴 오늘 밤 22:00"])
 
     def test_progress_and_measured_cells_carry_bars(self):
-        from smvwp.gui.scan_pages import SCAN_ACCT_MEASURED, SCAN_ACCT_PROGRESS
+        from smvwp.gui.accounts_page import SCAN_ACCT_MEASURED, SCAN_ACCT_PROGRESS
         from smvwp.gui.widgets import CellDelegate
 
         table = self.page.table
@@ -273,7 +273,7 @@ class AccountsVisualTests(unittest.TestCase):
         self.assertLess(self.page.table.maximumHeight(), 400)
 
     def test_an_account_whose_path_was_not_seen_says_why(self):
-        from smvwp.gui.scan_pages import SCAN_ACCT_PROGRESS
+        from smvwp.gui.accounts_page import SCAN_ACCT_PROGRESS
         from smvwp.gui.widgets import CellDelegate
 
         self.page.show_accounts(SimpleNamespace(accounts=[_entry("a", 0, done=0, total=0)]), self.accounts[:1], False,
@@ -284,7 +284,7 @@ class AccountsVisualTests(unittest.TestCase):
         self.assertEqual(self.page.band.value.text(), "-")
 
     def test_kind_and_note_are_chips(self):
-        from smvwp.gui.scan_pages import SCAN_ACCT_KIND, SCAN_ACCT_NOTE
+        from smvwp.gui.accounts_page import SCAN_ACCT_KIND, SCAN_ACCT_NOTE
         from smvwp.gui.widgets import CellDelegate
 
         table = self.page.table
@@ -301,7 +301,7 @@ class AccountsVisualTests(unittest.TestCase):
 class AccountsBandLookTests(unittest.TestCase):
     def test_the_accounts_band_has_an_icon_and_colour(self):
         _app()
-        from smvwp.gui.scan_pages import AccountsPage
+        from smvwp.gui.accounts_page import AccountsPage
 
         page = AccountsPage()
         self.assertIsNotNone(page.band.icon_tile)
@@ -313,7 +313,7 @@ class GrowthBandTests(_GuiCase):
 
     def setUp(self):
         super().setUp()
-        from smvwp.gui.scan_pages import GrowthPage
+        from smvwp.gui.growth_page import GrowthPage
 
         self.page = GrowthPage()
         self.page.retranslate()

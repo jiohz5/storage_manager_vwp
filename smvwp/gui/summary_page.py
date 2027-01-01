@@ -7,13 +7,11 @@ from __future__ import annotations
 from ..qt.QtCore import Qt, pyqtSignal
 from ..qt.QtGui import QColor
 from ..qt.QtWidgets import (
-    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -93,12 +91,7 @@ class SummaryPage(QWidget):
         self.night_line = overview_widgets.RunTimeline()
         self.night_line.chosen.connect(lambda account_id: self.finding_chosen.emit(account_id, TAB_OVERVIEW))
         # 함께 돈 계정이 많으면 줄이 늘어 창을 밀지 않게 굴린다 (화면 1080 px 이하).
-        self.night_scroll = QScrollArea()
-        self.night_scroll.setWidgetResizable(True)
-        self.night_scroll.setFrameShape(QFrame.NoFrame)
-        self.night_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.night_scroll.setStyleSheet("QScrollArea { background: transparent; }")
-        self.night_scroll.setWidget(self.night_line)
+        self.night_scroll = widgets.clear_scroll(self.night_line)
         night.addWidget(self.night_scroll)
         self.night_box.setVisible(False)
         layout.addWidget(self.night_box)
@@ -159,18 +152,12 @@ class SummaryPage(QWidget):
         self.growth_list.chosen.connect(
             lambda row_id: self.finding_chosen.emit(self._account_id or row_id, TAB_GROWTH))
         holder = QWidget()
-        holder.setObjectName("subPage")
         holder_box = QVBoxLayout(holder)
         holder_box.setContentsMargins(0, 4, 6, 0)
         holder_box.addWidget(self.growth_list)
         holder_box.addStretch(1)
         # 계정이 많으면 막대가 창 최소 높이를 끌어올리지 않게 굴린다.
-        self.growth_scroll = QScrollArea()
-        self.growth_scroll.setWidgetResizable(True)
-        self.growth_scroll.setFrameShape(QFrame.NoFrame)
-        self.growth_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.growth_scroll.setStyleSheet("QScrollArea { background: transparent; }")
-        self.growth_scroll.setWidget(holder)
+        self.growth_scroll = widgets.clear_scroll(holder)
         right.addWidget(self.growth_scroll, 1)
         self.growth_empty = QLabel()
         self.growth_empty.setObjectName("muted")

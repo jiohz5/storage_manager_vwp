@@ -197,7 +197,7 @@ class RunOwnersTests(unittest.TestCase):
         i18n.set_language("ko")
 
     def test_filling_the_owners_measures_in_proportion_to_the_rows(self):
-        from smvwp.gui.scan_pages import RunsPage
+        from smvwp.gui.runs_page import RunsPage
 
         page = RunsPage()
         self.addCleanup(page.deleteLater)
@@ -295,7 +295,7 @@ class GrowthRefillTests(unittest.TestCase):
         i18n.set_language("ko")
 
     def test_showing_the_same_account_again_measures_in_proportion_to_the_rows(self):
-        from smvwp.gui.scan_pages import GrowthPage
+        from smvwp.gui.growth_page import GrowthPage
         from smvwp.nightly_scan import AccountScanSnapshot, StatusSnapshot
 
         gb = 1024 * 1024

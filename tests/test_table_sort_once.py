@@ -30,12 +30,12 @@ def _run_rows(count=ROWS):
 
 class RunTableTests(unittest.TestCase):
     def setUp(self):
-        from smvwp.gui import scan_pages
+        from smvwp.gui import runs_page
 
         _app()
         i18n.set_language("ko")
-        self.pages = scan_pages
-        self.page = scan_pages.RunsPage()
+        self.pages = runs_page
+        self.page = runs_page.RunsPage()
         self.addCleanup(self.page.deleteLater)
         self.page.paths.start_owners = lambda *args, **kwargs: None
         self.page.resize(1100, 700)

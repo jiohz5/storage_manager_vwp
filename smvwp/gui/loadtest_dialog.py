@@ -38,7 +38,6 @@ from ..qt.QtWidgets import (
     QLineEdit,
     QProgressBar,
     QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -46,7 +45,7 @@ from ..qt.QtWidgets import (
 from .. import config as config_module
 from .. import feedback, formatting, i18n, loadtest, scan_lock, server_spec
 from ..scheduler import ThreadWorker, emit_safely
-from . import dialogs, icons, theme, visuals
+from . import dialogs, icons, theme, visuals, widgets
 from .overview_widgets import Chip
 
 LEVEL_CHIPS = {"ok": "tier_normal", "watch": "tier_warn", "busy": "tier_alert"}
@@ -245,8 +244,6 @@ class _ChipRow(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("loadtestChips")
-        self.setStyleSheet("QWidget#loadtestChips { background: transparent; }")
         self._box = QHBoxLayout(self)
         self._box.setContentsMargins(0, 0, 0, 0)
         self._box.setSpacing(4)
@@ -331,8 +328,6 @@ class BestRow(QWidget):
     def __init__(self, period: str, parent=None):
         super().__init__(parent)
         self.period = period
-        self.setObjectName("loadtestBest")
-        self.setStyleSheet("QWidget#loadtestBest { background: transparent; }")
         box = QHBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(8)
@@ -374,8 +369,6 @@ class StepRow(QWidget):
     def __init__(self, step, parent=None):
         super().__init__(parent)
         self.step = step
-        self.setObjectName("loadtestRow")
-        self.setStyleSheet("QWidget#loadtestRow { background: transparent; }")
         box = QHBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(8)
@@ -900,12 +893,8 @@ class LoadTestDialog(QDialog):
         # 단계가 많으면(깊은 시험) 카드 안에서 스크롤 - 창이 1080 화면을 넘지 않게.
         # 옆으로도 - 문제 알약이 대여섯 붙은 줄은 창보다 길어 끝(상태 알약까지)이 잘렸다
         # (2026-12-15 실기). 옆 스크롤바가 뜨고 지는 것은 `_fit_rows` 가 높이에 넣는다.
-        self.rows_scroll = QScrollArea()
-        self.rows_scroll.setWidgetResizable(True)
-        self.rows_scroll.setFrameShape(QFrame.NoFrame)
-        self.rows_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.rows_scroll = widgets.clear_scroll(card, sideways=True)
         self.rows_scroll.horizontalScrollBar().installEventFilter(self)
-        self.rows_scroll.setWidget(card)
         self._rows_card = card
         for step in self._steps:
             self._add_row(step)

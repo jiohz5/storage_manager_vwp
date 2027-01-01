@@ -640,7 +640,7 @@ class SummaryButtonTests(unittest.TestCase):
     """요약의 '못 읽은 곳 N' · '뺀 곳 N' - 있을 때만, 누르면 그 쪽의 그 묶음."""
 
     def setUp(self):
-        from smvwp.gui.scan_pages import SummaryPage
+        from smvwp.gui.summary_page import SummaryPage
         from tests.test_gui_smoke import _app
 
         _app()
@@ -665,7 +665,7 @@ class SummaryButtonTests(unittest.TestCase):
         self.assertEqual(self.chosen, [unread.UNREAD, unread.SKIPPED])
 
     def test_thousands_are_easy_to_read(self):
-        from smvwp.gui.scan_pages import missing_chips
+        from smvwp.gui.page_parts import missing_chips
 
         self.page.show_unread(unread.Tally(unread=1234, minor=5678, skipped=2345))
         self.assertEqual((self.page.unread_button.text(), self.page.skipped_button.text()),

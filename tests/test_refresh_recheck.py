@@ -110,11 +110,11 @@ class RemovedRowsTests(_PathCase):
 
     def test_large_files_put_a_removed_file_last_and_out_of_the_total(self):
         from smvwp import large_files
-        from smvwp.gui import scan_pages
+        from smvwp.gui import files_page
 
         kept, away = self.touch("kept.bin"), self.removed("away.bin")
         path_check.recheck([kept, away])
-        page = scan_pages.LargeFilesPage()
+        page = files_page.LargeFilesPage()
         self.addCleanup(page.close)
         page.retranslate()
         files = large_files.build([(away, 500 * GB, None, True), (kept, 300 * GB, None, True)],
@@ -122,38 +122,38 @@ class RemovedRowsTests(_PathCase):
         page.show_files(files, "proj", str(self.root), 1000 * GB)
         table = page.table
         last = table.rowCount() - 1
-        self.assertIn("kept", table.item(0, scan_pages.LARGE_PATH).text())
-        self.assertIn("away", table.item(last, scan_pages.LARGE_PATH).text())
-        self.assertEqual(table.item(last, scan_pages.LARGE_SIZE).text(), i18n.t("paths.removed"))
+        self.assertIn("kept", table.item(0, files_page.LARGE_PATH).text())
+        self.assertIn("away", table.item(last, files_page.LARGE_PATH).text())
+        self.assertEqual(table.item(last, files_page.LARGE_SIZE).text(), i18n.t("paths.removed"))
         self.assertEqual(page.band.value.text(), "30.0%", "지운 500GB 는 합계에서 빠진다")
         self.assertIn(i18n.t("paths.chip.removed", count=1, size="500.0 GB"), page.band.chip_texts())
 
     def test_large_dirs_sink_a_removed_folder(self):
-        from smvwp.gui import scan_pages
+        from smvwp.gui import files_page
 
         kept, away = self.touch("keep/f"), self.removed("gone/f")
         kept_dir, away_dir = os.path.dirname(kept), os.path.dirname(away)
         os.rmdir(away_dir)
         path_check.recheck([kept_dir, away_dir])
-        page = scan_pages.LargeDirsPage()
+        page = files_page.LargeDirsPage()
         self.addCleanup(page.close)
         page.retranslate()
         page.show_dirs([[away_dir, 800 * GB, 10, None, True], [kept_dir, 200 * GB, 5, None, True]],
                        "proj", str(self.root), 1000 * GB)
         table = page.table
         last = table.rowCount() - 1
-        self.assertIn("keep", table.item(0, scan_pages.DIR_PATH).text())
-        self.assertEqual(table.item(last, scan_pages.DIR_SIZE).text(), i18n.t("paths.removed"))
+        self.assertIn("keep", table.item(0, files_page.DIR_PATH).text())
+        self.assertEqual(table.item(last, files_page.DIR_SIZE).text(), i18n.t("paths.removed"))
         self.assertEqual(page.band.value.text(), "20.0%")
 
     def test_a_run_removed_since_the_scan_is_out_of_the_run_total(self):
-        from smvwp.gui import scan_pages
+        from smvwp.gui import runs_page
 
         kept = os.path.dirname(self.touch("taskA/00_run_keep/f"))
         away = os.path.dirname(self.removed("taskB/00_run_away/f"))
         os.rmdir(away)
         path_check.recheck([kept, away])
-        page = scan_pages.RunsPage()
+        page = runs_page.RunsPage()
         self.addCleanup(page.close)
         page.retranslate()
         rows = [{"path": away, "kb": 700 * GB, "prev": 700 * GB, "note": "", "files": 9, "newest": None, "cold": None},
@@ -161,7 +161,7 @@ class RemovedRowsTests(_PathCase):
         runs = {"rows": rows, "count": 2, "kb": 1000 * GB, "compared": True, "new": 0, "gone": 0, "change_kb": 0}
         page.show_runs([("proj", str(self.root), runs, 2000 * GB)], "proj")
         table = page.table
-        sizes = [table.item(row, scan_pages.RUN_SIZE).text() for row in range(table.rowCount())]
+        sizes = [table.item(row, runs_page.RUN_SIZE).text() for row in range(table.rowCount())]
         self.assertEqual(sizes[-1], i18n.t("paths.removed"))
         self.assertEqual(page.band.value.text(), "300.0 GB")
 
@@ -280,7 +280,7 @@ class RefreshRechecksTests(_GuiCase):
     def test_a_finished_recheck_redraws_the_list_and_says_what_it_found(self):
         """작업이 끝나면 주인 칸 기억도 '없음' 이 되고, 큰 파일 쪽이 다시 그려지고, 상태 줄에 한 줄."""
 
-        from smvwp.gui import path_actions, scan_pages
+        from smvwp.gui import files_page, page_parts, path_actions
 
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
@@ -296,11 +296,11 @@ class RefreshRechecksTests(_GuiCase):
         said = []
         tab.paths_rechecked.connect(said.append)
         with patch.object(tab, "_selected_account", return_value=account):
-            tab._draw_page(scan_pages.TAB_LARGE, force=True)
+            tab._draw_page(page_parts.TAB_LARGE, force=True)
             tab._recheck._run(tab._paths_to_recheck())
-            tab._draw_page(scan_pages.TAB_LARGE)
+            tab._draw_page(page_parts.TAB_LARGE)
         self.assertEqual(path_actions.OwnerLookup._known.get(away), i18n.t("paths.owner.gone"))
-        self.assertEqual(tab.large_page.table.item(0, scan_pages.LARGE_SIZE).text(),
+        self.assertEqual(tab.large_page.table.item(0, files_page.LARGE_SIZE).text(),
                          i18n.t("paths.removed"), "새로고침이 찾은 것이 그 쪽에 그려져야 한다")
         self.assertEqual(said, [i18n.t("paths.rechecked", checked=1, gone=1)])
 

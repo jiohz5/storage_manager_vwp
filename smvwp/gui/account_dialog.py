@@ -42,7 +42,6 @@ from ..qt.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -54,7 +53,7 @@ from ..qt.QtWidgets import (
 from .. import config as config_module
 from .. import admin_user, formatting, i18n, readability, scan_store, scope
 from ..scheduler import ThreadWorker
-from . import dialogs, icons, theme
+from . import dialogs, icons, theme, widgets
 from .holiday_picker import HolidayPicker
 from .userset_editor import UsersetEditor
 from .shell import IconTile, InfoTip, Switch
@@ -251,11 +250,7 @@ class AccountDialog(QDialog):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QFrame.NoFrame)
         body = QWidget()
-        body.setObjectName("accountsBody")
         box = QVBoxLayout(body)
         box.setContentsMargins(18, 16, 18, 16)
         box.setSpacing(14)
@@ -265,7 +260,7 @@ class AccountDialog(QDialog):
         box.addWidget(heading)
         box.addLayout(self._build_setting_cards())
         box.addStretch(1)
-        self.scroll.setWidget(body)
+        self.scroll = widgets.clear_scroll(body, sideways=True)
         root.addWidget(self.scroll, 1)
         root.addWidget(self._build_save_bar())
 
@@ -385,7 +380,6 @@ class AccountDialog(QDialog):
         self.day_rtt_spin = _spin(1, 100000, settings.daytime_max_nfs_rtt_ms, " ms",
                                   i18n.t("accounts.day_limits_hint"))
         limits = QWidget()
-        limits.setStyleSheet("background: transparent;")   # 카드 면이 비치게 (색 없음)
         limits_row = QHBoxLayout(limits)
         limits_row.setContentsMargins(0, 0, 0, 0)
         limits_row.setSpacing(6)

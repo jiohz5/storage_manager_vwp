@@ -233,7 +233,7 @@ class SummaryNightTests(unittest.TestCase):
 
         _app()
         from smvwp import i18n
-        from smvwp.gui.scan_pages import SummaryPage
+        from smvwp.gui.summary_page import SummaryPage
 
         i18n.set_language("ko")
         self.page = SummaryPage()
@@ -350,7 +350,7 @@ class SummaryNightTests(unittest.TestCase):
     def test_clicking_a_block_opens_that_account_in_the_overview(self):
         """툴팁은 '이 계정의 실행 기록' 이라는데 'run 폴더별' 이 열렸다 - 계정마다 한 일은 현황에 있다."""
 
-        from smvwp.gui.scan_pages import TAB_OVERVIEW
+        from smvwp.gui.page_parts import TAB_OVERVIEW
 
         chosen = []
         self.page.finding_chosen.connect(lambda account_id, tab: chosen.append((account_id, tab)))

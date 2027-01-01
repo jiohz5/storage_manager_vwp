@@ -81,7 +81,6 @@ class PeoplePage(TablePage):
         # 위에 사람, 아래에 고른 사람의 정리 대상 - 좌우로 나누면 작은 창(886px)에서 두 표
         # 모두 옆으로 밀렸다. 사람 표는 줄 수에 맞추되 `PEOPLE_ROWS_SHOWN` 줄까지.
         tables = QWidget()
-        tables.setObjectName("subPage")
         layout = QVBoxLayout(tables)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)

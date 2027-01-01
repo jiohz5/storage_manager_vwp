@@ -173,7 +173,7 @@ class ChangeTileTests(HomeCase):
         self.assertEqual(tile.detail.text(), i18n.t("home.tile.change_flat"))
 
     def test_clicking_it_opens_detail_scan_size_changes(self):
-        from smvwp.gui.scan_pages import TAB_GROWTH
+        from smvwp.gui.page_parts import TAB_GROWTH
 
         self.window.home_tiles.tiles["change"].clicked.emit()
         self.assertIs(self.window.tabs.currentWidget(), self.window._scan_page)

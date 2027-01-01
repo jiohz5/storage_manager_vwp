@@ -30,7 +30,7 @@ class RunsSingleAccountTests(test_cleanup_guide.ScanTabGuideTests):
         self.tab._sync_scan_account_combo()   # 창에서는 상태를 읽으며 채운다
 
     def open_runs(self):
-        from smvwp.gui.scan_pages import TAB_RUNS
+        from smvwp.gui.page_parts import TAB_RUNS
 
         i18n.set_language("ko")
         self.tab.show_page(TAB_RUNS)
@@ -58,7 +58,7 @@ class RunsSingleAccountTests(test_cleanup_guide.ScanTabGuideTests):
     def test_the_redraw_check_holds_only_the_shown_accounts_runs(self):
         """예전에는 그릴지 볼 때마다 계정 전부의 `repr(entry.runs)` 를 만들었다."""
 
-        from smvwp.gui.scan_pages import TAB_RUNS
+        from smvwp.gui.page_parts import TAB_RUNS
 
         self.tab.scan_account_combo.setCurrentIndex(self.tab.scan_account_combo.findData("a1"))
         self.open_runs()
