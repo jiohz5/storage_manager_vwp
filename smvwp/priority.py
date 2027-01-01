@@ -135,7 +135,7 @@ class Plan:
 SAME_STORAGE_PCT = 0.5
 
 
-def _storage_key(sample) -> "tuple":
+def storage_key(sample) -> "tuple":
     """같은 스토리지로 볼 것인가.
 
     `df` 는 계정이 아니라 **그 경로가 속한 파일시스템**을 잰다. 한 스토리지에
@@ -169,7 +169,7 @@ def _storage_key(sample) -> "tuple":
 def storage_groups(samples) -> List[List[str]]:
     """같은 스토리지를 쓰는 계정들 `[[계정 id, ...], ...]` - 둘 이상인 것만.
 
-    '무엇부터 할까' 의 사용률 줄을 묶는 것과 같은 기준이다 (`_storage_key`, 사용률 차이
+    '무엇부터 할까' 의 사용률 줄을 묶는 것과 같은 기준이다 (`storage_key`, 사용률 차이
     `SAME_STORAGE_PCT` 안). 홈 표가 같은 계정들을 스토리지 줄 하나 아래로 묶는 데 쓴다 -
     두 화면이 다르게 묶으면 한쪽은 "같은 스토리지" 라고, 다른 쪽은 아니라고 말하게 된다.
     수집이 실패한 표본은 묶지 않는다."""
@@ -178,7 +178,7 @@ def storage_groups(samples) -> List[List[str]]:
     for sample in samples:
         if getattr(sample, "ok", True) is False or getattr(sample, "byte_pct", None) is None:
             continue
-        key = _storage_key(sample)
+        key = storage_key(sample)
         if key[0] == "account":
             continue
         bucket = groups.setdefault(key, [])
@@ -273,7 +273,7 @@ def _cleanup_by_account(health_summary) -> dict:
 
 # -- 1. 스토리지가 찼다 ------------------------------------------------------
 def _full_actions(samples, cleanup: dict, names: dict) -> List[Action]:
-    """**계정이 아니라 스토리지 하나에 한 줄.** `_storage_key` 참고."""
+    """**계정이 아니라 스토리지 하나에 한 줄.** `storage_key` 참고."""
 
     actions = []
     for bucket in _group_by_storage(samples, cleanup, names):
@@ -315,7 +315,7 @@ def _group_by_storage(samples, cleanup: dict, names: dict) -> List[dict]:
         if level is None:
             continue
         account_id = getattr(sample, "account_id", "")
-        key = _storage_key(sample)
+        key = storage_key(sample)
         bucket = groups.get(key)
         if bucket is not None and abs(bucket["pct"] - pct) > SAME_STORAGE_PCT:
             # 같은 자리로 보이는데 숫자가 많이 다르면 묶지 않는다.

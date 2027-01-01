@@ -195,11 +195,11 @@ class TimeCellTests(_GuiCase):
             latest_at=latest.isoformat(), age_seconds=age_seconds, hourly=[1.0] * 24)}
 
     def time_text(self) -> str:
-        from smvwp.gui.main_window import COL_TIME
+        from smvwp.gui.home_table import COL_TIME
         from smvwp.gui.visuals import CollectStrip
 
         for row in range(self.window.table.rowCount()):
-            if self.window._account_id_at_row(row) == self.account.account_id:
+            if self.window.table.account_at(row) == self.account.account_id:
                 strip = self.window.table.cellWidget(row, COL_TIME)
                 if isinstance(strip, CollectStrip):
                     return strip.text

@@ -168,6 +168,25 @@ def evaluate_all(
     return results
 
 
+def warning_text(statuses, window_hours: int) -> Optional[str]:
+    """화면 머리에 띄울 수집 경고 한 줄. 모두 괜찮으면 None - 멈춘 것이 있으면 그것부터, 아니면 띄엄띄엄한 것."""
+
+    from . import i18n
+
+    problems = [status for status in statuses if status.needs_attention]
+    if not problems:
+        return None
+    stalled = [status for status in problems if status.status in (STATUS_STALE, STATUS_NEVER)]
+    if stalled:
+        ages = [status.age_seconds for status in stalled if status.age_seconds is not None]
+        return i18n.t("freshness.stale_summary", count=len(stalled),
+                      age=format_age(max(ages)) if ages else i18n.t("freshness.never"))
+    gappy = [status for status in problems if status.status == STATUS_GAPPY]
+    worst = min(gappy, key=lambda status: status.coverage_pct or 0)
+    return i18n.t("freshness.gappy_summary", count=len(gappy), coverage=int(worst.coverage_pct or 0),
+                  hours=window_hours)
+
+
 def shown_age(latest_at: Optional[str], shown_at: Optional[str],
               now: Optional[datetime] = None) -> Optional[float]:
     """화면에 있는 값의 나이 (초) - 남긴 마지막 표본과 화면 값 중 새것을 **지금** 기준으로.

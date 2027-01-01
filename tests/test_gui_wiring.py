@@ -744,7 +744,7 @@ class TableFactoryTests(unittest.TestCase):
         # 칸에 알약·⋯ 을 넣고 행 높이를 칸 위젯에 맞춰 잰다 - 일반 표와 규칙이 다르다.
         ("account_dialog.py", "_build_accounts_card"),
         # 막대·추세선이 칸 위젯이고 등급 색을 대리자가 칠한다. 정렬도 직접 한다.
-        ("main_window.py", "_build_ui"),
+        ("home_table.py", "AccountTable"),
         # 계정 세트 표 - 세트 이름·계정 말을 칸에서 바로 고친다 (읽기 전용 표가 아니다).
         ("userset_editor.py", "__init__"),
     }
@@ -753,14 +753,17 @@ class TableFactoryTests(unittest.TestCase):
         found = set()
         for path in sorted(GUI.glob("*.py")):
             tree = ast.parse(path.read_text(encoding="utf-8"))
-            for func in ast.walk(tree):
-                if not isinstance(func, ast.FunctionDef):
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef) and any(
+                        isinstance(base, ast.Name) and base.id == "QTableWidget" for base in node.bases):
+                    found.add((path.name, node.name))
+                if not isinstance(node, ast.FunctionDef):
                     continue
-                for call in ast.walk(func):
+                for call in ast.walk(node):
                     if (isinstance(call, ast.Call)
                             and isinstance(call.func, ast.Name)
                             and call.func.id == "QTableWidget"):
-                        found.add((path.name, func.name))
+                        found.add((path.name, node.name))
         strays = sorted(found - self.ALLOWED)
         self.assertEqual(
             strays, [],

@@ -93,14 +93,14 @@ class HomeCase(_GuiCase):
 
     def account_rows(self):
         table = self.window.table
-        return [self.window._account_id_at_row(row) for row in range(table.rowCount())
-                if self.window._account_id_at_row(row)]
+        return [self.window.table.account_at(row) for row in range(table.rowCount())
+                if self.window.table.account_at(row)]
 
 
 class FullestGaugeTileTests(HomeCase):
     def test_the_fullest_tile_shows_the_gauge_instead_of_a_bar(self):
-        tile = self.window.tiles["fullest"]
-        gauge = self.window.fullest_gauge
+        tile = self.window.home_tiles.tiles["fullest"]
+        gauge = self.window.home_tiles.gauge
         self.assertIs(gauge.parentWidget(), tile)
         self.assertIsNone(tile.icon_tile)
         self.assertFalse(tile.bar.isVisibleTo(tile))
@@ -119,8 +119,8 @@ class ChangeTileTests(HomeCase):
     TB = 1024 ** 3   # KB
 
     def test_the_fourth_tile_is_since_the_last_scan_in_teal(self):
-        tile = self.window.tiles["change"]
-        self.assertNotIn("finish", self.window.tiles)
+        tile = self.window.home_tiles.tiles["change"]
+        self.assertNotIn("finish", self.window.home_tiles.tiles)
         self.assertEqual(tile.caption.text(), i18n.t("home.tile.change"))
         self.assertEqual(tile.property("hue"), "change")
         self.assertIsNotNone(tile.icon_tile)
@@ -131,8 +131,8 @@ class ChangeTileTests(HomeCase):
 
         from smvwp import formatting
 
-        tile = self.window.tiles["change"]
-        self.window._show_change_tile(SimpleNamespace(accounts=[
+        tile = self.window.home_tiles.tiles["change"]
+        self.window.home_tiles.show_change(SimpleNamespace(accounts=[
             coverage("pd_top", 5 * self.TB), coverage("eda_pnr", 3 * self.TB),
             coverage("cae_lib", -1 * self.TB), coverage("new_one", None),
         ]))
@@ -148,27 +148,27 @@ class ChangeTileTests(HomeCase):
             self.assertNotIn(formatting.format_kb_delta(total * self.TB), words, "계정들을 더한 합")
 
     def test_a_shrinking_account_leads_in_slate(self):
-        tile = self.window.tiles["change"]
-        self.window._show_change_tile(SimpleNamespace(accounts=[
+        tile = self.window.home_tiles.tiles["change"]
+        self.window.home_tiles.show_change(SimpleNamespace(accounts=[
             coverage("a", 1 * self.TB), coverage("b", -4 * self.TB)]))
         self.assertEqual(tile.value.property("change"), "down")
         self.assertTrue(tile.value.text().startswith("-"), tile.value.text())
         self.assertEqual(tile.side.text(), "b")
 
     def test_nothing_to_compare_yet_says_so(self):
-        tile = self.window.tiles["change"]
-        self.window._show_change_tile(SimpleNamespace(accounts=[coverage("a", None)]))
+        tile = self.window.home_tiles.tiles["change"]
+        self.window.home_tiles.show_change(SimpleNamespace(accounts=[coverage("a", None)]))
         self.assertEqual(tile.value.text(), i18n.t("common.none"))
         self.assertEqual(tile.value.property("change"), "")
         self.assertEqual(tile.detail.text(), i18n.t("home.changes.empty"))
         self.assertEqual(tile.bar.segments(), [])
-        self.window._show_change_tile(SimpleNamespace(accounts=[coverage("a", 0), coverage("b", 0)]))
+        self.window.home_tiles.show_change(SimpleNamespace(accounts=[coverage("a", 0), coverage("b", 0)]))
         self.assertEqual(tile.detail.text(), i18n.t("home.tile.change_flat"))
 
     def test_clicking_it_opens_detail_scan_size_changes(self):
         from smvwp.gui.scan_pages import TAB_GROWTH
 
-        self.window.tiles["change"].clicked.emit()
+        self.window.home_tiles.tiles["change"].clicked.emit()
         self.assertIs(self.window.tabs.currentWidget(), self.window._scan_page)
         self.assertEqual(self.window._scan_tab.detail_stack.currentIndex(), TAB_GROWTH)
 
@@ -184,7 +184,7 @@ class TableViewTests(HomeCase):
 
     def test_the_choice_counts_all_and_to_look_at(self):
         self.render()
-        view = self.window.table_view
+        view = self.window.account_list.view
         self.assertEqual(view.buttons["all"].text(), i18n.t("home.view.all", count=2))
         self.assertEqual(view.buttons["attention"].text(), i18n.t("home.view.attention", count=1))
         self.assertEqual(view.current(), "all")
@@ -192,45 +192,45 @@ class TableViewTests(HomeCase):
 
     def test_to_look_at_keeps_only_warning_or_worse_and_says_it_is_filtered(self):
         self.render()
-        self.window.table_view.buttons["attention"].click()
+        self.window.account_list.view.buttons["attention"].click()
         self.assertEqual(self.account_rows(), [self.proj.account_id])
-        self.assertEqual(self.window.list_hint.text(), i18n.t("dashboard.list_filtered", shown=1, total=2))
-        self.window.table_view.buttons["all"].click()
+        self.assertEqual(self.window.account_list.hint.text(), i18n.t("dashboard.list_filtered", shown=1, total=2))
+        self.window.account_list.view.buttons["all"].click()
         self.assertEqual(len(self.account_rows()), 2)
 
     def test_the_count_and_the_rows_match_the_attention_tile(self):
         """수집 실패는 '손볼 계정' 타일에 세지 않는다 - 표 '손볼 것' 도 같은 기준."""
 
         self.render(bak_pct=99.0, bak_ok=False)
-        self.assertEqual(self.window.tiles["attention"].value.text(), "1")
-        self.window._set_table_view("attention")
+        self.assertEqual(self.window.home_tiles.tiles["attention"].value.text(), "1")
+        self.window.account_list.set_view("attention")
         self.assertEqual(self.account_rows(), [self.proj.account_id])
 
     def test_the_attention_tile_switches_the_table(self):
         self.render()
-        self.window.tiles["attention"].clicked.emit()
-        self.assertEqual(self.window.table_view.current(), "attention")
+        self.window.home_tiles.tiles["attention"].clicked.emit()
+        self.assertEqual(self.window.account_list.view.current(), "attention")
         self.assertEqual(self.account_rows(), [self.proj.account_id])
 
     def test_nothing_to_look_at_says_all_normal(self):
         self.render(proj_pct=40.0, bak_pct=41.0)
-        self.window._set_table_view("attention")
+        self.window.account_list.set_view("attention")
         self.assertEqual(self.account_rows(), [])
-        self.assertEqual(self.window.list_hint.text(), i18n.t("home.view.none"))
+        self.assertEqual(self.window.account_list.hint.text(), i18n.t("home.view.none"))
 
     def test_search_and_view_work_together(self):
         self.render(proj_pct=96.0, bak_pct=97.0)
-        self.window._set_table_view("attention")
-        self.window._on_filter_changed("bak")
+        self.window.account_list.set_view("attention")
+        self.window.account_list.set_filter("bak")
         self.assertEqual(self.account_rows(), [self.bak.account_id])
 
     def test_english(self):
         self.window._change_language("en")
         self.addCleanup(i18n.set_language, "ko")
         self.render()
-        self.assertEqual(self.window.table_view.buttons["all"].text(), "All 2")
-        self.assertEqual(self.window.table_view.buttons["attention"].text(), "To look at 1")
-        self.assertEqual(self.window.tiles["change"].caption.text(), "Since the last scan")
+        self.assertEqual(self.window.account_list.view.buttons["all"].text(), "All 2")
+        self.assertEqual(self.window.account_list.view.buttons["attention"].text(), "To look at 1")
+        self.assertEqual(self.window.home_tiles.tiles["change"].caption.text(), "Since the last scan")
 
 
 
@@ -245,6 +245,7 @@ class TrendCellTests(_GuiCase):
 
         from smvwp import config as config_module
         from smvwp.gui import main_window as mw
+        from smvwp.gui.home_table import COL_TREND
         from smvwp.gui import theme
 
         app = _app()
@@ -279,8 +280,8 @@ class TrendCellTests(_GuiCase):
         table = window.table
         image = table.viewport().grab().toImage()
         for row in range(3):
-            rect = table.visualRect(table.model().index(row, mw.COL_TREND))
-            widget = table.cellWidget(row, mw.COL_TREND)
+            rect = table.visualRect(table.model().index(row, COL_TREND))
+            widget = table.cellWidget(row, COL_TREND)
             y = rect.center().y()
             inside = image.pixelColor(widget.geometry().left() + 6, y).name()
             beside = image.pixelColor(rect.left() + 2, y).name()

@@ -175,7 +175,7 @@ class MainWindowSmokeTests(_GuiCase):
         from smvwp.qt.QtTest import QTest
 
         self.window.tabs.setCurrentIndex(0)
-        QTest.mouseClick(self.window.tiles["scan"], Qt.LeftButton)
+        QTest.mouseClick(self.window.home_tiles.tiles["scan"], Qt.LeftButton)
         _app().processEvents()
         self.assertEqual(
             self.window.tabs.currentWidget(), self.window._scan_page,
@@ -375,11 +375,11 @@ class MainWindowSmokeTests(_GuiCase):
             BannerState(running=True, path="/x/top7", done=3, total=10)
         )
         _app().processEvents()
-        self.assertIn("/x/top7", self.window.tiles["scan"].detail.text())
+        self.assertIn("/x/top7", self.window.home_tiles.tiles["scan"].detail.text())
 
         self.window._scan_tab.banner_changed.emit(BannerState(running=False))
         _app().processEvents()
-        self.assertNotIn("/x/top7", self.window.tiles["scan"].detail.text())
+        self.assertNotIn("/x/top7", self.window.home_tiles.tiles["scan"].detail.text())
 
     def test_status_message_signal_reaches_the_status_bar(self):
         self.window._scan_tab.status_message.emit("hello")
@@ -983,8 +983,8 @@ class PriorityPanelTests(_GuiCase):
 
     def lines(self):
         return [
-            self.window.priority_list.item(row).text()
-            for row in range(self.window.priority_list.count())
+            self.window.home_column.priority.list.item(row).text()
+            for row in range(self.window.home_column.priority.list.count())
         ]
 
     def plan(self, *actions, unscanned=()):
@@ -1027,9 +1027,9 @@ class PriorityPanelTests(_GuiCase):
         from smvwp import i18n
 
         self.window._refresh_priority(self.plan())
-        self.assertTrue(self.window.priority_ok.isVisibleTo(self.window.priority_card))
-        self.assertEqual(self.window.priority_ok.text(), i18n.t("priority.all_clear"))
-        self.assertEqual(self.window.priority_ok.toolTip(), i18n.t("priority.nothing"))
+        self.assertTrue(self.window.home_column.priority.ok_chip.isVisibleTo(self.window.home_column.priority))
+        self.assertEqual(self.window.home_column.priority.ok_chip.text(), i18n.t("priority.all_clear"))
+        self.assertEqual(self.window.home_column.priority.ok_chip.toolTip(), i18n.t("priority.nothing"))
 
     def test_accounts_left_out_are_named(self):
         """짧은 목록이 '볼 것이 없다' 로 읽히면 안 된다."""
@@ -1042,7 +1042,7 @@ class PriorityPanelTests(_GuiCase):
 
         self.window._refresh_priority(None)
         self.assertEqual(
-            self.window.priority_summary.text(), i18n.t("priority.unavailable")
+            self.window.home_column.priority.summary.text(), i18n.t("priority.unavailable")
         )
 
     def test_no_translation_keys_leak(self):
@@ -1059,7 +1059,7 @@ class PriorityPanelTests(_GuiCase):
                             size_kb=900 * 1024 * 1024),
             unscanned=["z"],
         ))
-        text = " ".join(self.lines() + [self.window.priority_summary.text()])
+        text = " ".join(self.lines() + [self.window.home_column.priority.summary.text()])
         self.assertNotIn("priority.", text)
 
 
@@ -1401,17 +1401,17 @@ class HomeLayoutTests(_GuiCase):
         """답(가장 찬 곳, 손볼 계정, 한 바퀴, 끝 예상)이 먼저, 표는 그 아래."""
 
         table_top = self._top(self.window.table).y()
-        for key, tile in self.window.tiles.items():
+        for key, tile in self.window.home_tiles.tiles.items():
             self.assertLessEqual(self._bottom_right(tile).y(), table_top, key)
 
     def test_the_four_tiles_share_one_row(self):
-        tops = {self._top(tile).y() for tile in self.window.tiles.values()}
+        tops = {self._top(tile).y() for tile in self.window.home_tiles.tiles.values()}
         self.assertEqual(len(tops), 1, tops)
 
     def test_the_right_column_sits_beside_the_list(self):
         table = self.window.table
-        priority = self.window.priority_card
-        tonight = self.window.tonight_card
+        priority = self.window.home_column.priority
+        tonight = self.window.home_column.tonight
         self.assertGreaterEqual(self._top(priority).x(), self._bottom_right(table).x())
         self.assertGreater(self._top(tonight).y(), self._top(priority).y(),
                            "오늘 밤 카드는 무엇부터 할까 아래에 있어야 한다")
@@ -1429,7 +1429,7 @@ class HomeLayoutTests(_GuiCase):
         바꿔도 사라지지 않는다."""
 
         button = self.window.collect_btn
-        self.assertLess(self._bottom_right(button).y(), self._top(self.window.tiles["fullest"]).y())
+        self.assertLess(self._bottom_right(button).y(), self._top(self.window.home_tiles.tiles["fullest"]).y())
         self.window.tabs.setCurrentIndex(self.window.tabs.indexOf(self.window._scan_page))
         _app().processEvents()
         self.assertTrue(button.isVisible())
@@ -1439,12 +1439,12 @@ class HomeLayoutTests(_GuiCase):
         self.assertFalse(self.window.table.horizontalScrollBar().isVisible())
 
     def test_nothing_in_the_left_column_scrolls_sideways(self):
-        self.assertFalse(self.window.priority_list.horizontalScrollBar().isVisible())
+        self.assertFalse(self.window.home_column.priority.list.horizontalScrollBar().isVisible())
 
     def test_the_forecast_column_is_not_squeezed_to_nothing(self):
         """예측 칸이 `예측 ...` 으로 줄면 그 열은 자리만 차지한다."""
 
-        from smvwp.gui.main_window import COL_FORECAST
+        from smvwp.gui.home_table import COL_FORECAST
 
         width = self.window.table.horizontalHeader().sectionSize(COL_FORECAST)
         self.assertGreater(width, 120, f"FULL 예상 열 {width}px")
@@ -1454,7 +1454,7 @@ class HomeLayoutTests(_GuiCase):
         받는 열이라, 옆 열들이 내용대로 가져간 뒤 이름만 최소 폭으로 찌그러져
         `tc_layout...` 이 됐다. 이름은 계정을 가리키는 유일한 말이다."""
 
-        from smvwp.gui.main_window import COL_NAME
+        from smvwp.gui.home_table import COL_NAME
 
         table = self.window.table
         self.assertGreaterEqual(
@@ -1468,7 +1468,7 @@ class HomeLayoutTests(_GuiCase):
 
         from smvwp.qt.QtCore import Qt
 
-        from smvwp.gui.main_window import COL_NAME
+        from smvwp.gui.home_table import COL_NAME
 
         account = self.config.accounts[0]
         table = self.window.table
@@ -1485,7 +1485,7 @@ class HomeLayoutTests(_GuiCase):
         from datetime import datetime, timezone
 
         from smvwp import i18n, store
-        from smvwp.gui.main_window import COL_TIME
+        from smvwp.gui.home_table import COL_TIME
 
         account = self.config.accounts[0]
         self.window._render_table({account.account_id: store.SampleRecord(
@@ -1785,8 +1785,8 @@ class PriorityClickTests(_GuiCase):
             lambda self, account_id: True,
         ):
             self.window._refresh_priority(self.plan())
-            item = self.window.priority_list.item(row)
-            self.window.priority_list.itemClicked.emit(item)
+            item = self.window.home_column.priority.list.item(row)
+            self.window.home_column.priority.list.itemClicked.emit(item)
         return opened
 
     def test_clicking_an_action_opens_its_guide(self):
@@ -1811,7 +1811,7 @@ class PriorityClickTests(_GuiCase):
         from smvwp import i18n
 
         self.window._refresh_priority(self.plan())
-        self.assertEqual(self.window.priority_hint.text(), i18n.t("priority.hint"))
+        self.assertEqual(self.window.home_column.priority.hint.text(), i18n.t("priority.hint"))
 
     def test_opening_a_guide_is_recorded(self):
         """어떤 경고가 실제로 사람을 움직이는지 알고 싶다."""
@@ -2103,7 +2103,7 @@ class ManyAccountsTests(_GuiCase):
         return made
 
     def names_in_order(self):
-        from smvwp.gui.main_window import COL_NAME
+        from smvwp.gui.home_table import COL_NAME
 
         table = self.window.table
         return [table.item(row, COL_NAME).text() for row in range(table.rowCount())]
@@ -2117,7 +2117,7 @@ class ManyAccountsTests(_GuiCase):
     def test_the_header_shows_which_column_it_is_sorted_by(self):
         from smvwp.qt.QtCore import Qt
 
-        from smvwp.gui.main_window import COL_BYTE
+        from smvwp.gui.home_table import COL_BYTE
 
         header = self.window.table.horizontalHeader()
         self.assertEqual(header.sortIndicatorSection(), COL_BYTE)
@@ -2144,7 +2144,7 @@ class ManyAccountsTests(_GuiCase):
         self.window.filter_edit.setText("ba")
         _app().processEvents()
         self.assertEqual(
-            self.window.list_hint.text(),
+            self.window.account_list.hint.text(),
             i18n.t("dashboard.list_filtered", shown=1, total=2),
         )
 
@@ -2155,7 +2155,7 @@ class ManyAccountsTests(_GuiCase):
         self.window.filter_edit.setText("")
         _app().processEvents()
         self.assertEqual(len(self.names_in_order()), 2)
-        self.assertEqual(self.window.list_hint.text(), i18n.t("dashboard.list_hint"))
+        self.assertEqual(self.window.account_list.hint.text(), i18n.t("dashboard.list_hint"))
 
     def test_the_summary_still_describes_everyone_while_filtered(self):
         """한 계정만 남겨 놓고 "모든 계정 정상" 을 읽으면, 보이지 않는 곳이
@@ -2166,8 +2166,8 @@ class ManyAccountsTests(_GuiCase):
         _app().processEvents()
         self.assertEqual(self.names_in_order(), ["proj"])
         # 타일은 여전히 꽉 찬 쪽을 말한다.
-        self.assertIn("96", self.window.tiles["fullest"].value.text())
-        self.assertEqual(self.window.tiles["attention"].value.text(), "1")
+        self.assertIn("96", self.window.home_tiles.tiles["fullest"].value.text())
+        self.assertEqual(self.window.home_tiles.tiles["attention"].value.text(), "1")
 
     def test_a_filter_that_matches_nothing_is_not_a_crash(self):
         self.window.filter_edit.setText("없는계정")
@@ -2188,11 +2188,10 @@ class ManyAccountsTests(_GuiCase):
             if item.key() == QKeySequence(Qt.Key_Return)
         )
         self.window.table.selectRow(0)
-        with patch.object(
-            self.window, "_open_account_detail", side_effect=opened.append
-        ):
-            shortcut.activated.emit()
-        self.assertEqual(opened, [0])
+        self.window.table.account_opened.disconnect()
+        self.window.table.account_opened.connect(opened.append)
+        shortcut.activated.emit()
+        self.assertEqual(opened, [self.window.table.account_at(0)])
 
 
 class GrowthPageSortTests(_GuiCase):
@@ -2456,18 +2455,18 @@ class LoadingProgressTests(_GuiCase):
         from smvwp import dashboard, i18n
 
         self.window._refresh_table_from_store()
-        self.assertTrue(self.window.loading_row.isVisible())
+        self.assertTrue(self.window.account_list.loading_row.isVisible())
         self.window._on_dashboard_progress(2, len(dashboard.STEPS), dashboard.STEPS[1])
-        self.assertIn(i18n.t(dashboard.STEPS[1]), self.window.loading_label.text())
-        self.assertIn(f"2/{len(dashboard.STEPS)}", self.window.loading_label.text())
-        self.assertEqual(self.window.loading_bar.value(), 1)
+        self.assertIn(i18n.t(dashboard.STEPS[1]), self.window.account_list.loading_label.text())
+        self.assertIn(f"2/{len(dashboard.STEPS)}", self.window.account_list.loading_label.text())
+        self.assertEqual(self.window.account_list.loading_bar.value(), 1)
         self.window._on_dashboard_ready(dashboard.DashboardData())
-        self.assertFalse(self.window.loading_row.isVisible())
+        self.assertFalse(self.window.account_list.loading_row.isVisible())
 
     def test_a_failed_read_also_hides_it(self):
         self.window._refresh_table_from_store()
         self.window._on_dashboard_failed("boom")
-        self.assertFalse(self.window.loading_row.isVisible())
+        self.assertFalse(self.window.account_list.loading_row.isVisible())
 
     def test_the_scan_tab_counts_accounts_on_its_first_read(self):
         tab = self.window._scan_tab
@@ -2556,7 +2555,7 @@ class HomeOverviewTests(_GuiCase):
         self.overview = self.window._scan_tab.overview
 
     def test_the_scan_tiles_show_the_pass(self):
-        tiles = self.window.tiles
+        tiles = self.window.home_tiles.tiles
         self.assertEqual(tiles["scan"].value.text(), f"{self.overview.percent}%")
         self.assertEqual(len(tiles["scan"].bar.segments()), len(self.config.accounts))
         # 넷째 타일은 '지난 스캔 대비' - 견줄 두 바퀴가 없으면 '-' 와 그 까닭.
@@ -2566,7 +2565,7 @@ class HomeOverviewTests(_GuiCase):
     def test_each_account_row_says_where_its_detail_scan_is(self):
         from smvwp.qt.QtCore import Qt
 
-        from smvwp.gui.main_window import COL_NAME, COL_SCAN
+        from smvwp.gui.home_table import COL_NAME, COL_SCAN
         from smvwp.gui.overview_widgets import Chip
 
         table = self.window.table
@@ -2657,20 +2656,20 @@ class HomeOverviewTests(_GuiCase):
     def test_tonight_lists_the_half_done_account_first(self):
         from smvwp.qt.QtWidgets import QLabel
 
-        rows = [self.window.tonight_rows.itemAt(i).widget() for i in range(self.window.tonight_rows.count())]
+        rows = [self.window.home_column.tonight.rows.itemAt(i).widget() for i in range(self.window.home_column.tonight.rows.count())]
         self.assertTrue(rows)
         names = [label.text() for label in rows[0].findChildren(QLabel)]
         self.assertIn(self.halfway.name, names)
-        self.assertTrue(self.window.tonight_window.text())
+        self.assertTrue(self.window.home_column.tonight.window_label.text())
 
     def test_switching_language_redraws_the_tiles(self):
         from smvwp import i18n
 
         self.window._change_language("en")
         self.addCleanup(i18n.set_language, "ko")
-        self.assertEqual(self.window.tiles["scan"].caption.text(), i18n.t("home.tile.scan"))
-        self.assertEqual(self.window.tiles["change"].caption.text(), i18n.t("home.tile.change"))
-        self.assertEqual(self.window.tiles["change"].value.text() != "", True)
+        self.assertEqual(self.window.home_tiles.tiles["scan"].caption.text(), i18n.t("home.tile.scan"))
+        self.assertEqual(self.window.home_tiles.tiles["change"].caption.text(), i18n.t("home.tile.change"))
+        self.assertEqual(self.window.home_tiles.tiles["change"].value.text() != "", True)
 
 
 class TonightCardTests(_GuiCase):
@@ -2710,10 +2709,10 @@ class TonightCardTests(_GuiCase):
         window.resize(*size)
         window.show()
         _app().processEvents()
-        window._show_tonight(overview)
+        window.home_column.show_overview(overview, window._config)
         for _ in range(3):
             _app().processEvents()
-        return [window.tonight_rows.itemAt(index).widget() for index in range(window.tonight_rows.count())]
+        return [window.home_column.tonight.rows.itemAt(index).widget() for index in range(window.home_column.tonight.rows.count())]
 
     def test_many_accounts_keep_their_row_height_and_scroll_inside_the_card(self):
         window = self.window
@@ -2723,25 +2722,26 @@ class TonightCardTests(_GuiCase):
             self.assertGreaterEqual(row.height(), row.sizeHint().height())
         for upper, lower in zip(rows, rows[1:]):
             self.assertGreater(lower.y(), upper.geometry().bottom(), "줄이 겹쳤다")
-        self.assertTrue(window.tonight_scroll.verticalScrollBar().isVisible())
-        self.assertLessEqual(window.tonight_card.geometry().bottom(), window.right_column.height())
+        self.assertTrue(window.home_column.tonight.scroll.verticalScrollBar().isVisible())
+        self.assertLessEqual(window.home_column.tonight.geometry().bottom(), window.home_column.height())
         # 낮은 창에서도 적어도 네 줄 - 자리가 모자라면 '용량 변화' 카드를 먼저 접는다 (접히는지는
         # 글꼴 크기에 달렸다 - 리눅스 PySide6 에서는 이 창에서도 들어갔다)
-        from smvwp.gui.main_window import MINIMUM_SIZE, TONIGHT_MIN_ROWS
+        from smvwp.gui.home_cards import TONIGHT_MIN_ROWS
+        from smvwp.gui.main_window import MINIMUM_SIZE
 
         window.resize(*MINIMUM_SIZE)
         for _ in range(3):
             _app().processEvents()
-        visible = window.tonight_scroll.viewport().height()
-        self.assertGreaterEqual(visible, window._tonight_rows_height(TONIGHT_MIN_ROWS))
-        self.assertLessEqual(window.tonight_card.geometry().bottom(), window.right_column.height())
+        visible = window.home_column.tonight.scroll.viewport().height()
+        self.assertGreaterEqual(visible, window.home_column.tonight.rows_height(TONIGHT_MIN_ROWS))
+        self.assertLessEqual(window.home_column.tonight.geometry().bottom(), window.home_column.height())
 
     def test_a_few_accounts_show_whole_without_a_scroll_bar(self):
         window = self.window
         rows = self.shown(self.overview(3))
         self.assertEqual(len(rows), 3)
-        self.assertFalse(window.tonight_scroll.verticalScrollBar().isVisible())
-        self.assertGreaterEqual(window.tonight_scroll.viewport().height(), window._tonight_rows_height())
+        self.assertFalse(window.home_column.tonight.scroll.verticalScrollBar().isVisible())
+        self.assertGreaterEqual(window.home_column.tonight.scroll.viewport().height(), window.home_column.tonight.rows_height())
 
     def test_a_long_account_name_is_shortened_and_the_end_time_stays_whole(self):
         from smvwp.qt.QtWidgets import QLabel
@@ -2754,7 +2754,7 @@ class TonightCardTests(_GuiCase):
         self.assertEqual(name.toolTip(), long_name)
         end = labels[-1]
         self.assertGreaterEqual(end.width(), end.sizeHint().width())
-        card = self.window.tonight_card
+        card = self.window.home_column.tonight
         self.assertLessEqual(end.mapTo(card, end.rect().topRight()).x(), card.width(), "끝 시각이 카드 밖으로")
 
 
@@ -2789,7 +2789,7 @@ class HomePicturesTests(_GuiCase):
         latest = {proj.account_id: self.sample(proj, 96.0), bak.account_id: self.sample(bak, 40.0)}
         self.window._latest_samples = latest
         self.window._render_table(latest)
-        segments = self.window.tiles["attention"].bar.segments()
+        segments = self.window.home_tiles.tiles["attention"].bar.segments()
         self.assertEqual([segment[0] for segment in segments], [1, 1])
         self.assertIn(tiers.label(tiers.classify(96.0)), segments[0][4])
 
@@ -2800,7 +2800,7 @@ class HomePicturesTests(_GuiCase):
         from types import SimpleNamespace
 
         from smvwp import freshness, i18n
-        from smvwp.gui.main_window import COL_TIME
+        from smvwp.gui.home_table import COL_TIME
         from smvwp.gui.visuals import CollectStrip
 
         proj, bak = self.config.accounts
@@ -2820,7 +2820,7 @@ class HomePicturesTests(_GuiCase):
         for row in range(self.window.table.rowCount()):
             strip = self.window.table.cellWidget(row, COL_TIME)
             self.assertIsInstance(strip, CollectStrip)
-            strips[self.window._account_id_at_row(row)] = strip
+            strips[self.window.table.account_at(row)] = strip
         self.assertFalse(strips[proj.account_id].alert)
         self.assertEqual(strips[proj.account_id].chip, "")
         self.assertEqual(strips[proj.account_id].hours[:18], [0.0] * 18)
@@ -2837,12 +2837,12 @@ class HomePicturesTests(_GuiCase):
             account="layout_proj", account_id="a1", pct=96.0,
         )]
         self.window._refresh_priority(made)
-        card = self.window.priority_list.item(0).data(ActionDelegate.CARD_ROLE)
+        card = self.window.home_column.priority.list.item(0).data(ActionDelegate.CARD_ROLE)
         self.assertEqual(card["metric"], "96%")
         self.assertEqual(card["title"], "layout_proj")
         self.assertEqual(card["detail"], i18n.t("priority.detail.full"))
         # 비울 양을 모르면 그 말을 뺀다 - "정리하면 - 빕니다" 는 고장으로 읽혔다.
-        self.assertEqual(self.window.priority_summary.text(),
+        self.assertEqual(self.window.home_column.priority.summary.text(),
                          i18n.t("priority.summary_short", count=1, critical=1))
 
     def test_a_short_window_gives_the_room_to_the_things_to_do(self):
@@ -2870,10 +2870,10 @@ class HomePicturesTests(_GuiCase):
         self.window.show()
         self.window.resize(*MINIMUM_SIZE)
         _app().processEvents()
-        self.assertFalse(self.window.changes_card.isVisible())
+        self.assertFalse(self.window.home_column.changes.isVisible())
         self.window.resize(1600, 1000)
         _app().processEvents()
-        self.assertTrue(self.window.changes_card.isVisible())
+        self.assertTrue(self.window.home_column.changes.isVisible())
 
     def test_size_changes_since_the_last_scan_are_bars_by_account(self):
         """지난 스캔 대비 증감이 큰 계정부터 - 두 바퀴 모두 잰 곳끼리다 (못 잰 폴더가
@@ -2891,10 +2891,10 @@ class HomePicturesTests(_GuiCase):
             nightly_scan.get_status_snapshot(self.data_dir, self.config)
         )
         _app().processEvents()
-        rows = self.window.changes_list.rows()
+        rows = self.window.home_column.changes.list.rows()
         self.assertEqual([(row[0], row[2]) for row in rows],
                          [(proj.account_id, 500 * self.GB), (bak.account_id, 10 * self.GB)])
-        self.window.changes_list.chosen.emit(bak.account_id)
+        self.window.home_column.changes.list.chosen.emit(bak.account_id)
         self.assertEqual(self.window.tabs.currentIndex(), self.window.tabs.indexOf(self.window._scan_page))
         self.assertEqual(self.window._scan_tab.detail_tabs.currentIndex(), TAB_GROWTH)
         self.assertEqual(self.window._scan_tab.scan_account_combo.currentData(), bak.account_id)
@@ -2923,7 +2923,7 @@ class HomeV2Tests(_GuiCase):
 
     def cells(self, column):
         table = self.window.table
-        return {self.window._account_id_at_row(row): table.cellWidget(row, column)
+        return {self.window.table.account_at(row): table.cellWidget(row, column)
                 for row in range(table.rowCount())}
 
     def test_a_late_or_failed_collection_cell_keeps_the_time_plain_with_a_chip(self):
@@ -2933,7 +2933,7 @@ class HomeV2Tests(_GuiCase):
         from types import SimpleNamespace
 
         from smvwp import freshness, i18n
-        from smvwp.gui.main_window import COL_TIME
+        from smvwp.gui.home_table import COL_TIME
         from smvwp.gui.visuals import CollectStrip
 
         proj, bak = self.config.accounts
@@ -2961,7 +2961,7 @@ class HomeV2Tests(_GuiCase):
 
         from smvwp.qt.QtCore import Qt
 
-        from smvwp.gui.main_window import (
+        from smvwp.gui.home_table import (
             COL_BYTE, COL_FORECAST, COL_KIND, COL_NAME, COL_SCAN, COL_SIZE, COL_TIME, COL_TREND,
         )
 
@@ -2999,18 +2999,18 @@ class HomeV2Tests(_GuiCase):
         window.resize(*DEFAULT_SIZE)
         window.show()
         _app().processEvents()
-        self.assertEqual(window.priority_title.text(), i18n.t("priority.heading"))
-        self.assertFalse(window.priority_list.isVisible(), "읽기 전에도 빈 목록 면을 펴지 않는다")
+        self.assertEqual(window.home_column.priority.title.text(), i18n.t("priority.heading"))
+        self.assertFalse(window.home_column.priority.list.isVisible(), "읽기 전에도 빈 목록 면을 펴지 않는다")
 
         window._refresh_priority(priority.Plan())
         _app().processEvents()
-        self.assertFalse(window.priority_list.isVisible())
-        self.assertTrue(window.priority_ok.isVisible())
-        self.assertLess(window.priority_card.height(), 120)
-        self.assertGreater(window.tonight_card.height(), 0)
+        self.assertFalse(window.home_column.priority.list.isVisible())
+        self.assertTrue(window.home_column.priority.ok_chip.isVisible())
+        self.assertLess(window.home_column.priority.height(), 120)
+        self.assertGreater(window.home_column.tonight.height(), 0)
         # 아래 카드가 위로 붙는다 - 접힌 카드 바로 밑.
-        self.assertLess(window.changes_card.y() if window.changes_card.isVisible() else window.tonight_card.y(),
-                        window.priority_card.geometry().bottom() + 40)
+        self.assertLess(window.home_column.changes.y() if window.home_column.changes.isVisible() else window.home_column.tonight.y(),
+                        window.home_column.priority.geometry().bottom() + 40)
 
         made = priority.Plan()
         made.actions = [priority.Action(
@@ -3019,14 +3019,14 @@ class HomeV2Tests(_GuiCase):
         )]
         window._refresh_priority(made)
         _app().processEvents()
-        self.assertTrue(window.priority_list.isVisible())
-        self.assertFalse(window.priority_ok.isVisible())
-        self.assertGreater(window.priority_card.height(), 200)
+        self.assertTrue(window.home_column.priority.list.isVisible())
+        self.assertFalse(window.home_column.priority.ok_chip.isVisible())
+        self.assertGreater(window.home_column.priority.height(), 200)
 
         window._refresh_priority(None)
         _app().processEvents()
-        self.assertFalse(window.priority_list.isVisible())
-        self.assertTrue(window.priority_summary.isVisible())
+        self.assertFalse(window.home_column.priority.list.isVisible())
+        self.assertTrue(window.home_column.priority.summary.isVisible())
 
     def test_each_tile_wears_its_colour(self):
         """시안 - 타일마다 색이 옅게 번진다: 가장 찬 곳은 홈 파랑, 손볼 계정은 가장 급한
@@ -3036,7 +3036,7 @@ class HomeV2Tests(_GuiCase):
         from smvwp.gui import theme
 
         proj, bak = self.config.accounts
-        tiles = self.window.tiles
+        tiles = self.window.home_tiles.tiles
         self.window._render_table({proj.account_id: self.sample(proj, 96.0),
                                    bak.account_id: self.sample(bak, 40.0)})
         self.assertEqual(tiles["fullest"].property("hue"), "home")
@@ -3164,7 +3164,7 @@ class StorageGroupTests(_GuiCase):
     def rows(self):
         from smvwp.qt.QtCore import Qt
 
-        from smvwp.gui.main_window import COL_NAME
+        from smvwp.gui.home_table import COL_NAME
 
         table = self.window.table
         return [(table.item(row, COL_NAME).text().strip(), table.item(row, COL_NAME).data(Qt.UserRole))
@@ -3183,7 +3183,7 @@ class StorageGroupTests(_GuiCase):
         """사용률 막대·추세는 스토리지 줄에만 - 계정 줄에 같은 96% 를 되풀이하지 않는다."""
 
         from smvwp.gui import widgets
-        from smvwp.gui.main_window import COL_BYTE
+        from smvwp.gui.home_table import COL_BYTE
 
         self.window._render_table(self.samples())
         table = self.window.table
@@ -3202,7 +3202,7 @@ class StorageGroupTests(_GuiCase):
         from types import SimpleNamespace
 
         from smvwp import formatting
-        from smvwp.gui.main_window import COL_SIZE
+        from smvwp.gui.home_table import COL_SIZE
 
         proj, bak = self.config.accounts
         self.window._overview = SimpleNamespace(accounts=[
@@ -3211,13 +3211,13 @@ class StorageGroupTests(_GuiCase):
         ])
         from smvwp.qt.QtWidgets import QWidget
 
-        self.window._scan_cell = lambda _account_id: QWidget()   # 상세 스캔 칸은 따로 본다
+        self.window.table.scan_cell = lambda _account_id: QWidget()   # 상세 스캔 칸은 따로 본다
         self.window._render_table(self.samples())
-        from smvwp.gui.main_window import COL_BYTE
+        from smvwp.gui.home_table import COL_BYTE
 
         cells, bars = {}, {}
         for row in range(1, 3):
-            account_id = self.window._account_id_at_row(row)
+            account_id = self.window.table.account_at(row)
             cells[account_id] = self.window.table.item(row, COL_SIZE)
             bars[account_id] = self.window.table.cellWidget(row, COL_BYTE)
         self.assertEqual(cells[proj.account_id].text(), formatting.format_kb(int(7.2 * self.TB)))
@@ -3230,14 +3230,14 @@ class StorageGroupTests(_GuiCase):
 
         self.window._render_table(self.samples())
         with patch("smvwp.gui.account_detail_dialog.AccountDetailDialog") as dialog:
-            self.window._open_account_detail(0)
+            self.window.table.open_row(0)
         dialog.assert_not_called()
 
     def test_the_tiles_still_count_accounts(self):
         """묶어도 '손볼 계정' 은 계정 수다 (스토리지 줄을 세지 않는다)."""
 
         self.window._render_table(self.samples())
-        self.assertEqual(self.window.tiles["attention"].value.text(), "2")
+        self.assertEqual(self.window.home_tiles.tiles["attention"].value.text(), "2")
 
 
 class OwnersPageTests(_GuiCase):
@@ -3617,7 +3617,7 @@ class HomeHeaderTests(_GuiCase):
             for account in self.config.accounts
         }
         self.window._update_collected_label()
-        warning = self.window._freshness_warning()
+        warning = freshness.warning_text(self.window._freshness.values(), 24)
         self.assertTrue(warning)
         self.assertEqual(chip.state(), DfChip.LATE)
         self.assertEqual(chip.text(), fresh, "시각은 그 자리에 그대로")
@@ -4271,7 +4271,7 @@ class SmoothHomeTests(_GuiCase):
             ) for a in self.config.accounts])
 
     def scan_cells(self):
-        from smvwp.gui.main_window import COL_SCAN
+        from smvwp.gui.home_table import COL_SCAN
 
         table = self.window.table
         return [table.cellWidget(row, COL_SCAN) for row in range(table.rowCount())]
@@ -4303,8 +4303,8 @@ class SmoothHomeTests(_GuiCase):
     def test_a_wide_screen_gives_the_spare_width_to_the_scan_column(self):
         """1920 화면에서 FULL 예상이 남는 폭을 다 먹어 '-' 하나 든 칸이 크게 비었다."""
 
-        from smvwp.gui.main_window import (COL_FORECAST, COL_SCAN, DEFAULT_SIZE,
-                                           FORECAST_COLUMN_MAX, SCAN_COLUMN_MIN)
+        from smvwp.gui.home_table import COL_FORECAST, COL_SCAN, FORECAST_COLUMN_MAX, SCAN_COLUMN_MIN
+        from smvwp.gui.main_window import DEFAULT_SIZE
 
         self.window._scan_tab._on_scan_status_ready(self.snapshot())
         table = self.window.table
@@ -4359,16 +4359,16 @@ class SmoothHomeTests(_GuiCase):
         account = self.config.accounts[0]
         path = account.path + "/LAYOUT/run_01/deep"
         self.window._update_home_scan_banner(BannerState(running=True, path=path, done=1, total=2))
-        detail = self.window.tiles["scan"].detail
+        detail = self.window.home_tiles.tiles["scan"].detail
         self.assertIn(account.name, detail.text())
         self.assertNotIn(account.path, detail.text())
         self.assertEqual(detail.toolTip(), path)
 
     def test_typing_in_a_long_list_waits_for_a_pause(self):
         from smvwp import config as config_module
-        from smvwp.gui import main_window
+        from smvwp.gui import home_table
 
-        for index in range(main_window.FILTER_IMMEDIATE_ROWS + 5):
+        for index in range(home_table.FILTER_IMMEDIATE_ROWS + 5):
             path = Path(self.tmp.name) / f"many{index}"
             path.mkdir()
             config_module.add_account(self.config, f"many{index}", str(path), data_dir=self.data_dir)
@@ -4377,7 +4377,7 @@ class SmoothHomeTests(_GuiCase):
         rows = self.window.table.rowCount()
         self.window.filter_edit.setText("many1")
         self.assertEqual(self.window.table.rowCount(), rows, "글자마다 다시 그리지 않는다")
-        self.window._filter_timer.timeout.emit()
+        self.window.account_list.filter_timer.timeout.emit()
         self.assertLess(self.window.table.rowCount(), rows)
 
     def test_a_hidden_scan_tab_draws_nothing_until_shown(self):
@@ -4601,7 +4601,8 @@ class RowsAsDfEndsTests(_GuiCase):
 
         from smvwp import store
         from smvwp.gui import widgets
-        from smvwp.gui.main_window import COL_BYTE, MainWindow
+        from smvwp.gui.home_table import COL_BYTE
+        from smvwp.gui.main_window import MainWindow
 
         window = MainWindow(self.data_dir, self.config)
         self.addCleanup(window.close)
@@ -4617,7 +4618,7 @@ class RowsAsDfEndsTests(_GuiCase):
         while time.monotonic() < deadline:
             _app().processEvents()
             for row in range(window.table.rowCount()):
-                if window._account_id_at_row(row) == account.account_id:
+                if window.table.account_at(row) == account.account_id:
                     widget = window.table.cellWidget(row, COL_BYTE)
                     if isinstance(widget, widgets.UsageBar) and widget._pct == 73.0:
                         bar = widget

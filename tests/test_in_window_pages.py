@@ -88,7 +88,7 @@ class OpenAsPageTests(_PagesCase):
     def test_double_clicking_a_home_row_opens_the_page(self):
         self.window._render_table({})
         settle()
-        account_id = self.window._account_id_at_row(0)
+        account_id = self.window.table.account_at(0)
         self.assertIsNotNone(account_id)
         self.window.table.cellDoubleClicked.emit(0, 0)
         self.assertEqual(getattr(self.current(), "_account_id", None), account_id)
