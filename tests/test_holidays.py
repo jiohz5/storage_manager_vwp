@@ -291,6 +291,47 @@ class PickerTests(_PickerCase):
         self.assertNotEqual(plain, "#000000")
         self.assertEqual(plain, theme.SURFACE_RAISED)
 
+    def test_the_month_moves_with_real_clicks_whatever_was_clicked_before(self):
+        """2027-01-02 "선택한 월을 이동할 수 없다" - 머리줄의 해를 누른 뒤에는 '다음 달' 누름이 삼켜졌다."""
+
+        from smvwp.qt.QtCore import QDate, QPoint, Qt
+        from smvwp.qt.QtTest import QTest
+        from smvwp.qt.QtWidgets import QApplication, QLabel, QToolButton
+
+        picker = self.picker(["2026-12-25"])
+        menu = picker.build_menu()
+        self.addCleanup(menu.close)
+        menu.popup(QPoint(20, 20))
+        _app().processEvents()
+        seen = []
+        picker.calendar.currentPageChanged.connect(lambda year, month: seen.append((year, month)))
+        buttons = [button for button in menu.findChildren(QToolButton) if button.isVisible()]
+        buttons.sort(key=lambda button: button.mapTo(menu, QPoint(0, 0)).x())
+        self.assertEqual(len(buttons), 4)
+        for index in (2, 2, 1, 3, 0):       # 다음 달 둘, 지난달, 다음 해, 지난해
+            QTest.mouseClick(buttons[index], Qt.LeftButton)
+            _app().processEvents()
+            self.assertIs(QApplication.activePopupWidget(), menu, "머리줄은 아무 창도 띄우지 않는다")
+        self.assertEqual(seen, [(2027, 1), (2027, 2), (2027, 1), (2028, 1), (2027, 1)])
+        self.assertIn("2027년 1월", [label.text() for label in menu.findChildren(QLabel)])
+        # 날을 고른 다음에도
+        picker.calendar.clicked.emit(QDate(2027, 1, 29))
+        QTest.mouseClick(buttons[2], Qt.LeftButton)
+        self.assertEqual(seen[-1], (2027, 2))
+
+    def test_it_opens_again_at_the_month_last_looked_at(self):
+        from smvwp.qt.QtCore import QDate
+
+        picker = self.picker(["2026-12-25"])
+        menu = picker.build_menu()
+        self.addCleanup(menu.close)
+        self.assertEqual((picker.calendar.yearShown(), picker.calendar.monthShown()), (2026, 12), "처음은 다가오는 공휴일의 달")
+        picker.calendar.setCurrentPage(2027, 5)
+        picker.calendar.clicked.emit(QDate(2027, 5, 5))
+        again = picker.build_menu()
+        self.addCleanup(again.close)
+        self.assertEqual((picker.calendar.yearShown(), picker.calendar.monthShown()), (2027, 5))
+
     def test_the_menu_lists_upcoming_days_to_remove_and_past_ones_together(self):
         picker = self.picker(["2026-01-01", "2026-12-25", "2027-01-01"])
         menu = picker.build_menu()
