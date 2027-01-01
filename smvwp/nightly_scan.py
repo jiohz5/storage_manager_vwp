@@ -50,7 +50,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Collection, Dict, List, Optional, Sequence, Set
+from typing import Callable, Collection, Dict, List, NamedTuple, Optional, Sequence, Set
 
 from . import (
     answers,
@@ -2767,6 +2767,179 @@ def _save_run_load(conn, run_id: str, recorder, settings) -> None:
         logger.exception("리소스 표본 저장 실패")
 
 
+def _ready_the_db(data_dir: Path, config: config_module.AppConfig) -> None:
+    """차례를 정하기 전에 지난 기록을 채우고, 재지 않을 것을 걷어 낸다. 실패해도 밤은 돈다."""
+
+    # 여기부터 차례를 정할 때까지는 아직 아무 계정도 걸지 않았다 - DB 가 잠깐 잠긴 것으로 밤을 잃지 않게 기다린다.
+    # 이 규칙 전에 끝난 스캔에는 그때의 사용량이 없다 - 순서를 정하기 전에 채운다.
+    try:
+        backfill_scan_usage(data_dir, config)
+    except Exception:  # pragma: no cover - 방어적 처리
+        logger.exception("스캔 때의 사용량을 채우지 못했습니다 (순서는 오래된 순으로 돕니다)")
+    try:
+        fill_recent(data_dir, config)
+    except Exception:
+        logger.exception("최근 늘어난 곳을 지난 기록으로 채우지 못했습니다 (바퀴 끝마다는 그대로 남깁니다)")
+    # 예전 규칙으로 잰 스냅샷 폴더 - 깔린 체크포인트까지 걷어내야 이 밤에 다시 안 잰다.
+    _drop_snapshot_records(data_dir, config)
+
+
+class _Chosen(NamedTuple):
+    """이 밤에 잴 계정 (`_choose_accounts`)."""
+
+    ranked: list                 # `_fair_plan` 의 (계정, 뒤 몫인가, 까닭) - 기록할 때 쓴다
+    accounts: list               # 잴 것, 도는 차례대로
+    skipped: List[AccountOutcome]
+    deferred_ids: Set[str]       # 뒤 몫인 계정
+    urgent: Set[str]             # 차례를 앞당긴 계정
+    rootless: list               # 담기는 위치가 없어 안 재는 백업 계정
+
+
+def _choose_accounts(data_dir: Path, config: config_module.AppConfig, local_now: datetime, *, daytime: bool,
+                     skip_done: bool, only: Sequence[str]) -> _Chosen:
+    """누구를 어느 차례로 잴지. `skip_done` 이면 이 밤에 이미 끝낸 계정은 뺀다."""
+
+    settings = config.settings
+    # 낮은 백업 위주, 밤은 프로젝트 위주 (2026-12-13) - 몫이 아닌 계정은 뒤 몫이다
+    # (`scan_order` 의 '낮은 백업 위주').
+    urgent: set = set()
+    ranked = sqlite_db.patiently(lambda: _fair_plan(
+        data_dir, config_module.enabled_accounts(config), settings, local_now,
+        later=off_shift(daytime), strict=strict_shift(daytime, settings), urgent=urgent,
+    ), data_dir)
+    skipped: List[AccountOutcome] = []
+    if only:
+        # 사람이 고른 계정 (2026-12-24 "타겟을 잡아서 실행하게") - 고른 차례로, 몫(백업 · 프로젝트)을 가리지 않고.
+        # 낮이면 그것만. 밤 시간창 안이면 그것을 먼저 재고 나머지도 평소처럼 - 밤을 고른 것만으로 끝내지 않게.
+        ranked, rest = picked_first(ranked, only), [row for row in ranked if row[0].account_id not in set(only)]
+        urgent.update(account.account_id for account, _later, _reason in ranked)
+        if _within_window(settings, local_now):
+            waiting, skipped = _skip_done_tonight(data_dir, [row[0] for row in rest], local_now, settings)
+            keep = {account.account_id for account in waiting} | {item.account_id for item in skipped}
+            ranked += [row for row in rest if row[0].account_id in keep]
+    accounts = [account for account, _later, _reason in ranked]
+    deferred_ids = {account.account_id for account, later, _reason in ranked if later}
+    if only:
+        done = {item.account_id for item in skipped}
+        accounts = [account for account in accounts if account.account_id not in done]
+    elif skip_done:
+        accounts, skipped = _skip_done_tonight(data_dir, accounts, local_now, settings)
+    # 담기는 위치를 적지 않은 백업 계정은 재지 않는다 (`scan_roots`) - 홈이 계정 설정에서 적으라고 알린다.
+    rootless = [account for account in accounts if scan_roots(account) == []]
+    if rootless:
+        accounts = [account for account in accounts if scan_roots(account) != []]
+        skipped += [AccountOutcome(account_id=account.account_id, account_name=account.name,
+                                   baseline_status=BASELINE_SKIPPED, baseline_generation=0)
+                    for account in rootless]
+        logger.info("담기는 위치가 없는 백업 계정 %d개는 재지 않습니다 (계정 설정에서 적으세요): %s",
+                    len(rootless), ", ".join(account.name for account in rootless[:5]))
+    return _Chosen(ranked, accounts, skipped, deferred_ids, urgent, rootless)
+
+
+def _arrange(accounts: list, deferred_ids: Set[str], parallel_accounts: int, per_volume: int,
+             daytime: bool) -> "tuple[list, list, List[int], Set[str]]":
+    """`(몫, 도는 묶음, 묶음마다 갈래 수, 앞 몫이 비운 갈래를 받을 계정)`."""
+
+    phases = shift_phases(accounts, deferred_ids)
+    lane_counts = [plan_lanes(phase, parallel_accounts, per_volume) for phase in phases]
+    # 밤 - 두 몫이 한 줄에 선다. 프로젝트가 비운 갈래를 백업이 바로 받는다 (2026-12-30 사용자 "프로젝트 계정 한 라인
+    # 끝나면 바로 시작하면 되지 왜 다 끝날 때까지 기다리는가"). 갈래가 하나면 저절로 프로젝트 다음에 백업이다.
+    # 낮은 그대로 백업이 다 끝나야 프로젝트 - 사람이 일하는 볼륨이라 갈래가 비었다고 더 걸지 않는다.
+    after: Set[str] = set()
+    turns = [list(phase) for phase in phases]
+    if len(phases) > 1 and not daytime and plan_lanes(accounts, parallel_accounts, per_volume) > 1:
+        after = {account.account_id for account in phases[1]}
+        turns = [phases[0] + phases[1]]
+        lane_counts = [plan_lanes(turns[0], parallel_accounts, per_volume)]
+    return phases, turns, lane_counts, after
+
+
+def _new_guard(data_dir: Path, config: config_module.AppConfig, run_id: str, clock: Callable[[], datetime],
+               parallel: int, walk_threads: int, *, daytime: bool, weekend_night: bool, processes: bool):
+    """`(조절기, 안전장치, 재는 고리)` - 밤 안전장치를 껐으면 셋 다 None."""
+
+    settings = config.settings
+    # 부하 안전장치 (2026-12-16) - 10초마다 부하 시험과 같은 기준으로 재고, 걸리면 바로 멈춰 1분 지켜본 뒤
+    # 한 단계 낮춰 다시 건다 (`loadguard`). 낮은 늘, 밤 · 주말은 설정 `night_load_guard` 로.
+    throttle: Optional[_Throttle] = None
+    guard: Optional[loadguard.LoadGuard] = None
+    guard_loop: Optional[loadguard.GuardLoop] = None
+    if daytime or getattr(settings, "night_load_guard", True):
+        throttle = _Throttle(parallel, processes=processes,
+                             threads=walk_threads)
+
+        def on_level(lanes: int, threads: int, throttle=throttle) -> None:
+            throttle.set_level(lanes, threads)
+            scan_now.BOARD.update(allowed=int(lanes))   # 진행 보기의 '지금 허용'
+
+        guard = loadguard.LoadGuard(
+            parallel, walk_threads, settings, mode=mode_of(daytime, weekend_night),
+            daytime=daytime, day_hours=None if daytime else working_hours(settings, clock),
+            on_level=on_level, journal=loadguard.Journal(data_dir, run_id))
+        meter = _on_the_side("안전장치가 재는 것", lambda: _new_guard_meter(
+            [account.path for account in config_module.enabled_accounts(config)]))
+        if meter is not None:
+            guard_loop = loadguard.GuardLoop(
+                guard, meter, on_sample=lambda current: scan_now.BOARD.update(guard=current.board()))
+    return throttle, guard, guard_loop
+
+
+def _run_phase(data_dir: Path, phase: list, lanes: int, outcomes: List[AccountOutcome], *, settings, run_id: str,
+               clock, should_stop, deadline_reached, deadline_at, in_processes: bool, top_level_lister, load, active,
+               per_volume: int, throttle, urgent, unseen_waits, hand_over: bool, after) -> str:
+    """한 묶음을 돈다 - 갈래가 여럿이면 프로세스나 스레드로, 하나면 차례로. 결과는 `outcomes` 에 쌓인다."""
+
+    if lanes > 1 and in_processes:
+        return _run_accounts_in_processes(
+            data_dir, phase, settings, run_id,
+            deadline_at, should_stop,
+            outcomes, active, lanes, per_volume, throttle=throttle, urgent=urgent,
+            unseen_waits=unseen_waits, hand_over=hand_over, after=after,
+        )
+    elif lanes > 1:
+        return _run_accounts_parallel(
+            data_dir,
+            phase,
+            settings,
+            clock,
+            should_stop,
+            deadline_reached,
+            top_level_lister,
+            load,
+            run_id,
+            outcomes,
+            active,
+            lanes,
+            per_volume,
+            throttle=throttle,
+            urgent=urgent,
+            unseen_waits=unseen_waits,
+            hand_over=hand_over,
+            after=after,
+        )
+    else:
+        # 하나씩 돌 때도 안전장치는 듣는다 - 멈춤과 스레드 수 (1x8 -> 1x4 -> …).
+        volume_gate = throttle.gate("상세 스캔", should_stop, deadline_reached) \
+            if throttle is not None else None
+        try:
+            return _run_accounts_serial(
+                data_dir,
+                phase,
+                settings,
+                clock,
+                _gated(volume_gate, should_stop),
+                deadline_reached,
+                top_level_lister,
+                load,
+                run_id,
+                outcomes,
+                active,
+            )
+        finally:
+            if volume_gate is not None:
+                volume_gate.release()
+
+
 def _scan_under_lock(
     data_dir: Path,
     config: config_module.AppConfig,
@@ -2795,63 +2968,12 @@ def _scan_under_lock(
     settings = config.settings
     scan_lock.clear_stop_request(data_dir)
 
-    # 여기부터 차례를 정할 때까지는 아직 아무 계정도 걸지 않았다 - DB 가 잠깐 잠긴 것으로 밤을 잃지 않게 기다린다.
-    # 이 규칙 전에 끝난 스캔에는 그때의 사용량이 없다 - 순서를 정하기 전에 채운다.
-    try:
-        backfill_scan_usage(data_dir, config)
-    except Exception:  # pragma: no cover - 방어적 처리
-        logger.exception("스캔 때의 사용량을 채우지 못했습니다 (순서는 오래된 순으로 돕니다)")
-    try:
-        fill_recent(data_dir, config)
-    except Exception:
-        logger.exception("최근 늘어난 곳을 지난 기록으로 채우지 못했습니다 (바퀴 끝마다는 그대로 남깁니다)")
-    # 예전 규칙으로 잰 스냅샷 폴더 - 깔린 체크포인트까지 걷어내야 이 밤에 다시 안 잰다.
-    _drop_snapshot_records(data_dir, config)
-    # 낮은 백업 위주, 밤은 프로젝트 위주 (2026-12-13) - 몫이 아닌 계정은 뒤 몫이다
-    # (`scan_order` 의 '낮은 백업 위주').
-    urgent: set = set()
-    ranked = sqlite_db.patiently(lambda: _fair_plan(
-        data_dir, config_module.enabled_accounts(config), settings, local_now,
-        later=off_shift(daytime), strict=strict_shift(daytime, settings), urgent=urgent,
-    ), data_dir)
-    skipped: List[AccountOutcome] = []
-    if only:
-        # 사람이 고른 계정 (2026-12-24 "타겟을 잡아서 실행하게") - 고른 차례로, 몫(백업 · 프로젝트)을 가리지 않고.
-        # 낮이면 그것만. 밤 시간창 안이면 그것을 먼저 재고 나머지도 평소처럼 - 밤을 고른 것만으로 끝내지 않게.
-        ranked, rest = picked_first(ranked, only), [row for row in ranked if row[0].account_id not in set(only)]
-        urgent.update(account.account_id for account, _later, _reason in ranked)
-        if _within_window(settings, local_now):
-            waiting, skipped = _skip_done_tonight(data_dir, [row[0] for row in rest], local_now, settings)
-            keep = {account.account_id for account in waiting} | {item.account_id for item in skipped}
-            ranked += [row for row in rest if row[0].account_id in keep]
-    accounts = [account for account, _later, _reason in ranked]
-    deferred_ids = {account.account_id for account, later, _reason in ranked if later}
-    if only:
-        done = {item.account_id for item in skipped}
-        accounts = [account for account in accounts if account.account_id not in done]
-    elif not bypass_window or skip_done:
-        accounts, skipped = _skip_done_tonight(data_dir, accounts, local_now, settings)
-    # 담기는 위치를 적지 않은 백업 계정은 재지 않는다 (`scan_roots`) - 홈이 계정 설정에서 적으라고 알린다.
-    rootless = [account for account in accounts if scan_roots(account) == []]
-    if rootless:
-        accounts = [account for account in accounts if scan_roots(account) != []]
-        skipped += [AccountOutcome(account_id=account.account_id, account_name=account.name,
-                                   baseline_status=BASELINE_SKIPPED, baseline_generation=0)
-                    for account in rootless]
-        logger.info("담기는 위치가 없는 백업 계정 %d개는 재지 않습니다 (계정 설정에서 적으세요): %s",
-                    len(rootless), ", ".join(account.name for account in rootless[:5]))
-    phases = shift_phases(accounts, deferred_ids)
+    _ready_the_db(data_dir, config)
+    chosen = _choose_accounts(data_dir, config, local_now, daytime=daytime, skip_done=not bypass_window or skip_done,
+                              only=only)
+    ranked, accounts, skipped = chosen.ranked, chosen.accounts, chosen.skipped
     per_volume = night_per_volume(settings, bool(daytime), bool(weekend_night))
-    lane_counts = [plan_lanes(phase, parallel_accounts, per_volume) for phase in phases]
-    # 밤 - 두 몫이 한 줄에 선다. 프로젝트가 비운 갈래를 백업이 바로 받는다 (2026-12-30 사용자 "프로젝트 계정 한 라인
-    # 끝나면 바로 시작하면 되지 왜 다 끝날 때까지 기다리는가"). 갈래가 하나면 저절로 프로젝트 다음에 백업이다.
-    # 낮은 그대로 백업이 다 끝나야 프로젝트 - 사람이 일하는 볼륨이라 갈래가 비었다고 더 걸지 않는다.
-    after: Set[str] = set()
-    turns = [list(phase) for phase in phases]
-    if len(phases) > 1 and not daytime and plan_lanes(accounts, parallel_accounts, per_volume) > 1:
-        after = {account.account_id for account in phases[1]}
-        turns = [phases[0] + phases[1]]
-        lane_counts = [plan_lanes(turns[0], parallel_accounts, per_volume)]
+    phases, turns, lane_counts, after = _arrange(accounts, chosen.deferred_ids, parallel_accounts, per_volume, daytime)
     # 기록 · 세기는 두 몫 가운데 많이 동시에 도는 쪽으로 (몫마다 갈래 수가 다를 수 있다).
     effective_parallel = max(lane_counts or [1])
     any_parallel = effective_parallel > 1
@@ -2860,29 +2982,10 @@ def _scan_under_lock(
                     "프로젝트" if daytime else "백업", len(phases[1]),
                     "빈 갈래가 나면 바로" if after else "남은 시간이 있으면")
 
-    # 부하 안전장치 (2026-12-16) - 10초마다 부하 시험과 같은 기준으로 재고, 걸리면 바로 멈춰 1분 지켜본 뒤
-    # 한 단계 낮춰 다시 건다 (`loadguard`). 낮은 늘, 밤 · 주말은 설정 `night_load_guard` 로.
-    throttle: Optional[_Throttle] = None
-    guard: Optional[loadguard.LoadGuard] = None
-    guard_loop: Optional[loadguard.GuardLoop] = None
     _engine, _checkpoints, walk_threads = _engine_plan(settings)
-    if daytime or getattr(settings, "night_load_guard", True):
-        throttle = _Throttle(effective_parallel, processes=any_parallel and in_processes,
-                             threads=walk_threads)
-
-        def on_level(lanes: int, threads: int, throttle=throttle) -> None:
-            throttle.set_level(lanes, threads)
-            scan_now.BOARD.update(allowed=int(lanes))   # 진행 보기의 '지금 허용'
-
-        guard = loadguard.LoadGuard(
-            effective_parallel, walk_threads, settings, mode=mode_of(bool(daytime), bool(weekend_night)),
-            daytime=bool(daytime), day_hours=None if daytime else working_hours(settings, clock),
-            on_level=on_level, journal=loadguard.Journal(data_dir, run_id))
-        meter = _on_the_side("안전장치가 재는 것", lambda: _new_guard_meter(
-            [account.path for account in config_module.enabled_accounts(config)]))
-        if meter is not None:
-            guard_loop = loadguard.GuardLoop(
-                guard, meter, on_sample=lambda current: scan_now.BOARD.update(guard=current.board()))
+    throttle, guard, guard_loop = _new_guard(
+        data_dir, config, run_id, clock, effective_parallel, walk_threads, daytime=bool(daytime),
+        weekend_night=bool(weekend_night), processes=any_parallel and in_processes)
 
     # 몫마다 따로 모은다 - 돌리는 쪽이 '다 끝났나' 를 제 몫의 결과 수로 본다.
     parts: List[List[AccountOutcome]] = [list(skipped)]
@@ -2935,8 +3038,8 @@ def _scan_under_lock(
             except Exception:  # 기록 실패가 스캔을 막지 않는다
                 sqlite_db.let_go(conn)
                 logger.warning("지난밤 기록(차례)을 남기지 못했습니다", exc_info=True)
-            if rootless:
-                _journal_note(conn, run_id, [account.account_id for account in rootless],
+            if chosen.rootless:
+                _journal_note(conn, run_id, [account.account_id for account in chosen.rootless],
                               scan_store.run_accounts.note_text(scan_store.run_accounts.NOTE_NO_ROOTS))
             # 진행 보기가 '무슨 스캔이 몇으로 어디를' 읽는 판 - 우리 몫도 몇 초마다 잰다.
             _on_the_side("진행 보기", lambda: scan_now.BOARD.begin(
@@ -2985,55 +3088,13 @@ def _scan_under_lock(
                         lanes = min(effective_parallel, plan_lanes(phase, parallel_accounts, per_volume))
                 outcomes: List[AccountOutcome] = []
                 parts.append(outcomes)
-                if lanes > 1 and in_processes:
-                    status = _run_accounts_in_processes(
-                        data_dir, phase, settings, run_id,
-                        _deadline_at(settings, local_now, bypass_window), should_stop,
-                        outcomes, active, lanes, per_volume, throttle=throttle, urgent=urgent,
-                        unseen_waits=unseen_waits, hand_over=index + 1 < len(turns), after=after,
-                    )
-                elif lanes > 1:
-                    status = _run_accounts_parallel(
-                        data_dir,
-                        phase,
-                        settings,
-                        clock,
-                        should_stop,
-                        deadline_reached,
-                        top_level_lister,
-                        load,
-                        run_id,
-                        outcomes,
-                        active,
-                        lanes,
-                        per_volume,
-                        throttle=throttle,
-                        urgent=urgent,
-                        unseen_waits=unseen_waits,
-                        hand_over=index + 1 < len(turns),
-                        after=after,
-                    )
-                else:
-                    # 하나씩 돌 때도 안전장치는 듣는다 - 멈춤과 스레드 수 (1x8 -> 1x4 -> …).
-                    volume_gate = throttle.gate("상세 스캔", should_stop, deadline_reached) \
-                        if throttle is not None else None
-                    try:
-                        status = _run_accounts_serial(
-                            data_dir,
-                            phase,
-                            settings,
-                            clock,
-                            _gated(volume_gate, should_stop),
-                            deadline_reached,
-                            top_level_lister,
-                            load,
-                            run_id,
-                            outcomes,
-                            active,
-                        )
-                    finally:
-                        if volume_gate is not None:
-                            volume_gate.release()
+                status = _run_phase(
+                    data_dir, phase, lanes, outcomes, settings=settings, run_id=run_id, clock=clock,
+                    should_stop=should_stop, deadline_reached=deadline_reached,
+                    deadline_at=_deadline_at(settings, local_now, bypass_window), in_processes=in_processes,
+                    top_level_lister=top_level_lister, load=load, active=active, per_volume=per_volume,
+                    throttle=throttle, urgent=chosen.urgent, unseen_waits=unseen_waits,
+                    hand_over=index + 1 < len(turns), after=after)
                 _reconcile_journal(conn, run_id, outcomes)
                 # 한 계정에 결과 하나 - 다시 잰 것이 앞의 것을 대신한다
                 fresh = {outcome.account_id for outcome in outcomes}

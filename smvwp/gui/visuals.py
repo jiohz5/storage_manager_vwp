@@ -195,9 +195,6 @@ class CollectStrip(QWidget):
             self.updateGeometry()
             self.update()
 
-    def _strip_width(self) -> int:
-        return 0 if self.compact else len(self.hours) * (self.CELL + self.GAP)
-
     def width_when(self, compact: bool) -> int:
         """칸을 다 그릴 때 / 글만 둘 때 필요한 폭."""
 

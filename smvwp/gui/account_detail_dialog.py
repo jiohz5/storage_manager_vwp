@@ -540,15 +540,6 @@ class AccountDetailDialog(QDialog):
         self.trend_summary.setText("  ·  ".join(parts))
 
     # -- 표 --------------------------------------------------------------
-    def _path_item(self, path: str) -> QTableWidgetItem:
-        """계정 기준으로 줄인 경로 칸. 줄였으면 전체는 툴팁에 둔다."""
-
-        root = self._detail.path if self._detail else ""
-        item = QTableWidgetItem(formatting.relative_path(path, root))
-        if item.text() != path:
-            item.setToolTip(path)
-        item.setData(widgets.CellDelegate.PATH_ROLE, True)   # 폴더 조각 단위로 줄임
-        return item
 
     @staticmethod
     def _empty_row(table: QTableWidget, text: str) -> None:

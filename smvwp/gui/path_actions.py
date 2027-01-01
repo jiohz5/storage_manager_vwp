@@ -394,11 +394,6 @@ def open_terminal(path: str, is_file: bool, parent=None) -> Optional[TerminalLau
 
 # -- 주인 ---------------------------------------------------------------------
 
-def stat_owner(path: str) -> str:
-    """그 경로의 주인 이름. 없어졌으면 '없음', 못 읽으면 '?'."""
-
-    return stat_facts(path)[0]
-
 
 def stat_facts(path: str):
     """`(주인 이름, 수정 시각 epoch)` - stat 한 번으로. 못 보면 시각은 None.

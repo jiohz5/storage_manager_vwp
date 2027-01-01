@@ -238,7 +238,8 @@ class BackfillTests(_Db):
         self.assertIn("nightly_scan.fill_recent(data_dir, config)", source)
         import inspect
 
-        self.assertIn("fill_recent(data_dir, config)", inspect.getsource(nightly_scan._scan_under_lock))
+        self.assertIn("fill_recent(data_dir, config)", inspect.getsource(nightly_scan._ready_the_db))
+        self.assertIn("_ready_the_db(data_dir, config)", inspect.getsource(nightly_scan._scan_under_lock))
 
 
 def change(path, days, before, after, kind=changes.KIND_FOLDER, note=None, account="acc", since_days=None):

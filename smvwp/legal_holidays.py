@@ -97,7 +97,3 @@ def days(years: Optional[Iterable[int]] = None) -> FrozenSet[date]:
 def _default_days() -> FrozenSet[date]:
     # 상태를 읽을 때마다 부른다 (`scan_window.weekend_through`) - 한 번만 만든다
     return days(range(YEARS[0], YEARS[-1] + 15))
-
-
-def name_of(day: date) -> Optional[str]:
-    return of_year(day.year).get(day)

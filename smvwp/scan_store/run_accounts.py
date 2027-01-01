@@ -37,7 +37,6 @@ NOTE_CHECKPOINT = "checkpoint"        # 체크포인트 하나를 못 넣어 그
 NOTE_LANE_DIED = "lane_died"          # 그 갈래(볼륨 프로세스)가 죽음 - 세부는 끝 코드
 NOTE_NO_END = "no_end"                # 끝을 적지 못함 (실행이 끝날 때 아직 도는 중으로 남음)
 NOTE_PROJECTS_FIRST = "projects_first"  # 옛 기록 (판 .26.2 까지) - 못 끝낸 프로젝트가 있어 백업 차례를 열지 않음
-NOTE_RESTARTED = "restarted"          # 갈래가 죽은 뒤 새 프로세스로 이어 돔
 NOTE_BACKUP_DAY = "backup_day"        # 옛 기록 (판 .18.3 ~ .26.2) - 평일 밤에는 백업을 열지 않던 규칙
 NOTE_NO_ROOTS = "no_roots"            # 백업 계정인데 계정 설정에 담기는 위치가 없어 재지 않음
 NOTE_CHARS = 300

@@ -53,11 +53,6 @@ class Prediction:
     def days_to_full(self) -> Optional[float]:
         return None if self.hours_to_full is None else self.hours_to_full / 24
 
-    def eta(self, now: datetime) -> Optional[datetime]:
-        if self.hours_to_full is None:
-            return None
-        return now + timedelta(hours=self.hours_to_full)
-
 
 @dataclass
 class CapacityForecast:

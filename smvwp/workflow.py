@@ -89,17 +89,6 @@ def relative_parts(path: str, root: str) -> List[str]:
     return [part for part in normalized_path[len(prefix):].split("/") if part]
 
 
-def task_name_for(run_path: str, account_path: str) -> str:
-    """run 디렉터리 경로에서 과제명을 뽑는다.
-
-    구조상 과제명은 계정 루트 바로 아래 첫 성분이다. 계정 루트 밖의 경로거나
-    성분을 못 찾으면 빈 문자열을 준다 - 여기서 추측해서 지어내면 보고서에
-    엉뚱한 과제명이 실린다."""
-
-    parts = relative_parts(run_path, account_path)
-    return parts[0] if parts else ""
-
-
 def display_label(run_path: str, account_path: str) -> str:
     """보고서에 쓸 표시 이름. `과제명 / 00_run_0811` 형태.
 

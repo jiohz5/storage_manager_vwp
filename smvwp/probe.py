@@ -645,23 +645,6 @@ def find_peers(target: Path, accounts, volume_key) -> "tuple[Optional[str], Opti
     return same_filer, other_filer
 
 
-def _children_at(entries, root: str, depth: int) -> List[str]:
-    """루트에서 `depth` 단계 아래 디렉터리들을 큰 것부터."""
-
-    base = root.rstrip("/").rstrip("\\").replace("\\", "/")
-    found = []
-    for path, size_kb in entries:
-        normalized = path.replace("\\", "/").rstrip("/")
-        if not normalized.startswith(base + "/"):
-            continue
-        rest = normalized[len(base) + 1:]
-        if rest.count("/") != depth - 1:
-            continue
-        found.append((size_kb, path))
-    found.sort(reverse=True)
-    return [path for _, path in found]
-
-
 def pick_subtrees(root: str, count: int = 2, max_depth: int = 3, sizes=None) -> List[str]:
     """짝지어 잴 하위 디렉터리를 **파일시스템에서 직접** 고른다.
 
@@ -730,34 +713,6 @@ def _by_size(paths: List[str], sizes) -> List[str]:
     if not sizes:
         return list(paths)
     return sorted(paths, key=lambda path: -sizes.get(path, 0))
-
-
-def largest_subdirs(entries, root: str, count: int = 2, max_depth: int = 3) -> List[str]:
-    """짝지어 잴 하위 디렉터리를 고른다. 큰 것부터.
-
-    ## 왜 한 단계 더 내려가는가
-
-    처음에는 루트 바로 아래만 봤는데, 실기에서 그 아래에 디렉터리가 하나뿐인
-    경로가 나왔다. 그러면 동시성 비교(K)와 프로세스 축이 통째로 `0`(재지
-    못함)이 되어 **정작 알고 싶은 것을 못 잰다.** 한 단계 내려가면 있는
-    경우가 대부분이므로, 짝이 될 만큼 나올 때까지 내려간다.
-
-    얕은 쪽을 먼저 쓰는 이유는 크기다. 깊이 내려갈수록 조각이 작아져 조각
-    하나가 금방 끝나고, 그러면 동시 실행이 겹치지 않는다.
-
-    비슷한 크기끼리 재야 한쪽이 먼저 끝나 버리지 않으므로 큰 것부터 고른다.
-    """
-
-    best: List[str] = []
-    for depth in range(1, max_depth + 1):
-        found = _children_at(entries, root, depth)
-        if len(found) > len(best):
-            best = found
-        if len(best) >= count:
-            return best[:count]
-    return best[:count]
-
-
 
 
 def cpu_checks(
@@ -994,7 +949,7 @@ def run_probe(
     started = time.perf_counter()
     # `max_depth=2` 인 이유는 짝짓기다. 깊이 1에 디렉터리가 하나뿐인 경로가
     # 실제로 있었고, 그때 한 단계 더 내려가려면 그 목록이 여기서 나와 있어야
-    # 한다 (`largest_subdirs`). 크기 계산 자체는 어차피 전체를 돈다.
+    # 한다. 크기 계산 자체는 어차피 전체를 돈다.
     full = walker.walk_tree(str(target), max_depth=2, workers=workers)
     walk_seconds = time.perf_counter() - started
     say(f"      {walk_seconds:,.1f}초 · 파일 {full.file_count:,} · 디렉터리 {full.dir_count:,}")

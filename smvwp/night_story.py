@@ -58,7 +58,6 @@ OUT_RUNNING = "running"      # 지금 도는 중
 # 화면에서만 가르는 결과 이름 (`Block.result`).
 RESULT_NOT_OPENED = "not_opened"
 RESULT_NO_ROOTS = "no_roots"
-OUTCOMES = (OUT_DONE, OUT_CARRY, OUT_RUNNING, OUT_NOT_REACHED, OUT_UNAVAILABLE, OUT_FAILED, OUT_CUT, OUT_SKIPPED)
 
 
 @dataclass
@@ -185,7 +184,6 @@ SPLIT_SAVE = "save"
 SPLIT_WAIT = "wait"
 SPLIT_INDEX = "index"
 SPLIT_OTHER = "other"
-SPLITS = (SPLIT_WALK, SPLIT_HELD, SPLIT_SAVE, SPLIT_WAIT, SPLIT_INDEX, SPLIT_OTHER)
 
 
 @dataclass

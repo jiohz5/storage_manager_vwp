@@ -14,7 +14,7 @@ from __future__ import annotations
 import heapq
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Collection, Dict, List, Mapping, Optional, Sequence
+from typing import Collection, List, Mapping, Optional, Sequence
 
 from . import lane_queue
 
@@ -160,10 +160,3 @@ def pass_seconds(works: Sequence[Work], volumes: Mapping[str, str], lanes: int, 
     if not works:
         return 0.0
     return fill(datetime(2000, 1, 1), None, works, volumes, lanes, per_volume).span
-
-
-def turns_by_lane(plan: Plan) -> Dict[int, List[Turn]]:
-    out: Dict[int, List[Turn]] = {}
-    for turn in plan.turns:
-        out.setdefault(turn.lane, []).append(turn)
-    return out

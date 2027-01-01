@@ -190,58 +190,6 @@ class CodeStringTests(unittest.TestCase):
         self.assertIn("A3", cpu_line)
 
 
-class SubdirPickingTests(unittest.TestCase):
-    def test_only_immediate_children_are_candidates(self):
-        entries = [
-            ("/acct", 900),
-            ("/acct/a", 500),
-            ("/acct/b", 300),
-            ("/acct/a/deep", 400),   # 손자 - 짝이 되면 안 된다
-        ]
-        picked = probe.largest_subdirs(entries, "/acct", 2)
-        self.assertEqual(picked, ["/acct/a", "/acct/b"])
-
-    def test_largest_first_so_the_pair_is_comparable(self):
-        entries = [("/acct/small", 1), ("/acct/big", 100), ("/acct/mid", 50)]
-        self.assertEqual(
-            probe.largest_subdirs(entries, "/acct", 2), ["/acct/big", "/acct/mid"]
-        )
-
-    def test_too_few_children_gives_what_exists(self):
-        self.assertEqual(probe.largest_subdirs([("/acct/only", 5)], "/acct", 2),
-                         ["/acct/only"])
-
-    def test_it_descends_when_the_top_level_has_only_one_child(self):
-        """실기에서 이 경우가 나왔다 - 그때 K 와 프로세스 축이 통째로 0이 됐다."""
-
-        entries = [
-            ("/acct", 900),
-            ("/acct/only", 900),          # 깊이 1에 하나뿐
-            ("/acct/only/a", 500),
-            ("/acct/only/b", 400),        # 깊이 2에는 둘
-        ]
-        self.assertEqual(
-            probe.largest_subdirs(entries, "/acct", 2),
-            ["/acct/only/a", "/acct/only/b"],
-        )
-
-    def test_the_shallowest_level_that_works_is_used(self):
-        """깊이 내려갈수록 조각이 작아져 동시 실행이 겹치지 않는다."""
-
-        entries = [
-            ("/acct/a", 500),
-            ("/acct/b", 400),
-            ("/acct/a/x", 300),
-            ("/acct/a/y", 200),
-        ]
-        self.assertEqual(
-            probe.largest_subdirs(entries, "/acct", 2), ["/acct/a", "/acct/b"]
-        )
-
-    def test_nothing_below_gives_an_empty_list(self):
-        self.assertEqual(probe.largest_subdirs([("/acct", 1)], "/acct", 2), [])
-
-
 class TimedWalkTests(unittest.TestCase):
     """조각은 항상 같은 길이여야 비교가 성립한다."""
 

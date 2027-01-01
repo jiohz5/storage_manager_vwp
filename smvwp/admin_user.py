@@ -27,10 +27,6 @@ from typing import Iterable, List, Optional
 DEFAULT_ADMINS = "jioh"
 
 
-class NotAdminError(Exception):
-    """관리자만 하는 일을 다른 계정이 하려 했다."""
-
-
 def current_user() -> str:
     """지금 이 프로세스의 OS 계정 이름. 못 알아내면 빈 문자열."""
 
@@ -96,11 +92,3 @@ def refusal(what: str, admins: Iterable[str], user: Optional[str] = None) -> str
     user = current_user() if user is None else user
     return (f"관리자({label(admins)})만 {what} 수 있습니다 - 지금 계정: {user or '알 수 없음'}. "
             "보기는 창(보기 전용)과 status · diagnose 로 할 수 있습니다")
-
-
-def require(data_dir: Path, what: str) -> None:
-    """관리자가 아니면 `NotAdminError` (말은 `refusal`)."""
-
-    admins = admins_in(data_dir)
-    if not is_admin(admins):
-        raise NotAdminError(refusal(what, admins))

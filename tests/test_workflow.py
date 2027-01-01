@@ -27,21 +27,6 @@ class RunDirNameTests(unittest.TestCase):
 
 
 class TaskNameTests(unittest.TestCase):
-    def test_task_name_is_first_component_under_account_root(self):
-        self.assertEqual(
-            workflow.task_name_for("/user/proj/과제A/LAYOUT/00_run_0811", "/user/proj"),
-            "과제A",
-        )
-
-    def test_trailing_slash_on_account_path_does_not_break_it(self):
-        self.assertEqual(
-            workflow.task_name_for("/user/proj/과제A/LAYOUT/00_run_0811", "/user/proj/"),
-            "과제A",
-        )
-
-    def test_path_outside_the_account_gives_nothing(self):
-        # 추측해서 지어내면 보고서에 엉뚱한 과제명이 실린다.
-        self.assertEqual(workflow.task_name_for("/other/과제A/00_run_1", "/user/proj"), "")
 
     def test_display_label_pairs_task_and_run(self):
         self.assertEqual(
