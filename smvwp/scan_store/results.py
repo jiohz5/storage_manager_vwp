@@ -18,16 +18,6 @@ from .db import utc_now_iso
 logger = logging.getLogger(__name__)
 
 
-def _put(conn: sqlite3.Connection, table: str, columns: str, rows: list, commit: bool) -> int:
-    """줄을 넣는다 - 같은 열쇠면 덮어쓴다. 넣은 줄 수."""
-
-    marks = ", ".join("?" * (columns.count(",") + 1))
-    conn.executemany(f"INSERT OR REPLACE INTO {table} ({columns}) VALUES ({marks})", rows)
-    if commit:
-        conn.commit()
-    return len(rows)
-
-
 def _shallow(columns: str, max_depth: int, null_depth: int) -> str:
     """한 세대에서 깊이가 `max_depth` 이하인 행 - **깊이 인덱스를 타는 모양으로.**
 
@@ -128,9 +118,16 @@ def save_tree_entries(
             extra.get("cold_kb"), extra.get("own_kb"), extra.get("kept_files"),
         ))
 
-    return _put(conn, "baseline_results",
-                "account_id, generation, path, size_kb, completed_at, depth, file_count, newest_mtime, cold_kb, "
-                "own_kb, kept_files", rows, commit)
+    conn.executemany(
+        "INSERT OR REPLACE INTO baseline_results "
+        "(account_id, generation, path, size_kb, completed_at, depth, "
+        "file_count, newest_mtime, cold_kb, own_kb, kept_files) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    if commit:
+        conn.commit()
+    return len(rows)
 
 
 # 다시 재는 폴더 아래의 옛 줄을 지우는 표 - 모두 `account_id, generation, path` 로 시작하는 기본 키.
@@ -525,8 +522,14 @@ def save_large_files(
         (account_id, generation, str(path), int(size_kb), now)
         for size_kb, path in entries
     ]
-    return _put(conn, "baseline_large_files",
-                "account_id, generation, path, size_kb, recorded_at", rows, commit)
+    conn.executemany(
+        "INSERT OR REPLACE INTO baseline_large_files "
+        "(account_id, generation, path, size_kb, recorded_at) VALUES (?, ?, ?, ?, ?)",
+        rows,
+    )
+    if commit:
+        conn.commit()
+    return len(rows)
 
 
 def save_verify_files(
@@ -545,8 +548,15 @@ def save_verify_files(
          float(hit.mtime), now)
         for hit in hits
     ]
-    return _put(conn, "baseline_verify_files",
-                "account_id, generation, path, kind, role, size_kb, mtime, recorded_at", rows, commit)
+    conn.executemany(
+        "INSERT OR REPLACE INTO baseline_verify_files "
+        "(account_id, generation, path, kind, role, size_kb, mtime, recorded_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    if commit:
+        conn.commit()
+    return len(rows)
 
 
 def verify_files(conn: sqlite3.Connection, account_id: str, generation: int,
@@ -575,8 +585,14 @@ def save_large_dirs(
         (account_id, generation, str(path), int(size_kb), int(count), now)
         for size_kb, path, count in entries
     ]
-    return _put(conn, "baseline_large_dirs",
-                "account_id, generation, path, size_kb, file_count, recorded_at", rows, commit)
+    conn.executemany(
+        "INSERT OR REPLACE INTO baseline_large_dirs "
+        "(account_id, generation, path, size_kb, file_count, recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    if commit:
+        conn.commit()
+    return len(rows)
 
 
 def large_dir_changes(
