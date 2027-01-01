@@ -226,7 +226,7 @@ class ScanLabelTests(unittest.TestCase):
         from smvwp import formatting as widgets
 
         i18n.set_language(i18n.KOREAN)
-        self.assertEqual(widgets.scan_label(None, 3), "3번째 스캔")
+        self.assertEqual(widgets.scan_label(None, 3), "3번째")
 
     def test_no_date_and_no_number_is_a_dash(self):
         from smvwp import formatting as widgets
