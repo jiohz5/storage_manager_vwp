@@ -205,10 +205,10 @@ class ScanProgressDialog(QDialog):
         self.summary_label.setText(i18n.t("progress.reading"))
         self._reader.start(account_id)
 
-    @widgets.holding(lambda self: self.table)   # 같은 줄 수로 다시 채운다 (`TableHold`)
     def _on_failed(self, message: str) -> None:
         self.summary_label.setText(i18n.t("scan.status_error", message=message))
 
+    @widgets.holding(lambda self: self.table)   # 같은 줄 수로 다시 채운다 (`TableHold`)
     def _show(self, result) -> None:
         account_id, generation, counts, rows, scan_at = result
         if account_id != self.account_combo.currentData():
