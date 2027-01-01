@@ -75,7 +75,7 @@ class TrendDialog(QDialog):
         self.resize(860, 480)
 
         self._reader = _HistoryReader(data_dir, self)
-        self._reader.finished.connect(lambda result: self._on_loaded(*result))
+        self._reader.finished.connect(self._on_loaded)
         self._reader.failed.connect(self._on_failed)
 
         self._build_ui()
@@ -147,7 +147,8 @@ class TrendDialog(QDialog):
     def _on_failed(self, message: str) -> None:
         self.summary.setText(i18n.t("trend.failed", error=message))
 
-    def _on_loaded(self, series, tier) -> None:
+    def _on_loaded(self, result) -> None:
+        series, tier = result
         self.chart.set_series(series, tier)
         if series.empty:
             # 빈 그래프를 그냥 두면 "용량이 0" 으로 읽힌다. 사실은 이 기간에

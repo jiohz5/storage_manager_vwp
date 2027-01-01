@@ -142,7 +142,7 @@ class ReportsDialog(QDialog):
         self._waiting_days = set()
         self._day_reader = _DayTierReader(self)
         self._day_reader.finished.connect(self._on_day_tiers)
-        self._day_reader.failed.connect(lambda _message: self._waiting_days.clear())
+        self._day_reader.failed.connect(self._on_day_tiers_failed)
         self.setWindowTitle(i18n.t("reports.title"))
         self.resize(1100, 720)
         self._build_ui()
@@ -329,6 +329,9 @@ class ReportsDialog(QDialog):
                 item.setToolTip(" · ".join(f"{tiers.label(code)} {count}" for code, count in counts)
                                 + "\n" + Path(key).name)
         self._waiting_days -= set(result)
+
+    def _on_day_tiers_failed(self, _message: str) -> None:
+        self._waiting_days.clear()
 
     def _show_path(self, path: Optional[Path]) -> None:
         kind = self._selected_kind()

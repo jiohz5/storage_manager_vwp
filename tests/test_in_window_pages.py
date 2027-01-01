@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import time
 from unittest.mock import patch
 
 from smvwp.qt import sip
@@ -150,6 +151,29 @@ class BackTests(_PagesCase):
         self.window.back_btn.click()
         flush_deletes()
         self.assertTrue(sip.isdeleted(tree))
+        self.assertTrue(sip.isdeleted(detail))
+
+    def test_a_page_that_is_still_reading_waits(self):
+        """폴더를 펼치다 말고 뒤로 가면 읽는 스레드가 아직 돈다 - 결과를 보내는 순간에 지우면 창이 통째로 죽을 수 있다."""
+
+        from smvwp.gui import dialogs
+        from smvwp.scheduler import ThreadWorker
+
+        detail = self.open_detail()
+        reader = detail.findChildren(ThreadWorker)[0]
+        reader._running = True
+        with patch.object(dialogs, "LINGER_MS", 1):
+            self.window.back_btn.click()
+        self.assertEqual(self.window.tabs.indexOf(detail), -1)
+        flush_deletes()
+        self.assertFalse(sip.isdeleted(detail), "읽는 중인데 지웠다")
+        reader._running = False
+        for _ in range(200):
+            settle()
+            flush_deletes()
+            if sip.isdeleted(detail):
+                break
+            time.sleep(0.01)
         self.assertTrue(sip.isdeleted(detail))
 
 

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import ast
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -18,7 +19,7 @@ GUI = Path(__file__).resolve().parents[1] / "smvwp" / "gui"
 
 
 def _settle(seconds: float = 0.05) -> None:
-    """밀린 일과 '나중에 지우기' 를 다 처리한다."""
+    """밀린 일과 '나중에 지우기' 를 온 차례대로 다 처리한다 (지우기만 먼저 처리하면 진짜 창과 차례가 달라진다)."""
 
     from smvwp.qt.QtCore import QEvent
     from smvwp.qt.QtWidgets import QApplication
@@ -26,6 +27,7 @@ def _settle(seconds: float = 0.05) -> None:
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         _app().processEvents()
+        QApplication.sendPostedEvents()
         QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         time.sleep(0.002)
 
@@ -143,6 +145,38 @@ class RunTests(unittest.TestCase):
         _settle()
         self.assertTrue(self.gone(dialog))
 
+    def test_it_waits_until_the_result_has_been_sent(self):
+        """일은 끝났는데 결과 신호는 아직 안 나간 틈 - 그사이에 지우면 지운 창에 결과가 닿는다 (2027-01-02, 이 파일을
+        되풀이하다 열 번에 한 번꼴로 시험이 통째로 꺼졌다)."""
+
+        from smvwp import scheduler
+
+        class Reader(scheduler.ThreadWorker):
+            def _work(self):
+                return "읽은 것"
+
+        ready, go = threading.Event(), threading.Event()
+        sending = scheduler.emit_safely
+
+        def slow(*args):
+            ready.set()
+            go.wait(10)
+            sending(*args)
+
+        dialog, got = self.dialog(), []
+        reader = Reader(dialog)
+        reader.finished.connect(got.append)
+        with patch.object(scheduler, "emit_safely", slow), \
+                patch.object(type(dialog), "exec", lambda _self: 0):
+            reader.start()
+            self.assertTrue(ready.wait(10))
+            self.dialogs.run(dialog)
+            _settle()
+            self.assertFalse(self.gone(dialog), "결과가 나가기 전에 지웠다")
+            go.set()
+            self.assertTrue(_wait(lambda: self.gone(dialog)))
+        self.assertEqual(got, ["읽은 것"])
+
     def test_an_error_inside_still_puts_it_away(self):
         dialog = self.dialog()
 
@@ -187,6 +221,26 @@ class RunTests(unittest.TestCase):
                     continue
                 found.append(f"{path.name}:{node.lineno}")
         self.assertEqual(found, [], "dialogs.run · dialogs.pop_up 으로 띄우세요")
+
+    def test_a_readers_result_goes_to_a_method_not_to_a_lambda(self):
+        """받는 쪽이 메서드면 창이 사라진 뒤 온 결과는 Qt 가 버린다. lambda 는 그것을 모르고 지운 위젯을 만진다 -
+        '추세' 창이 그랬다 (오류 보고에 빨간 숫자가 올라간다)."""
+
+        found = []
+        for path in sorted(GUI.glob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "connect" and node.args and isinstance(node.args[0], ast.Lambda)):
+                    continue
+                signal = node.func.value
+                from_a_reader = (isinstance(signal, ast.Attribute) and signal.attr in ("finished", "failed", "progress",
+                                                                                      "measured", "event", "found")
+                                 and isinstance(signal.value, ast.Attribute))
+                touches_self = any(isinstance(part, ast.Name) and part.id == "self"
+                                   for part in ast.walk(node.args[0].body))
+                if from_a_reader and touches_self:
+                    found.append(f"{path.name}:{node.lineno}")
+        self.assertEqual(found, [], "읽는 작업자의 신호는 메서드로 받으세요")
 
 
 if __name__ == "__main__":  # pragma: no cover

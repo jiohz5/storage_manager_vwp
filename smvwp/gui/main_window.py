@@ -428,7 +428,7 @@ class MainWindow(QMainWindow):
             data_dir, get_config=lambda: self._config, parent=self
         )
         self._freshness_reader.finished.connect(self._on_freshness_ready)
-        self._freshness_reader.failed.connect(lambda _message: self._start_collecting())
+        self._freshness_reader.failed.connect(self._on_freshness_failed)
         self._freshness_reader.start()
 
 
@@ -792,7 +792,7 @@ class MainWindow(QMainWindow):
         if index >= 0:
             self.tabs.removeTab(index)
         page.hide()
-        page.deleteLater()
+        dialogs.dismiss(page, linger=False)   # 읽는 중이면 결과가 나간 뒤에 지운다
 
     def _on_crumb(self) -> None:
         """화면 머리 위 작은 글 - 쌓인 쪽이면 온 곳으로, 상세 스캔 쪽이면 현황으로."""
@@ -1529,6 +1529,9 @@ class MainWindow(QMainWindow):
         self.status_bar_label.setText(
             i18n.t("dashboard.collect_error", message=message)
         )
+
+    def _on_freshness_failed(self, _message: str) -> None:
+        self._start_collecting()
 
     def _on_freshness_ready(self, result) -> None:
         self._freshness = result or {}

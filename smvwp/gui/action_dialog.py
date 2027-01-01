@@ -241,7 +241,7 @@ class ActionDialog(QDialog):
 
         self._reader = DetailReader(data_dir, get_config, self)
         self._reader.finished.connect(self._on_detail)
-        self._reader.failed.connect(lambda _message: self._on_detail(None, failed=True))
+        self._reader.failed.connect(self._on_detail_failed)
 
         self._build()
         self.guide = guide if guide is not None else action_guide.build(action)
@@ -509,6 +509,9 @@ class ActionDialog(QDialog):
                 if cell is not None:
                     cell.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
                     cell.setToolTip(cell.text())
+
+    def _on_detail_failed(self, _message: str) -> None:
+        self._on_detail(None, failed=True)
 
     def _on_detail(self, detail, failed: bool = False) -> None:
         if self._action is None:

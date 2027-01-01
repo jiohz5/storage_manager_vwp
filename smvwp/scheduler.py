@@ -109,12 +109,22 @@ class ThreadWorker(QObject):
         super().__init__(parent)
         self._lock = threading.Lock()
         self._running = False
+        self._sending = 0
         self._pending = None
         self._last_result = _NOTHING
 
     def is_running(self) -> bool:
         with self._lock:
             return self._running
+
+    def is_settled(self) -> bool:
+        """일도 끝났고 결과 신호도 나갔는가 - 이 작업자를 쥔 창을 지워도 되는 때 (`gui/dialogs.dismiss`).
+
+        `is_running` 은 신호보다 먼저 풀린다 (받은 쪽이 곧바로 다시 요청할 수 있게). 그 틈에 창을 지우면 나가던 신호가
+        지운 창에 닿는다."""
+
+        with self._lock:
+            return not self._running and not self._sending
 
     def start(self, *args) -> bool:
         """일을 시작한다. 이미 돌고 있으면 False (COALESCE 면 끝난 뒤 한 번 더)."""
@@ -161,9 +171,12 @@ class ThreadWorker(QObject):
             # 받아 줘야 한다.
             with self._lock:
                 args, self._pending = self._pending, None
+                self._sending += 1
                 if args is None:
                     self._running = False
             emit_safely(self, *outcome)
+            with self._lock:
+                self._sending -= 1
             if args is None:
                 return
 
