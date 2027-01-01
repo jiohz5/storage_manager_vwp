@@ -96,6 +96,25 @@ class LongWriteTests(_DbCase):
             self.assertIsInstance(conn, sqlite_db.TimedConnection)
 
 
+class SavePlaceTests(_DbCase):
+    """진단은 잠금을 오래 쥔 자리를 함수 이름으로 모은다 - 무엇을 저장하다 쥐었는지가 그 이름뿐이다 (2027-01-02)."""
+
+    def test_each_kind_of_result_is_named_apart(self):
+        saves = {
+            "save_tree_entries": lambda conn: scan_store.save_tree_entries(conn, "a", 1, [("/a", 1)], "/a"),
+            "save_large_files": lambda conn: scan_store.save_large_files(conn, "a", 1, [(1, "/a/f")]),
+            "save_large_dirs": lambda conn: scan_store.save_large_dirs(conn, "a", 1, [(1, "/a", 1)]),
+        }
+        from smvwp import scan_store
+
+        with scan_store.session(self.data_dir) as conn:
+            for name, save in saves.items():
+                with self.subTest(name), patch.object(sqlite_db, "LONG_WRITE_SECONDS", 0.0), \
+                        self.assertLogs(sqlite_db.logger, logging.WARNING) as logs:
+                    save(conn)
+                self.assertIn(f"results.{name}:", "\n".join(logs.output))
+
+
 class ReadSnapshotTests(_DbCase):
     """2026-12-07 실기: `[SM W-1YZG8-19.6] 쓰기 잠금을 오래 쥠: 19.6초 - detail_scan.db -
     scan_status.get_status_snapshot` - 묶은 읽기의 BEGIN 을 쓰기로 셌다. 막는 것은 맞지만
