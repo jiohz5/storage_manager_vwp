@@ -821,16 +821,16 @@ QMenu::item:selected {{ background: {ACCENT_SOFT}; color: {ACCENT}; }}
 QMenu::separator {{ height: 1px; background: {BORDER}; margin: 5px 8px; }}
 
 /* ---------- 달력 (계정관리 설정의 공휴일 고르기 - `holiday_picker`) ---------- */
-/* 그냥 두면 날짜 칸이 검고 앞뒤 단추가 Qt 기본 초록 화살표다. 앞뒤 아이콘은 코드가 단다. */
-QCalendarWidget QWidget#qt_calendar_navigationbar {{
+/* 그냥 두면 날짜 칸이 검다. 머리줄은 Qt 것이 아니라 `CalendarBox` 의 것이다. */
+QWidget#calendarHead {{
     background: {SURFACE_SUNKEN}; border-bottom: 1px solid {BORDER};
 }}
-QCalendarWidget QToolButton {{
+QLabel#calendarTitle {{ color: {TEXT}; background: transparent; font-weight: {WEIGHT_BOLD}; }}
+QWidget#calendarHead QToolButton {{
     color: {TEXT}; background: transparent; border: none; border-radius: 6px;
-    padding: 4px 8px; font-weight: {WEIGHT_BOLD};
+    padding: 0px; font-weight: {WEIGHT_BOLD};
 }}
-QCalendarWidget QToolButton:hover {{ background: {ACCENT_SOFT}; color: {ACCENT}; }}
-QCalendarWidget QToolButton::menu-indicator {{ image: none; width: 0px; }}
+QWidget#calendarHead QToolButton:hover {{ background: {ACCENT_SOFT}; color: {ACCENT}; }}
 QCalendarWidget QAbstractItemView {{
     background: {SURFACE_RAISED}; color: {TEXT}; border: none; outline: 0;
     /* 커서(마지막 누른 날)는 칠하지 않는다 - 공휴일로 고른 날만 면이 있다 (넣었다 뺀 날이

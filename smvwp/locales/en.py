@@ -1786,6 +1786,11 @@ STRINGS = {
     "accounts.holidays.remove_one": "✕  Remove {day}",
     "accounts.holidays.more": "{count} more - see the calendar",
     "accounts.holidays.remove_past": "Remove {count} past days",
+    "accounts.holidays.month": "{year}-{month:02d}",
+    "accounts.holidays.prev_year": "Previous year",
+    "accounts.holidays.prev_month": "Previous month",
+    "accounts.holidays.next_month": "Next month",
+    "accounts.holidays.next_year": "Next year",
     "accounts.auto_scan": "Nightly auto scan (while this window is open)",
     "accounts.auto_scan_hint": (
         "While this window is open, the detail scan starts by itself once "

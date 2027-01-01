@@ -90,12 +90,13 @@ class SidebarLookTests(unittest.TestCase):
 
     def test_the_heights_stay_as_they_were(self):
         """900 창에서 '오류 보고' 까지 보이게 정한 높이 - 그림을 더해도 줄이 늘지 않는다. 도구 줄은 '못 읽은 곳 · 뺀 곳' 이 한 줄
-        더 들어온 2026-12-29 에 26 에서 25 로."""
+        더 들어온 2026-12-29 에 26 에서 25 로, 하위 메뉴는
+        '과제 이력' 이 들어온 2027-01-02 에 24 에서 22 로."""
 
         from smvwp.gui import shell
 
         self.assertEqual((shell.NavItem.HEIGHT, shell.SectionHead.HEIGHT, shell.SubItem.HEIGHT,
-                          shell.ToolItem.HEIGHT), (34, 34, 24, 25))
+                          shell.ToolItem.HEIGHT), (34, 34, 22, 25))
 
 
 if __name__ == "__main__":
