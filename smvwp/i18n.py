@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Dict, List
 
 from .locales import en, ko
@@ -80,6 +81,24 @@ def t(key: str, **kwargs) -> str:
     if not kwargs:
         return template
     try:
-        return template.format(**kwargs)
+        text = template.format(**kwargs)
     except (KeyError, IndexError, ValueError):
         return template
+    return agree(text) if _current_language == "en" else text
+
+
+# 영어의 수 - 하나일 때 `1 nights`, 늘 `2 night(s)` 이던 것 (2027-01-02). 번역 글마다 두 벌을 두는 대신 만든 글을 다듬는다.
+_ONE = re.compile(r"(?<![\d.,:/×-])1 ((?:[a-z]+ )?)(account|backup|check|core|day|folder|file|hour|item|lane|location|line|month|"
+                  r"night|owner|place|path|pass|run|sample|scan|step|storage|thread|time|volume)(?:es|s)\b(?!\()")
+_EITHER = re.compile(r"(?<![\d.,:/])(\d[\d,.]*)((?:(?!\d|\(s\)).)*?)\(s\)")
+_DIRECTORY = re.compile(r"(?<![\d.,:/×-])1 directories\b")
+
+
+def agree(text: str) -> str:
+    """영어 글의 수를 맞춘다 - `1 nights` -> `1 night`, `3 path(s)` -> `3 paths`."""
+
+    if "(s)" in text:
+        text = _EITHER.sub(lambda found: found.group(1) + found.group(2) + ("" if found.group(1) == "1" else "s"), text)
+    if "1 " in text:
+        text = _DIRECTORY.sub("1 directory", _ONE.sub(r"1 \1\2", text))
+    return text

@@ -184,9 +184,7 @@ class BandTests(unittest.TestCase):
                 "outside": 2, "outside_kb": 400, "stale": 3, "stale_kb": 300}
         page.show_runs([("proj", "/acct", runs, 170)], "proj")
         band = page.band
-        chips = [band.chips.itemAt(i).widget() for i in range(band.chips.count())
-                 if band.chips.itemAt(i).widget() is not None]
-        texts = [chip.text() for chip in chips]
+        texts = band.chip_texts()
         self.assertIn(i18n.t("runs.chip.outside", count=2), texts)
         self.assertIn(i18n.t("runs.chip.stale", count=3), texts)
 

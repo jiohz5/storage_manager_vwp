@@ -61,7 +61,7 @@ from ..qt.QtWidgets import (
     QWidget,
 )
 
-from .. import i18n, raw_names
+from .. import formatting, i18n, raw_names
 from ..scheduler import ThreadWorker, emit_safely
 from . import dialogs, icons, theme, widgets
 from .empty_state import TableNote
@@ -523,7 +523,7 @@ def mark_gone_row(table, row: int, gone: bool) -> None:
         if gone:
             when = path_check.gone_at(path)
             tip = (tip + "\n\n" if tip else "") + GONE_TIP_MARK + i18n.t(
-                "paths.gone_tip", time=datetime.fromtimestamp(when).strftime("%m-%d %H:%M") if when else "-")
+                "paths.gone_tip", time=formatting.minute_text(datetime.fromtimestamp(when)) if when else "-")
         item.setToolTip(tip)
 
 
@@ -966,8 +966,6 @@ class PathTable:
 
         이 도구는 아무것도 지우지 않는다. 글도 '정리하거나, 필요하면 알려 달라' 는 부탁이다."""
 
-        from .. import formatting
-
         groups = self.owner_groups()
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
         total = sum(kb for _owner, items in groups for kb, _ in items)
@@ -1316,8 +1314,6 @@ class ListViewer(QDialog):
 
 def text_width(text: str) -> int:
     """고정폭 글꼴에서 차지하는 칸 수 - 한글은 두 칸이다 (`formatting.text_width`)."""
-
-    from .. import formatting
 
     return formatting.text_width(text)
 

@@ -30,7 +30,7 @@ from ..qt.QtWidgets import (
     QVBoxLayout,
 )
 
-from .. import error_report, feedback, i18n, loadguard
+from .. import error_report, feedback, formatting, i18n, loadguard
 from ..scheduler import ThreadWorker
 from . import icons, theme, widgets
 from .overview_widgets import Chip
@@ -221,7 +221,7 @@ class ReportIssueDialog(QDialog):
         for row, item in enumerate(self.items):
             source = i18n.t("report_issue.from_scan" if item.scan else "report_issue.from_window")
             values = (item.title(), source, item.place_text() + (" ?" if item.places and not item.exact else ""),
-                      item.last.strftime("%m-%d %H:%M") if item.last else "-", str(item.count))
+                      formatting.minute_text(item.last) if item.last else "-", str(item.count))
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(value)
                 if column == 0 and item.accounts:

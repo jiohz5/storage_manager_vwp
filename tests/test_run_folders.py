@@ -364,8 +364,7 @@ class PageTests(_Case):
         band = self.page.band
         self.assertTrue(band.isVisibleTo(self.page))
         self.assertIn("5", band.caption.text())
-        chips = [band.chips.itemAt(i).widget().text() for i in range(band.chips.count())
-                 if band.chips.itemAt(i).widget() is not None]
+        chips = band.chip_texts()
         self.assertIn("새로 만들어진 run 폴더 1", chips)
         self.assertIn("지워진 run 폴더 1", chips)
 

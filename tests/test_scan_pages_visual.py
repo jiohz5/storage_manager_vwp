@@ -81,6 +81,28 @@ class SummaryVisualTests(unittest.TestCase):
         # 칸의 글자는 예전 문장 그대로 - 툴팁·시험이 읽는다.
         self.assertTrue(self.rows()[0].text().startswith("pd_top"))
 
+    def test_one_account_puts_the_place_first(self):
+        """계정 하나를 골랐으면 계정 이름은 되풀이다 - 제목은 그 자리, 둘째 줄은 까닭, 크기는 오른쪽 한 번."""
+
+        from smvwp.gui.visuals import ActionDelegate
+
+        digest = _digest(findings=[
+            _finding(scan_digest.FINDING_LARGE_FILE, path="/a/01_run_x/out/tran.tr0", size_kb=40 * GB),
+            _finding(scan_digest.FINDING_COLD, path="/a/scratch/old", size_kb=3 * GB, when=1700000000, count=180),
+            _finding(scan_digest.FINDING_GROWTH, size_kb=620 * GB, delta_kb=41 * GB),
+            _finding(scan_digest.FINDING_FAILED, count=2),
+        ])
+        digest.account_id = "id_cae_sim"
+        self.page.show_digest(digest)
+        cards = [item.data(ActionDelegate.CARD_ROLE) for item in self.rows()]
+        self.assertEqual([card["title"] for card in cards],
+                         ["01_run_x … tran.tr0", "scratch/old", "지난 스캔보다 늘었습니다", "재지 못한 경로 2곳"])
+        for card in cards[:2]:
+            self.assertNotIn(card["metric"], card["detail"])
+        self.assertEqual(cards[3]["metric"], "")
+        self.assertTrue(all("cae_sim" in item.text() for item in self.rows()), "툴팁과 목록 글은 온 문장 그대로")
+        self.assertEqual(self.page.card_findings.detail.text(), "급한 것은 없습니다")
+
     def test_every_kind_has_its_own_chip(self):
         kinds = (scan_digest.FINDING_FAILED, scan_digest.FINDING_PARTIAL, scan_digest.FINDING_LARGE_FILE,
                  scan_digest.FINDING_GROWTH, scan_digest.FINDING_COLD, scan_digest.FINDING_UNAVAILABLE)

@@ -39,7 +39,7 @@ from .. import i18n, path_fit, tiers
 from ..formatting import tier_badge_text
 from . import theme
 from .paint_guard import safe_paint
-from .overview_widgets import Chip
+from .overview_widgets import ChipRow
 
 
 class CountingLabel(QLabel):
@@ -178,10 +178,17 @@ class ElidedLabel(QLabel):
 class SizedLabel(QLabel):
     """크기 글이면 단위를 색 알약으로 그리는 한 줄 글 (`정리하면 853.1 GB`) - 표 칸과 같은 모양.
 
-    `text()` 는 글 그대로다. 크기가 아닌 글은 보통 라벨이다."""
+    `text()` 는 글 그대로다. 크기가 아닌 글은 보통 라벨이다. 접는 글(`setWordWrap`)이면 한 줄에 다 들 때만 알약을
+    그리고, 아니면 보통 글로 접는다."""
+
+    def _pieces(self):
+        pieces = unit_pieces(self.text())
+        if pieces is not None and self.wordWrap() and sized_width(pieces, self.font()) > self.width():
+            return None
+        return pieces
 
     def _sized(self, hint: QSize) -> QSize:
-        pieces = unit_pieces(self.text())
+        pieces = None if self.wordWrap() else unit_pieces(self.text())
         if pieces is not None:
             hint.setWidth(int(sized_width(pieces, self.font())) + 3)
         return hint
@@ -194,7 +201,7 @@ class SizedLabel(QLabel):
 
     @safe_paint
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 규약
-        if unit_pieces(self.text()) is None:
+        if self._pieces() is None:
             super().paintEvent(event)
             return
         painter = QPainter(self)
@@ -683,6 +690,7 @@ UNIT_MIDDLE = re.compile(r" · [+-]?\d[\d,.]*\s(?:KB|MB|GB|TB|PB)\s")
 UNIT_INSIDE = re.compile(r"(?<=\d)\s(KB|MB|GB|TB|PB)\b")
 UNIT_KINDS = {"KB": "unit_kb", "MB": "unit_mb", "GB": "unit_gb", "TB": "unit_tb", "PB": "unit_pb"}
 UNIT_HEIGHT = 15
+UNIT_TALL = 20        # 큰 값(요약 띠 · 숫자 카드) 옆의 단위
 UNIT_GAP = 4
 
 
@@ -718,17 +726,16 @@ def unit_pieces(text) -> Optional[List[tuple]]:
     return pieces
 
 
-def _unit_font(font) -> QFont:
-    font = QFont(font)
-    font.setPixelSize(theme.FONT_CAPTION - 1)
-    font.setBold(True)
-    return font
+def unit_height(font) -> int:
+    """단위 알약의 높이 - 큰 글 옆에서는 알약도 크다."""
+
+    return UNIT_TALL if QFontMetrics(QFont(font)).height() >= 24 else UNIT_HEIGHT
 
 
 def unit_width(unit: str, font) -> float:
-    """단위 알약의 폭 - `paint_chip` 이 낮은 알약(18 아래)에 주는 여백과 같게."""
+    """단위 알약의 폭."""
 
-    return QFontMetrics(_unit_font(font)).horizontalAdvance(unit) + 12
+    return chip_width(unit, font, unit_height(font))
 
 
 def sized_width(pieces, font) -> float:
@@ -759,7 +766,7 @@ def draw_sized_text(painter, rect: QRectF, text: str, right: bool, ink) -> bool:
         left += width
         if unit:
             left += UNIT_GAP
-            left += paint_chip(painter, left, rect.center().y(), unit, UNIT_KINDS[unit], UNIT_HEIGHT)
+            left += paint_chip(painter, left, rect.center().y(), unit, UNIT_KINDS[unit], unit_height(font))
             painter.setFont(font)
     return True
 
@@ -1320,21 +1327,15 @@ class StatCard(QFrame):
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.value = QLabel("-")
+        self.value = SizedLabel("-")
         self.value.setObjectName("statValue")
         row.addWidget(self.value, 0, Qt.AlignVCenter)
-        # 알약은 남는 폭만 쓴다 - 모자라면 뒤의 것부터 숨긴다 (`_fit_chips`). 알약이 카드를
-        # 넓히면 카드 넷의 폭이 들쭉날쭉해지고 창 최소 폭이 커졌다.
-        self.chip_box = QWidget()
-        self.chip_box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.chips = QHBoxLayout(self.chip_box)
-        self.chips.setContentsMargins(0, 0, 0, 0)
-        self.chips.setSpacing(4)
-        self.chip_box.installEventFilter(self)
-        row.addWidget(self.chip_box, 1)
+        # 알약은 남는 폭만 쓴다. 알약이 카드를 넓히면 카드 넷의 폭이 들쭉날쭉해지고 창 최소 폭이 커졌다.
+        self.chip_row = ChipRow(self, spare="drop", spacing=4)
+        row.addWidget(self.chip_row, 1)
         box.addLayout(row)
 
-        self.detail = QLabel("")
+        self.detail = SizedLabel("")
         self.detail.setObjectName("caption")
         self.detail.setWordWrap(True)
         box.addWidget(self.detail)
@@ -1361,47 +1362,10 @@ class StatCard(QFrame):
     def set_chips(self, chips) -> None:
         """`[(글, 알약 종류[, 툴팁]), ...]` - 지난 것은 지운다."""
 
-        clear_layout(self.chips)
-        for chip_spec in chips:
-            chip = Chip(chip_spec[0], chip_spec[1])
-            if len(chip_spec) > 2:
-                chip.setToolTip(chip_spec[2])
-            self.chips.addWidget(chip, 0, Qt.AlignVCenter)
-        self.chips.addStretch(1)
-        self._fit_chips()
-
-    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 규약
-        if watched is self.chip_box and event.type() == QEvent.Resize:
-            self._fit_chips()
-        return super().eventFilter(watched, event)
-
-    def _fit_chips(self) -> None:
-        """남는 폭에 드는 알약만 보인다 - 앞에서부터, 하나가 안 들면 그 뒤는 모두 숨긴다."""
-
-        room = self.chip_box.width()
-        used = 0
-        hidden = False
-        for index in range(self.chips.count()):
-            chip = self.chips.itemAt(index).widget()
-            if chip is None:
-                continue
-            need = chip.sizeHint().width() + (self.chips.spacing() if used else 0)
-            fits = room >= 0 and used + need <= room
-            chip.setVisible(fits)
-            if fits:
-                used += need
-            else:
-                room = -1
-                hidden = True
-        # 숨은 것이 있으면 알약 자리에 마우스를 두면 전부 보인다.
-        self.chip_box.setToolTip("  ·  ".join(self.chip_texts()) if hidden else "")
+        self.chip_row.set_chips(chips)
 
     def chip_texts(self) -> list:
-        return [
-            self.chips.itemAt(index).widget().text()
-            for index in range(self.chips.count())
-            if self.chips.itemAt(index).widget() is not None
-        ]
+        return self.chip_row.texts()
 
     def show_value(self, value: str, detail: str = "", color: Optional[str] = None):
         """값과 그 밑의 한 줄을 세운다. `color` 를 주면 값만 물들인다.
@@ -1411,4 +1375,6 @@ class StatCard(QFrame):
 
         self.value.setText(value if value else "-")
         self.detail.setText(detail)
-        self.value.setStyleSheet(f"color: {color};" if color else "")
+        look = f"color: {color};" if color else ""
+        if self.value.styleSheet() != look:
+            self.value.setStyleSheet(look)

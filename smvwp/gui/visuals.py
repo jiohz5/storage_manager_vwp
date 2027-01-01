@@ -35,8 +35,8 @@ from ..qt.QtWidgets import (
 from .. import tiers
 from . import theme
 from .paint_guard import safe_paint
-from .overview_widgets import Chip
-from .widgets import bar_color, clear_layout, draw_sized_text, paint_chip, sized_width, unit_pieces
+from .overview_widgets import ChipRow
+from .widgets import SizedLabel, bar_color, draw_sized_text, paint_chip, sized_width, unit_pieces
 
 
 def _font(painter: QPainter, size: int, bold: bool = False) -> QFont:
@@ -467,9 +467,10 @@ class SummaryBand(QFrame):
         self.caption = QLabel()
         self.caption.setObjectName("statLabel")
         left.addWidget(self.caption)
-        self.value = QLabel("-")
+        self.value = SizedLabel("-")
+        self.value.setObjectName("bandValue")
         left.addWidget(self.value)
-        self.sub = QLabel()
+        self.sub = SizedLabel()
         self.sub.setObjectName("caption")
         left.addWidget(self.sub)
         row.addLayout(left)
@@ -479,9 +480,9 @@ class SummaryBand(QFrame):
         self.graphic = graphic
         if graphic is not None:
             right.addWidget(graphic)
-        self.chips = QHBoxLayout()
-        self.chips.setSpacing(6)
-        right.addLayout(self.chips)
+        self.chip_row = ChipRow(self)
+        self.chip_row.hide()
+        right.addWidget(self.chip_row)
         right.addStretch(1)
         row.addLayout(right, 1)
         self.set_value("-")
@@ -507,24 +508,14 @@ class SummaryBand(QFrame):
 
     def set_value(self, text: str, color: str = "") -> None:
         self.value.setText(text)
-        self.value.setStyleSheet(
-            f"font-size: 26px; font-weight: {theme.WEIGHT_HEAVY};"
-            + (f" color: {color};" if color else "")
-        )
+        look = f"color: {color};" if color else ""
+        if self.value.styleSheet() != look:
+            self.value.setStyleSheet(look)
 
     def set_chips(self, chips: Sequence[Tuple[str, str, str]]) -> None:
         """`[(글, 알약 종류, 툴팁), ...]` - 지난 것은 지운다."""
 
-        clear_layout(self.chips)
-        for text, kind, tip in chips:
-            chip = Chip(text, kind)
-            chip.setToolTip(tip)
-            self.chips.addWidget(chip)
-        self.chips.addStretch(1)
+        self.chip_row.set_chips(chips)
 
     def chip_texts(self) -> List[str]:
-        return [
-            self.chips.itemAt(index).widget().text()
-            for index in range(self.chips.count())
-            if self.chips.itemAt(index).widget() is not None
-        ]
+        return self.chip_row.texts()

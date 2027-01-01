@@ -71,13 +71,15 @@ def running_kind(latest, mine: bool = False, story=None) -> str:
     return ""
 
 
-def new_run_count(snapshot) -> int:
-    """지난 스캔 뒤 새로 생긴 과제 run 폴더 수 - 모든 계정 (옆 메뉴 'run 폴더' 의 '새 N')."""
+def new_run_count(snapshot, account_id: str) -> int:
+    """지난 스캔 뒤 그 계정에 새로 생긴 과제 run 폴더 수 (옆 메뉴 'run 폴더' 의 '새 N').
+
+    전에는 모든 계정을 더해, '새 7' 을 보고 열면 고른 계정의 둘만 있었다 (2027-01-02)."""
 
     if snapshot is None:
         return 0
     return sum(int((getattr(entry, "runs", None) or {}).get("new") or 0)
-               for entry in (getattr(snapshot, "accounts", None) or ()))
+               for entry in (getattr(snapshot, "accounts", None) or ()) if entry.account_id == account_id)
 
 
 def _field(row, name: str):

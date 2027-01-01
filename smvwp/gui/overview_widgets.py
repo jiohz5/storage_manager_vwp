@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import List, Optional, Sequence, Tuple
 
-from ..qt.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
+from ..qt.QtCore import QEvent, QPointF, QRectF, QSize, Qt, pyqtSignal
 from ..qt.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
 from ..qt.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolTip, QWidget
 
@@ -82,6 +82,14 @@ class Chip(QLabel):
     def minimumSizeHint(self) -> QSize:
         return self.sizeHint()
 
+    def event(self, event) -> bool:
+        """줄어든 알약('…')에 마우스를 두면 온 글을 먼저 말한다."""
+
+        if event.type() == QEvent.ToolTip and self.width() < self.sizeHint().width():
+            QToolTip.showText(event.globalPos(), "\n".join(filter(None, (self.text(), self.toolTip()))), self)
+            return True
+        return super().event(event)
+
     @safe_paint
     def paintEvent(self, _event) -> None:
         background, foreground = theme.CHIPS.get(self.kind, theme.CHIPS["soft"])
@@ -103,24 +111,33 @@ class Chip(QLabel):
 
 
 class ChipRow(QWidget):
-    """알약 한 줄 - 자리가 모자라면 저마다 조금씩 줄어든다 ('…'). 창의 최소 폭을 키우지 않는다."""
+    """알약 한 줄. 자리가 모자랄 때 할 일은 `spare` 로 고른다.
+
+    - `"shrink"` - 저마다 조금씩 줄어든다 ('…'). 창의 최소 폭을 키우지 않는다.
+    - `"drop"` - 뒤의 것부터 숨기고, 줄의 툴팁이 모두를 말한다 (좁은 숫자 카드).
+    - `"keep"` - 줄이지 않는다. 그만큼의 폭을 달라고 한다 (옆으로 굴리는 부하 시험).
+
+    전에는 숫자 카드 · 요약 띠 · 지금 줄 · 부하 시험이 저마다 만들어, 같은 알약이 좁을 때 어디는 잘리고 어디는
+    창을 넓혔다 (2027-01-02)."""
 
     LEAST = 44
+    SHRINK, DROP, KEEP = "shrink", "drop", "keep"
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, spare: str = "shrink", spacing: int = 6):
         super().__init__(parent)
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self._spare = spare
+        self.setSizePolicy(QSizePolicy.Preferred if spare == self.KEEP else QSizePolicy.Ignored, QSizePolicy.Fixed)
         self._row = QHBoxLayout(self)
         self._row.setContentsMargins(0, 0, 0, 0)
-        self._row.setSpacing(6)
+        self._row.setSpacing(spacing)
         self._row.addStretch(1)
         self.chips: List[Chip] = []
 
     def texts(self) -> List[str]:
         return [chip.text() for chip in self.chips]
 
-    def set_chips(self, specs: Sequence[Tuple[str, str, str]]) -> None:
-        """`(글, 알약 종류, 툴팁)` 들. 있던 알약은 다시 쓴다 (몇 초마다 부른다). 없으면 줄이 사라진다."""
+    def set_chips(self, specs: Sequence[Tuple[str, ...]]) -> None:
+        """`(글, 알약 종류[, 툴팁])` 들. 있던 알약은 다시 쓴다 (몇 초마다 부른다). 없으면 줄이 사라진다."""
 
         while len(self.chips) > len(specs):
             chip = self.chips.pop()
@@ -129,15 +146,34 @@ class ChipRow(QWidget):
             chip.deleteLater()
         while len(self.chips) < len(specs):
             chip = Chip(parent=self)
-            chip.setMinimumWidth(self.LEAST)
+            if self._spare == self.SHRINK:
+                chip.setMinimumWidth(self.LEAST)
             chip.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
             self._row.insertWidget(len(self.chips), chip)
             self.chips.append(chip)
-        for chip, (text, kind, tip) in zip(self.chips, specs):
+        for chip, (text, kind, *tip) in zip(self.chips, specs):
             chip.setText(text)
             chip.set_kind(kind)
-            chip.setToolTip(tip)
+            chip.setToolTip(tip[0] if tip else "")
         self.setVisible(bool(specs))
+        if self._spare == self.DROP:
+            self._drop()
+        self.updateGeometry()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 규약
+        super().resizeEvent(event)
+        if self._spare == self.DROP:
+            self._drop()
+
+    def _drop(self) -> None:
+        """드는 알약만 앞에서부터 보인다. 하나가 안 들면 그 뒤는 모두 숨긴다."""
+
+        used, fits = 0, True
+        for chip in self.chips:
+            used += chip.sizeHint().width() + (self._row.spacing() if used else 0)
+            fits = fits and used <= self.width()
+            chip.setVisible(fits)
+        self.setToolTip("" if fits else "  ·  ".join(self.texts()))
 
 
 class SegmentBar(QWidget):

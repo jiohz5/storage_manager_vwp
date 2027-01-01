@@ -9,13 +9,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from ..qt.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from ..qt.QtWidgets import QVBoxLayout, QWidget
 
 from .. import formatting, freshness, i18n, scan_now
 from ..scan_headline import kind_text
 from ..scheduler import ThreadWorker
 from . import visuals
-from .overview_widgets import Chip
+from .overview_widgets import Chip, ChipRow
 
 # 판정 -> 알약 색 (`loadwatch.LEVEL_*`).
 VERDICT_CHIPS = {"ok": "tier_normal", "watch": "tier_warn", "busy": "tier_alert"}
@@ -234,48 +234,40 @@ class NowStrip(QWidget):
         box = QVBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(5)
-        self.top = QHBoxLayout()
-        self.top.setSpacing(6)
-        self.bottom = QHBoxLayout()
-        self.bottom.setSpacing(6)
-        box.addLayout(self.top)
-        box.addLayout(self.bottom)
+        self.top = ChipRow(self)
+        self.bottom = ChipRow(self)
+        box.addWidget(self.top)
+        box.addWidget(self.bottom)
         self.share_bar: Optional[visuals.ShareStack] = None
         if share_bar:
             self.share_bar = visuals.ShareStack()
             self.share_bar.setToolTip(i18n.t("now.bar.tip"))
             box.addWidget(self.share_bar)
             self.share_bar.setVisible(False)
-        self.chips: List[Chip] = []
         self.now: Optional[scan_now.Now] = None
+
+    @property
+    def chips(self) -> List[Chip]:
+        return self.top.chips + self.bottom.chips
 
     def chip_texts(self) -> List[str]:
         return [chip.text() for chip in self.chips]
 
     def show_now(self, now: Optional["scan_now.Now"]) -> None:
         self.now = now
-        visuals.clear_layout(self.top)
-        visuals.clear_layout(self.bottom)
-        self.chips = []
         if now is None:
-            self._add(self.top, [(i18n.t("now.none"), "stale", i18n.t("now.none_tip"))])
+            rows = [[(i18n.t("now.none"), "stale", i18n.t("now.none_tip"))], []]
+        elif self._strength:
+            rows = [strength_chips(now), load_chips(now)]
         else:
-            if self._strength:
-                self._add(self.top, strength_chips(now))
-            self._add(self.bottom if self._strength else self.top, load_chips(now))
+            rows = [load_chips(now), []]
+        for row, specs in zip((self.top, self.bottom), rows):
+            row.set_chips(specs)
         if self.share_bar is not None:
             self.share_bar.set_parts(share_parts(now), 1000)
         # 알약이 늘거나 줄었다 - 감싼 카드에 알린다. 안 알리면 보이기 전에 채운 줄(창을 열며 읽은
         # 것)의 높이를 카드가 0 으로 기억해 알약이 눌려 겹쳤다.
         self.updateGeometry()
-
-    def _add(self, row, specs) -> None:
-        for text, kind, tip in specs:
-            chip = Chip(text, kind)
-            chip.setToolTip(tip)
-            row.addWidget(chip)
-            self.chips.append(chip)
-        row.addStretch(1)
 
 
 class NowReader(ThreadWorker):

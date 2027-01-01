@@ -257,9 +257,7 @@ class SummaryNightTests(unittest.TestCase):
         return story
 
     def chip_texts(self):
-        box = self.page.night_chips
-        return [box.itemAt(index).widget().text() for index in range(box.count())
-                if box.itemAt(index).widget() is not None]
+        return self.page.night_chips.texts()
 
     def test_the_night_is_drawn_as_a_timeline_with_share_and_outcome_chips(self):
         self.page.show_night(self.story())

@@ -600,12 +600,16 @@ class ScanTab(QFrame):
         if self._scan_snapshot is None:
             self.status_card.show_loading(index, total)
 
+    def _tell_new_runs(self) -> None:
+        self.new_runs_changed.emit(
+            scan_headline.new_run_count(self._scan_snapshot, self.scan_account_combo.currentData() or ""))
+
     def _on_scan_status_ready(self, snapshot) -> None:
         """백그라운드가 읽어 온 스냅샷을 화면에 그린다 (GUI 스레드)."""
 
         stall_watch.mark("상세 스캔 상태")
         self._scan_snapshot = snapshot
-        self.new_runs_changed.emit(scan_headline.new_run_count(snapshot))
+        self._tell_new_runs()
         self._tell_unread()
         names = {account.account_id: account.name for account in self._get_config().accounts}
         head = scan_headline.of(snapshot, self._scan_worker.is_running(), names)
@@ -980,6 +984,7 @@ class ScanTab(QFrame):
         # 계정을 바꾸면 지금 보이는 쪽만 다시 그린다 - 나머지는 보일 때 (`_draw_page`).
         self._draw_pages()
         self._tell_unread()
+        self._tell_new_runs()
         self.accounts_page.mark_account(self.scan_account_combo.currentData())
         self.overview_page.mark_account(self.scan_account_combo.currentData() or "")
 

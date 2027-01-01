@@ -46,7 +46,7 @@ from .. import config as config_module
 from .. import feedback, formatting, i18n, loadtest, scan_lock, server_spec
 from ..scheduler import ThreadWorker, emit_safely
 from . import dialogs, icons, theme, visuals, widgets
-from .overview_widgets import Chip
+from .overview_widgets import Chip, ChipRow
 
 LEVEL_CHIPS = {"ok": "tier_normal", "watch": "tier_warn", "busy": "tier_alert"}
 # 세기 알약 줄의 폭 - 단계 이름이 길어도 줄이 어긋나지 않게.
@@ -239,34 +239,6 @@ def end_text(result) -> str:
     return i18n.t(f"loadtest.end.{result.end}", count=count)
 
 
-class _ChipRow(QWidget):
-    """알약 몇 개를 한 줄로 - 통째로 갈아 끼운다."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._box = QHBoxLayout(self)
-        self._box.setContentsMargins(0, 0, 0, 0)
-        self._box.setSpacing(4)
-        self.chips: List[Chip] = []
-
-    def set_chips(self, specs: List[tuple]) -> None:
-        for chip in self.chips:
-            self._box.removeWidget(chip)
-            # 지워질 때까지(다음 이벤트 고리) 옛 자리에 남아 새 알약 밑에 비치지 않게
-            chip.hide()
-            chip.deleteLater()
-        self.chips = []
-        for text, kind, tip in specs:
-            chip = Chip(text, kind)
-            chip.setToolTip(tip)
-            self._box.addWidget(chip)
-            self.chips.append(chip)
-        self.updateGeometry()
-
-    def texts(self) -> List[str]:
-        return [chip.text() for chip in self.chips]
-
-
 BEST_NAME_WIDTH = 110
 
 
@@ -337,7 +309,7 @@ class BestRow(QWidget):
         box.addWidget(self.name_chip)
         self.key_chip = Chip("", "unseen")
         box.addWidget(self.key_chip)
-        self.values = _ChipRow()
+        self.values = ChipRow(self, spare="keep", spacing=4)
         box.addWidget(self.values)
         box.addStretch(1)
 
@@ -379,13 +351,13 @@ class StepRow(QWidget):
         self.bar = visuals.ShareStack()
         self.bar.setFixedWidth(BAR_WIDTH)
         box.addWidget(self.bar)
-        self.values = _ChipRow()
+        self.values = ChipRow(self, spare="keep", spacing=4)
         box.addWidget(self.values)
         self.level_chip = Chip("", "soft")
         self.level_chip.setToolTip(i18n.t("loadtest.chip.level_tip"))
         self.level_chip.setVisible(False)
         box.addWidget(self.level_chip)
-        self.problems = _ChipRow()
+        self.problems = ChipRow(self, spare="keep", spacing=4)
         box.addWidget(self.problems)
         box.addStretch(1)
         self.state_chip = Chip(i18n.t("loadtest.state.waiting"), "unseen")
@@ -612,7 +584,7 @@ class LiveCard(QFrame):
         step_caption = QLabel(i18n.t("loadtest.live.step_heading"))
         step_caption.setObjectName("statLabel")
         read.addWidget(step_caption)
-        self.seen = _ChipRow()
+        self.seen = ChipRow(self, spare="keep", spacing=4)
         read.addWidget(self.seen)
         total_caption = QLabel(i18n.t("loadtest.live.total_heading"))
         total_caption.setObjectName("statLabel")
@@ -620,7 +592,7 @@ class LiveCard(QFrame):
         self.total_chip = Chip("", "soft")
         self.total_chip.setToolTip(i18n.t("loadtest.live.total_tip"))
         read.addWidget(self.total_chip)
-        self.nfs = _ChipRow()
+        self.nfs = ChipRow(self, spare="keep", spacing=4)
         read.addWidget(self.nfs)
         read.addStretch(1)
         box.addLayout(read)

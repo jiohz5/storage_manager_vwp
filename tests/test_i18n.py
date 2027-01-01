@@ -48,6 +48,27 @@ class LanguageSwitchingTests(unittest.TestCase):
         self.assertEqual(english_keys - korean_keys, set(), "한국어 번역 누락")
 
 
+class EnglishNumberTests(unittest.TestCase):
+    """영어에서 하나일 때 `1 nights`, 여럿이어도 `2 night(s)` 이던 것 (2027-01-02)."""
+
+    def test_one_is_singular_and_many_plural(self):
+        for raw, good in (
+            ("1 nights", "1 night"), ("One pass · 1 night(s)", "One pass · 1 night"), ("2 night(s)", "2 nights"),
+            ("1 big folders take", "1 big folder take"), ("11 folders", "11 folders"), ("0 path(s)", "0 paths"),
+            ("3 accounts · 1 passes", "3 accounts · 1 pass"), ("1 directories left", "1 directory left"),
+            ("1,001 place(s)", "1,001 places"), ("1.1 files", "1.1 files"), ("5 of 1 accounts", "5 of 1 account"),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(i18n.agree(raw), good)
+
+    def test_only_english_is_touched(self):
+        self.addCleanup(i18n.set_language, "ko")
+        i18n.set_language("en")
+        self.assertEqual(i18n.t("overview.night.nights", nights=1), "1 night")
+        i18n.set_language("ko")
+        self.assertIn("1", i18n.t("overview.night.nights", nights=1))
+
+
 class TierLabelLocalizationTests(unittest.TestCase):
     def setUp(self):
         self._original = i18n.get_language()

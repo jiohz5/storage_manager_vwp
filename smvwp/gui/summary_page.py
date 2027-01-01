@@ -79,10 +79,8 @@ class SummaryPage(QWidget):
         self.night_when = QLabel()
         self.night_when.setObjectName("caption")
         head.addWidget(self.night_when)
-        self.night_chips = QHBoxLayout()
-        self.night_chips.setSpacing(4)
-        head.addLayout(self.night_chips)
-        head.addStretch(1)
+        self.night_chips = overview_widgets.ChipRow(self.night_box, spacing=4)
+        head.addWidget(self.night_chips, 1)
         night.addLayout(head)
         self.night_note = QLabel()
         self.night_note.setObjectName("caption")
@@ -276,7 +274,8 @@ class SummaryPage(QWidget):
         else:
             self.card_findings.show_value(
                 str(len(digest.findings)),
-                i18n.t("digest.findings_detail", urgent=digest.urgent_count),
+                i18n.t("digest.findings_detail", urgent=digest.urgent_count) if digest.urgent_count
+                else i18n.t("digest.findings_calm"),
                 color=theme.tier_text(tiers.ALERT) if digest.urgent_count else None,
             )
             self.card_findings.set_hue("tier_alert" if digest.urgent_count else "tier_warn")
@@ -402,7 +401,6 @@ class SummaryPage(QWidget):
         계정의 칸만 (`night_story.Story.only`) - 그 밤 차례에 없었으면 그렇다고 한 줄."""
 
         self.night_box.setVisible(story is not None)
-        widgets.clear_layout(self.night_chips)
         if story is None:
             return
         whole = story
@@ -414,13 +412,11 @@ class SummaryPage(QWidget):
         self.night_note.setVisible(not story.journaled)
         self.night_scroll.setVisible(story.journaled)
         if not story.journaled:
+            self.night_chips.set_chips([])
             self.night_note.setText(i18n.t("night.not_in_run", account=name or account_id) if missing
                                     else i18n.t("night.not_journaled"))
             return
-        for text, kind, tip in self._night_chips(story, account_id):
-            chip = overview_widgets.Chip(text, kind)
-            chip.setToolTip(tip)
-            self.night_chips.addWidget(chip)
+        self.night_chips.set_chips(self._night_chips(story, account_id))
         items = []
         for row, block in story.placed():
             end = block.ended or story.ended or story.now or block.started
@@ -439,7 +435,7 @@ class SummaryPage(QWidget):
 
     @staticmethod
     def _clock(moment) -> str:
-        return moment.strftime("%m/%d %H:%M") if moment else "?"
+        return formatting.minute_text(moment) if moment else "?"
 
     def _night_when(self, story) -> str:
         start = self._clock(story.started)
@@ -555,14 +551,15 @@ class SummaryPage(QWidget):
             item.setToolTip(text + (chr(10) + finding.path if finding.path else ""))
             item.setData(FINDING_ACCOUNT_ROLE, finding.account_id)
             item.setData(FINDING_TAB_ROLE, FINDING_TABS.get(finding.kind, TAB_GROWTH))
-            item.setData(visuals.ActionDelegate.CARD_ROLE, self._finding_card(finding, text))
+            item.setData(visuals.ActionDelegate.CARD_ROLE, self._finding_card(finding, text, alone=bool(digest.account_id)))
             self.findings_list.addItem(item)
 
-    @staticmethod
-    def _finding_card(finding, text: str) -> dict:
+    @classmethod
+    def _finding_card(cls, finding, text: str, alone: bool = False) -> dict:
         """살펴볼 것 한 줄의 카드 재료 - 종류 알약, 계정, 오른쪽 값, 아래 설명.
 
-        설명은 문장에서 앞의 `계정: ` 을 뗀 것이다 - 계정은 제목에 이미 있다."""
+        설명은 문장에서 앞의 `계정: ` 을 뗀 것이다 - 계정은 제목에 이미 있다. `alone` (계정 하나를 골라 본 요약)이면
+        제목이 그 자리다 - 줄마다 같은 계정 이름이 굵게 서고, 정작 어디인지는 흐린 둘째 줄에 있었다 (2027-01-02)."""
 
         key, chip_kind = FINDING_CHIPS.get(finding.kind, ("digest.chip.growth", "soft"))
         metric, metric_tier, metric_change = "", None, False
@@ -579,16 +576,35 @@ class SummaryPage(QWidget):
         elif finding.size_kb:
             metric = formatting.format_kb(finding.size_kb)
         prefix = f"{finding.account}: "
-        detail = text[len(prefix):] if text.startswith(prefix) else text
+        title, detail = finding.account, text[len(prefix):] if text.startswith(prefix) else text
+        if alone:
+            title, detail = cls._place_and_why(finding, detail)
+            if finding.kind in (scan_digest.FINDING_FAILED, scan_digest.FINDING_PARTIAL):
+                metric = ""       # 몇 곳인지는 제목에 있다
         return {
             "level": 1 if finding.urgent else 2,
             "chip": (i18n.t(key), chip_kind),
-            "title": finding.account,
+            "title": title,
             "metric": metric,
             "metric_tier": metric_tier,
             "metric_change": metric_change,
             "detail": detail,
         }
+
+    @classmethod
+    def _place_and_why(cls, finding, detail: str) -> tuple:
+        """계정 하나의 요약에서 한 줄의 `(제목, 설명)` - 어디가, 왜. 크기는 오른쪽 값이 말한다."""
+
+        if finding.kind == scan_digest.FINDING_LARGE_FILE:
+            return path_fit.place_name(finding.path), cls._large_why(finding)
+        if finding.kind == scan_digest.FINDING_COLD:
+            return path_fit.place_name(finding.path), i18n.t(
+                "digest.short.cold", days=finding.count, newest=formatting.epoch_date_text(finding.when))
+        if finding.kind == scan_digest.FINDING_GROWTH:
+            return i18n.t("digest.short.growth"), i18n.t(
+                "digest.short.growth_now", total=formatting.format_kb(finding.size_kb))
+        what, _dash, why = detail.partition(" - ")
+        return what, why
 
     def _on_finding_clicked(self, item) -> None:
         """살펴볼 것 한 줄에서 그 계정의 해당 탭으로 간다.
@@ -622,20 +638,13 @@ class SummaryPage(QWidget):
                 account=finding.account, count=finding.count
             )
         if finding.kind == scan_digest.FINDING_LARGE_FILE:
-            if finding.delta_kb is not None:
-                change = formatting.format_kb_delta(finding.delta_kb)
-            elif finding.compared:
-                change = i18n.t("large.new")
-            else:
-                # 첫 스캔 - 견줄 목록이 없다. 눈에 띈 까닭은 비중뿐이다.
-                change = i18n.t("large.reason.share", pct=f"{finding.pct or 0:.0f}")
             return i18n.t(
                 "digest.item.large_file",
                 account=finding.account,
                 # 이름만이면 run 이 다른 같은 이름(`d3plot01`)이 구별되지 않는다 - run 을 곁들인다
                 name=path_fit.place_name(finding.path),
                 size=formatting.format_kb(finding.size_kb),
-                change=change,
+                change=SummaryPage._large_why(finding),
             )
         if finding.kind == scan_digest.FINDING_COLD:
             return i18n.t(
@@ -652,6 +661,16 @@ class SummaryPage(QWidget):
             delta=formatting.format_kb_delta(finding.delta_kb),
             total=formatting.format_kb(finding.size_kb),
         )
+
+    @staticmethod
+    def _large_why(finding) -> str:
+        """큰 파일이 눈에 띈 까닭 - 증감, 새로 보임, 첫 스캔이면 (견줄 목록이 없다) 비중."""
+
+        if finding.delta_kb is not None:
+            return formatting.format_kb_delta(finding.delta_kb)
+        if finding.compared:
+            return i18n.t("large.new")
+        return i18n.t("large.reason.share", pct=f"{finding.pct or 0:.0f}")
 
     @staticmethod
     def _duration_text(seconds) -> str:
