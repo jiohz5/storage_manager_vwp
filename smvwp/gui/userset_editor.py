@@ -121,7 +121,6 @@ class UsersetEditor(QWidget):
     def set_where(self, text: str, tip: str = "") -> None:
         self.where.setText(text)
         self.where.setToolTip(tip)
-        self.where.set_kind(self.where.kind)   # 테마가 바뀌었을 수 있다 - 알약 색을 다시
         self.where.setVisible(bool(text))
 
     # -- 고치기 --

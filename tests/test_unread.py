@@ -429,7 +429,9 @@ class PageTests(_PageCase):
             theme.use(theme.DARK)
             page.retheme()
             for chip in (page.why.reason_chip, page.why.stage_chip, page.why.entered_chip):
-                self.assertIn(theme.CHIPS[chip.kind][0], chip.styleSheet())
+                chip.resize(chip.sizeHint())   # 보이지 않는 알약도 같은 색으로 그려지나
+                inside = chip.grab().toImage().pixelColor(chip.width() // 2, 2)
+                self.assertEqual(inside.name(), theme.CHIPS[chip.kind][0].lower())
             if places is not None:
                 last = page.table.item(page.table.rowCount() - 1, 0)
                 self.assertEqual(last.foreground().color().name(), theme.TEXT_FAINT.lower())

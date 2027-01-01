@@ -118,6 +118,12 @@ def coverage(name, change_kb, account_id=None):
 class ChangeTileTests(HomeCase):
     TB = 1024 ** 3   # KB
 
+    @staticmethod
+    def amount(tile) -> str:
+        """큰 숫자와 그 옆 단위 알약 - 표와 같은 색 (2026-12-18 사용자 "표현에서 항상 단위별 컬러 알약")."""
+
+        return f"{tile.value.text()} {tile.unit.text()}"
+
     def test_the_fourth_tile_is_since_the_last_scan_in_teal(self):
         tile = self.window.home_tiles.tiles["change"]
         self.assertNotIn("finish", self.window.home_tiles.tiles)
@@ -136,13 +142,14 @@ class ChangeTileTests(HomeCase):
             coverage("pd_top", 5 * self.TB), coverage("eda_pnr", 3 * self.TB),
             coverage("cae_lib", -1 * self.TB), coverage("new_one", None),
         ]))
-        self.assertEqual(tile.value.text(), formatting.format_kb_delta(5 * self.TB))
+        self.assertEqual(self.amount(tile), formatting.format_kb_delta(5 * self.TB))
+        self.assertEqual(tile.unit.kind, "unit_tb")
         self.assertEqual(tile.value.property("change"), "up")
         self.assertEqual(tile.side.text(), "pd_top")
         segments = tile.bar.segments()
         self.assertEqual([segment[0] for segment in segments], [2, 1], "늘어난 · 줄어든 계정 수")
         self.assertEqual(tile.detail.text(), i18n.t("home.tile.change_counts", count=3, grew=2, shrank=1))
-        words = " ".join([tile.value.text(), tile.side.text(), tile.detail.text()]
+        words = " ".join([self.amount(tile), tile.side.text(), tile.detail.text()]
                          + [segment[4] for segment in segments])
         for total in (7, 8):
             self.assertNotIn(formatting.format_kb_delta(total * self.TB), words, "계정들을 더한 합")

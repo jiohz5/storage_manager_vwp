@@ -98,11 +98,14 @@ class ElidedLabel(QLabel):
     """한 줄 글 - 폭이 모자라면 끝을 '…' 로 줄이고 전체는 툴팁으로 보인다.
 
     머리줄처럼 옆 단추들과 폭을 나눠 쓰는 자리에서 긴 경고 문장이 단추를 밀어내거나
-    중간에서 잘려 뜻이 끊기지 않게 한다. `text()` 는 줄이기 전 전체를 돌려준다."""
+    중간에서 잘려 뜻이 끊기지 않게 한다. `text()` 는 줄이기 전 전체를 돌려준다.
 
-    def __init__(self, text: str = "", parent=None, natural_max: int = 0):
+    `whole` 이면 다 들어갈 때만 쓴다 - 있으면 좋은 짧은 말('오늘 밤 · 3번째')은 '오늘…' 로 남기지 않는다."""
+
+    def __init__(self, text: str = "", parent=None, natural_max: int = 0, whole: bool = False):
         super().__init__(parent)
         self._full = ""
+        self._whole = whole
         # 폭은 남는 만큼만 쓴다 - 글 길이가 머리줄 폭을 정하지 않게. `natural_max` 를 주면
         # 자리가 있을 때는 글 전체(그 폭까지)를 바라고, 모자라면 0 까지 줄어 먼저 양보한다.
         self._natural_max = natural_max
@@ -143,9 +146,48 @@ class ElidedLabel(QLabel):
             self._elide()
 
     def _elide(self) -> None:
-        shown = self.fontMetrics().elidedText(self._full, Qt.ElideRight, max(0, self.width()))
+        metrics = self.fontMetrics()
+        shown = metrics.elidedText(self._full, Qt.ElideRight, max(0, self.width()))
+        # 한두 자와 '…' 만 남으면 읽을 것이 없다 - 비운다 (툴팁이 말한다).
+        if shown != self._full and (
+                self._whole or self.width() < metrics.horizontalAdvance(self._full[:3] + "…")):
+            shown = ""
         QLabel.setText(self, shown)
         self.setToolTip(self._full if shown != self._full else "")
+
+
+class SizedLabel(QLabel):
+    """크기 글이면 단위를 색 알약으로 그리는 한 줄 글 (`정리하면 853.1 GB`) - 표 칸과 같은 모양.
+
+    `text()` 는 글 그대로다. 크기가 아닌 글은 보통 라벨이다."""
+
+    def _sized(self, hint: QSize) -> QSize:
+        pieces = unit_pieces(self.text())
+        if pieces is not None:
+            hint.setWidth(int(sized_width(pieces, self.font())) + 3)
+        return hint
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt 규약
+        return self._sized(super().sizeHint())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt 규약
+        return self._sized(super().minimumSizeHint())
+
+    @safe_paint
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 규약
+        if unit_pieces(self.text()) is None:
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setFont(self.font())
+        ink = self.palette().color(self.foregroundRole())
+        right = bool(self.alignment() & Qt.AlignRight)
+        if not draw_sized_text(painter, QRectF(self.rect()), self.text(), right, ink):
+            painter.setPen(ink)
+            painter.drawText(self.rect(), (Qt.AlignRight if right else Qt.AlignLeft) | Qt.AlignVCenter,
+                             self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.width()))
+        painter.end()
 
 
 class TierBadge(QLabel):
@@ -443,30 +485,6 @@ class NumericItem(QTableWidgetItem):
         if theirs is None:
             return True
         return mine < theirs
-
-
-class TierRowDelegate(QStyledItemDelegate):
-    """등급이 주의 이상인 행의 배경을 옅게 칠하는 델리게이트.
-
-    `QTableWidgetItem.setBackground()`을 쓰지 않는 이유: QSS로 `::item`을
-    스타일링하면 Qt가 항목 배경을 스타일시트 기준으로 그려서 setBackground이
-    무시된다(Qt의 알려진 동작). 델리게이트에서 직접 칠하면 두 방식이
-    충돌하지 않는다.
-
-    색은 등급을 전달하는 유일한 수단이 아니라 보조 수단이다 - 등급은 같은 행의
-    배지에 글자로도 항상 보인다."""
-
-    def __init__(self, tint_for_row, parent=None):
-        super().__init__(parent)
-        self._tint_for_row = tint_for_row
-
-    def paint(self, painter, option, index) -> None:
-        color = self._tint_for_row(index.row())
-        # 선택된 행은 선택색이 우선이다 - 그 위에 등급색을 덧칠하면 어느 행을
-        # 고른 것인지 알 수 없게 된다.
-        if color and not (option.state & QStyle.State_Selected):
-            painter.fillRect(option.rect, QColor(color))
-        super().paint(painter, option, index)
 
 
 def clear_layout(layout) -> None:
@@ -932,6 +950,30 @@ class UnitDelegate(CellDelegate):
         return QStyledItemDelegate.sizeHint(self, option, index)
 
 
+class TierRowDelegate(UnitDelegate):
+    """등급이 주의 이상인 행의 배경을 옅게 칠한다 (칸은 `UnitDelegate` 그대로 - 단위 알약).
+
+    `QTableWidgetItem.setBackground()`을 쓰지 않는 이유: QSS로 `::item`을
+    스타일링하면 Qt가 항목 배경을 스타일시트 기준으로 그려서 setBackground이
+    무시된다(Qt의 알려진 동작). 델리게이트에서 직접 칠하면 두 방식이
+    충돌하지 않는다.
+
+    색은 등급을 전달하는 유일한 수단이 아니라 보조 수단이다 - 등급은 같은 행의
+    배지에 글자로도 항상 보인다."""
+
+    def __init__(self, tint_for_row, parent=None):
+        super().__init__(parent)
+        self._tint_for_row = tint_for_row
+
+    def paint(self, painter, option, index) -> None:
+        color = self._tint_for_row(index.row())
+        # 선택된 행은 선택색이 우선이다 - 그 위에 등급색을 덧칠하면 어느 행을
+        # 고른 것인지 알 수 없게 된다.
+        if color and not (option.state & QStyle.State_Selected):
+            painter.fillRect(option.rect, QColor(color))
+        super().paint(painter, option, index)
+
+
 class UsageBar(QWidget):
     """사용률을 숫자 + 막대로 함께 보여준다.
 
@@ -942,6 +984,7 @@ class UsageBar(QWidget):
     BAR_HEIGHT = 7
     TEXT_WIDTH = 52
     PILL_WIDTH = 46
+    BAR_LEAST = 24
     # 알약을 붙이는 등급 - 정상에는 붙이지 않는다 (색은 눈이 가야 할 곳에만).
     PILL_TIERS = {
         tiers.WARN: "tier_warn", tiers.ALERT: "tier_alert",
@@ -955,7 +998,8 @@ class UsageBar(QWidget):
         # 홈 표는 막대 오른쪽에 등급 글자를 알약으로 붙인다 - 색만으로는 경계값이
         # 어느 쪽인지 말해 주지 못한다.
         self._pill = self.PILL_TIERS.get(tier) if show_tier else None
-        self.setMinimumWidth(self.TEXT_WIDTH + 60 + (self.PILL_WIDTH if self._pill else 0))
+        # 좁은 표에서는 막대를 접고 숫자와 알약만 남는다 (`paintEvent`).
+        self.setMinimumWidth(self.TEXT_WIDTH + (self.PILL_WIDTH if self._pill else 0))
         # 칸 위젯은 표 배경 위에 얹히므로 자기 배경을 그리면 안 된다.
         self.setStyleSheet("background: transparent;")
 
@@ -982,10 +1026,11 @@ class UsageBar(QWidget):
         track_left = self.TEXT_WIDTH + 4
         reserve = self.PILL_WIDTH + 6 if self._pill else 0
         track_width = max(0, self.width() - track_left - 6 - reserve)
+        room_for_bar = track_width >= self.BAR_LEAST
         if self._pill:
             background, foreground = theme.CHIPS[self._pill]
-            pill = QRectF(self.width() - self.PILL_WIDTH - 2, (self.height() - 18) / 2,
-                          self.PILL_WIDTH, 18)
+            pill = QRectF(self.width() - self.PILL_WIDTH - 2 if room_for_bar else track_left,
+                          (self.height() - 18) / 2, self.PILL_WIDTH, 18)
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(background))
             painter.drawRoundedRect(pill, 9, 9)
@@ -994,6 +1039,9 @@ class UsageBar(QWidget):
             small.setPixelSize(theme.FONT_CAPTION - 1)
             painter.setFont(small)
             painter.drawText(pill, Qt.AlignCenter, tiers.label(self._tier))
+        if not room_for_bar:
+            painter.end()   # 토막 막대는 읽히지 않는다
+            return
         top = (self.height() - self.BAR_HEIGHT) / 2
         radius = self.BAR_HEIGHT / 2
 

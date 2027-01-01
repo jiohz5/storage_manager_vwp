@@ -284,7 +284,17 @@ class ForecastCellTests(unittest.TestCase):
     def test_two_different_numbers_stay_side_by_side(self):
         """다르면 둘 다 둔다 - 빨라졌는지 느려졌는지가 그 차이에 있다."""
 
-        self.assertEqual(formatting.format_forecast_cell(_forecast(98, 104)), "약 98일 / 약 104일")
+        self.assertEqual(formatting.format_forecast_cell(_forecast(98, 104)), "약 98 / 104일")
+        self.assertEqual(formatting.format_forecast_cell(_forecast(200, 500)), "약 200일 / 약 1.4년")
+
+    def test_a_sentence_says_which_trend_each_number_comes_from(self):
+        """계정 상세와 할 일 안내에 숫자 둘이 까닭 없이 나란했다."""
+
+        self.assertEqual(formatting.format_forecast_sentence(_forecast(98, 104)),
+                         "7일 추세 약 98일 · 30일 추세 약 104일")
+        self.assertEqual(formatting.format_forecast_sentence(_forecast(15.2, 14.9)), "약 15일")
+        self.assertEqual(formatting.format_forecast_sentence(_forecast(3, 4, imminent=1.25)), "약 30시간")
+        self.assertEqual(formatting.format_forecast_sentence(None), i18n.t("common.none"))
 
     def test_a_year_or_more_is_said_in_years(self):
         """`약 2105일` 은 세어 봐야 안다. `약 5.8년` 은 바로 읽힌다."""
@@ -318,6 +328,7 @@ class ForecastCellTests(unittest.TestCase):
         i18n.set_language("en")
         self.assertEqual(formatting.format_forecast_cell(_forecast("too_far", 2105)), "Very slow / ~5.8y")
         self.assertEqual(formatting.format_forecast_cell(_forecast(15.2, 14.9)), "~15d")
+        self.assertEqual(formatting.format_forecast_cell(_forecast(98, 104)), "~98 / 104d")
 
     def test_has_estimate(self):
         """칸을 흐리게 둘지는 글자가 아니라 예측이 하나라도 섰는지로 정한다."""

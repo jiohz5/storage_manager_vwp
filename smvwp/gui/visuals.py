@@ -36,7 +36,7 @@ from .. import tiers
 from . import theme
 from .paint_guard import safe_paint
 from .overview_widgets import Chip
-from .widgets import bar_color, clear_layout, paint_chip
+from .widgets import bar_color, clear_layout, draw_sized_text, paint_chip, sized_width, unit_pieces
 
 
 def _font(painter: QPainter, size: int, bold: bool = False) -> QFont:
@@ -188,12 +188,26 @@ class CollectStrip(QWidget):
         self.text = text
         self.alert = alert
         self.chip = chip
+        self.compact = False   # 좁은 표에서는 글자와 알약만 (`set_compact`)
         self.setToolTip(tooltip)
         self.setStyleSheet("background: transparent;")
-        self.setMinimumWidth(self._strip_width() + 52 + self._chip_width())
+
+    def set_compact(self, compact: bool) -> None:
+        if self.compact != compact:
+            self.compact = compact
+            self.updateGeometry()
+            self.update()
 
     def _strip_width(self) -> int:
-        return len(self.hours) * (self.CELL + self.GAP)
+        return 0 if self.compact else len(self.hours) * (self.CELL + self.GAP)
+
+    def width_when(self, compact: bool) -> int:
+        """칸을 다 그릴 때 / 글만 둘 때 필요한 폭."""
+
+        font = QFont(self.font())
+        font.setPixelSize(theme.FONT_CAPTION + 1)
+        words = QFontMetrics(font).horizontalAdvance(self.text) + 16
+        return words + self._chip_width() + (0 if compact else len(self.hours) * (self.CELL + self.GAP))
 
     def _chip_width(self) -> int:
         """알약 폭과 그 앞 틈 (알약이 없으면 0)."""
@@ -206,7 +220,7 @@ class CollectStrip(QWidget):
         return QFontMetrics(font).horizontalAdvance(self.chip) + 18 + 8
 
     def sizeHint(self) -> QSize:
-        return QSize(self._strip_width() + 70 + self._chip_width(), 26)
+        return QSize(self.width_when(self.compact), 26)
 
     @safe_paint
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 규약
@@ -215,7 +229,8 @@ class CollectStrip(QWidget):
         painter.setPen(Qt.NoPen)
         bottom = (self.height() + self.BAR) / 2
         left = 0.0
-        for value in self.hours:
+        hours = () if self.compact else self.hours
+        for value in hours:
             if value > 0:
                 height = max(3.0, self.BAR * value)
                 painter.setBrush(QColor(theme.SCAN_DONE))
@@ -225,7 +240,7 @@ class CollectStrip(QWidget):
                 painter.drawRect(QRectF(left, bottom - 2, self.CELL, 2))
             left += self.CELL + self.GAP
         # 칸이 없으면 표의 보통 칸 글자와 같은 자리에서 (Qt 가 칸 글자 앞에 두는 여백).
-        left += 8 if self.hours else self.style().pixelMetric(QStyle.PM_FocusFrameHMargin) + 1
+        left += 8 if hours else self.style().pixelMetric(QStyle.PM_FocusFrameHMargin) + 1
         _font(painter, theme.FONT_CAPTION + 1)
         painter.setPen(QColor(theme.TEXT))
         painter.drawText(
@@ -248,7 +263,7 @@ class ChangeList(QWidget):
     chosen = pyqtSignal(str)
     ROW = 28
     NAME_WIDTH = 108
-    VALUE_WIDTH = 78
+    VALUE_WIDTH = 96   # 단위 알약까지 (`+427.8 GB`)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -304,14 +319,12 @@ class ChangeList(QWidget):
                 left = zero if change > 0 else zero - length
                 painter.drawRoundedRect(QRectF(left, middle - 5, max(2.0, length), 10), 3, 3)
             _font(painter, theme.FONT_CAPTION + 1, bold=True)
-            painter.setPen(QColor(
-                theme.CHANGE_UP if change > 0
-                else theme.CHANGE_DOWN if change < 0 else theme.TEXT_MUTED
-            ))
-            painter.drawText(
-                QRectF(self.width() - self.VALUE_WIDTH, top, self.VALUE_WIDTH - 4, self.ROW),
-                Qt.AlignRight | Qt.AlignVCenter, formatting.format_kb_delta(change),
-            )
+            ink = QColor(theme.CHANGE_UP if change > 0 else theme.CHANGE_DOWN if change < 0 else theme.TEXT_MUTED)
+            painter.setPen(ink)
+            place = QRectF(self.width() - self.VALUE_WIDTH, top, self.VALUE_WIDTH - 4, self.ROW)
+            words = formatting.format_kb_delta(change)
+            if not draw_sized_text(painter, place, words, True, ink):
+                painter.drawText(place, Qt.AlignRight | Qt.AlignVCenter, words)
         painter.setPen(QPen(QColor(theme.BORDER_STRONG), 1))
         if self._rows:
             painter.drawLine(int(zero), 2, int(zero), len(self._rows) * self.ROW - 2)
@@ -396,7 +409,9 @@ class ActionDelegate(QStyledItemDelegate):
         left += paint_chip(painter, left, line1, chip_text, chip_kind) + 8
         metric_font = _font(painter, theme.FONT_SUBTITLE, bold=True)
         metric = card.get("metric") or ""
-        metric_width = QFontMetrics(metric_font).horizontalAdvance(metric)
+        pieces = unit_pieces(metric)
+        metric_width = (QFontMetrics(metric_font).horizontalAdvance(metric) if pieces is None
+                        else int(sized_width(pieces, metric_font)) + 1)
         if card.get("metric_good"):
             metric_color = theme.GOOD_TEXT
         elif card.get("metric_change"):
@@ -406,8 +421,9 @@ class ActionDelegate(QStyledItemDelegate):
         else:
             metric_color = theme.TEXT
         painter.setPen(QColor(metric_color))
-        painter.drawText(QRectF(rect.right() - metric_width - 10, line1 - 12, metric_width + 4, 24),
-                         Qt.AlignRight | Qt.AlignVCenter, metric)
+        place = QRectF(rect.right() - metric_width - 10, line1 - 12, metric_width + 4, 24)
+        if not draw_sized_text(painter, place, metric, True, QColor(metric_color)):
+            painter.drawText(place, Qt.AlignRight | Qt.AlignVCenter, metric)
         title_font = _font(painter, theme.FONT_BODY, bold=True)
         room = rect.right() - metric_width - 22 - left
         painter.setPen(QColor(theme.TEXT))

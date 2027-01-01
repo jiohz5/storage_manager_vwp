@@ -514,7 +514,7 @@ def pass_lines(report: Report, overview, config, lines: List[str]) -> None:
     when = scan_overview.next_start_text(overview)
     lines.append(f"이번 바퀴: 끝 {overview.count(scan_overview.DONE)} · 하는 중 "
                  f"{overview.count(scan_overview.DOING)} · 대기 {overview.count(scan_overview.WAITING)}"
-                 f" · 못 봄 {overview.count(scan_overview.UNSEEN)}  (시간으로 {overview.percent}%)"
+                 f" · 못 봄 {overview.count(scan_overview.UNSEEN)}  (시간으로 {scan_overview.percent_text(overview)})"
                  + (f" · 다음 바퀴 {when}" if when else ""))
     # 남은 것 중 백업 - 밤은 프로젝트 몫부터 돌므로(판 .13.1) 아침에 남은 것이 백업뿐인지 본다.
     by_id = {account.account_id: account for account in config.accounts}
@@ -1103,7 +1103,7 @@ def _write_site(at: str) -> str:
 
 
 def _stall_site(at: str) -> str:
-    """`scan_pages.py:1100 show_files < ...` -> 다섯 글자 (가장 안쪽 자리)."""
+    """`files_page.py:100 show_files < ...` -> 다섯 글자 (가장 안쪽 자리)."""
 
     match = re.match(r"([\w.]+\.py):(\d+)", at.split(" < ", 1)[0].strip())
     rel = _rel_for_basename(match.group(1)) if match else None

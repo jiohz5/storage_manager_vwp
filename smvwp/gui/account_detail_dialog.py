@@ -451,7 +451,7 @@ class AccountDetailDialog(QDialog):
             self.sample_error.setVisible(True)
 
     def _show_forecast(self, detail) -> None:
-        self.forecast_label.setText(formatting.format_forecast_cell(detail.forecast))
+        self.forecast_label.setText(formatting.format_forecast_sentence(detail.forecast))
         if detail.forecast is not None:
             window_hours = getattr(detail.forecast, "window_hours", 0) or 0
             try:

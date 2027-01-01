@@ -54,6 +54,7 @@ from .. import cleanup_guide, qt, scan_window, unread, usage_log
 from ..scheduler import NightlyScanWorker, ScanStatusWorker, ThreadWorker
 from .guide_page import GuidePage
 from .accounts_page import AccountsPage
+from .empty_state import EmptyState
 from .files_page import LargeDirsPage, LargeFilesPage
 from .growth_page import GrowthPage
 from .overview_page import OverviewPage
@@ -562,7 +563,11 @@ class ScanTab(QFrame):
         self.detail_tabs.setObjectName("subTabs")
         self.detail_tabs.setVisible(False)
 
-        pages_card = QFrame()
+        # 계정이 하나도 없으면 쪽 열둘이 저마다 빈 표를 세우는 대신 이것 하나 (`_sync_scan_account_combo`).
+        self.no_accounts = EmptyState("users", "scan")
+        self.no_accounts.setVisible(False)
+        outer.addWidget(self.no_accounts, 1)
+        pages_card = self.pages_card = QFrame()
         pages_card.setObjectName("card")
         pages_box = QVBoxLayout(pages_card)
         pages_box.setContentsMargins(16, 12, 16, 12)
@@ -770,6 +775,11 @@ class ScanTab(QFrame):
         index = self.scan_account_combo.findData(current)
         self.scan_account_combo.setCurrentIndex(index if index >= 0 else 0)
         self.scan_account_combo.blockSignals(False)
+        somebody = bool(self._get_config().accounts)
+        self.no_accounts.setVisible(not somebody)
+        self.status_card.setVisible(somebody)
+        self.pages_card.setVisible(somebody)
+        self.account_bar.setEnabled(somebody)
 
     def refresh(self) -> None:
         """스캔 상태 조회를 **요청만** 한다. 실제 읽기는 백그라운드에서 돈다.
@@ -1412,11 +1422,9 @@ class ScanTab(QFrame):
             chip.setToolTip(tip)
             if kind == "doing":
                 compact = (text, tip)
-        # 접힌 한 줄의 세기 알약 - 지금 쓰는(쓸) 것 하나만. 종류를 다시 주어 화면 색도 다시 (라이트 · 다크).
+        # 접힌 한 줄의 세기 알약 - 지금 쓰는(쓸) 것 하나만.
         self.compact_speed_chip.setText(compact[0])
         self.compact_speed_chip.setToolTip(compact[1])
-        self.compact_speed_chip.set_kind("doing")
-        self.compact_warn_chip.set_kind("tier_warn")
         self._apply_status_mode()
 
     def _on_now_ready(self, now) -> None:

@@ -1067,7 +1067,7 @@ class OverviewPage(QWidget):
             self.account_selected.emit(self._night_account_at(row))
 
     def _show_pass(self, overview) -> None:
-        self.pass_percent.setText(f"{overview.percent}%")
+        self.pass_percent.setText(scan_overview.percent_text(overview))
         self.pass_percent.setToolTip(i18n.t("overview.pass.percent_tip"))
         self.pass_counts.setText(scan_overview.pass_counts_text(overview))
         self.pass_stats["started"][1].setText(scan_overview.started_text(overview))
@@ -1296,9 +1296,6 @@ class OverviewPage(QWidget):
         for kind, chip in self.plan_legend.items():
             chip.set_text(texts[kind])
             chip.setVisible(kind in seen or kind == scan_plan.NIGHT)
-        # 한 번 만든 알약이라 그릴 때마다 색을 다시 입힌다 - 어두운 화면으로 바꿔도 밝은
-        # 색이 남지 않게 (`_set_dark` 가 이 카드를 다시 그린다).
-        self.guard_chip.set_kind(self.guard_chip.kind)
         self.guard_chip.setVisible(bool(getattr(settings, "night_load_guard", False))
                                    and scan_plan.NIGHT in seen)
         caption, value = scan_plan.change_text(now, settings)

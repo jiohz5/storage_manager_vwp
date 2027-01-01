@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from typing import List, Optional, Sequence, Tuple
 
 from ..qt.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
-from ..qt.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPixmap
+from ..qt.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
 from ..qt.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QToolTip, QWidget
 
 from .. import formatting, tiers
@@ -51,7 +51,13 @@ def swatch_mark(color: str, size: int = 16):
 
 
 class Chip(QLabel):
-    """상태 알약 - 글자와 색을 함께 쓴다 (색만으로 상태를 말하지 않는다)."""
+    """상태 알약 - 글자와 색을 함께 쓴다 (색만으로 상태를 말하지 않는다).
+
+    색은 **그릴 때** 테마에서 꺼낸다 (2027-01-02). 전에는 만들 때 스타일시트로 굳혀 두어, 어두운 화면으로
+    바꾸면 화면마다 손으로 다시 입혀 준 알약만 바뀌고 빠뜨린 것은 밝은 색으로 남았다. 자리가 모자라면 양쪽이
+    잘리는 대신 끝을 '…' 로 줄인다."""
+
+    PAD_X, PAD_Y, RADIUS = 10, 3, 10.0
 
     def __init__(self, text: str = "", kind: str = "soft", parent=None):
         super().__init__(text, parent)
@@ -60,13 +66,40 @@ class Chip(QLabel):
 
     def set_kind(self, kind: str) -> None:
         self.kind = kind
-        background, foreground = theme.CHIPS.get(kind, theme.CHIPS["soft"])
-        border = f"1px dashed {theme.TEXT_FAINT}" if kind == "unseen" else f"1px solid {background}"
-        self.setStyleSheet(
-            f"background: {background}; color: {foreground}; border: {border}; "
-            f"border-radius: 10px; padding: 2px 9px; font-weight: bold; "
-            f"font-size: {theme.FONT_CAPTION}px;"
-        )
+        self.update()
+
+    def _font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPixelSize(theme.FONT_CAPTION)
+        font.setBold(True)
+        return font
+
+    def sizeHint(self) -> QSize:
+        metrics = QFontMetrics(self._font())
+        return QSize(metrics.horizontalAdvance(self.text()) + 2 * self.PAD_X,
+                     metrics.height() + 2 * self.PAD_Y)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    @safe_paint
+    def paintEvent(self, _event) -> None:
+        background, foreground = theme.CHIPS.get(self.kind, theme.CHIPS["soft"])
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        unseen = self.kind == "unseen"
+        painter.setPen(QPen(QColor(theme.TEXT_FAINT if unseen else background), 1,
+                            Qt.DashLine if unseen else Qt.SolidLine))
+        painter.setBrush(QColor(background))
+        radius = min(self.RADIUS, rect.height() / 2)
+        painter.drawRoundedRect(rect, radius, radius)
+        font = self._font()
+        painter.setFont(font)
+        painter.setPen(QColor(foreground))
+        room = self.width() - self.PAD_X
+        painter.drawText(self.rect(), Qt.AlignCenter,
+                         QFontMetrics(font).elidedText(self.text(), Qt.ElideRight, room))
 
 
 class SegmentBar(QWidget):
@@ -793,7 +826,7 @@ class MiniBar(QWidget):
         self.fraction = max(0.0, min(1.0, fraction))
         self._color = color
         self.text = text
-        self.setMinimumWidth(self.TEXT_WIDTH + 80)
+        self.setMinimumWidth(self.TEXT_WIDTH + 10)
         self.setStyleSheet("background: transparent;")
 
     def sizeHint(self) -> QSize:

@@ -262,21 +262,26 @@ def _unavailable_text(prediction) -> str:
     return unavailable
 
 
-def _estimate_text(prediction) -> str:
-    """선 예측의 남은 시간 - 시간, 날, 해 중 읽기 쉬운 단위로."""
+def _estimate_parts(prediction) -> "tuple":
+    """선 예측의 남은 시간 `(번역 열쇠, 숫자 글)` - 시간, 날, 해 중 읽기 쉬운 단위로."""
 
     if prediction.hours_to_full < 1:
         # 반올림해서 '약 0시간'이 되면 "이미 찼다"는 뜻인지 "곧"인지 모호하다.
-        return i18n.t("forecast.within_hour")
+        return "forecast.within_hour", ""
     if prediction.hours_to_full < 48:
-        return i18n.t("forecast.hours", hours=f"{prediction.hours_to_full:.0f}")
+        return "forecast.hours", f"{prediction.hours_to_full:.0f}"
     days = prediction.days_to_full
     if days < 365:
-        return i18n.t("forecast.days", days=f"{days:.0f}")
+        return "forecast.days", f"{days:.0f}"
     # `약 2105일` 은 세어 봐야 안다. 해로 옮기고, 10년이 안 되면 소수 한 자리까지 -
     # `약 1년` 과 `약 1.9년` 은 다른 이야기다.
     years = days / 365
-    return i18n.t("forecast.years", years=f"{years:.1f}" if years < 10 else f"{years:.0f}")
+    return "forecast.years", f"{years:.1f}" if years < 10 else f"{years:.0f}"
+
+
+def _estimate_text(prediction) -> str:
+    key, number = _estimate_parts(prediction)
+    return i18n.t(key, hours=number, days=number, years=number)
 
 
 def format_prediction(prediction) -> str:
@@ -291,7 +296,7 @@ def _cell_prediction(prediction) -> str:
     """표 칸에 들어갈 예측 하나. 못 낸 예측은 이유를 한 낱말로 (`늘지 않음`) -
     `예측 불가(증가 추세 아님)` 은 칸을 두 줄로 접는다. 긴 말은 툴팁에 있다."""
 
-    if prediction.ok and prediction.hours_to_full is not None:
+    if _has_estimate(prediction):
         return _estimate_text(prediction)
     key = f"forecast.cell.{prediction.reason}" if prediction.reason else ""
     text = i18n.t(key) if key else ""
@@ -299,15 +304,16 @@ def _cell_prediction(prediction) -> str:
     return text if text and text != key else i18n.t("forecast.unavailable")
 
 
+def _has_estimate(prediction) -> bool:
+    return bool(prediction.ok and prediction.hours_to_full is not None)
+
+
 def forecast_has_estimate(forecast) -> bool:
     """예측이 하나라도 섰는가 - 칸을 흐리게 둘지는 글자가 아니라 이것으로 정한다."""
 
     if forecast is None:
         return False
-    return any(
-        prediction.ok and prediction.hours_to_full is not None
-        for prediction in (forecast.imminent, forecast.short_trend, forecast.long_trend)
-    )
+    return any(map(_has_estimate, (forecast.imminent, forecast.short_trend, forecast.long_trend)))
 
 
 def format_forecast_cell(forecast, imminent_hours: float = 48.0) -> str:
@@ -329,7 +335,25 @@ def format_forecast_cell(forecast, imminent_hours: float = 48.0) -> str:
     # 칸만 길어지고 읽는 사람이 얻는 정보는 같다.
     if short == long:
         return short
+    if _has_estimate(forecast.short_trend) and _has_estimate(forecast.long_trend):
+        # 단위가 같으면 '약' 과 단위도 한 번만 (`약 32 / 92일`) - 칸이 모자라 두 줄로 접히고 잘렸다 (2027-01).
+        (key, first), (other, second) = _estimate_parts(forecast.short_trend), _estimate_parts(forecast.long_trend)
+        if key == other:
+            both = f"{first} / {second}"
+            return i18n.t(key, hours=both, days=both, years=both)
     return i18n.t("forecast.pair", short=short, long=long)
+
+
+def format_forecast_sentence(forecast, imminent_hours: float = 48.0) -> str:
+    """글로 읽는 자리(계정 상세 · 할 일 안내)의 FULL 예상 - 숫자마다 어느 추세로 낸 것인지 붙인다."""
+
+    cell = format_forecast_cell(forecast, imminent_hours)
+    if forecast is None:
+        return cell
+    short, long = _cell_prediction(forecast.short_trend), _cell_prediction(forecast.long_trend)
+    if short == long or cell == format_prediction(forecast.imminent):
+        return cell
+    return i18n.t("forecast.both", short=short, long=long)
 
 
 def format_forecast_tooltip(forecast, window_hours: int) -> str:

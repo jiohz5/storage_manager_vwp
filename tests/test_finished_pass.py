@@ -509,18 +509,15 @@ class PageTests(unittest.TestCase):
     def test_the_home_tile_says_when_the_next_pass_starts(self):
         """'끝남 9 · 하는 중 0 · 대기 0 · 못 봄 0' 보다 다음 바퀴가 언제인지가 낫다."""
 
-        from smvwp.gui.main_window import MainWindow
-        from smvwp.qt.QtWidgets import QLabel
+        from smvwp.gui.home_tiles import HomeTiles
 
-        label = QLabel()
-        self.addCleanup(label.deleteLater)
-        window = SimpleNamespace(tiles={"scan": SimpleNamespace(detail=label)}, _scan_banner=None,
-                                 _overview=told(night_of(), datetime(2026, 12, 30, 10, 0)))
-        MainWindow._show_scan_tile_detail(window)
-        self.assertEqual(label.text(), "다음 바퀴 오늘 밤 22:00")
-        window._overview = told(night_of(), datetime(2026, 12, 30, 22, 1), running=True)
-        MainWindow._show_scan_tile_detail(window)
-        self.assertEqual(label.text(), "끝남 0 · 하는 중 0 · 대기 3 · 못 봄 0")
+        tiles = HomeTiles()
+        self.addCleanup(tiles.deleteLater)
+        detail = tiles.tiles["scan"].detail
+        tiles.show_scan_detail(told(night_of(), datetime(2026, 12, 30, 10, 0)), None, [])
+        self.assertEqual(detail.text(), "다음 바퀴 오늘 밤 22:00")
+        tiles.show_scan_detail(told(night_of(), datetime(2026, 12, 30, 22, 1), running=True), None, [])
+        self.assertEqual(detail.text(), "끝남 0 · 하는 중 0 · 대기 3 · 못 봄 0")
 
     def test_one_day_of_backup_time_is_told_in_passes(self):
         """바뀐 폴더만 보는 백업은 하루에 열다섯 바퀴도 돈다 - '한 바퀴의 1503%' 는 읽히지 않는다."""

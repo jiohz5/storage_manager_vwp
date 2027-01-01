@@ -207,10 +207,13 @@ class Overview:
         return sum(item.total_dirs for item in self.accounts if item.state != UNSEEN)
 
     @property
-    def percent(self) -> int:
-        """모든 계정의 진행률 - 계정마다 한 바퀴에 드는 시간으로 무게를 준다. 잴 것이 없으면 100."""
+    def percent(self) -> Optional[int]:
+        """모든 계정의 진행률 - 계정마다 한 바퀴에 드는 시간으로 무게를 준다. 잴 계정이 없으면 None
+        (100 이던 때는 계정이 하나도 없는 창이 '100% · 다 돌았습니다' 라고 했다, 2027-01)."""
 
         visible = [item for item in self.accounts if item.state != UNSEEN]
+        if not visible:
+            return None
         whole = sum(item.full_seconds for item in visible)
         if whole <= 0:
             total = self.total_dirs
@@ -245,6 +248,13 @@ class Overview:
         if never:
             return never[0]
         return min(candidates, key=lambda item: item.last_completed_at)
+
+
+def percent_text(overview: Optional["Overview"]) -> str:
+    """한 바퀴 몇 % - 잴 계정이 없으면 '-'."""
+
+    percent = overview.percent if overview is not None else None
+    return i18n.t("common.none") if percent is None else f"{percent}%"
 
 
 def percent_of(share: float) -> int:

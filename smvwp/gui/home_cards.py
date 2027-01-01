@@ -26,8 +26,9 @@ from . import theme, widgets
 from .overview_widgets import Chip, LaneChart, LaneSpan
 from .visuals import ActionDelegate, ChangeList
 
-# 오른쪽 칸의 폭. 남는 가로는 계정 표가 쓴다.
-RIGHT_COLUMN_WIDTH = 400
+# 오른쪽 칸의 폭 - 쪽 폭의 이 몫, 많아야 · 적어도 이만큼. 남는 가로는 계정 표가 쓴다.
+RIGHT_COLUMN_WIDTH, RIGHT_COLUMN_MIN = 400, 300
+RIGHT_COLUMN_SHARE = 0.32
 
 # '오늘 밤 상세 스캔' 은 적어도 이만큼의 계정 줄을 보인다 - 넘치는 줄은 카드 안에서 스크롤.
 # 이만큼도 안 들어가는 낮은 창이면 '용량 변화' 카드를 먼저 접는다.
@@ -67,20 +68,30 @@ class PriorityCard(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         box = _card_box(self, 4)
-        # 제목 줄 오른쪽에 건수를 붙이고 '줄을 누르면...' 은 목록 밑으로 - 오른쪽 칸에
-        # 카드가 셋이라 할 일 줄이 들어갈 세로를 글 두 줄이 먹지 않게.
+        # 제목 줄 오른쪽에 건수 · 지금 할 것 · 비울 수 있는 양을 알약으로. 한 문장이던 때는 두세 줄로 접혔다
+        # ("할 일 10건 · 지금 조치 0건 · 정리하면 853.1 GB 빕니다", 2027-01). '줄을 누르면...' 은 목록 밑으로 -
+        # 오른쪽 칸에 카드가 셋이라 할 일 줄이 들어갈 세로를 글이 먹지 않게.
         head = QHBoxLayout()
+        head.setSpacing(6)
         self.title = _label("sectionTitle")
         head.addWidget(self.title)
-        head.addStretch(1)
-        self.summary = _label("caption")
-        self.summary.setWordWrap(True)
+        # 할 일이 없거나 못 읽었을 때의 한마디 (있을 때는 알약이 말한다).
+        self.summary = widgets.ElidedLabel()
+        self.summary.setObjectName("caption")
         self.summary.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         head.addWidget(self.summary, 1)
+        self.freeable = widgets.SizedLabel()
+        self.freeable.setObjectName("caption")
+        head.addWidget(self.freeable)
+        self.critical_chip = Chip("", "tier_emergency")
+        head.addWidget(self.critical_chip)
+        self.count_chip = Chip("", "soft")
+        head.addWidget(self.count_chip)
         # 할 일이 없으면 이 알약 하나 (점검 12) - 긴 문장은 툴팁.
         self.ok_chip = Chip("", "tier_normal")
-        self.ok_chip.setVisible(False)
         head.addWidget(self.ok_chip)
+        for part in (self.freeable, self.critical_chip, self.count_chip, self.ok_chip):
+            part.setVisible(False)
         box.addLayout(head)
         self.hint = _label("caption")
         self.list = QListWidget()
@@ -104,16 +115,19 @@ class PriorityCard(QFrame):
         box.addWidget(self.hint)
         self.folded = False
         self._seen = False   # 할 일 계산을 한 번이라도 받았나 (전에는 '읽는 중')
+        self._plan = None
         self._fold(True)
 
     def retranslate(self) -> None:
         self.title.setText(i18n.t("priority.heading"))
         self.hint.setText(i18n.t("priority.hint"))
-        if not self._seen:
-            self.summary.setText(i18n.t("dashboard.loading_start"))
+        self.freeable.setToolTip(i18n.t("priority.freeable_tip"))
+        self.critical_chip.setToolTip(i18n.t("priority.critical_tip"))
+        # 할 일 줄의 글은 만들 때의 말이다 - 말을 바꾸면 다음 수집(15분)까지 옛 말로 남았다 (2027-01).
+        self._draw()
 
     def restyle(self) -> None:
-        self.ok_chip.set_kind(self.ok_chip.kind)
+        self._draw()   # 줄의 글자색은 만들 때의 색이다
 
     def _fold(self, folded: bool) -> None:
         """할 일 줄이 없으면 제목 줄 하나로 접는다 (점검 12).
@@ -128,43 +142,38 @@ class PriorityCard(QFrame):
         self.folded_changed.emit()
 
     def show_plan(self, plan) -> None:
-        """무엇부터 손댈지.
+        """무엇부터 손댈지 (`priority.Plan`, 못 냈으면 None).
 
         급한 것이 위다. **빈 목록을 '문제 없음' 으로 읽히게 두지 않는다** -
         아직 스캔이 안 돈 계정이 있으면 그 사실을 적는다."""
 
         self._seen = True
-        self.retranslate()
-        self.list.clear()
-        self.summary.setVisible(True)
-        self.ok_chip.setVisible(False)
+        self._plan = plan
+        self._draw()
 
+    def _draw(self) -> None:
+        plan = self._plan
+        actions = plan.actions if plan is not None else []
+        self.list.clear()
+        self.summary.setText("" if plan is not None else
+                             i18n.t("priority.unavailable" if self._seen else "dashboard.loading_start"))
+        self.summary.setVisible(plan is None)
+        self.count_chip.setText(i18n.t("priority.chip.count", count=len(actions)))
+        self.count_chip.setVisible(bool(actions))
+        critical = plan.critical_count if plan is not None else 0
+        self.critical_chip.setText(i18n.t("priority.chip.critical", count=critical))
+        self.critical_chip.setVisible(bool(critical))
+        # 비울 양을 모르면 말하지 않는다 - "정리하면 - 빕니다" 는 고장으로 읽혔다.
+        freeable = plan.reclaimable_kb if plan is not None else 0
+        self.freeable.setText(i18n.t("priority.freeable", size=formatting.format_kb(freeable)))
+        self.freeable.setVisible(bool(freeable))
+        # 할 일이 없다는 것도 말한다 - 빈 목록은 고장으로 읽힌다. 알약 하나, 문장은 툴팁.
+        self.ok_chip.setText(i18n.t("priority.all_clear"))
+        self.ok_chip.setToolTip(i18n.t("priority.nothing"))
+        self.ok_chip.setVisible(plan is not None and not actions)
         if plan is None:
-            self.summary.setText(i18n.t("priority.unavailable"))
             self._fold(True)
             return
-
-        if plan.actions:
-            # 비울 양을 모르면 그 말을 뺀다 - "정리하면 - 빕니다" 는 고장으로 읽혔다.
-            self.summary.setText(
-                i18n.t(
-                    "priority.summary",
-                    count=len(plan.actions),
-                    critical=plan.critical_count,
-                    freeable=formatting.format_kb(plan.reclaimable_kb),
-                )
-                if plan.reclaimable_kb else
-                i18n.t("priority.summary_short", count=len(plan.actions),
-                       critical=plan.critical_count)
-            )
-        else:
-            # 할 일이 없다는 것도 말한다 - 빈 목록은 고장으로 읽힌다. 알약 하나, 문장은 툴팁.
-            self.summary.setText("")
-            self.summary.setVisible(False)
-            self.ok_chip.setText(i18n.t("priority.all_clear"))
-            self.ok_chip.setToolTip(i18n.t("priority.nothing"))
-            self.ok_chip.set_kind("tier_normal")
-            self.ok_chip.setVisible(True)
 
         for action in plan.actions:
             # 안내 창과 같은 문장을 쓴다.
@@ -317,6 +326,14 @@ class TonightCard(QFrame):
                    else row.sizeHint().height() for row in rows]
         return sum(heights) + self.rows.spacing() * (len(rows) - 1)
 
+    def whole_rows(self, room: int) -> int:
+        """`room` 안에 통째로 들어가는 줄들의 세로 - 마지막 줄이 허리에서 잘려 보이지 않게."""
+
+        count = self.rows.count()
+        while count > 1 and self.rows_height(count) > room:
+            count -= 1
+        return self.rows_height(count)
+
     def chrome_height(self) -> int:
         """줄 칸을 뺀 몫 (제목 · 막대)."""
 
@@ -419,6 +436,12 @@ class HomeColumn(QWidget):
         self.priority.folded_changed.connect(self._on_folded)
         self._on_folded()
 
+    @staticmethod
+    def width_for(page: int) -> int:
+        """홈 쪽의 폭이 이만하면 이 칸은 얼마나 - 좁은 창에서는 계정 표에 먼저 준다."""
+
+        return max(RIGHT_COLUMN_MIN, min(RIGHT_COLUMN_WIDTH, int(page * RIGHT_COLUMN_SHARE)))
+
     def retranslate(self, scan_days: int) -> None:
         self.priority.retranslate()
         self.changes.retranslate()
@@ -460,4 +483,4 @@ class HomeColumn(QWidget):
         show_changes = self.height() >= priority_height + changes + chrome + least + 2 * spacing
         self.changes.setVisible(show_changes)
         room = self.height() - priority_height - chrome - spacing - (changes + spacing if show_changes else 0)
-        self.tonight.scroll.setFixedHeight(max(least, min(natural, room)))
+        self.tonight.scroll.setFixedHeight(max(least, natural if natural <= room else self.tonight.whole_rows(room)))

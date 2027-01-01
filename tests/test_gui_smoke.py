@@ -1446,8 +1446,8 @@ class HomeLayoutTests(_GuiCase):
 
         from smvwp.gui.home_table import COL_FORECAST
 
-        width = self.window.table.horizontalHeader().sectionSize(COL_FORECAST)
-        self.assertGreater(width, 120, f"FULL 예상 열 {width}px")
+        table = self.window.table
+        self.assertGreaterEqual(table.columnWidth(COL_FORECAST), table.sizeHintForColumn(COL_FORECAST))
 
     def test_the_name_is_never_the_column_that_gets_squeezed(self):
         """이름을 Stretch 로 뒀더니 오히려 반대가 됐다 - Stretch 는 남은 것을
@@ -2736,6 +2736,14 @@ class TonightCardTests(_GuiCase):
         self.assertGreaterEqual(visible, window.home_column.tonight.rows_height(TONIGHT_MIN_ROWS))
         self.assertLessEqual(window.home_column.tonight.geometry().bottom(), window.home_column.height())
 
+    def test_the_last_row_is_not_cut_in_half(self):
+        """굴려 보는 목록의 마지막 줄이 허리에서 잘려 글자 아랫도리가 없었다 (2027-01) - 줄 수에 맞춰 끝난다."""
+
+        for height in (900, 960, 1000, 1047):
+            self.shown(self.overview(22), (1840, height))
+            card = self.window.home_column.tonight
+            self.assertIn(card.scroll.height(), [card.rows_height(count) for count in range(1, 23)], height)
+
     def test_a_few_accounts_show_whole_without_a_scroll_bar(self):
         window = self.window
         rows = self.shown(self.overview(3))
@@ -2842,8 +2850,11 @@ class HomePicturesTests(_GuiCase):
         self.assertEqual(card["title"], "layout_proj")
         self.assertEqual(card["detail"], i18n.t("priority.detail.full"))
         # 비울 양을 모르면 그 말을 뺀다 - "정리하면 - 빕니다" 는 고장으로 읽혔다.
-        self.assertEqual(self.window.home_column.priority.summary.text(),
-                         i18n.t("priority.summary_short", count=1, critical=1))
+        head = self.window.home_column.priority
+        self.assertTrue(head.freeable.isHidden())
+        self.assertTrue(head.summary.isHidden())
+        self.assertEqual(head.count_chip.text(), i18n.t("priority.chip.count", count=1))
+        self.assertEqual(head.critical_chip.text(), i18n.t("priority.chip.critical", count=1))
 
     def test_a_short_window_gives_the_room_to_the_things_to_do(self):
         """1366x768 에서 카드 셋이 세로를 나누면 할 일이 한 줄 반만 보였다 - 낮은 창에서는
@@ -4303,7 +4314,7 @@ class SmoothHomeTests(_GuiCase):
     def test_a_wide_screen_gives_the_spare_width_to_the_scan_column(self):
         """1920 화면에서 FULL 예상이 남는 폭을 다 먹어 '-' 하나 든 칸이 크게 비었다."""
 
-        from smvwp.gui.home_table import COL_FORECAST, COL_SCAN, FORECAST_COLUMN_MAX, SCAN_COLUMN_MIN
+        from smvwp.gui.home_table import COL_FORECAST, COL_SCAN
         from smvwp.gui.main_window import DEFAULT_SIZE
 
         self.window._scan_tab._on_scan_status_ready(self.snapshot())
@@ -4318,8 +4329,9 @@ class SmoothHomeTests(_GuiCase):
                 _app().processEvents()
             used = sum(table.columnWidth(c) for c in range(table.columnCount()))
             self.assertLessEqual(abs(used - table.viewport().width()), 2, "표가 꽉 찬다")
-            self.assertLessEqual(table.columnWidth(COL_FORECAST), FORECAST_COLUMN_MAX)
-            self.assertGreaterEqual(table.columnWidth(COL_SCAN), SCAN_COLUMN_MIN)
+            need = max(table.sizeHintForColumn(COL_FORECAST),
+                       table.horizontalHeader().sectionSizeHint(COL_FORECAST))
+            self.assertLessEqual(table.columnWidth(COL_FORECAST), need + 2, "글보다 넓게 두지 않는다")
             widths[width] = table.columnWidth(COL_SCAN)
         self.assertGreater(widths[wide], widths[narrow] + 250, "넓어진 만큼 상세 스캔 칸이 받는다")
         # 그 칸 안도 비지 않는다 - 진행 막대가 남는 폭을 채운다.
@@ -4359,10 +4371,10 @@ class SmoothHomeTests(_GuiCase):
         account = self.config.accounts[0]
         path = account.path + "/LAYOUT/run_01/deep"
         self.window._update_home_scan_banner(BannerState(running=True, path=path, done=1, total=2))
-        detail = self.window.home_tiles.tiles["scan"].detail
-        self.assertIn(account.name, detail.text())
-        self.assertNotIn(account.path, detail.text())
-        self.assertEqual(detail.toolTip(), path)
+        tile = self.window.home_tiles.tiles["scan"]
+        self.assertIn(account.name, tile.detail.text())
+        self.assertNotIn(account.path, tile.detail.text())
+        self.assertEqual(tile.toolTip(), path, "전체 경로는 타일에 마우스를 올리면")
 
     def test_typing_in_a_long_list_waits_for_a_pause(self):
         from smvwp import config as config_module

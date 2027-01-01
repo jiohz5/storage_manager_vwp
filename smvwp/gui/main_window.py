@@ -64,9 +64,8 @@ from ..scheduler import CollectorScheduler, DashboardWorker, ThreadWorker
 from . import dialogs, icons, shell, stall_watch, theme, widgets
 from .account_dialog import AccountDialog
 from .first_run import FirstRunDialog
-from .home_cards import HomeColumn
-from .home_table import VIEW_ATTENTION, AccountList
-from .home_tiles import ATTENTION, CHANGE, HomeTiles
+from .home_page import HomePage
+from .home_tiles import CHANGE, SCAN
 from .page_parts import TAB_GROWTH as SCAN_TAB_GROWTH
 from .page_parts import TAB_KEYS as SCAN_PAGE_KEYS
 from .page_parts import TAB_RUNS as SCAN_TAB_RUNS
@@ -358,46 +357,28 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.status_bar_label)
 
     def _build_home(self) -> QWidget:
-        """홈 - 위에서부터 묻는 순서대로 (2026-11 개편).
+        """홈 쪽(`home_page.HomePage`)을 세우고 누른 것이 어디로 가는지 잇는다."""
 
-        실기에서 "어디까지 스캔되고 스토리지가 어떤 상황인지 판단이 힘들다" 고 했다. 타일 넷
-        (가장 찬 곳, 손볼 계정, 상세 스캔 한 바퀴, 지난 스캔 대비) - 계정 표 - 오른쪽에 무엇부터
-        할까 · 용량 변화 · 오늘 밤 상세 스캔. 그리는 것은 저마다의 파일이고 (`home_tiles` ·
-        `home_table` · `home_cards`), 여기서는 놓고 잇기만 한다."""
-
-        home = QWidget()
-        layout = QVBoxLayout(home)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(theme.GAP_SECTION)
-        self.home_tiles = HomeTiles()
-        self.home_tiles.chosen.connect(self._on_tile)
-        layout.addWidget(self.home_tiles)
-
-        columns = QHBoxLayout()
-        columns.setSpacing(theme.GAP_SECTION)
-        self.account_list = AccountList()
+        home = self.home_page = HomePage()
+        self.home_tiles, self.account_list, self.home_column = home.tiles, home.accounts, home.column
         self.table = self.account_list.table
+        self.home_tiles.chosen.connect(self._on_tile)
         # 홈 표에서 행을 고르면 상세 스캔 탭의 계정도 같이 맞춘다 - 콤보를 맞추는 것도, 증감 표를
         # 다시 그리는 것도 탭이 알아서 한다.
         self.table.account_chosen.connect(self._scan_tab.select_account)
         self.table.account_opened.connect(self._open_account_detail_for)
-        columns.addWidget(self.account_list, 1)
-
-        self.home_column = HomeColumn()
+        self.account_list.empty.action.connect(self._open_account_dialog)
+        self._scan_tab.no_accounts.action.connect(self._open_account_dialog)
         self.home_column.priority.chosen.connect(self._open_guide)
         self.home_column.changes.chosen.connect(self._open_growth)
-        columns.addWidget(self.home_column)
-        layout.addLayout(columns, 1)
         return home
 
     def _on_tile(self, key: str) -> None:
-        """타일을 누르면 - 손볼 계정은 아래 표가 그 계정만, 지난 스캔 대비는 상세 스캔 › 용량 변화로."""
+        """타일을 누르면 - 지난 스캔 대비는 상세 스캔 › 용량 변화로, 한 바퀴는 현황으로 (손볼 계정은 홈 안에서)."""
 
-        if key == ATTENTION:
-            self.account_list.set_view(VIEW_ATTENTION)
-        elif key == CHANGE:
+        if key == CHANGE:
             self._on_sidebar_chosen(shell.SCAN, SCAN_TAB_GROWTH)
-        else:
+        elif key == SCAN:
             self._show_scan_page()
 
     def _show_scan_page(self) -> None:
@@ -551,8 +532,9 @@ class MainWindow(QMainWindow):
             self._overview, self._scan_banner,
             self._config.settings.detail_scan_window_start_hour, self._view_only,
         )
-        self.sidebar.scan_head.set_note(f"{self._overview.percent}%" if self._overview is not None else "")
-        self.sidebar.scan_head.set_progress(self._overview.percent if self._overview is not None else None)
+        percent = self._overview.percent if self._overview is not None else None
+        self.sidebar.scan_head.set_note("" if percent is None else f"{percent}%")
+        self.sidebar.scan_head.set_progress(percent)
 
     def _open_growth(self, account_id: str) -> None:
         self._scan_tab.open_growth(account_id)
@@ -602,10 +584,24 @@ class MainWindow(QMainWindow):
         self.home_column.retranslate(self._config.settings.detail_scan_max_age_days)
         self._update_collected_label()
         self._scan_tab.retranslate()
+        self._tell_no_accounts()
         if self._overview is not None:
             self._show_overview(self._overview)
         self._show_sidebar_status()
         self._show_page_header()
+
+    def _tell_no_accounts(self) -> None:
+        """계정이 하나도 없을 때 홈의 표 자리와 상세 스캔에 서는 안내 - 더할 수 있는 사람에게만 단추."""
+
+        from .. import admin_user
+
+        if self._view_only:
+            hint = i18n.t("home.empty.view_only", admins=admin_user.label(admin_user.admins_of(self._config.settings)))
+            button = ""
+        else:
+            hint, button = i18n.t("home.empty.hint"), i18n.t("home.empty.button")
+        for place in (self.account_list.empty, self._scan_tab.no_accounts):
+            place.say(i18n.t("home.empty.title"), hint, button)
 
     def _set_dark(self, dark: bool) -> None:
         """어두운 화면 켜고 끄기 - 창을 다시 열지 않고 바로 바꾼다.
@@ -749,7 +745,7 @@ class MainWindow(QMainWindow):
     def _render_table(self, latest: Dict[str, store.SampleRecord]) -> None:
         """계정 표와 타일 둘(가장 찬 곳 · 손볼 계정)을 손에 든 값으로 다시 그린다 - 아무것도 읽지 않는다."""
 
-        self.account_list.show_home(home_summary.Home(
+        self.home_page.show_home(home_summary.Home(
             self._config, latest, self._forecasts, self._trends, self._freshness, self._overview))
         self._show_summary(home_summary.summarize(self._config.accounts, latest))
 
@@ -757,10 +753,10 @@ class MainWindow(QMainWindow):
         """머리줄의 계정 수·마지막 수집과 타일 둘(가장 찬 곳, 손볼 계정)."""
 
         self._summary = summary
-        self._counts_text = i18n.t(
-            "home.counts", accounts=len(self._config.accounts),
-            storages=home_summary.storage_count(self._latest_samples) or "-",
-        )
+        # 아직 df 를 한 번도 못 읽었으면 스토리지 수는 말하지 않는다 ('스토리지 -곳').
+        storages = home_summary.storage_count(self._latest_samples)
+        self._counts_text = i18n.t("home.counts" if storages else "home.counts_short",
+                                   accounts=len(self._config.accounts), storages=storages)
         if self.tabs.currentWidget() is not self._scan_page:
             self.page_header.set_subtitle(i18n.t("shell.home.sub", counts=self._counts_text))
         # 옆 메뉴 '홈' 옆에 손볼 계정 수 - 다른 화면에 있어도 급한 것이 있다는 것이 보인다.

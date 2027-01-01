@@ -230,15 +230,15 @@ class GuiSpeedTests(_Case):
             "2026-11-20 09:00:01 INFO smvwp.gui.stall_watch [m] 창 시작 뒤 창이 뜰 때까지 2.1초\n"
             "2026-11-20 09:00:09 INFO smvwp.gui.stall_watch [m] 창 시작 뒤 홈 데이터까지 9.8초\n"
             "2026-11-20 09:01:00 WARNING smvwp.gui.stall_watch [m] 화면 멈춤 3.2초 - "
-            "scan_pages.py:1100 show_files < scan_tab.py:600 _draw_page\n"
+            "files_page.py:100 show_files < scan_tab.py:600 _draw_page\n"
             "2026-11-20 09:02:00 WARNING smvwp.gui.stall_watch [m] 화면 멈춤 1.5초 - "
-            "scan_pages.py:1100 show_files < scan_tab.py:600 _draw_page\n",
+            "files_page.py:100 show_files < scan_tab.py:600 _draw_page\n",
             encoding="utf-8")
         text = self.build()
         summary = text.split("== 요약 ==")[1].split("\n== ")[0]
         self.assertIn("창 시작: 창이 뜰 때까지 2.1초 / 홈 데이터까지 9.8초", summary)
         self.assertIn("! 화면 멈춤 2번, 가장 긴 것 3.2초", summary)
-        self.assertIn("scan_pages.py:1100 show_files", summary)
+        self.assertIn("files_page.py:100 show_files", summary)
         self.assertIn("2번 합 5초 (가장 긴 것 3.2초)", text)
 
 
@@ -340,9 +340,9 @@ WINDOW_LOG = (
     "2026-11-20 09:00:01 INFO smvwp.gui.stall_watch [m] 창 시작 뒤 창이 뜰 때까지 2.1초\n"
     "2026-11-20 09:00:09 INFO smvwp.gui.stall_watch [m] 창 시작 뒤 홈 데이터까지 9.8초\n"
     "2026-11-20 09:01:00 WARNING smvwp.gui.stall_watch [m] 화면 멈춤 3.2초 - "
-    "scan_pages.py:1100 show_files < scan_tab.py:600 _draw_page\n"
+    "files_page.py:100 show_files < scan_tab.py:600 _draw_page\n"
     "2026-11-20 09:02:00 WARNING smvwp.gui.stall_watch [m] 화면 멈춤 1.5초 - "
-    "scan_pages.py:1100 show_files < scan_tab.py:600 _draw_page\n"
+    "files_page.py:100 show_files < scan_tab.py:600 _draw_page\n"
 )
 
 
@@ -410,7 +410,7 @@ class DiagnosisCodeTests(_Case):
         self.assertEqual(fields["K"], "2-31.5-{}-{}".format(
             feedback.site_code("smvwp/nightly_scan.py", 120),
             feedback.site_code("smvwp/scan_store/checkpoints.py", 80)))
-        self.assertEqual(fields["M"], "2-3.2-" + feedback.site_code("smvwp/gui/scan_pages.py", 1100))
+        self.assertEqual(fields["M"], "2-3.2-" + feedback.site_code("smvwp/gui/files_page.py", 100))
         self.assertEqual(fields["A"], "9.8-9.8")
 
     def test_the_load_guard_is_counted_from_its_journal(self):
@@ -517,7 +517,7 @@ class DiagnosisCodeTests(_Case):
         decoded = "\n".join(feedback.decode(typed, feedback.working_tree_sources()))
         self.assertIn("smvwp/nightly_scan.py:120", decoded)
         self.assertIn("smvwp/scan_store/checkpoints.py:80", decoded)
-        self.assertIn("smvwp/gui/scan_pages.py:1100", decoded)
+        self.assertIn("smvwp/gui/files_page.py:100", decoded)
         for title in ("쓰기 잠금을 오래 쥠", "화면 멈춤", "로그 ERROR", "창의 홈 읽기", "df 한 번 묻기: 됨",
                       "결과: 끝", "몫 순서", "폴더 기억", "검증별", "남은 것 중 백업 계정"):
             self.assertIn(title, decoded)

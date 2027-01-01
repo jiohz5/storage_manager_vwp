@@ -335,7 +335,7 @@ def _usage_facts(guide: Guide, detail) -> None:
         guide.situation.append(
             i18n.t(
                 "guide.full.forecast",
-                forecast=formatting.format_forecast_cell(detail.forecast),
+                forecast=formatting.format_forecast_sentence(detail.forecast),
             )
         )
     _owner_facts(guide, detail)

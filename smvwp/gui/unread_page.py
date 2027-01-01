@@ -321,10 +321,6 @@ class WhyPanel(QFrame):
     def place(self):
         return self._place
 
-    def retheme(self) -> None:
-        for chip in (self.reason_chip, self.stage_chip, self.entered_chip):
-            chip.set_kind(chip.kind)
-
     def show_place(self, place, access=None, looking: bool = False, measured_by: str = "") -> None:
         self._place, self._measured_by = place, measured_by
         self.title.setText(i18n.t("unread.why.title_skipped" if place.skipped else "unread.why.title"))
@@ -533,7 +529,6 @@ class UnreadPage(QWidget):
     def retheme(self) -> None:
         """화면 색이 바뀌었다 - 표 글자색과 알약은 그릴 때 정해진다."""
 
-        self.why.retheme()
         self._draw()
 
     def _draw(self, keep_rows: bool = False) -> None:

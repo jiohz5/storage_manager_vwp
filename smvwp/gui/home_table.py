@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Dict, Optional
 
-from ..qt.QtCore import Qt, QTimer, pyqtSignal
+from ..qt.QtCore import QEvent, Qt, QTimer, pyqtSignal
 from ..qt.QtGui import QColor, QKeySequence
 from ..qt.QtWidgets import (
     QHBoxLayout,
@@ -28,6 +28,7 @@ from ..qt.QtWidgets import (
     QProgressBar,
     QShortcut,
     QSizePolicy,
+    QSpacerItem,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -36,6 +37,7 @@ from ..qt.QtWidgets import (
 
 from .. import forecast_notify, formatting, freshness, home_summary, i18n, priority, scan_overview, tiers
 from . import shell, theme, widgets
+from .empty_state import EmptyState
 from .overview_widgets import Chip, MiniBar, ProgressLine
 from .trend_view import Sparkline
 from .visuals import CollectStrip
@@ -70,14 +72,10 @@ COLUMN_KEYS = [
     COL_TIME,
 ) = range(8)
 
-# '상세 스캔' 칸은 알약 + 옆 글이 들어갈 만큼은 늘 갖고 남는 폭을 다 받는다.
-# FULL 예상은 글만큼, 이 범위 안에서.
-SCAN_COLUMN_MIN = 210
 # '상세 스캔' 칸의 옆 글이 먼저 받는 폭의 상한 (그 뒤는 진행 막대).
 SCAN_NOTE_MAX = 200
-FORECAST_COLUMN_MIN = 72
-FORECAST_COLUMN_WANT = 130
-FORECAST_COLUMN_MAX = 240
+# 사용률 칸 - 넓을 때, 좁을 때, 막대를 접고 숫자와 등급 알약만 둘 때.
+BAR_WIDE, BAR_NARROW, BAR_FOLDED = 200, 164, 120
 
 # 정렬 키를 만들 수 있는 열만 정렬을 허용한다. 막대·배지 열은 옆의 숫자
 # 열(사용량, 사용률)로 정렬하면 되므로 굳이 열지 않는다.
@@ -111,6 +109,9 @@ class AccountTable(QTableWidget):
         self._home: Optional[home_summary.Home] = None
         self._drawn_chips: Dict[str, object] = {}
         self._drawn_measured: Optional[dict] = None
+        self._widths: Optional[Dict[int, int]] = None   # 잰 폭 (`_measure`) - 내용이 바뀌면 비운다
+        self._time_folded = self._name_folded = 0
+        self._fitting = False
         # 계정 표는 **Qt 내장 정렬을 쓰지 않는다.** 사용률 막대와 등급 배지가
         # 칸 위젯이라, Qt가 항목만 옮기고 위젯은 제자리에 두어 행과 위젯이
         # 어긋난다. 대신 정렬 키만 기억해 두고 표를 다시 그린다.
@@ -126,6 +127,7 @@ class AccountTable(QTableWidget):
         self.verticalHeader().setVisible(False)
         self.verticalHeader().setDefaultSectionSize(44)
         self.setShowGrid(False)
+        self.setWordWrap(False)
         self.setMinimumHeight(140)
         self.itemSelectionChanged.connect(self._on_selection)
         # 한 계정에 대한 사실은 네 군데에 흩어져 있다 (사용률·추세·스캔·백업).
@@ -139,33 +141,11 @@ class AccountTable(QTableWidget):
 
     # -- 열 --------------------------------------------------------------
     def _set_up_columns(self) -> None:
-        """열마다 폭 정책을 따로 준다.
-
-        전부 `Stretch`로 두면 열 개수로 폭이 균등 분배되어, 값이 짧은 열이
-        공간을 낭비하는 동안 정작 긴 이름이 잘린다. 남는 폭은 **'상세 스캔'** 이 가져간다
-        (`fit_columns`). 알약 옆 글('11/27(금) 밤 · 34번째')이 그 폭을 쓰므로 넓은 화면에서도 비어 보이지
-        않는다. 예전에는 FULL 예상이 Stretch 로 남는 폭을 다 먹어 1920 화면에서 '-' 하나 든 칸이 400px 넘게
-        비었다. 이름은 Stretch 로 두지 않는다 - 옆 열들이 먼저 가져간 뒤 이름만 최소 폭으로 찌그러져
-        `tc_layout...` 이 됐다."""
+        """폭은 모두 `fit_columns` 가 준다 - Qt 가 내용대로 잡게 두면 좁은 창에서 표가 옆으로 밀린다."""
 
         header = self.horizontalHeader()
-        # 폭이 모자랄 때 어떤 열도 글자 한 자 폭까지 찌그러지지 않게 한다
-        # (그 상태가 되면 가로 스크롤이 생기는데, 아무것도 안 보이는 것보다 낫다).
-        header.setMinimumSectionSize(72)
-        header.setSectionResizeMode(QHeaderView.ResizeToContents)
-        # 막대가 들어가는 칸은 내용 기준으로 재면 너무 좁아진다.
-        header.setSectionResizeMode(COL_BYTE, QHeaderView.Fixed)
-        self.setColumnWidth(COL_BYTE, 200)
-        # '상세 스캔' 과 FULL 예상은 직접 폭을 준다 - 남는 폭을 나누는 것은 `fit_columns`.
-        header.setSectionResizeMode(COL_SCAN, QHeaderView.Fixed)
-        self.setColumnWidth(COL_SCAN, SCAN_COLUMN_MIN)
-        header.setSectionResizeMode(COL_FORECAST, QHeaderView.Fixed)
-        self.setColumnWidth(COL_FORECAST, FORECAST_COLUMN_MIN)
-        # 내용대로 잡는 칸의 폭이 바뀌면(그리기 뒤) 남는 폭을 다시 나눈다. 우리가 정하는
-        # 두 칸의 바뀜은 듣지 않는다 - 서로 부르며 돌지 않게.
-        header.sectionResized.connect(
-            lambda index, _old, _new: index not in (COL_SCAN, COL_FORECAST)
-            and self.fit_columns())
+        header.setMinimumSectionSize(24)
+        header.setSectionResizeMode(QHeaderView.Fixed)
         header.setStretchLastSection(False)
         header.setHighlightSections(False)
         # 헤더를 눌러 정렬한다. Qt 내장 정렬 대신 직접 하는 이유는 `__init__` 참고.
@@ -191,32 +171,89 @@ class AccountTable(QTableWidget):
             if item is not None:
                 side = Qt.AlignRight if column in NUMERIC_COLUMNS else Qt.AlignLeft
                 item.setTextAlignment(side | Qt.AlignVCenter)
+        self._widths = None
+        self.fit_columns()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 규약 (보이는 칸이 바뀔 때 온다)
         super().resizeEvent(event)
         self.fit_columns()
 
-    def fit_columns(self) -> None:
-        """남는 폭을 나눈다 - FULL 예상은 글만큼(넘치면 줄임), 나머지는 '상세 스캔'.
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 규약
+        # 창에 들어오며 글꼴(QSS)이 정해진다 - 그 전에 잰 폭은 버린다.
+        super().showEvent(event)
+        self._widths = None
+        self.fit_columns()
 
-        좁으면 FULL 예상이 먼저 줄고(툴팁에 전체), '상세 스캔' 은 알약이 들어갈 만큼은
-        지킨다. 표가 꽉 차므로 넓은 화면에서 빈 칸이 생기지 않는다."""
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt 규약
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._widths = None
+
+    def _measure(self) -> Dict[int, int]:
+        """열마다 값이 잘리지 않는 폭. 내용이 바뀔 때만 다시 잰다 (창 크기를 끄는 동안은 나누기만)."""
 
         header = self.horizontalHeader()
-        others = sum(self.columnWidth(column) for column in range(self.columnCount())
-                     if column not in (COL_SCAN, COL_FORECAST) and not self.isColumnHidden(column))
-        free = self.viewport().width() - others
-        wanted = max(self.sizeHintForColumn(COL_FORECAST), header.sectionSizeHint(COL_FORECAST))
-        # 자리가 있으면 글만큼(적어도 FORECAST_COLUMN_WANT), 모자라면 머리글 폭까지 먼저 준다 -
-        # 옆으로 밀려 '최근 수집' 이 잘리는 것보다 낫다 (전체는 툴팁).
-        forecast = max(header.minimumSectionSize(),
-                       min(max(wanted, FORECAST_COLUMN_WANT), FORECAST_COLUMN_MAX,
-                           free - SCAN_COLUMN_MIN))
-        scan = max(SCAN_COLUMN_MIN, free - forecast)
-        if self.columnWidth(COL_FORECAST) != forecast:
-            self.setColumnWidth(COL_FORECAST, forecast)
-        if self.columnWidth(COL_SCAN) != scan:
-            self.setColumnWidth(COL_SCAN, scan)
+        for column in range(self.columnCount()):
+            self.setColumnHidden(column, False)   # 접힌 열의 머리글은 0 으로 재진다
+        # 글 칸만 글로 잰다 - 막대 · 띠 · 알약 칸은 아래에서 위젯에게 묻는다.
+        widths = {column: max(self.sizeHintForColumn(column), header.sectionSizeHint(column))
+                  for column in (COL_KIND, COL_SIZE, COL_TREND, COL_FORECAST)}
+        # 계정 이름은 통째로 - 스토리지 줄('/user/vol1 · 계정 2개')은 모자라면 줄인다 (툴팁에 전체).
+        names = [(bool(self.account_at(row)), self.sizeHintForIndex(self.model().index(row, COL_NAME)).width())
+                 for row in range(self.rowCount())]
+        least = header.sectionSizeHint(COL_NAME)
+        widths[COL_NAME] = max([least] + [width for _account, width in names])
+        self._name_folded = max([least] + [width for account, width in names if account])
+        widths[COL_BYTE] = BAR_WIDE
+        pad = 2 * theme.CELL_WIDGET_PAD   # 칸 위젯은 이만큼 좁아진다
+        strips = self._cells(COL_TIME)
+        widths[COL_TIME] = max([header.sectionSizeHint(COL_TIME)]
+                               + [strip.width_when(False) + pad for strip in strips])
+        widths[COL_SCAN] = max([header.sectionSizeHint(COL_SCAN)]
+                               + [cell.minimumSizeHint().width() + pad for cell in self._cells(COL_SCAN)])
+        self._time_folded = max([header.sectionSizeHint(COL_TIME)]
+                                + [strip.width_when(True) + pad for strip in strips])
+        return widths
+
+    def _cells(self, column: int) -> list:
+        cells = (self.cellWidget(row, column) for row in range(self.rowCount()))
+        return [cell for cell in cells if cell is not None]
+
+    def fit_columns(self) -> None:
+        """표가 옆으로 밀리지 않게 폭을 나눈다.
+
+        모자라면 나중에 봐도 되는 것부터 접는다 - 수집 띠(글은 남는다), 막대 폭, 성격, 추세, 최근 수집, 막대.
+        접힌 값은 계정을 두 번 누르면 나오는 상세에 다 있다. 계정 이름 · 사용량 · 사용률 · FULL 예상 · 스캔
+        알약은 줄이지도 접지도 않는다. 남으면 '상세 스캔' 이 받는다 - 옆 글과 진행 막대가 그 폭을 쓴다.
+
+        전에는 폭이 모자라면 FULL 예상을 머리글 폭까지 눌러 값이 '약 32일 / 약 …' 두 줄이 되고, 그래도 넘쳐
+        1600 창에서 표가 옆으로 밀렸다 (2027-01)."""
+
+        if self._fitting:
+            return
+        self._fitting = True
+        try:
+            if self._widths is None:
+                self._widths = self._measure()
+            widths = dict(self._widths)
+            room = self.viewport().width()
+            need = sum(widths.values())
+            for column, width in ((COL_TIME, self._time_folded), (COL_BYTE, BAR_NARROW), (COL_KIND, 0),
+                                  (COL_TREND, 0), (COL_TIME, 0), (COL_BYTE, BAR_FOLDED),
+                                  (COL_NAME, self._name_folded)):
+                if need <= room:
+                    break
+                need -= widths[column] - width
+                widths[column] = width
+            widths[COL_SCAN] += max(0, room - need)
+            for strip in self._cells(COL_TIME):
+                strip.set_compact(widths[COL_TIME] < self._widths[COL_TIME])
+            for column, width in widths.items():
+                self.setColumnHidden(column, not width)
+                if width and self.columnWidth(column) != width:
+                    self.setColumnWidth(column, width)
+        finally:
+            self._fitting = False
 
     # -- 정렬 · 고르기 -----------------------------------------------------
     def _on_header_clicked(self, column: int) -> None:
@@ -320,6 +357,7 @@ class AccountTable(QTableWidget):
                 self._fill_member_row(row, account, sample, measured.get(account.account_id))
             else:
                 self._fill_account_row(row, account, sample)
+        self._widths = None
         self.fit_columns()
 
     def show_overview(self, overview) -> bool:
@@ -339,6 +377,9 @@ class AccountTable(QTableWidget):
             account_id = self.account_at(row)
             if account_id and self._chip_key(account_id) != self._drawn_chips.get(account_id):
                 self.setCellWidget(row, COL_SCAN, self.scan_cell(account_id))
+                self._widths = None
+        if self._widths is None:
+            self.fit_columns()
         return True
 
     def _fill_name(self, row: int, account, sample, inside: bool) -> None:
@@ -373,14 +414,6 @@ class AccountTable(QTableWidget):
         self._fill_usage(row, account.account_id, sample,
                          bar_tip=tiers.display_text(sample.overall_tier, sample.byte_pct)
                          + "\n" + formatting.size_tooltip(sample))
-        # 임박했으면 등급 색으로 눈에 띄게 한다.
-        forecast = self._home.forecasts.get(account.account_id)
-        if forecast is not None and forecast.imminent.ok and formatting.forecast_has_estimate(forecast):
-            imminent_tier = forecast_notify.forecast_tier(
-                forecast.imminent.hours_to_full, self._home.config.settings
-            )
-            if imminent_tier is not None:
-                self.item(row, COL_FORECAST).setForeground(QColor(theme.tier_text(imminent_tier)))
         self.setCellWidget(row, COL_SCAN, self.scan_cell(account.account_id))
         self._fill_time_cell(row, account, sample)
         # 주의 이상인 행만 옅게 칠한다. 정상까지 칠하면 색이 배경 소음이
@@ -403,9 +436,13 @@ class AccountTable(QTableWidget):
             row, COL_FORECAST, formatting.format_forecast_cell(forecast),
             formatting.format_forecast_tooltip(
                 forecast, self._home.config.settings.full_prediction_window_hours))
-        # 예측이 하나도 서지 않았으면 (`늘지 않음`, `표본 부족`) 흐리게 둔다.
+        # 예측이 하나도 서지 않았으면 (`늘지 않음`, `표본 부족`) 흐리게, 임박했으면 등급 색으로.
         if not formatting.forecast_has_estimate(forecast):
             cell.setForeground(QColor(theme.TEXT_FAINT))
+        elif forecast.imminent.ok:
+            imminent = forecast_notify.forecast_tier(forecast.imminent.hours_to_full, self._home.config.settings)
+            if imminent is not None:
+                cell.setForeground(QColor(theme.tier_text(imminent)))
 
     def _fill_storage_row(self, row: int, members) -> None:
         """스토리지 줄 - 마운트 지점과 계정 수, 사용량·사용률·추세·FULL 예상 (한 번만)."""
@@ -550,6 +587,10 @@ class AccountTable(QTableWidget):
         text, kind, note = scan_overview.home_chip(item, overview)
         return text, kind, note, item.done_dirs, item.total_dirs, item.estimated_total
 
+    @staticmethod
+    def _gap(box) -> None:
+        box.addSpacerItem(QSpacerItem(8, 0, QSizePolicy.Maximum, QSizePolicy.Minimum))
+
     def scan_cell(self, account_id: str) -> QWidget:
         """'상세 스캔' 칸 - 알약(어디쯤인가)과 옆 글(오늘 밤 몇 번째 등).
 
@@ -559,8 +600,8 @@ class AccountTable(QTableWidget):
         container = QWidget()
         container.setStyleSheet("background: transparent;")
         box = QHBoxLayout(container)
-        box.setContentsMargins(4, 8, 4, 8)
-        box.setSpacing(8)
+        box.setContentsMargins(4, 8, 2, 8)
+        box.setSpacing(0)   # 틈은 `_gap` 으로 - 좁으면 틈부터 없어진다
         key = self._chip_key(account_id)
         self._drawn_chips[account_id] = key
         if key is None:
@@ -575,10 +616,12 @@ class AccountTable(QTableWidget):
             box.addWidget(chip)
             if note:
                 # 옆 글은 자리가 있으면 다 보이고(남는 폭은 아래 막대), 모자라면 먼저 줄어든다.
-                label = widgets.ElidedLabel(note, natural_max=SCAN_NOTE_MAX)
+                label = widgets.ElidedLabel(note, natural_max=SCAN_NOTE_MAX, whole=True)
                 label.setObjectName("caption")
+                self._gap(box)
                 box.addWidget(label)
             # 이번 바퀴 진행 - 넓은 화면에서 칸이 비지 않게. 좁으면 줄어 사라진다.
+            self._gap(box)
             box.addWidget(ProgressLine(
                 done / total if total else 0.0,
                 theme.ACCENT if done < total else theme.TEXT_FAINT,
@@ -606,9 +649,8 @@ class AccountList(QWidget):
         self.title = QLabel()
         self.title.setObjectName("sectionTitle")
         head.addWidget(self.title)
-        self.hint = QLabel()
+        self.hint = widgets.ElidedLabel()
         self.hint.setObjectName("caption")
-        self.hint.setWordWrap(True)
         head.addWidget(self.hint, 1)
         # 모두 / 손볼 것 - 계정이 많으면 급한 몇 줄이 정상 줄 사이에 묻힌다 (시안 v2).
         self.view = shell.Segmented([(VIEW_ALL, ""), (VIEW_ATTENTION, "")])
@@ -635,6 +677,10 @@ class AccountList(QWidget):
         self.table = AccountTable()
         self.table.sorted_by.connect(self.redraw)
         box.addWidget(self.table, 1)
+        # 계정이 하나도 없을 때 표 자리에 - 무엇을 하면 되는지와 단추.
+        self.empty = EmptyState("users", shell.HOME)
+        self.empty.setVisible(False)
+        box.addWidget(self.empty, 1)
 
         # 찾기 - 계정이 많으면 글자마다 표를 다시 만들지 않고 잠깐 멈췄을 때 한 번.
         self.filter_timer = QTimer(self)
@@ -712,6 +758,10 @@ class AccountList(QWidget):
         if self._home is None:
             return
         latest = self._home.samples
+        nobody = not self._home.config.accounts
+        for part in (self.table, self.hint, self.view):
+            part.setVisible(not nobody)
+        self.empty.setVisible(nobody)
         every = self.table.sorted_accounts(self._home.config.accounts, latest)
         accounts = self._visible(every, latest)
         # 거른 상태를 말해 준다. 안 그러면 "계정이 사라졌다" 로 읽힌다.

@@ -742,7 +742,7 @@ class ScanStatusCard(QFrame):
         head.setSpacing(8)
         self.mark = IconTile("moon", "scan", 20)
         head.addWidget(self.mark)
-        self.title = QLabel()
+        self.title = widgets.ElidedLabel()
         self.title.setObjectName("navStatusTitle")
         head.addWidget(self.title, 1)
         self.clock = QLabel()
@@ -800,12 +800,14 @@ class ScanStatusCard(QFrame):
             self.caption.setText(i18n.t("shell.status.running_detail", done=done, total=total))
         elif overview is not None and overview.next_start is not None:
             # 다 돌았다 - 휴일 구간이면 오늘 밤 cron 이 떠도 잴 것이 없으니 '밤 스캔 시작' 이 아니라 다음 바퀴를
-            self.title.setText(i18n.t("shell.status.next_pass", when=scan_overview.next_start_text(overview)))
+            self.title.setText(i18n.t("shell.status.next_short", when=scan_overview.next_start_text(overview)))
             total = sum(1 for item in overview.accounts if item.state != scan_overview.UNSEEN)
             self.caption.setText(i18n.t("shell.status.running_detail", done=overview.count(scan_overview.DONE), total=total))
         else:
             self.title.setText(i18n.t("shell.status.next", hour=f"{int(start_hour):02d}:00"))
-            if overview is not None:
+            if overview is not None and overview.percent is None:
+                self.caption.setText(i18n.t("shell.status.nothing"))
+            elif overview is not None:
                 visible = [item for item in overview.accounts if item.state != scan_overview.UNSEEN]
                 finish = (scan_overview.when_text(overview.finish_at)
                           if overview.remaining and not overview.beyond and overview.finish_at is not None
@@ -815,7 +817,9 @@ class ScanStatusCard(QFrame):
                     finish=finish))
             else:
                 self.caption.setText("")
-        self.clock.setText(f"{overview.percent}%" if overview is not None else "")
+        known = overview is not None and overview.percent is not None
+        self.clock.setText(f"{overview.percent}%" if known else "")
+        self.cells.setVisible(known)
         if overview is not None:
             self.cells.set_segments([
                 (1, 1.0 if item.state in (scan_overview.DONE, scan_overview.UNSEEN) else item.fraction,
@@ -1027,7 +1031,6 @@ class Sidebar(QFrame):
         """화면 색을 바꾼 뒤 - 그림을 다시 그리고 아이콘을 새 색으로."""
 
         self.language_btn.setIcon(icons.icon("globe", theme.TEXT_MUTED))
-        self.mode_chip.set_kind(self.mode_chip.kind)   # 알약 색은 만들 때 테마에서 꺼낸다
         self.theme_choice.set_mode(theme.mode())
         for widget in self.findChildren(QWidget):
             QWidget.update(widget)   # PySide6 의 표 · 목록은 update(index) 만 받는다
@@ -1115,13 +1118,12 @@ class DfChip(QFrame):
         self.restyle()
 
     def restyle(self) -> None:
-        """점과 알약 색 - 화면 색을 바꾼 뒤에도 부른다."""
+        """점의 색 - 화면 색을 바꾼 뒤에도 부른다."""
 
         self.dot.set_color({
             self.FRESH: theme.tier_color(tiers.NORMAL),
             self.LATE: theme.tier_color(tiers.ALERT),
         }.get(self._state, theme.TEXT_FAINT))
-        self.late.set_kind("tier_alert")
 
     def state(self) -> str:
         return self._state
