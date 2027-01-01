@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from smvwp import i18n, partial_read
+from tests.support import round_of
 from tests.test_gui_smoke import _app
 from tests.test_unread import _places
 
@@ -70,13 +71,10 @@ class AccountsBandTests(unittest.TestCase):
 
         page = AccountsPage()
         try:
-            accounts = [SimpleNamespace(account_id="a", name="pd_top"), SimpleNamespace(account_id="b", name="cae")]
-            entry = dict(failed_count=0, partial_paths=[], partial_details=[], pending_baseline_count=0)
-            entries = {"a": SimpleNamespace(measured_kb=300 * GB, baseline_done=30, baseline_total=40, **entry),
-                       "b": SimpleNamespace(measured_kb=100 * GB, baseline_done=10, baseline_total=60, **entry)}
             parts = []
             with patch.object(page.share, "set_parts", side_effect=lambda got, total: parts.extend(got)):
-                page._show_band(entries, accounts)
+                page._show_band(round_of(("a", "doing", 30, 40), ("b", "doing", 10, 60)),
+                                {"a": "pd_top", "b": "cae"}, {"a": "home", "b": "scan"}, {})
             self.assertEqual(page.band.value.text() if hasattr(page.band, "value") else "", "40%")
             self.assertNotIn("GB", page.band.sub.text())
             for _size, _hue, tip in parts:

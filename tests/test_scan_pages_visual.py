@@ -16,6 +16,7 @@ import unittest
 from types import SimpleNamespace
 
 from smvwp import scan_digest
+from tests.support import round_of
 from tests.test_gui_smoke import _app, _GuiCase
 
 GB = 1024 * 1024
@@ -199,25 +200,53 @@ class AccountsVisualTests(unittest.TestCase):
             _entry("a", 1200), _entry("b", 400, done=250, total=1000, failed=2, pending=40),
             _entry("c", 100, done=0, total=0),
         ])
-        self.page.show_accounts(snapshot, self.accounts, running=False)
+        self.page.show_accounts(snapshot, self.accounts, False, round_of(
+            ("a", "doing", 900, 1000), ("b", "doing", 250, 1000), ("c", "waiting", 0, 1000)))
 
     def test_a_band_above_the_table_shows_how_far_the_round_got(self):
         """띠는 이번 바퀴의 진행 (디렉터리) - 계정들의 크기를 더하지 않는다 (2026-12-21)."""
 
         band = self.page.band
         self.assertTrue(band.isVisibleTo(self.page))
-        self.assertEqual(band.value.text(), "57%")       # 1,150 / 2,000
+        self.assertEqual(band.value.text(), "38%")       # 1,150 / 3,000 - 아직 차례가 안 온 계정도 이번 바퀴다
         self.assertNotIn("TB", band.value.text() + band.sub.text())
         parts = self.page.share.parts()
         self.assertEqual([part[0] for part in parts], [900, 250])   # 계정 순서 그대로, 끝낸 디렉터리 (0 은 빠짐)
         self.assertEqual(len({part[1] for part in parts}), 2)   # 계정마다 다른 색
-        self.assertIn("eda_pnr", parts[0][2])
         self.assertIn("900/1,000", parts[0][2])
+        self.assertIn("1,150/3,000", band.sub.text())
 
-    def test_failures_and_pending_work_are_chips_on_the_band(self):
-        chips = " ".join(self.page.band.chip_texts())
-        self.assertIn("못 읽은 곳이 있는 계정 1", chips)
-        self.assertIn("40", chips)
+    def test_places_not_read_are_a_chip_on_the_band(self):
+        self.assertEqual(self.page.band.chip_texts(), ["못 읽은 곳이 있는 계정 1"])
+
+    def test_a_finished_round_says_so_like_home_does(self):
+        """바퀴를 다 돌면 홈은 100% 인데 이 쪽은 모든 칸이 '-' 였다 (2027-01 화면 점검)."""
+
+        from datetime import datetime
+
+        from smvwp.gui.scan_pages import (
+            SCAN_ACCT_ETA, SCAN_ACCT_LAST, SCAN_ACCT_MEASURED, SCAN_ACCT_PENDING, SCAN_ACCT_PROGRESS)
+        from smvwp.gui.widgets import CellDelegate
+
+        entries = []
+        for account_id, size in (("a", 1200), ("b", 400)):
+            entry = _entry(account_id, 0, done=0, total=0)
+            entry.measured_kb, entry.current_measured_kb = None, size * GB
+            entry.last_completed_at = "2027-01-04T15:14:00+00:00"
+            entries.append(entry)
+        self.page.show_accounts(SimpleNamespace(accounts=entries), self.accounts[:2], False, round_of(
+            ("a", "done", 900, 900), ("b", "done", 12, 12), next_start=datetime(2027, 1, 5, 22)))
+        table = self.page.table
+        for row in range(2):
+            cell = table.item(row, SCAN_ACCT_PROGRESS)
+            self.assertEqual((cell.text(), cell.data(CellDelegate.BAR_ROLE)), ("100%", (1.0, "good")))
+            self.assertIn("끝냈습니다", cell.toolTip())
+            self.assertNotEqual(table.item(row, SCAN_ACCT_LAST).text(), "-")
+        self.assertEqual(table.item(0, SCAN_ACCT_MEASURED).text(), "1.2 TB")
+        self.assertTrue(table.isColumnHidden(SCAN_ACCT_PENDING) and table.isColumnHidden(SCAN_ACCT_ETA),
+                        "줄마다 '-' 뿐인 칸은 세우지 않는다")
+        self.assertEqual(self.page.band.value.text(), "100%")
+        self.assertEqual(self.page.band.chip_texts(), ["다음 바퀴 오늘 밤 22:00"])
 
     def test_progress_and_measured_cells_carry_bars(self):
         from smvwp.gui.scan_pages import SCAN_ACCT_MEASURED, SCAN_ACCT_PROGRESS
@@ -229,16 +258,30 @@ class AccountsVisualTests(unittest.TestCase):
         # 칸에는 막대와 % 만 - 완료/전체는 툴팁 (가장 작은 창에서도 표가 옆으로 밀리지 않게).
         self.assertEqual(progress.text(), "25%")
         self.assertIn("250/1,000", progress.toolTip())
-        self.assertIsNone(table.item(2, SCAN_ACCT_PROGRESS).data(CellDelegate.BAR_ROLE))
-        measured = [table.item(row, SCAN_ACCT_MEASURED).data(CellDelegate.BAR_ROLE)[0] for row in range(3)]
-        self.assertEqual(measured[0], 1.0)
-        self.assertAlmostEqual(measured[1], 400 / 1200)
-        self.assertIsInstance(table.itemDelegateForColumn(SCAN_ACCT_PROGRESS), CellDelegate)
+        waiting = table.item(2, SCAN_ACCT_PROGRESS)
+        self.assertIsNone(waiting.data(CellDelegate.BAR_ROLE))
+        self.assertEqual(waiting.data(CellDelegate.CHIP_ROLE)[0], "대기")
+        measured = [table.item(row, SCAN_ACCT_MEASURED).data(CellDelegate.BAR_ROLE) for row in range(3)]
+        self.assertEqual(measured[0][0], 1.0)
+        self.assertAlmostEqual(measured[1][0], 400 / 1200)
+        self.assertIsNone(measured[2], "차례가 안 온 계정은 끝낸 스캔의 합계 - 아직 없다")
+        self.assertIsInstance(table.itemDelegate(), CellDelegate)
 
     def test_a_few_accounts_do_not_leave_a_white_field(self):
         """계정이 셋이면 표도 세 줄 높이다 - 남는 세로는 바탕 (용량 변화 표와 같이)."""
 
         self.assertLess(self.page.table.maximumHeight(), 400)
+
+    def test_an_account_whose_path_was_not_seen_says_why(self):
+        from smvwp.gui.scan_pages import SCAN_ACCT_PROGRESS
+        from smvwp.gui.widgets import CellDelegate
+
+        self.page.show_accounts(SimpleNamespace(accounts=[_entry("a", 0, done=0, total=0)]), self.accounts[:1], False,
+                                round_of(("a", "unseen", 0, 0)))
+        cell = self.page.table.item(0, SCAN_ACCT_PROGRESS)
+        self.assertEqual(cell.data(CellDelegate.CHIP_ROLE)[1], "tier_alert")
+        self.assertTrue(cell.toolTip())
+        self.assertEqual(self.page.band.value.text(), "-")
 
     def test_kind_and_note_are_chips(self):
         from smvwp.gui.scan_pages import SCAN_ACCT_KIND, SCAN_ACCT_NOTE

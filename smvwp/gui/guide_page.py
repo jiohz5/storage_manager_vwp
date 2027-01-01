@@ -24,7 +24,6 @@ from ..qt.QtWidgets import (
     QButtonGroup,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPlainTextEdit,
     QPushButton,
@@ -36,9 +35,12 @@ from ..qt.QtWidgets import (
 )
 
 from .. import cleanup_guide, formatting, i18n, people
-from . import path_actions, theme, visuals, widgets
+from . import path_actions, shell, theme, visuals, widgets
+from .empty_state import EmptyState
+from .overview_widgets import ChipRow
+from .page_parts import page_caption, page_table
 from .paint_guard import safe_paint
-from .overview_widgets import Chip
+from .table_fit import BAR, HIDE, WORDS, ColumnFit
 
 # 단계마다 색 - 막대(`widgets.bar_color`)와 알약(`theme.CHIPS`). 확인된 정리 후보는 초록,
 # 백업 먼저는 빨강, 물어볼 것은 노랑·돌빛·파랑.
@@ -192,15 +194,16 @@ class GuidePage(QWidget):
         self.band = visuals.SummaryBand(self.stack)
         layout.addWidget(self.band)
 
-        self.empty = QLabel()
-        self.empty.setObjectName("muted")
-        self.empty.setWordWrap(True)
+        self.empty = EmptyState("check", shell.SCAN)
         self.empty.setVisible(False)
-        layout.addWidget(self.empty)
+        layout.addWidget(self.empty, 1)
 
-        body = QHBoxLayout()
+        self.body = QWidget()
+        self.body.setObjectName("subPage")
+        body = QHBoxLayout(self.body)
+        body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(14)
-        layout.addLayout(body, 1)
+        layout.addWidget(self.body, 1)
 
         # 왼쪽 - 단계 카드.
         cards = QVBoxLayout()
@@ -239,10 +242,8 @@ class GuidePage(QWidget):
         self.step_title = QLabel()
         self.step_title.setStyleSheet(f"font-size: {theme.FONT_BODY + 3}px; font-weight: {theme.WEIGHT_HEAVY};")
         head.addWidget(self.step_title)
-        self.step_chips = QHBoxLayout()
-        self.step_chips.setSpacing(6)
-        head.addLayout(self.step_chips)
-        head.addStretch(1)
+        self.step_chips = ChipRow()
+        head.addWidget(self.step_chips, 1)
         self.brief_btn = QPushButton()
         self.brief_btn.setObjectName("primary")
         self.brief_btn.clicked.connect(self.copy_briefing)
@@ -254,23 +255,18 @@ class GuidePage(QWidget):
         self.how.setWordWrap(True)
         right.addWidget(self.how)
 
-        self.table = widgets.read_only_table(len(COLUMN_KEYS), row_height=34, stretch_column=None)
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(COL_TARGET, QHeaderView.Stretch)
-        for column in (COL_ACCOUNT, COL_WHY, COL_OWNER):
-            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(COL_SIZE, QHeaderView.Interactive)
-        self.table.setColumnWidth(COL_SIZE, 160)
+        self.table = page_table(len(COLUMN_KEYS))
         self.cells = widgets.ChangeBarDelegate(self.table)
         self.table.setItemDelegate(self.cells)
+        ColumnFit(self.table, COL_TARGET, folds=[
+            (COL_SIZE, BAR), (COL_WHY, WORDS), (COL_OWNER, HIDE), (COL_WHY, HIDE)], grow={COL_SIZE: 200})
         self.table.setSortingEnabled(True)
         self.table.itemSelectionChanged.connect(self._show_commands)
-        self.list_caption = QLabel()
-        self.list_caption.setObjectName("muted")
+        self.list_caption = page_caption()
         self.paths = path_actions.PathTable(
             self.table, COL_TARGET, COL_OWNER, title=self._list_title,
             file_stem=lambda: f"smvwp_guide_{self._step}", size_column=COL_SIZE)
-        right.addLayout(self.paths.bar(self.list_caption))
+        right.addWidget(self.paths.bar(self.list_caption))
         right.addWidget(self.table, 1)
 
         # 확인 명령 - 고른 줄을 사람이 직접 볼 명령. 읽기만 한다. 이름·복사 단추는
@@ -340,6 +336,7 @@ class GuidePage(QWidget):
             self.stack.set_parts([], 0)
             for card in self.cards.values():
                 card.set_numbers(0, 0, 0.0)
+            self._say_empty(False)
             self._fill([])
             return
 
@@ -371,14 +368,21 @@ class GuidePage(QWidget):
         if coarse:
             chips.append((i18n.t("guide.chip.coarse", count=coarse), "stale", i18n.t("guide.chip.coarse_tip")))
         self.band.set_chips(chips)
-        self.empty.setVisible(guide.empty)
-        self.empty.setText(i18n.t("guide.empty") if guide.empty else "")
+        self._say_empty(guide.empty)
         # 고른 단계가 비었으면 처음으로 내용이 있는 단계로.
         if not guide.step(self._step).count:
             filled = [step.key for step in guide.steps if step.count]
             if filled:
                 self._step = filled[0]
         self.choose(self._step)
+
+    def _say_empty(self, empty: bool) -> None:
+        """정리할 것이 하나도 없으면 0 건짜리 카드 다섯 대신 그 말 하나."""
+
+        self.empty.say_line(i18n.t("guide.empty"))
+        self.empty.setVisible(empty)
+        self.body.setVisible(not empty)
+        self.band.setVisible(not empty)
 
     def choose(self, key: str) -> None:
         self._step = key
@@ -393,11 +397,9 @@ class GuidePage(QWidget):
             step = self._guide.step(key)
             items = step.items
         self.brief_btn.setEnabled(bool(items))
-        visuals.clear_layout(self.step_chips)
-        if step is not None and step.count:
-            chip = Chip(i18n.t("guide.card.numbers", count=step.count,
-                               size=formatting.format_kb(step.total_kb)), STEP_CHIP[key])
-            self.step_chips.addWidget(chip)
+        self.step_chips.set_chips([
+            (i18n.t("guide.card.numbers", count=step.count, size=formatting.format_kb(step.total_kb)), STEP_CHIP[key], "")
+        ] if step is not None and step.count else [])
         self._fill(items)
         self.step_chosen.emit(key)
 
@@ -405,6 +407,7 @@ class GuidePage(QWidget):
         return self._guide.cold_days if self._guide is not None else 180
 
     # -- 표 --
+    @widgets.holding(lambda self: self.table)
     def _fill(self, items: List[cleanup_guide.GuideItem]) -> None:
         self._items = list(items)
         table = self.table
@@ -432,7 +435,6 @@ class GuidePage(QWidget):
             table.setItem(row, COL_SIZE, size)
             table.setItem(row, COL_WHY, self._why_item(item))
         self.paths.start_owners()
-        path_actions.fit_text_column(table, COL_SIZE, widgets.CellDelegate.BAR_MIN + 10)
         widgets.sort_rows(table, COL_SIZE)
         if items:
             table.selectRow(0)

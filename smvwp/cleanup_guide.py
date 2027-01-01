@@ -70,7 +70,7 @@ class GuideItem:
     account_id: str
     account_name: str
     path: str                      # 볼 경로 (백업 단계는 run/BACKUP)
-    label: str                     # 사람이 읽는 이름 (`과제A / 01_run_0908`)
+    label: str                     # 사람이 읽는 이름 (`과제A / 01_run_0908`), run 이 아니면 계정 기준 경로
     size_kb: int                   # 이 단계에서 세는 양
     run_path: str = ""
     total_kb: Optional[int] = None  # 그것을 담은 것의 크기 (run 전체 등) - 비중을 보일 때
@@ -157,7 +157,14 @@ def build(health_summary, snapshot, accounts, cold_days: int = 180,
 
     now = time.time() if now is None else now
     names: Dict[str, str] = {account.account_id: account.name for account in accounts}
+    roots: Dict[str, str] = {account.account_id: getattr(account, "path", "") for account in accounts}
     entries = list(getattr(snapshot, "accounts", None) or ())
+
+    def inside(entry, path: str) -> str:
+        """계정 기준 경로 - 파일 이름만으로는 `top.oas` 가 스무 줄이라 어느 것인지 몰랐다 (2027-01)."""
+
+        return formatting.relative_path(path, roots.get(entry.account_id, ""))
+
     # 앞 단계에 든 경로와 센 양 - 뒤 단계는 그 안의 것을 빼고, 그것을 담은 것은 덜어 낸다.
     taken: Dict[str, int] = {}
 
@@ -198,7 +205,7 @@ def build(health_summary, snapshot, accounts, cold_days: int = 180,
                 continue
             idle.append(GuideItem(
                 step=STEP_IDLE_RUNS, account_id=entry.account_id, account_name=entry.account_name,
-                path=row["path"], label=workflow.basename(row["path"]), size_kb=size_kb,
+                path=row["path"], label=inside(entry, row["path"]), size_kb=size_kb,
                 run_path=row["path"], total_kb=row["kb"], newest=newest, cold_kb=row.get("cold"),
             ))
     taken.update((workflow.normalize(item.path), item.size_kb) for item in idle)
@@ -214,7 +221,7 @@ def build(health_summary, snapshot, accounts, cold_days: int = 180,
                 continue
             cold.append(GuideItem(
                 step=STEP_COLD, account_id=entry.account_id, account_name=entry.account_name,
-                path=path, label=workflow.basename(path), size_kb=size_kb,
+                path=path, label=inside(entry, path), size_kb=size_kb,
                 total_kb=folder.get("size_kb"), newest=folder.get("newest_mtime"),
                 cold_kb=folder.get("cold_kb"),
             ))
@@ -230,7 +237,7 @@ def build(health_summary, snapshot, accounts, cold_days: int = 180,
                 continue
             large.append(GuideItem(
                 step=STEP_LARGE, account_id=entry.account_id, account_name=entry.account_name,
-                path=path, label=workflow.basename(path), size_kb=size_kb,
+                path=path, label=inside(entry, path), size_kb=size_kb,
                 previous_kb=row[2] if len(row) > 2 else None,
             ))
 

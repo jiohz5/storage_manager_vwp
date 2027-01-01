@@ -175,7 +175,7 @@ class SearchDialog(QDialog):
             file_stem=lambda: "smvwp_search", age_column=COL_AGE)
         bar = self.paths.bar(self.status_label)
         bar.insertWidget(1, self.more_chip)
-        root.addLayout(bar)
+        root.addWidget(bar)
         root.addWidget(self.results, 1)
 
         close_btn = QPushButton(i18n.t("common.close"))

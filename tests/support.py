@@ -126,6 +126,44 @@ def drop_new_windows(before) -> int:
     return dropped
 
 
+# -- 화면 쪽을 볼 때 -----------------------------------------------------------
+
+
+def said(page) -> str:
+    """보여 줄 것이 없는 쪽이 하는 말 (`gui.empty_state.EmptyState`) - 말하고 있지 않으면 빈 글."""
+
+    empty = page.empty
+    if empty.isHidden():
+        return ""
+    return " - ".join(part for part in (empty.title.text(), empty.hint.text()) if part)
+
+
+def caption_shown(label) -> str:
+    """줄임표 라벨이 **보이는 글과 툴팁**을 합친 것 - 좁아서 줄였어도 어딘가에는 있어야 한다."""
+
+    from smvwp.qt.QtWidgets import QLabel
+
+    return QLabel.text(label) + "\n" + label.toolTip()
+
+
+def round_of(*accounts, next_start=None):
+    """이번 바퀴의 현황 하나 (`scan_overview.Overview`) - 쪽이 받는 것만.
+
+    `accounts` 는 `(계정 id, 상태, 잰 디렉터리, 잴 디렉터리[, 시간으로 온 몫, 한 바퀴 초])`."""
+
+    from datetime import datetime
+
+    from smvwp import scan_overview
+
+    rows = [scan_overview.AccountCoverage(
+        account_id=account_id, name=account_id, state=state, done_dirs=done, total_dirs=total,
+        time_share=rest[0] if rest else None, full_seconds=rest[1] if len(rest) > 1 else 0.0)
+        for account_id, state, done, total, *rest in accounts]
+    return scan_overview.Overview(now=datetime(2027, 1, 5, 9, 12), running=False, pass_started_at=None,
+                                  pass_estimated=False, accounts=rows, nights=[], finish_at=None, beyond=False,
+                                  next_start=next_start)
+
+
 # -- 스캔 DB 시험용 ------------------------------------------------------------
 #
 # 운영 코드에는 시험에서만 쓰는 함수를 두지 않는다. 아래는 시험이 데이터를

@@ -139,6 +139,12 @@ def local_day_minute_text(iso_text, fallback: str = "-", tz=None) -> str:
     return i18n.t("time.day_minute", day=day_text(moment.date()), time=moment.strftime("%H:%M"))
 
 
+def minute_text(moment: datetime) -> str:
+    """화면에 적는 짧은 때 `12/16 05:40` - 날짜는 어디서나 빗금이다 (쪽마다 12-16 과 12/16 이 섞여 있었다)."""
+
+    return moment.strftime("%m/%d %H:%M")
+
+
 def tier_badge_text(tier: str, pct: Optional[float]) -> str:
     return tiers.display_text(tier, pct)
 

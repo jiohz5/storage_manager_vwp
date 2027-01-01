@@ -77,6 +77,19 @@ def _self_attrs(cls):
     return read, written
 
 
+def _inherited(cls):
+    """화면 파일의 다른 클래스에게서 물려받은 이름 (`TablePage.put` 처럼) - 소스만 읽고도."""
+
+    names = set()
+    for base in cls.bases:
+        name = base.attr if isinstance(base, ast.Attribute) else getattr(base, "id", "")
+        for path in sorted(GUI.glob("*.py")):
+            for found in _classes(path):
+                if found.name == name:
+                    names |= _self_attrs(found)[1] | _inherited(found)
+    return names
+
+
 def _gui_classes():
     """화면 파일의 맨 위 클래스 전부 `(파일 이름, AST 마디, 진짜 클래스)`. Qt 가 없으면 빈 목록."""
 
@@ -117,7 +130,7 @@ class SelfAttributeTests(unittest.TestCase):
         path = GUI / filename
         cls = next(c for c in _classes(path) if c.name == class_name)
         read, written = _self_attrs(cls)
-        undefined = sorted(read - written - QT_INHERITED)
+        undefined = sorted(read - written - _inherited(cls) - QT_INHERITED)
         self.assertEqual(
             undefined, [],
             f"{class_name} 이 정의하지 않은 self 속성을 씁니다: {undefined}",

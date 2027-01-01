@@ -17,16 +17,16 @@ from ..qt.QtWidgets import (
     QTableWidgetItem,
     QTreeWidgetItem,
     QVBoxLayout,
-    QWidget,
 )
 
 from .. import formatting, i18n, large_files, path_check, people, scan_store
 from .. import workflow
 from . import overview_widgets, path_actions, theme, visuals, widgets
+from .fold_row import FoldingButton
 from .page_parts import (
-    entry_for, fit_table, page_box, page_caption, page_table, removed_chip, removed_item, root_note,
-    stack_parts,
+    TablePage, entry_for, fit_table, list_title, page_caption, page_table, removed_chip, removed_item, stack_parts,
 )
+from .table_fit import BAR, HIDE, WORDS, ColumnFit
 
 # 과제 run 폴더 - 그 아래 전부의 합. 계정 칸은 '모든 계정' 일 때만 보인다. 백업 칸은
 # 백업 대조(`health`) - run/BACKUP 아래가 백업 쪽 계정에 있나.
@@ -44,9 +44,6 @@ RUN_COLUMN_KEYS = [
 (RUN_ACCOUNT, RUN_NAME, RUN_SIZE, RUN_CHANGE, RUN_BACKUP, RUN_FILES, RUN_TOUCHED, RUN_COLD,
  RUN_OWNER) = range(9)
 
-
-
-
 # run 안의 큰 폴더 - 'run 안 보기' 로 여는 팝업 (`RunInsideDialog`).
 INSIDE_COLUMN_KEYS = ["runs.inside.col.folder", "runs.col.size", "runs.inside.col.share",
                       "dirs.col.files", "runs.col.cold", "runs.col.touched"]
@@ -54,10 +51,6 @@ INSIDE_COLUMN_KEYS = ["runs.inside.col.folder", "runs.col.size", "runs.inside.co
 # run 트리의 줄 열기 0~3 (`widgets.share_level`) - 시험이 읽는다.
 SHARE_LEVEL_ROLE = Qt.UserRole + 60
 
-# 백업 칸의 알약 - 상태마다 글과 종류 (`health`). 정렬은 위험한 것이 위로.
-# 값에 맞추는 칸 - 이름 칸 말고 전부.
-FIT_RUN_COLUMNS = (RUN_ACCOUNT, RUN_SIZE, RUN_CHANGE, RUN_BACKUP, RUN_FILES, RUN_TOUCHED, RUN_COLD,
-                   RUN_OWNER)
 # run 안 팝업의 처음 크기 - 1080 화면 안에 들게 높이는 화면의 3/4 까지.
 INSIDE_DIALOG_SIZE = (980, 620)
 
@@ -87,6 +80,7 @@ def backup_detail(found) -> str:
     return f"{head} · {side}"
 
 
+# 백업 칸의 알약 - 상태마다 글과 종류 (`health`). 정렬은 위험한 것이 위로.
 BACKUP_CHIPS = {
     "backed_up": "tier_normal",
     "missing": "tier_emergency",
@@ -282,7 +276,7 @@ class RunInsideDialog(QDialog):
         self.close_btn.setText(i18n.t("common.close"))
 
 
-class RunsPage(QWidget):
+class RunsPage(TablePage):
     """과제 run 폴더(`*_run_*`)마다 그 아래 합계와 지난 스캔 대비 - "어느 run 이 크고 어디서 늘었나".
 
     작업 계정에게 정리를 부탁하는 단위는 run 이다. 큰 파일·큰 폴더 표로는 그 합을 몰랐고,
@@ -301,10 +295,10 @@ class RunsPage(QWidget):
 
     # 고른 run `(경로, 이름표, 합계 KB)` - 상세 스캔 탭이 그 안을 읽는다.
     run_selected = pyqtSignal(str, str, int)
+    EMPTY_ICON = "layers"
 
-    def __init__(self, parent=None, compact: bool = False):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self._compact = compact
         self._inputs = None   # (스냅샷, 계정, 계정 목록 - 백업 칸 툴팁의 백업 계정 이름)
         self._health: dict = {}   # run 경로 -> health.RunHealth
         self._shown = None        # 마지막 `show_runs` 의 입력 - 백업 칸이 바뀌면 다시 그린다
@@ -313,49 +307,44 @@ class RunsPage(QWidget):
         self._stem = ""
         # '오래된 몫' 의 날 수 (설정 detail_scan_cold_days) - 부르는 쪽이 설정에서 넣는다.
         self.cold_days = people.OLD_DAYS
-        layout = page_box(self)
         self.stack = visuals.ShareStack()
         self.band = visuals.SummaryBand(self.stack)
-        self.band.setVisible(False)
-        layout.addWidget(self.band)
         self.caption = page_caption()
         self.caption.setToolTip(i18n.t("runs.tip"))
-        layout.addWidget(self.caption)
 
         table = page_table(len(RUN_COLUMN_KEYS))
-        header = table.horizontalHeader()
-        header.setSectionResizeMode(RUN_NAME, QHeaderView.Stretch)
-        # 나머지 칸은 값에 맞춘다 (2026-12-07 "값에 따라 컬럼폭 저스트하게") - 예전에는 크기 160 ·
-        # 대비 150 · 오래된 몫 120 으로 박아 두어 짧은 값 옆이 비고 이름 칸이 좁았다. 막대·알약
-        # 몫은 칸 그리개(`CellDelegate.sizeHint`)가 더한다.
-        for column in FIT_RUN_COLUMNS:
-            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
         table.setColumnHidden(RUN_ACCOUNT, True)
         self.cells = widgets.ChangeBarDelegate(table)
         table.setItemDelegate(self.cells)
+        # 칸은 값에 맞춘다 (2026-12-07 "값에 따라 컬럼폭 저스트하게"). 좁으면 백업 칸의 말부터 접는다 - 이름 칸이
+        # `…/…` 로 사라지고 백업 칸만 넓었다 (2027-01).
+        ColumnFit(table, RUN_NAME, folds=[
+            (RUN_BACKUP, WORDS), (RUN_COLD, BAR), (RUN_FILES, HIDE), (RUN_SIZE, BAR), (RUN_COLD, HIDE),
+            (RUN_TOUCHED, HIDE), (RUN_OWNER, HIDE), (RUN_BACKUP, HIDE)],
+            grow={RUN_SIZE: 220, RUN_CHANGE: 170, RUN_COLD: 150})
         table.setSortingEnabled(True)
         self.table = table
+        self._root = ""
         self.paths = path_actions.PathTable(
-            table, RUN_NAME, RUN_OWNER, title=self.caption.text,
+            table, RUN_NAME, RUN_OWNER, title=self.list_title,
             file_stem=lambda: f"smvwp_{self._stem}_runs", size_column=RUN_SIZE)
-        at = layout.indexOf(self.caption)
-        layout.removeWidget(self.caption)
         bar = self.paths.bar(self.caption)
         # run 안 큰 폴더 - 상세 스캔 탭만 켠다. 고른 run 을 팝업으로 (표는 쪽을 다 쓴다).
-        self.inside_btn = QPushButton(i18n.t("runs.inside.open"))
+        self.inside_btn = FoldingButton("layers", i18n.t("runs.inside.open"))
         self.inside_btn.setProperty("role", "open")
         self.inside_btn.setToolTip(i18n.t("runs.inside.open_tip"))
         self.inside_btn.setEnabled(False)
         self.inside_btn.setVisible(False)
         self.inside_btn.clicked.connect(self.open_inside)
         bar.addWidget(self.inside_btn)
-        layout.insertLayout(at, bar)
         self.inside = RunInsidePanel()   # 팝업 안에 든다 (`RunInsideDialog`)
         self.paths.menu_actions.append(
             (lambda: i18n.t("runs.inside.open"), self._open_inside_at, lambda _row: self._inside_on, "layers"))
-        layout.addWidget(table, 1)
-        layout.addStretch(0)
+        self.put(self.band, bar, table)
         table.itemSelectionChanged.connect(self._on_selection)
+
+    def list_title(self) -> str:
+        return list_title(self._stem, self.caption.text(), self._root)
 
     def enable_inside(self, on: bool = True) -> None:
         """'run 안 보기' 단추 - 고른 run 안의 큰 폴더를 팝업으로 (상세 스캔 탭)."""
@@ -448,14 +437,13 @@ class RunsPage(QWidget):
         table = self.table
         table.setSortingEnabled(False)
         table.setRowCount(0)
-        self._stem = name
+        self._stem, self._root = name, blocks[0][1] if blocks else ""
         rows = [(account, root, row) for account, root, runs, _total in blocks
                 for row in (runs.get("rows") or [])]
         if not rows:
-            self.band.setVisible(False)
-            self.caption.setText(i18n.t("runs.none", account=name))
-            fit_table(table)
+            self.say_empty(i18n.t("runs.none"))
             return
+        self.show_body()
 
         count = sum(runs.get("count") or 0 for _a, _r, runs, _t in blocks)
         size = sum(runs.get("kb") or 0 for _a, _r, runs, _t in blocks)
@@ -474,7 +462,6 @@ class RunsPage(QWidget):
         idle = sum(1 for _a, _r, row in live if self._is_idle(row))
 
         band = self.band
-        band.setVisible(True)
         band.caption.setText(i18n.t("runs.band.title", count=count))
         band.set_value(formatting.format_kb(size))
         parts = []
@@ -506,11 +493,8 @@ class RunsPage(QWidget):
             if number
         ] + ([removed_chip(removed_kb)] if removed_kb else []))
         shown = len(listed)
-        heading = i18n.t("runs.heading", account=name, count=count)
-        if shown < count:
-            heading += "  ·  " + i18n.t("runs.heading_cut", shown=shown)
-        self.caption.setText(heading + ("" if self._compact
-                                        else root_note(blocks[0][1] if blocks else "")))
+        self.caption.setText(i18n.t("runs.heading", count=count)
+                             + (" · " + i18n.t("runs.heading_cut", shown=shown) if shown < count else ""))
 
         biggest = max((row["kb"] for _a, _r, row in live), default=0) or 1
         changes = [abs(scan_store.run_change(row)) for _a, _r, row in live

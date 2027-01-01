@@ -58,11 +58,14 @@ from ..qt.QtWidgets import (
     QTableWidgetItem,
     QToolButton,
     QVBoxLayout,
+    QWidget,
 )
 
 from .. import i18n, raw_names
 from ..scheduler import ThreadWorker, emit_safely
 from . import dialogs, icons, theme, widgets
+from .empty_state import TableNote
+from .fold_row import FoldingButton, FoldRow
 
 logger = logging.getLogger(__name__)
 
@@ -601,6 +604,8 @@ class PathTable:
         self._filter_timer.timeout.connect(self.apply_filter)
         if owner_column is not None:
             table.horizontalHeader().sectionClicked.connect(self._on_header_clicked)
+        # 거르고 나니 한 줄도 없으면 - 빈 표만 두면 못 읽은 것과 구분되지 않는다.
+        self.note = TableNote(table)
         # 줄 끝 단추 - 줄 강조(`widgets.RowHover`)가 있는 표만 (읽기 표는 다 있다).
         self.row_actions: Optional[RowActions] = (
             RowActions(self) if getattr(table, "row_hover", None) is not None else None)
@@ -681,6 +686,8 @@ class PathTable:
 
     def _show_filter_state(self) -> None:
         """주인 단추 글 - `주인 고르기` / `주인 2명만`, 거르는 중이면 찾기 칸 툴팁에 남은 줄 수."""
+
+        self.note.say(i18n.t("paths.filter.nothing") if self.filtering and self.table.rowCount() else "")
 
         if self.owner_btn is not None and not sip.isdeleted(self.owner_btn):
             pick = self.owner_pick
@@ -847,8 +854,9 @@ class PathTable:
         경로를 맨 끝에 둔다 - 길이가 제각각이라 앞에 두면 다른 칸이 줄을 못 맞춘다."""
 
         table = self.table
+        fit = getattr(table, "column_fit", None)      # 좁아서 접은 칸은 목록에는 넣는다 (`table_fit`)
         columns = [c for c in range(table.columnCount())
-                   if c != self.path_column and not table.isColumnHidden(c)]
+                   if c != self.path_column and (not table.isColumnHidden(c) or fit is not None and fit.hides(c))]
         heads = [self._header(c) for c in columns] + [i18n.t("paths.report.path")]
         rows = []
         for row in self.shown_rows():
@@ -986,11 +994,10 @@ class PathTable:
         return self._show(self.owners_text(), f"{self._title()} - {i18n.t('paths.btn.owners')}",
                           f"{self._file_stem()}_owners")
 
-    def bar(self, caption: QLabel) -> QHBoxLayout:
-        """설명 줄과 같은 줄에 안내와 단추 - 1080 화면에서 표 자리를 한 줄 더 먹지 않게."""
+    def bar(self, caption: QWidget) -> FoldRow:
+        """설명 줄과 같은 줄에 안내와 단추 - 1080 화면에서 표 자리를 한 줄 더 먹지 않게. 좁으면 단추가 아이콘만 남는다."""
 
-        row = QHBoxLayout()
-        row.setSpacing(6)
+        row = FoldRow(keep=CAPTION_LEAST)
         row.addWidget(caption, 1)
         # 경로 · 주인 찾기 - 예전 '두 번 누르면 터미널' 안내 글 자리 (그 말은 표 툴팁에 있다).
         self.filter_edit = QLineEdit()
@@ -1002,27 +1009,29 @@ class PathTable:
         self.filter_edit.textChanged.connect(self._on_filter_typed)
         row.addWidget(self.filter_edit)
         if self.owner_column is not None:
-            self.owner_btn = QPushButton(i18n.t("paths.owner_pick.all"))
+            self.owner_btn = FoldingButton("user", i18n.t("paths.owner_pick.all"))
             self.owner_btn.setProperty("role", "open")
             self.owner_btn.setToolTip(i18n.t("paths.owner_pick.tip"))
             self.owner_btn.clicked.connect(lambda: self.pick_owners())
             row.addWidget(self.owner_btn)
-        self.view_btn = QPushButton(i18n.t("paths.btn.view"))
+        self.view_btn = FoldingButton("list", i18n.t("paths.btn.view"))
         self.view_btn.setProperty("role", "open")
         self.view_btn.setToolTip(i18n.t("paths.btn.view_tip"))
         self.view_btn.clicked.connect(self.show_list)
-        self.save_btn = QPushButton(i18n.t("paths.btn.save"))
+        self.save_btn = FoldingButton("save", i18n.t("paths.btn.save"))
         self.save_btn.setToolTip(i18n.t("paths.btn.save_tip"))
         self.save_btn.clicked.connect(self.save_report)
         row.addWidget(self.view_btn)
         row.addWidget(self.save_btn)
         self.owners_btn = None
         if self.size_column is not None:
-            self.owners_btn = QPushButton(i18n.t("paths.btn.owners"))
+            self.owners_btn = FoldingButton("users", i18n.t("paths.btn.owners"))
             self.owners_btn.setProperty("role", "open")
             self.owners_btn.setToolTip(i18n.t("paths.btn.owners_tip"))
             self.owners_btn.clicked.connect(self.show_owners)
             row.addWidget(self.owners_btn)
+        # 주인은 표의 머리글로도 고른다 - 글로 넘기는 단추 다음에 접는다.
+        row.fold_first(self.save_btn, self.view_btn, self.owner_btn, self.owners_btn)
         return row
 
 
@@ -1031,6 +1040,8 @@ class PathTable:
         self._filter_timer.start()   # 치는 동안 줄마다 다시 거르지 않게 잠깐 모은다
 
 
+# 설명 줄에 늘 남겨 둘 폭 - 이보다 좁아지면 단추가 글을 접는다.
+CAPTION_LEAST = 150
 # 찾기 칸을 치고 멈춘 뒤 거르기까지 (ms).
 FILTER_DELAY_MS = 200
 
@@ -1341,22 +1352,3 @@ def path_item(text: str, full_path: str, is_file: bool = False) -> QTableWidgetI
     if is_file:
         item.setData(IS_FILE_ROLE, True)
     return item
-
-
-def fit_text_column(table, column: int, extra: int = 0) -> None:
-    """칸 글이 잘리지 않게 칸을 넓힌다 (좁히지는 않는다). `extra` 는 막대 등 글 밖의 자리.
-
-    실기의 글꼴이 개발 PC 보다 넓어 '1.2 T…' 처럼 단위가 잘렸다."""
-
-    metrics = table.fontMetrics()
-    widest = 0
-    for row in range(table.rowCount()):
-        item = table.item(row, column)
-        if item is not None and item.text():
-            widest = max(widest, metrics.horizontalAdvance(item.text()))
-    header = table.horizontalHeaderItem(column)
-    if header is not None:
-        widest = max(widest, metrics.horizontalAdvance(header.text()) + 24 - extra)
-    needed = widest + extra + 24
-    if table.columnWidth(column) < needed:
-        table.setColumnWidth(column, needed)

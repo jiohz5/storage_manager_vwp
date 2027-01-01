@@ -16,6 +16,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from smvwp import i18n, path_fit
+from tests.support import caption_shown
 
 try:
     from smvwp.qt.QtWidgets import QApplication as _probe
@@ -145,7 +146,7 @@ class CellTests(unittest.TestCase):
             page._show_spots()
         cell = page.spots.item(0, SPOT_PATH)
         self.assertEqual(cell.text(), "users/kim/05_run_1/output")
-        self.assertIn(root, page.spots_caption.text())
+        self.assertIn(root, caption_shown(page.spots_caption))
 
     def test_the_summary_names_the_run_of_a_common_file_name(self):
         from smvwp import scan_digest

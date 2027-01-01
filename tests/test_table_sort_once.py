@@ -12,7 +12,6 @@ import unittest
 from unittest.mock import patch
 
 from smvwp.qt.QtCore import Qt
-from smvwp.qt.QtWidgets import QHeaderView
 
 from smvwp import i18n
 from tests.test_gui_smoke import _app
@@ -62,19 +61,21 @@ class RunTableTests(unittest.TestCase):
 
         self.fill()
         _app().processEvents()
-        header = self.page.table.horizontalHeader()
-        fitted = sum(1 for column in range(header.count()) if not self.page.table.isColumnHidden(column)
-                     and header.sectionResizeMode(column) == QHeaderView.ResizeToContents)
-        asked, real = [], widgets.CellDelegate.sizeHint
+        table, asked = self.page.table, []
+        ways = {column: 1 for column in range(table.columnCount())}
+        for column, _how in table.column_fit._folds:
+            ways[column] += 1      # 접었을 때의 폭도 같이 재어 둔다
+        real = {name: getattr(widgets.CellDelegate, name) for name in ("sizeHint", "natural_width")}
 
-        def hint(delegate, option, index):
-            asked.append(1)
-            return real(delegate, option, index)
+        def counting(name):
+            return lambda delegate, *args: (asked.append(name), real[name](delegate, *args))[1]
 
-        with patch.object(widgets.CellDelegate, "sizeHint", hint):
+        with patch.object(widgets.CellDelegate, "sizeHint", counting("sizeHint")), \
+                patch.object(widgets.CellDelegate, "natural_width", counting("natural_width")):
             self.fill()
-        self.assertLessEqual(len(asked), ROWS * (fitted + 1), "칸 폭은 한 번만 잰다")
-        self.assertEqual(header.sectionResizeMode(self.pages.RUN_SIZE), QHeaderView.ResizeToContents)
+        self.assertTrue(asked)
+        self.assertLessEqual(len(asked), widgets.CellDelegate.LONGEST * sum(ways.values()),
+                             "칸마다 글이 가장 긴 몇 줄만, 한 번만 잰다")
 
     def test_a_sort_the_person_chose_survives_a_refresh(self):
         self.fill()

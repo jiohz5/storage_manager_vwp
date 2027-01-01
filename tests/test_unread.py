@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from smvwp import i18n, partial_read, raw_names, unread, walker
+from tests.support import said
 
 
 def _snapshot(name="cae", **kwargs):
@@ -385,9 +386,9 @@ class PageTests(_PageCase):
         self.addCleanup(page.deleteLater)
         page.show_account(Path("."), self.account, None)
         self.assertTrue(page.band.isHidden() and page.body.isHidden())
-        self.assertIn("cae", page.note.text())
+        self.assertEqual(said(page), i18n.t("scan.no_baseline"))
         page.show_account(Path("."), None, None)
-        self.assertEqual(page.note.text(), i18n.t("scan.select_account"))
+        self.assertEqual(said(page), i18n.t("scan.select_account"))
 
     def test_a_shut_folder_opens_the_terminal_where_it_sits(self):
         """못 여는 폴더에서는 터미널이 뜨지 않는다 - 그 폴더가 든 자리에서."""

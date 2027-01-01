@@ -8,14 +8,15 @@ from typing import Optional
 
 from ..qt.QtCore import Qt
 from ..qt.QtGui import QColor
-from ..qt.QtWidgets import QHeaderView, QTableWidgetItem, QWidget
+from ..qt.QtWidgets import QTableWidgetItem
 
 from .. import formatting, i18n, scan_digest, scan_store
 from . import path_actions, theme, visuals, widgets
 from .page_parts import (
-    entry_for, fit_table, missing_chips, page_box, page_caption, page_table, root_note, root_path_item,
+    TablePage, entry_for, fit_table, list_title, missing_chips, page_caption, page_table, root_note, root_path_item,
     scan_failure_text, share_size_item,
 )
+from .table_fit import BAR, HIDE, ColumnFit
 
 # 주인 칸은 맨 끝 - 앞 칸 번호를 바꾸지 않는다. 화면을 그릴 때 stat 해서 채운다
 # (`path_actions`) - 공용 계정이라 누구에게 말할지 알아야 손을 쓴다.
@@ -105,9 +106,7 @@ def growth_focus_item(row) -> QTableWidgetItem:
     }.get(note)
     if chip is not None:
         item.setData(widgets.CellDelegate.CHIP_ROLE, (i18n.t(chip[0]), chip[1]))
-        item.setText(i18n.t("growth.focus.short", where=where, delta=delta).strip() if where else delta)
-    else:
-        item.setText(sentence)
+    item.setText(i18n.t("growth.focus.short", where=where, delta=delta).strip() if where else delta)
     tip = [sentence, focus["path"]]
     if change:
         tip.append(i18n.t(
@@ -151,41 +150,28 @@ def growth_totals(entry):
     return previous, current
 
 
-class GrowthPage(QWidget):
+class GrowthPage(TablePage):
     """고른 계정의 경로별 증감. 비교할 이전 스캔이 없으면 큰 경로."""
 
-    def __init__(self, parent=None, compact: bool = False):
+    EMPTY_ICON = "trend"
+
+    def __init__(self, parent=None):
         super().__init__(parent)
-        # 좁은 자리(계정 상세 창) - 칸을 좁히고, 위에 이미 있는 계정 경로는 되풀이하지 않는다.
-        self._compact = compact
-        layout = page_box(self)
         # 계정 전체가 얼마나 변했나 - 큰 값과 전후 막대 (`visuals.SummaryBand`).
         self.delta_bar = visuals.DeltaBar()
         self.band = visuals.SummaryBand(self.delta_bar, icon="trend", hue="report")
-        layout.addWidget(self.band)
         self.caption = page_caption()
-        layout.addWidget(self.caption)
         self._warning_chips = []
 
         table = page_table(len(GROWTH_COLUMN_KEYS))
         header = table.horizontalHeader()
-        header.setSectionResizeMode(GROWTH_PATH, QHeaderView.Stretch)
-        # 크기 칸에는 계정에서의 몫만큼 가는 막대, 증감 칸에는 증감만큼의 옅은 막대가
-        # 들어간다 - 내용 폭에 맞추면 막대가 글자 밑에 숨는다.
-        header.setSectionResizeMode(GROWTH_SIZE, QHeaderView.Interactive)
-        table.setColumnWidth(GROWTH_SIZE, 130 if compact else 170)
-        header.setSectionResizeMode(GROWTH_DELTA, QHeaderView.Interactive)
-        table.setColumnWidth(GROWTH_DELTA, 150 if compact else 190)
-        header.setSectionResizeMode(GROWTH_FOCUS, QHeaderView.Stretch)
-        # 계정 바로 아래 폴더의 장기 이력 (`folder_history`) - "언제부터 이렇게 늘었나".
-        header.setSectionResizeMode(GROWTH_TREND, QHeaderView.Fixed)
-        table.setColumnWidth(GROWTH_TREND, 80 if compact else 110)
-        header.setSectionResizeMode(GROWTH_OWNER, QHeaderView.ResizeToContents)
-        self.bars = widgets.ChangeBarDelegate(table)
-        table.setItemDelegateForColumn(GROWTH_DELTA, self.bars)
-        self.cells = widgets.CellDelegate(table)
-        for column in (GROWTH_PATH, GROWTH_SIZE, GROWTH_TREND, GROWTH_FOCUS):
-            table.setItemDelegateForColumn(column, self.cells)
+        self.cells = self.bars = widgets.ChangeBarDelegate(table)
+        table.setItemDelegate(self.cells)
+        # 추세는 계정 바로 아래 폴더의 장기 이력 (`folder_history`) - "언제부터 이렇게 늘었나". 줄마다 비었으면 칸을 뺀다.
+        self.fit = ColumnFit(table, GROWTH_PATH, folds=[
+            (GROWTH_SIZE, BAR), (GROWTH_FOCUS, 200), (GROWTH_TREND, HIDE), (GROWTH_FOCUS, HIDE), (GROWTH_SIZE, HIDE),
+            (GROWTH_OWNER, HIDE)],
+            grow={GROWTH_DELTA: 190, GROWTH_SIZE: 190, GROWTH_TREND: 120}, most={GROWTH_FOCUS: 360})
         # 이 표에는 칸 위젯이 없어 Qt 내장 정렬을 그대로 쓸 수 있다.
         # (계정 표는 막대·배지가 칸 위젯이라 Qt 정렬을 켜면 위젯이 행을 따라
         #  움직이지 않아 어긋난다 - 그쪽은 직접 정렬해 다시 그린다.)
@@ -196,18 +182,15 @@ class GrowthPage(QWidget):
         self._sort_touched = False
         header.sectionClicked.connect(self._on_header_clicked)
         self.table = table
-        self._account_name = ""
+        self._account_name = self._root = ""
         # 두 번 누르면 그 폴더에서 터미널, 주인 칸, 목록 복사·저장 (`path_actions`).
         self.paths = path_actions.PathTable(
-            table, GROWTH_PATH, GROWTH_OWNER, title=self.caption.text,
+            table, GROWTH_PATH, GROWTH_OWNER, title=self.list_title,
             file_stem=lambda: f"smvwp_{self._account_name}_growth")
-        at = layout.indexOf(self.caption)
-        layout.removeWidget(self.caption)
-        layout.insertLayout(at, self.paths.bar(self.caption))
-        layout.addWidget(table, 1)
-        # 줄이 몇 개뿐이면 표가 줄 수만큼만 서고 남는 자리는 바탕이다 - 빈 흰 면이
-        # 화면 반을 차지하지 않게 (`fit_table`).
-        layout.addStretch(0)
+        self.put(self.band, self.paths.bar(self.caption), table)
+
+    def list_title(self) -> str:
+        return list_title(self._account_name, self.caption.text(), self._root)
 
     def _on_header_clicked(self, _index: int) -> None:
         self._sort_touched = True
@@ -217,42 +200,40 @@ class GrowthPage(QWidget):
             [i18n.t(key) for key in GROWTH_COLUMN_KEYS]
         )
 
+    @widgets.holding(lambda self: self.table)
     def show_account(self, snapshot, account) -> None:
         table = self.table
         if snapshot is None or account is None:
             table.setRowCount(0)
-            self.caption.setText(i18n.t("scan.select_account"))
+            self.say_empty(i18n.t("scan.select_account"))
             return
 
-        self._account_name = account.name
+        self._account_name, self._root = account.name, account.path
+        self.caption.set_tail(root_note(account.path))
         entry = entry_for(snapshot, account.account_id)
         if entry is None or entry.last_completed_generation is None:
             table.setRowCount(0)
-            fit_table(table)
-            self.band.setVisible(False)
             # 기준선이 없는 이유가 "아직 안 돌았다"가 아니라 "돌았는데 전부
             # 실패했다"일 수 있다. 그 경우 실패 사유를 보여 주지 않으면 스캔이
             # 즉시 끝나 버린 것처럼만 보인다.
-            if entry is not None and entry.failed_count:
-                self.caption.setText(scan_failure_text(entry))
-            else:
-                self.caption.setText(i18n.t("scan.no_baseline", account=account.name))
+            self.say_empty(scan_failure_text(entry) if entry is not None and entry.failed_count
+                           else i18n.t("scan.no_baseline"))
             return
 
-        # 표의 경로는 계정 기준으로 줄여 보여 준다. 무엇을 기준으로 줄였는지는
-        # 여기 한 번만 적는다. 권한 부족으로 축소 측정된 경로가 있으면 반드시
-        # 알린다 - 모르고 보면 "안 늘었네"로 잘못 읽는다. 예전에는 설명 줄 밑에
-        # 문장으로 붙였다 - 이제 요약 띠의 알약으로 세우고 경로와 사유는 툴팁에 둔다.
-        notice = "" if self._compact else root_note(account.path)
-        self.band.setVisible(True)
+        # 권한 부족으로 축소 측정된 경로가 있으면 반드시 알린다 - 모르고 보면 "안 늘었네"로 잘못
+        # 읽는다. 요약 띠의 알약으로 세우고 경로와 사유는 툴팁에 둔다.
+        self.show_body()
         self._warning_chips = missing_chips(entry, account)
+        trends = getattr(entry, "folder_trends", None) or {}
+        self.fit.leave_out(GROWTH_TREND, not any(
+            len(trends.get(row["path"]) or ()) > 1 for row in (entry.growth or entry.top_paths)))
 
         # 채우는 동안은 정렬을 끈다 (행마다 다시 정렬하면 칸이 엉뚱한 행에 꽂힌다).
         table.setSortingEnabled(False)
         if entry.growth:
-            default_column = self._show_growth(entry, account, notice)
+            default_column = self._show_growth(entry, account)
         else:
-            default_column = self._show_biggest(entry, account, notice)
+            default_column = self._show_biggest(entry, account)
 
         # 다 채운 뒤 정렬을 되살린다. **두 경우 모두.** 예전에는 증감이 있는
         # 쪽(= 스캔이 두 번 이상 돈 평소의 경우)이 정렬을 되살리기 전에 먼저
@@ -264,21 +245,14 @@ class GrowthPage(QWidget):
             table.sortItems(default_column, Qt.DescendingOrder)
         table.setSortingEnabled(True)
         self.paths.start_owners()
-        path_actions.fit_text_column(table, GROWTH_SIZE, widgets.CellDelegate.BAR_MIN + 10)
-        path_actions.fit_text_column(table, GROWTH_DELTA)
         fit_table(table)
 
-    def _show_growth(self, entry, account, notice: str) -> int:
+    def _show_growth(self, entry, account) -> int:
         previous = formatting.scan_label(
             entry.previous_scan_at, (entry.last_completed_generation or 1) - 1
         )
         current = formatting.scan_label(entry.current_scan_at, entry.last_completed_generation)
-        self.caption.setText(
-            i18n.t(
-                "scan.growth_caption",
-                account=account.name, current=current, previous=previous, notice=notice,
-            )
-        )
+        self.caption.setText(i18n.t("scan.growth_caption", current=current, previous=previous))
         self._show_band(entry, account, previous, current)
         # 열 제목에 비교 대상 날짜를 박는다 - "이전 스캔 대비"보다
         # "260819 대비"가 무엇과 비교한 값인지 스스로 설명한다.
@@ -350,14 +324,9 @@ class GrowthPage(QWidget):
                               i18n.t("scan.band.counts_tip")))
         band.set_chips(chips)
 
-    def _show_biggest(self, entry, account, notice: str) -> int:
+    def _show_biggest(self, entry, account) -> int:
         current = formatting.scan_label(entry.current_scan_at, entry.last_completed_generation)
-        self.caption.setText(
-            i18n.t(
-                "scan.baseline_only_caption",
-                account=account.name, current=current, notice=notice,
-            )
-        )
+        self.caption.setText(i18n.t("scan.baseline_only_caption", current=current))
         self._show_band(entry, account, "", current)
         self.table.setRowCount(len(entry.top_paths))
         self.bars.scale = 0

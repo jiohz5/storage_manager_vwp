@@ -7,15 +7,15 @@ from typing import Optional
 
 from ..qt.QtCore import Qt
 from ..qt.QtGui import QColor
-from ..qt.QtWidgets import QHeaderView, QWidget
 
 from .. import formatting, i18n, large_files, path_check, tiers
 from . import path_actions, theme, visuals, widgets
-from .shell import Segmented
 from .page_parts import (
-    entry_for, fit_table, page_box, page_caption, page_table, removed_chip, removed_item, root_note,
+    TablePage, entry_for, fit_table, list_title, page_caption, page_table, removed_chip, removed_item, root_note,
     stack_parts,
 )
+from .shell import Segmented
+from .table_fit import BAR, HIDE, ColumnFit
 
 # 가장 큰 파일 표. 디렉터리 합계만 보면 "파일 하나가 유난히 크다"를 놓친다 -
 # 300GB 짜리 디렉터리가 고른 파일 3천 개인지 한 파일이 280GB 인지 구분되지
@@ -96,52 +96,42 @@ def large_files_legend() -> str:
     )
 
 
-class LargeFilesPage(QWidget):
+class LargeFilesPage(TablePage):
     """가장 큰 파일 표.
 
     디렉터리 합계만 보면 300GB 짜리가 고른 파일 3천 개인지 한 파일이
     280GB 인지 구분되지 않는다. 후자는 사람이 바로 손댈 수 있는 것이라
     따로 보여 줄 값어치가 있다."""
 
-    def __init__(self, parent=None, compact: bool = False):
+    EMPTY_ICON = "file"
+
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self._compact = compact
-        layout = page_box(self)
         # 큰 파일들이 계정에서 얼마를 차지하나 - 큰 값과 쌓은 막대, 까닭별 알약.
         self.stack = visuals.ShareStack()
         self.band = visuals.SummaryBand(self.stack)
-        layout.addWidget(self.band)
         self.caption = page_caption()
         self.caption.setToolTip(i18n.t("large.tip"))
-        layout.addWidget(self.caption)
 
         table = page_table(len(LARGE_COLUMN_KEYS))
         header = table.horizontalHeader()
-        header.setSectionResizeMode(LARGE_PATH, QHeaderView.Stretch)
-        # 크기·비중 칸에는 막대가, 증감 칸에는 증감 막대나 알약이 들어간다 - 내용 폭에
-        # 맞추면 막대가 글자 밑에 숨는다.
-        widths = ((LARGE_SIZE, 140), (LARGE_SHARE, 120), (LARGE_CHANGE, 140)) if compact else             ((LARGE_SIZE, 170), (LARGE_SHARE, 150), (LARGE_CHANGE, 170))
-        for column, width in widths:
-            header.setSectionResizeMode(column, QHeaderView.Interactive)
-            table.setColumnWidth(column, width)
-        header.setSectionResizeMode(LARGE_OWNER, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(LARGE_AGE, QHeaderView.ResizeToContents)
         self.cells = widgets.ChangeBarDelegate(table)
         table.setItemDelegate(self.cells)
+        ColumnFit(table, LARGE_PATH, folds=[
+            (LARGE_SHARE, BAR), (LARGE_SIZE, BAR), (LARGE_SHARE, HIDE), (LARGE_AGE, HIDE), (LARGE_CHANGE, HIDE),
+            (LARGE_OWNER, HIDE)], grow={LARGE_SIZE: 220, LARGE_SHARE: 170, LARGE_CHANGE: 170})
         # 칸마다 오름 · 내림차순 (2026-12-16 사용자 "큰 파일 · 큰 폴더 · run 폴더별에서 칸마다 정리") -
         # 처음은 큰 순, 사람이 머리를 눌러 바꾼 정렬은 다시 채워도 그대로 (`show_files`).
         header.setSortIndicator(LARGE_SIZE, Qt.DescendingOrder)
         header.setSortIndicatorShown(True)
         table.setSortingEnabled(True)
         self.table = table
-        self._account_name = ""
+        self._account_name = self._root = ""
         # 두 번 누르면 그 파일이 든 폴더에서 터미널, 주인 칸, 목록 복사·저장.
         self.paths = path_actions.PathTable(
-            table, LARGE_PATH, LARGE_OWNER, title=self.caption.text,
+            table, LARGE_PATH, LARGE_OWNER, title=self.list_title,
             file_stem=lambda: f"smvwp_{self._account_name}_large", size_column=LARGE_SIZE,
             age_column=LARGE_AGE)
-        at = layout.indexOf(self.caption)
-        layout.removeWidget(self.caption)
         bar = self.paths.bar(self.caption)
         # 파일 하나씩 / run 으로 묶기 (2026-12-21) - 상위 열다섯 가운데 열둘이 같은 모델의 run 셋에서
         # 나오곤 한다. 정리 부탁은 run 단위라 run 한 줄(합계 · 파일 수)이 실제 일에 맞다.
@@ -149,14 +139,15 @@ class LargeFilesPage(QWidget):
         self.mode.setToolTip(i18n.t("large.mode.tip"))
         self.mode.chosen.connect(self._on_mode)
         bar.insertWidget(1, self.mode)
-        layout.insertLayout(at, bar)
-        layout.addWidget(table, 1)
-        layout.addStretch(0)
+        self.put(self.band, bar, table)
         # run 줄에서 - 그 run 의 파일만 (파일 보기로 돌아가 찾기 칸에 그 run).
         self.paths.menu_actions.append((lambda: i18n.t("large.menu.run_files"), self.show_run_files,
                                         lambda _row: self.mode.current() == "runs", "list"))
         # 마지막으로 그린 것 - 묶기를 바꾸면 그대로 다시 그린다 (`show_files` 의 인자).
         self._shown: Optional[tuple] = None
+
+    def list_title(self) -> str:
+        return list_title(self._account_name, self.caption.text(), self._root)
 
     def retranslate(self) -> None:
         runs = self.mode.current() == "runs"
@@ -187,13 +178,10 @@ class LargeFilesPage(QWidget):
         self.paths.set_filter(words)
 
     def show_account(self, snapshot, account: Optional[object]) -> None:
-        table = self.table
-        table.setRowCount(0)
-        fit_table(table)
-        self.band.setVisible(False)
         entry = entry_for(snapshot, account.account_id if account else None)
         if entry is None:
-            self.caption.setText(i18n.t("large.no_scan"))
+            self.table.setRowCount(0)
+            self.say_empty(i18n.t("scan.select_account" if account is None else "scan.no_baseline"))
             return
 
         # 비중은 그 파일들을 잰 바퀴(끝난 것)의 합계로 나눈다. `measured_kb` 는
@@ -203,6 +191,7 @@ class LargeFilesPage(QWidget):
                         entry.current_measured_kb,
                         measured_at=getattr(entry, "current_scan_at", None))
 
+    @widgets.holding(lambda self: self.table)
     def show_files(self, files, account_name: str, root: str, total_kb, limit: int = 0,
                    measured_at=None) -> None:
         """이미 만든 큰 파일 줄(`large_files.build`)을 그린다. 계정 상세 창도 이것을 쓴다 -
@@ -216,28 +205,26 @@ class LargeFilesPage(QWidget):
         # 채우는 동안은 정렬을 끈다 - 줄마다 다시 정렬하면 칸이 엉뚱한 줄에 꽂힌다.
         table.setSortingEnabled(False)
         table.setRowCount(0)
-        fit_table(table)
-        self.band.setVisible(False)
+        self._account_name, self._root = account_name, root
+        self.caption.set_tail(root_note(root))
         if not files:
-            self.caption.setText(i18n.t("large.none", account=account_name))
+            self.say_empty(i18n.t("large.none"))
             table.setSortingEnabled(True)
             return
 
-        self._account_name = account_name
+        self.show_body()
         listed = files[:limit or LARGE_ROWS_SHOWN]
         removed = [item for item in listed if path_check.is_gone(item.path, measured_at)]
         live = [item for item in listed if item not in removed]
         shown = live + removed
         entry = SimpleNamespace(current_measured_kb=total_kb)
         if self.mode.current() == "runs":
-            self._show_groups(live, removed, account_name, root, total_kb)
+            self._show_groups(live, removed, root, total_kb)
             return
         notable = sum(1 for item in live if item.is_notable)
-        heading = i18n.t("large.heading", account=account_name, count=len(shown))
-        if notable:
-            heading += i18n.t("large.heading_notable", notable=notable)
         # 범례 문장("주황 칸이 눈에 띈 까닭입니다 - ...")은 요약 띠의 알약 툴팁으로 갔다.
-        self.caption.setText(heading + ("" if self._compact else root_note(root)))
+        self.caption.setText(i18n.t("large.heading", count=len(shown))
+                             + (i18n.t("large.heading_notable", notable=notable) if notable else ""))
         self._show_band(entry, live, root, removed)
         table.setRowCount(len(shown))
         dash = i18n.t("common.none")
@@ -299,12 +286,9 @@ class LargeFilesPage(QWidget):
             mark_large_file_row(table, row, item, LARGE_PATH, LARGE_SHARE, LARGE_CHANGE)
         table.setSortingEnabled(True)   # 지금 고른 칸 · 차례로 다시 줄 세운다
         self.paths.start_owners()
-        path_actions.fit_text_column(table, LARGE_SIZE, widgets.CellDelegate.BAR_MIN + 10)
-        path_actions.fit_text_column(table, LARGE_SHARE, widgets.CellDelegate.BAR_MIN + 10)
-        path_actions.fit_text_column(table, LARGE_CHANGE)
         fit_table(table)
 
-    def _show_groups(self, live, removed, account_name: str, root: str, total_kb) -> None:
+    def _show_groups(self, live, removed, root: str, total_kb) -> None:
         """run 으로 묶기 - run (없으면 든 폴더) 하나가 한 줄: 합계 · 계정 비중 · 파일 수 · 주인.
 
         없어진 파일은 묶음에서 뺀다 (요약 띠의 '없어짐' 알약에 남는다). 두 번 누르면 run 폴더에서
@@ -312,9 +296,7 @@ class LargeFilesPage(QWidget):
 
         table = self.table
         groups = large_files.by_run(live, root, total_kb)
-        self.caption.setText(
-            i18n.t("large.group.heading", account=account_name, files=len(live), count=len(groups))
-            + ("" if self._compact else root_note(root)))
+        self.caption.setText(i18n.t("large.group.heading", files=len(live), count=len(groups)))
         self._show_band(SimpleNamespace(current_measured_kb=total_kb), live, root, removed)
         self.cells.scale = 0
         table.setRowCount(len(groups))
@@ -348,9 +330,6 @@ class LargeFilesPage(QWidget):
                 table.item(row, column).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
         table.setSortingEnabled(True)
         self.paths.start_owners()
-        path_actions.fit_text_column(table, LARGE_SIZE, widgets.CellDelegate.BAR_MIN + 10)
-        path_actions.fit_text_column(table, LARGE_SHARE, widgets.CellDelegate.BAR_MIN + 10)
-        path_actions.fit_text_column(table, LARGE_CHANGE)
         fit_table(table)
 
     def _removed_row(self, row: int, item, root: str) -> None:
@@ -376,7 +355,6 @@ class LargeFilesPage(QWidget):
         band = self.band
         total = entry.current_measured_kb
         summed = sum(item.size_kb for item in shown)
-        band.setVisible(True)
         band.caption.setText(i18n.t("large.band.title", count=len(shown)))
         if total:
             band.set_value(f"{summed / total * 100:.1f}%")
@@ -409,7 +387,7 @@ class LargeFilesPage(QWidget):
         band.set_chips(chips)
 
 
-class LargeDirsPage(QWidget):
+class LargeDirsPage(TablePage):
     """바로 든 파일이 많은 폴더 - 깊이와 상관없이, 큰 것부터.
 
     큰 파일 표는 파일 하나하나가 커야 잡힌다. 100MB 짜리 수백 개나 작은 파일 수만 개가
@@ -417,40 +395,32 @@ class LargeDirsPage(QWidget):
     의 합을 세므로 그 큰 것을 모았다 (`walker.LARGEST_DIRS_KEPT`). 하위 폴더까지 합친
     크기와 구조는 '폴더 펼쳐 보기' (트리)가 보여 준다."""
 
-    def __init__(self, parent=None, compact: bool = False):
+    EMPTY_ICON = "folder"
+
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self._compact = compact
-        layout = page_box(self)
         self.stack = visuals.ShareStack()
         self.band = visuals.SummaryBand(self.stack)
-        self.band.setVisible(False)
-        layout.addWidget(self.band)
         self.caption = page_caption()
         self.caption.setToolTip(i18n.t("dirs.tip"))
-        layout.addWidget(self.caption)
 
         table = page_table(len(DIR_COLUMN_KEYS))
-        header = table.horizontalHeader()
-        header.setSectionResizeMode(DIR_PATH, QHeaderView.Stretch)
-        for column, width in ((DIR_SIZE, 160), (DIR_SHARE, 130), (DIR_CHANGE, 150)):
-            header.setSectionResizeMode(column, QHeaderView.Interactive)
-            table.setColumnWidth(column, width)
-        for column in (DIR_FILES, DIR_AVG, DIR_OWNER, DIR_AGE):
-            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
         self.cells = widgets.ChangeBarDelegate(table)
         table.setItemDelegate(self.cells)
+        ColumnFit(table, DIR_PATH, folds=[
+            (DIR_SHARE, BAR), (DIR_AVG, HIDE), (DIR_SIZE, BAR), (DIR_SHARE, HIDE), (DIR_AGE, HIDE), (DIR_FILES, HIDE),
+            (DIR_CHANGE, HIDE), (DIR_OWNER, HIDE)], grow={DIR_SIZE: 220, DIR_SHARE: 160, DIR_CHANGE: 160})
         table.setSortingEnabled(True)
         self.table = table
-        self._account_name = ""
+        self._account_name = self._root = ""
         self.paths = path_actions.PathTable(
-            table, DIR_PATH, DIR_OWNER, title=self.caption.text,
+            table, DIR_PATH, DIR_OWNER, title=self.list_title,
             file_stem=lambda: f"smvwp_{self._account_name}_dirs", size_column=DIR_SIZE,
             age_column=DIR_AGE)
-        at = layout.indexOf(self.caption)
-        layout.removeWidget(self.caption)
-        layout.insertLayout(at, self.paths.bar(self.caption))
-        layout.addWidget(table, 1)
-        layout.addStretch(0)
+        self.put(self.band, self.paths.bar(self.caption), table)
+
+    def list_title(self) -> str:
+        return list_title(self._account_name, self.caption.text(), self._root)
 
     def retranslate(self) -> None:
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in DIR_COLUMN_KEYS])
@@ -464,6 +434,7 @@ class LargeDirsPage(QWidget):
                        account.path if account else "", entry.current_measured_kb,
                        measured_at=getattr(entry, "current_scan_at", None))
 
+    @widgets.holding(lambda self: self.table)
     def show_dirs(self, rows, account_name: str, root: str, total_kb, measured_at=None) -> None:
         """`rows` 는 `[경로, KB, 파일 수, 이전 KB, 견줬나]` (`scan_store.large_dir_changes`).
 
@@ -472,19 +443,18 @@ class LargeDirsPage(QWidget):
         table = self.table
         table.setSortingEnabled(False)
         table.setRowCount(0)
-        self._account_name = account_name
+        self._account_name, self._root = account_name, root
+        self.caption.set_tail(root_note(root))
         if not rows:
-            self.band.setVisible(False)
-            self.caption.setText(i18n.t("dirs.none", account=account_name))
-            fit_table(table)
+            self.say_empty(i18n.t("dirs.none"))
             return
+        self.show_body()
         rows = sorted(rows, key=lambda row: -row[1])
         removed = {row[0] for row in rows if path_check.is_gone(row[0], measured_at)}
         live = [row for row in rows if row[0] not in removed]
         summed = sum(row[1] for row in live)
         total = total_kb or 0
         band = self.band
-        band.setVisible(True)
         band.caption.setText(i18n.t("dirs.band.title", count=len(rows)))
         if total:
             band.set_value(f"{summed / total * 100:.1f}%")
@@ -509,8 +479,7 @@ class LargeDirsPage(QWidget):
         if removed:
             chips.append(removed_chip(row[1] for row in rows if row[0] in removed))
         band.set_chips(chips)
-        self.caption.setText(i18n.t("dirs.heading", account=account_name, count=len(rows))
-                             + ("" if self._compact else root_note(root)))
+        self.caption.setText(i18n.t("dirs.heading", count=len(rows)))
 
         biggest = max((row[1] for row in live), default=0) or 1
         changes = [abs(row[1] - row[3]) for row in live if row[3] is not None]
@@ -556,8 +525,5 @@ class LargeDirsPage(QWidget):
             for column in (DIR_SIZE, DIR_FILES, DIR_AVG, DIR_SHARE, DIR_CHANGE):
                 table.item(index, column).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.paths.start_owners()
-        path_actions.fit_text_column(table, DIR_SIZE, widgets.CellDelegate.BAR_MIN + 10)
-        path_actions.fit_text_column(table, DIR_SHARE, widgets.CellDelegate.BAR_MIN + 10)
-        path_actions.fit_text_column(table, DIR_CHANGE)
         widgets.sort_rows(table, DIR_SIZE)
         fit_table(table)

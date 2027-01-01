@@ -469,12 +469,11 @@ class RunsBackupColumnTests(_Gui):
         self.assertEqual(cells["t / 03_run_c"].text(), "백업 계정 연결 없음")
 
     def test_columns_fit_their_values_and_the_table_gets_most_of_the_height(self):
-        """칸 폭은 값에 맞추고 (이름 칸만 늘어난다), 표는 쪽을 다 쓴다 - run 안은 팝업
-        (2026-12-07 "리스트는 크게, 세부 트리는 팝업으로")."""
+        """칸마다 제 값이 다 들어가고, 표는 쪽을 다 쓴다 - run 안은 팝업
+        (2026-12-07 "리스트는 크게, 세부 트리는 팝업으로"). 폭 나누기 자체는 `test_table_fit` 이 본다."""
 
-        from smvwp.qt.QtWidgets import QApplication, QHeaderView
+        from smvwp.qt.QtWidgets import QApplication
 
-        from smvwp.gui import scan_pages
         from smvwp.gui.scan_pages import RunsPage
 
         page = RunsPage()
@@ -482,17 +481,18 @@ class RunsBackupColumnTests(_Gui):
         rows = [run_row(f"/p/t/{index:02d}_run_x", (50 - index) * GB, 3) for index in range(40)]
         page.show_runs([("proj", "/p", {"rows": rows, "count": 40, "kb": 1000 * GB}, 900 * GB)],
                        "proj")
-        header = page.table.horizontalHeader()
-        for column in range(page.table.columnCount()):
-            with self.subTest(column=column):
-                want = (QHeaderView.Stretch if column == scan_pages.RUN_NAME
-                        else QHeaderView.ResizeToContents)
-                self.assertEqual(header.sectionResizeMode(column), want)
         page.enable_inside(True)
         page.resize(1200, 900)
         page.show()
         for _ in range(3):
             QApplication.instance().processEvents()
+        table = page.table
+        cells = table.itemDelegate()
+        for column in range(table.columnCount()):
+            if not table.isColumnHidden(column) and column not in table.column_fit.folded:
+                need = cells.natural_width(table.model().index(0, column), table.font())
+                with self.subTest(column=column):
+                    self.assertGreaterEqual(table.columnWidth(column), need)
         self.assertFalse(page.isAncestorOf(page.inside), "run 안은 표 아래를 나누지 않는다")
         self.assertGreaterEqual(page.table.height(), int(page.height() * 0.7))
 

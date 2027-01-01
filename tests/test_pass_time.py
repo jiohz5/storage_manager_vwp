@@ -22,6 +22,7 @@ from smvwp import (
     scan_digest, scan_overview, scan_status, scan_store, scan_view,
 )
 from smvwp.scan_store import run_accounts as journal
+from tests.support import round_of
 from tests.test_gui_smoke import _app
 
 START = datetime(2026, 12, 21, 22, 0).astimezone(timezone.utc)      # 이 장비의 22시
@@ -325,11 +326,14 @@ class SharedShareTests(unittest.TestCase):
 
         page = AccountsPage()
         self.addCleanup(page.deleteLater)
-        for second, percent, sizes in (("REST", "25%", [1800]), ("NEVER", "50%", [90, 10])):
-            entries = {"a": self.entry("a", self.HALF), "b": self.entry("b", getattr(self, second))}
-            page._show_band(entries, [SimpleNamespace(account_id="a", name="A"), SimpleNamespace(account_id="b", name="B")])
-            self.assertEqual(page.band.value.text(), percent, second)
+        names = {"a": "A", "b": "B"}
+        by_time = round_of(("a", "doing", 90, 100, 0.25, 7200.0), ("b", "done", 5, 5, None, 800.0))
+        by_folders = round_of(("a", "doing", 90, 100), ("b", "doing", 10, 100))
+        for overview, percent, sizes in ((by_time, "32%", [1800, 800]), (by_folders, "50%", [90, 10])):
+            page._show_band(overview, names, {"a": "home", "b": "scan"}, {})
+            self.assertEqual(page.band.value.text(), percent)
             self.assertEqual([part[0] for part in page.share.parts()], sizes)
+            self.assertEqual(page.band.value.text(), f"{overview.percent}%", "홈 · 현황과 같은 숫자")
 
 
 class SummaryTests(_Scanned):

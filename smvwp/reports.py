@@ -408,9 +408,7 @@ def build_weekly_report(
             left_out = unread.read(conn, account)
 
             if not current:
-                # scan.no_baseline 문구가 이미 계정명으로 시작한다 - 앞에 또 붙이면
-                # "project_a: project_a: ..."가 된다.
-                lines.append(f"- {i18n.t('scan.no_baseline', account=account.name)}")
+                lines.append(f"- {account.name}: {i18n.t('scan.no_baseline')}")
                 _append_failures(lines, failed, failed_total)
                 _append_left_out(lines, left_out, failed)
                 continue

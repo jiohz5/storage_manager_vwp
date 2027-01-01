@@ -258,7 +258,7 @@ class ScreenTests(unittest.TestCase):
         page = AccountsPage()
         self.addCleanup(page.deleteLater)
         account = SimpleNamespace(account_id="a", name="eda", path="/data/eda", kind="project")
-        page.show_accounts(SimpleNamespace(accounts=[self._entry()]), [account], running=False)
+        page.show_accounts(SimpleNamespace(accounts=[self._entry()]), [account], False)
 
         note = page.table.item(0, SCAN_ACCT_NOTE)
         self.assertEqual(note.text(), "못 읽은 곳 6 · 권한 없음")

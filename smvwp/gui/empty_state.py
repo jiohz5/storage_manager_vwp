@@ -51,6 +51,12 @@ class EmptyState(QWidget):
         box.addStretch(3)
         self.say("")
 
+    def say_line(self, text: str) -> None:
+        """'무엇이 없다 - 언제 생긴다' 한 줄 - 앞은 크게, 뒤는 그 아래에."""
+
+        title, _dash, hint = text.partition(" - ")
+        self.say(title, hint)
+
     def say(self, title: str, hint: str = "", button: str = "") -> None:
         self.title.setText(title)
         self.hint.setText(hint)
@@ -81,9 +87,15 @@ class TableNote(QLabel):
         self.setText(text)
         self._place()
 
+    def _bare(self) -> bool:
+        """보이는 줄이 하나도 없나 (거르기로 숨긴 줄은 없는 것이다)."""
+
+        table = self._table
+        return all(table.isRowHidden(row) for row in range(table.rowCount()))
+
     def _place(self, *_args) -> None:
         area = self._table.viewport().rect()
-        shown = bool(self.text()) and not self._table.rowCount()
+        shown = bool(self.text()) and self._bare()
         self.setVisible(shown)
         if shown:
             width = min(self.WIDTH, max(0, area.width() - 32))

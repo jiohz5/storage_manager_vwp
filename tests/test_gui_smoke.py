@@ -36,7 +36,7 @@ except ImportError:  # pragma: no cover - PyQt5 없는 환경
     HAVE_QT = False
 
 from smvwp import config as config_module
-from tests.support import drop_new_windows, top_level_windows
+from tests.support import caption_shown, drop_new_windows, said, top_level_windows
 
 _APP = None
 
@@ -790,7 +790,8 @@ class LargeFilesTableTests(_GuiCase):
     def test_no_files_gives_a_plain_message_not_an_empty_table(self):
         self._snapshot_with([], measured_kb=1_000_000)
         self.assertEqual(self.tab.large_page.table.rowCount(), 0)
-        self.assertTrue(self.tab.large_page.caption.text())
+        self.assertTrue(said(self.tab.large_page))
+        self.assertTrue(self.tab.large_page.table.isHidden())
 
     def test_unknown_account_total_does_not_show_a_fake_share(self):
         """총량을 모를 때 0% 로 쓰면 '작다'고 잘못 읽힌다."""
@@ -1296,8 +1297,8 @@ class ScanTabLayoutTests(_GuiCase):
         cell = self.tab.growth_page.table.item(0, 0)
         self.assertTrue(cell.text().startswith("LAYOUT/"), cell.text())
         self.assertTrue(cell.toolTip().startswith(account.path), cell.toolTip())
-        # 무엇을 기준으로 줄였는지는 설명 줄에 한 번 적는다.
-        self.assertIn(account.path, self.tab.growth_page.caption.text())
+        # 무엇을 기준으로 줄였는지는 설명 줄에 한 번 - 자리가 모자라면 그 툴팁에.
+        self.assertIn(account.path, caption_shown(self.tab.growth_page.caption))
 
     # -- 오가기 ------------------------------------------------------------
     def test_clicking_a_finding_opens_that_accounts_tab(self):
@@ -1321,7 +1322,7 @@ class ScanTabLayoutTests(_GuiCase):
         listing.itemClicked.emit(target)
         self.assertEqual(self.tab.detail_tabs.currentIndex(), TAB_LARGE)
         self.assertEqual(self.tab.scan_account_combo.currentData(), bak.account_id)
-        self.assertIn(bak.name, self.tab.large_page.caption.text())
+        self.assertIn(bak.name, self.tab.large_page.list_title())
 
     def test_double_clicking_an_account_row_opens_its_growth_paths(self):
         from smvwp.gui.scan_pages import TAB_ACCOUNTS, TAB_GROWTH
@@ -1641,12 +1642,9 @@ class AccountDetailDialogTests(_GuiCase):
         from smvwp import i18n
 
         self.load()
-        # 상세 스캔 탭과 같은 쪽이다 - 빈 표 대신 설명 줄이 말한다.
+        # 상세 스캔 탭과 같은 쪽이다 - 빈 표 대신 까닭 하나.
         self.assertEqual(self.dialog.large_table.rowCount(), 0)
-        self.assertEqual(
-            self.dialog.large_page.caption.text(),
-            i18n.t("large.none", account=self.account.name),
-        )
+        self.assertEqual(said(self.dialog.large_page), i18n.t("large.none"))
 
     def test_a_missing_account_is_said_out_loud(self):
         from smvwp import i18n
@@ -3267,7 +3265,7 @@ class OwnersPageTests(_GuiCase):
             {"uid": 1002, "name": "lee", "size_kb": 100 * self.GB, "file_count": 5, "previous_kb": None},
             {"uid": 1001, "name": "kim", "size_kb": 600 * self.GB, "file_count": 3,
              "previous_kb": 400 * self.GB},
-        ], "proj", 1000 * self.GB)
+        ], 1000 * self.GB)
         table = page.table
         self.assertEqual([table.item(r, OWNER_NAME).text() for r in range(2)], ["kim", "lee"])
         self.assertAlmostEqual(table.item(0, OWNER_SIZE).data(CellDelegate.BAR_ROLE)[0], 0.6)
@@ -3280,9 +3278,9 @@ class OwnersPageTests(_GuiCase):
 
         page = OwnersPage()
         self.addCleanup(page.close)
-        page.show_owners([], "proj", None)
+        page.show_owners([], None)
         self.assertEqual(page.table.rowCount(), 0)
-        self.assertEqual(page.caption.text(), i18n.t("owners.none", account="proj"))
+        self.assertEqual(said(page), i18n.t("owners.none"))
 
     def test_the_scan_tab_and_the_detail_window_both_have_it(self):
         from smvwp.gui.main_window import MainWindow
@@ -3537,12 +3535,12 @@ class PeoplePageTests(_GuiCase):
         self.page.all_btn.click()
         self.assertIn("■ zz-other", self.page.viewer.text.toPlainText())
 
-    def test_nothing_yet_says_so_and_the_buttons_wait(self):
+    def test_nothing_yet_says_so_and_the_buttons_go(self):
         from smvwp import i18n
 
         self.page.show_people([])
-        self.assertEqual(self.page.caption.text(), i18n.t("people.none"))
-        self.assertFalse(self.page.one_btn.isEnabled())
+        self.assertEqual(said(self.page), i18n.t("people.none"))
+        self.assertFalse(self.page.one_btn.isVisibleTo(self.page), "쓸 수 없는 단추는 세워 두지 않는다")
         self.assertIsNone(self.page.show_report())
 
     def test_the_chosen_account_only_without_the_account_columns(self):
@@ -3566,7 +3564,6 @@ class PeoplePageTests(_GuiCase):
                          "bak 안의 몫만 - 모든 계정 합(7TB)이 아니다")
         self.assertTrue(table.isColumnHidden(PEOPLE_ACCOUNTS))
         self.assertTrue(self.page.spots.isColumnHidden(SPOT_ACCOUNT))
-        self.assertIn("bak", self.page.caption.text())
         text = self.page.report_text()
         self.assertIn("(bak)", text.splitlines()[0])
         self.assertIn("bak 안", text)
@@ -4778,7 +4775,8 @@ class LargeDirsPageTests(_GuiCase):
         self.assertIn("+", table.item(0, DIR_CHANGE).text())
         self.assertEqual(table.item(1, DIR_CHANGE).text(), i18n.t("dirs.new"))
         self.assertTrue(self.page.band.isVisibleTo(self.page))
-        self.assertIn("proj", self.page.caption.text())
+        self.assertIn("2", self.page.caption.text())
+        self.assertTrue(self.page.list_title().startswith("proj · "), "화면을 떠나는 글은 어느 계정인지부터")
 
     def test_the_list_viewer_carries_the_full_paths(self):
         self.page.show_dirs(self.rows, "proj", self.root, 1000 * self.GB)
@@ -4788,9 +4786,11 @@ class LargeDirsPageTests(_GuiCase):
         self.assertIn(self.folder, viewer.text.toPlainText())
 
     def test_nothing_known_yet_says_so(self):
+        from smvwp import i18n
+
         self.page.show_dirs([], "proj", self.root, None)
         self.assertEqual(self.page.table.rowCount(), 0)
-        self.assertIn("proj", self.page.caption.text())
+        self.assertEqual(said(self.page), i18n.t("dirs.none"))
 
     def test_the_scan_tab_has_the_page_next_to_large_files(self):
         from smvwp.gui.main_window import MainWindow
@@ -5014,8 +5014,10 @@ class PathTableTests(_GuiCase):
         from smvwp.gui import widgets
         from smvwp.gui.scan_pages import LARGE_SIZE
 
-        self.page.table.setColumnWidth(LARGE_SIZE, 40)
+        self.page.resize(1500, 800)
+        self.page.show()
         self.show()
+        _app().processEvents()
         table = self.page.table
         text = table.item(0, LARGE_SIZE).text()
         needed = table.fontMetrics().horizontalAdvance(text) + widgets.CellDelegate.BAR_MIN

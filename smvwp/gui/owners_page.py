@@ -4,45 +4,38 @@ from __future__ import annotations
 
 from ..qt.QtCore import Qt
 from ..qt.QtGui import QColor
-from ..qt.QtWidgets import QHeaderView, QTableWidgetItem, QWidget
+from ..qt.QtWidgets import QTableWidgetItem
 
 from .. import formatting, i18n
 from . import theme, visuals, widgets
-from .page_parts import entry_for, fit_table, page_box, page_caption, page_table
+from .page_parts import TablePage, entry_for, fit_table, page_caption, page_table
+from .table_fit import BAR, HIDE, ColumnFit
 
 OWNER_COLUMN_KEYS = ["owners.col.name", "owners.col.size", "owners.col.delta", "owners.col.files"]
 (OWNER_NAME, OWNER_SIZE, OWNER_DELTA, OWNER_FILES) = range(4)
 
 
-class OwnersPage(QWidget):
+class OwnersPage(TablePage):
     """계정을 사람(파일 주인)별로 - "누가 채웠나".
 
     한 계정을 여럿이 쓰면 "이 계정이 32TB" 다음 질문은 늘 "누가?" 였고, 확인 명령을
     돌려 주인을 하나씩 봐야 했다. 순회가 같은 stat 에서 센 것이다 (`walker` owners)."""
 
-    def __init__(self, parent=None, compact: bool = False):
+    EMPTY_ICON = "users"
+
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self._compact = compact
-        layout = page_box(self)
         self.stack = visuals.ShareStack()
         self.band = visuals.SummaryBand(self.stack)
-        self.band.setVisible(False)
-        layout.addWidget(self.band)
         self.caption = page_caption()
-        layout.addWidget(self.caption)
         table = page_table(len(OWNER_COLUMN_KEYS))
-        header = table.horizontalHeader()
-        header.setSectionResizeMode(OWNER_NAME, QHeaderView.Stretch)
-        for column, width in ((OWNER_SIZE, 140 if compact else 200), (OWNER_DELTA, 150 if compact else 190)):
-            header.setSectionResizeMode(column, QHeaderView.Interactive)
-            table.setColumnWidth(column, width)
-        header.setSectionResizeMode(OWNER_FILES, QHeaderView.ResizeToContents)
         self.cells = widgets.ChangeBarDelegate(table)
         table.setItemDelegate(self.cells)
+        ColumnFit(table, OWNER_NAME, folds=[(OWNER_SIZE, BAR), (OWNER_FILES, HIDE), (OWNER_DELTA, HIDE)],
+                  grow={OWNER_DELTA: 240, OWNER_SIZE: 2000})
         table.setSortingEnabled(True)
         self.table = table
-        layout.addWidget(table, 1)
-        layout.addStretch(0)
+        self.put(self.band, self.caption, table)
 
     def retranslate(self) -> None:
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in OWNER_COLUMN_KEYS])
@@ -50,25 +43,23 @@ class OwnersPage(QWidget):
     def show_account(self, snapshot, account) -> None:
         entry = entry_for(snapshot, account.account_id if account else None)
         if entry is None:
-            self.show_owners([], account.name if account else "", None)
+            self.show_owners([], None)
             return
-        self.show_owners(list(getattr(entry, "owners", None) or []), entry.account_name,
-                         getattr(entry, "current_measured_kb", None))
+        self.show_owners(list(getattr(entry, "owners", None) or []), getattr(entry, "current_measured_kb", None))
 
-    def show_owners(self, rows, account_name: str, total_kb) -> None:
+    @widgets.holding(lambda self: self.table)
+    def show_owners(self, rows, total_kb) -> None:
         table = self.table
         table.setSortingEnabled(False)
         table.setRowCount(0)
         if not rows:
-            self.band.setVisible(False)
-            self.caption.setText(i18n.t("owners.none", account=account_name))
-            fit_table(table)
+            self.say_empty(i18n.t("owners.none"))
             return
+        self.show_body()
         rows = sorted(rows, key=lambda row: -row["size_kb"])
         total = total_kb or sum(row["size_kb"] for row in rows) or 1
         top = rows[0]
         band = self.band
-        band.setVisible(True)
         band.caption.setText(i18n.t("owners.band.title"))
         band.set_value(top["name"])
         band.sub.setText(i18n.t(
@@ -82,7 +73,7 @@ class OwnersPage(QWidget):
             for index, row in enumerate(rows)
         ], total)
         band.set_chips([(i18n.t("owners.chip.count", count=len(rows)), "soft", "")])
-        self.caption.setText(i18n.t("owners.caption", account=account_name))
+        self.caption.setText(i18n.t("owners.caption"))
         changes = [abs(row["size_kb"] - row["previous_kb"]) for row in rows
                    if row.get("previous_kb") is not None]
         self.cells.scale = max(changes, default=0)

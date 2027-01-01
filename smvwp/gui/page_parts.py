@@ -5,13 +5,15 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Optional
 
 from ..qt.QtCore import Qt
-from ..qt.QtWidgets import QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
+from ..qt.QtWidgets import QLayout, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from .. import formatting, i18n, path_check, scan_digest
 from .. import partial_read, unread
-from . import path_actions, widgets
+from . import path_actions, shell, widgets
+from .empty_state import EmptyState
 
 # 세부 탭. 순서가 곧 화면 순서다 (옆 메뉴의 하위 메뉴도) - 현황(`overview_page`)이 먼저 열린다.
 # 계정별 다음은 고른 계정 하나를 보는 쪽들 - 화면 머리 오른쪽에 계정 고르기가 선다. 정리
@@ -94,11 +96,60 @@ def page_box(page: QWidget) -> QVBoxLayout:
     return layout
 
 
-def page_caption() -> QLabel:
-    label = QLabel()
+def page_caption() -> widgets.ElidedLabel:
+    """표 위 한 줄 - 몇 줄인가, 무엇과 견줬나. 단추와 자리를 나눠 쓴다: 길면 줄이고 전체는 툴팁에.
+
+    계정 이름은 적지 않고(화면 머리가 말한다) 경로의 기준(`root_note`)은 자리가 남을 때만 뒤에 붙는다 (`set_tail`) - 예전에는
+    쪽마다 둘 다 되풀이해 좁은 창에서 여섯 줄로 접혔다 (2027-01). 화면 밖으로 나가는 글에는 `list_title` 이 붙인다."""
+
+    label = widgets.ElidedLabel()
     label.setObjectName("muted")
-    label.setWordWrap(True)
     return label
+
+
+def list_title(account: str, caption: str, root: str = "") -> str:
+    """'목록 보기' 와 파일의 첫 줄 - 화면을 떠난 글이라 어느 계정의 무엇이고 경로가 어디 기준인지까지 적는다."""
+
+    return " · ".join(part for part in (account, caption) if part) + root_note(root)
+
+
+class TablePage(QWidget):
+    """표 하나가 주인공인 쪽 - 위에서부터 요약 띠, 설명과 단추 한 줄, 표. 보여 줄 것이 없으면 그 대신 까닭 하나.
+
+    쪽마다 손으로 쌓아, 줄이 없을 때도 머리글만 남은 표와 쓸 수 없는 단추들이 서 있고 까닭은 그 위 한 줄에 묻혔다 (2027-01)."""
+
+    EMPTY_ICON = "list"
+
+    def put(self, band: QWidget, bar: QWidget, table: QWidget, top: Optional[QLayout] = None) -> None:
+        """`top` 은 늘 보이는 맨 윗줄 (기간 고르기 같은 것) - 보여 줄 것이 없어도 바꿔 볼 수 있어야 한다."""
+
+        box = page_box(self)
+        if top is not None:
+            box.addLayout(top)
+        box.addWidget(band)
+        box.addWidget(bar)
+        box.addWidget(table, 1)
+        self.empty = EmptyState(self.EMPTY_ICON, shell.SCAN)
+        self.empty.setVisible(False)
+        box.addWidget(self.empty, 1)
+        # 줄이 몇 개뿐이면 표가 줄 수만큼만 서고 남는 자리는 바탕이다 (`fit_table`).
+        box.addStretch(0)
+        band.setVisible(False)
+        self._body = (band, bar, table)
+
+    def say_empty(self, text: str) -> None:
+        """`text` 는 '무엇이 없다 - 언제 생긴다' 한 줄."""
+
+        self.empty.say_line(text)
+        self._show(False)
+
+    def show_body(self) -> None:
+        self._show(True)
+
+    def _show(self, body: bool) -> None:
+        for part in self._body:
+            part.setVisible(body)
+        self.empty.setVisible(not body)
 
 
 def page_table(columns: int) -> QTableWidget:
@@ -116,6 +167,7 @@ def root_path_item(path, root) -> QTableWidgetItem:
     """계정 기준으로 줄인 경로 칸. 줄였으면 전체 경로를 툴팁에 둔다."""
 
     item = path_actions.path_item(formatting.relative_path(path, root), path)
+    item.setData(widgets.CellDelegate.PATH_ROLE, True)
     if item.text() != path:
         item.setToolTip(path)
     return item
@@ -213,7 +265,7 @@ def removed_item(path: str, size_kb) -> "widgets.NumericItem":
     when = path_check.gone_at(path)
     item.setToolTip(i18n.t(
         "paths.removed_tip",
-        time=datetime.fromtimestamp(when).strftime("%m-%d %H:%M") if when else "-",
+        time=formatting.minute_text(datetime.fromtimestamp(when)) if when else "-",
         size=formatting.format_kb(size_kb or 0)))
     return item
 
@@ -235,7 +287,7 @@ def entry_for(snapshot, account_id):
 
 
 def scan_failure_text(entry) -> str:
-    """스캔에서 재지 못한 경로를 사유와 함께 몇 개 보여 준다.
+    """스캔에서 재지 못한 경로를 사유와 함께 몇 개 보여 준다 (첫 줄이 제목 - `TablePage.say_empty`).
 
     개수만 알려 주면 "왜?"에 답하지 못해 사용자가 할 수 있는 일이 없다."""
 

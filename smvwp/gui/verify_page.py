@@ -13,23 +13,15 @@ from datetime import datetime
 from typing import List, Optional
 
 from ..qt.QtCore import Qt
-from ..qt.QtGui import QFont, QTextCursor
-from ..qt.QtWidgets import (
-    QComboBox,
-    QDialog,
-    QHBoxLayout,
-    QHeaderView,
-    QLabel,
-    QPlainTextEdit,
-    QPushButton,
-    QTableWidgetItem,
-    QVBoxLayout,
-    QWidget,
-)
+from ..qt.QtGui import QTextCursor
+from ..qt.QtWidgets import QComboBox, QDialog, QLabel, QPlainTextEdit, QTableWidgetItem, QVBoxLayout
 
 from .. import formatting, i18n, verify_files
 from ..scheduler import ThreadWorker
-from . import visuals, widgets
+from . import path_actions, visuals, widgets
+from .fold_row import FoldingButton, FoldRow
+from .page_parts import TablePage, fit_table, page_caption, page_table
+from .table_fit import HIDE, ColumnFit
 
 VERIFY_COLUMN_KEYS = ["verify.col.kind", "verify.col.account", "verify.col.folder", "verify.col.when",
                       "verify.col.logs", "verify.col.results"]
@@ -41,7 +33,7 @@ RECENT_SECONDS = 24 * 3600
 
 
 def _when(stamp: float) -> str:
-    return datetime.fromtimestamp(stamp).strftime("%m-%d %H:%M") if stamp else ""
+    return formatting.minute_text(datetime.fromtimestamp(stamp)) if stamp else ""
 
 
 def _files_text(files) -> str:
@@ -86,9 +78,7 @@ class TailDialog(QDialog):
         self.text = QPlainTextEdit()
         self.text.setReadOnly(True)
         self.text.setLineWrapMode(QPlainTextEdit.NoWrap)
-        mono = QFont("Monospace")
-        mono.setStyleHint(QFont.TypeWriter)
-        self.text.setFont(mono)
+        widgets.dress_fixed(self.text)
         layout.addWidget(self.text, 1)
         self.reader = _TailReader(self)
         self.reader.finished.connect(self._shown)
@@ -117,44 +107,34 @@ class TailDialog(QDialog):
         self.text.moveCursor(QTextCursor.End)
 
 
-class VerifyPage(QWidget):
+class VerifyPage(TablePage):
     """검증별 - 고른 계정의 검증을 새것부터. 종류로 거른다."""
+
+    EMPTY_ICON = "listcheck"
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("subPage")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 12, 0, 0)
-        layout.setSpacing(8)
         self.band = visuals.SummaryBand()
-        self.band.setVisible(False)
-        layout.addWidget(self.band)
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
+        bar = FoldRow(keep=path_actions.CAPTION_LEAST, spacing=8)
         self.kind_combo = QComboBox()
         self.kind_combo.currentIndexChanged.connect(lambda _index: self._draw())
         bar.addWidget(self.kind_combo)
-        self.caption = QLabel()
-        self.caption.setObjectName("muted")
-        self.caption.setWordWrap(True)
+        self.caption = page_caption()
         self.caption.setToolTip(i18n.t("verify.tip"))
         bar.addWidget(self.caption, 1)
-        self.open_btn = QPushButton(i18n.t("verify.open"))
+        self.open_btn = FoldingButton("file", i18n.t("verify.open"))
         self.open_btn.setProperty("role", "open")
         self.open_btn.setToolTip(i18n.t("verify.open_tip"))
         self.open_btn.setEnabled(False)
         self.open_btn.clicked.connect(self.open_selected)
         bar.addWidget(self.open_btn)
-        layout.addLayout(bar)
-        table = widgets.read_only_table(len(VERIFY_COLUMN_KEYS), row_height=34, stretch_column=None)
-        header = table.horizontalHeader()
-        header.setSectionResizeMode(V_FOLDER, QHeaderView.Stretch)
-        for column in (V_KIND, V_ACCOUNT, V_WHEN, V_LOGS, V_RESULTS):
-            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+        table = page_table(len(VERIFY_COLUMN_KEYS))
+        ColumnFit(table, V_FOLDER, folds=[(V_LOGS, 180), (V_RESULTS, 200), (V_LOGS, HIDE), (V_WHEN, HIDE)],
+                  most={V_LOGS: 300, V_RESULTS: 300})
         table.itemSelectionChanged.connect(self._selected)
         table.itemDoubleClicked.connect(lambda _item: self.open_selected())
         self.table = table
-        layout.addWidget(table, 1)
+        self.put(self.band, bar, table)
         self.tail: Optional[TailDialog] = None
         self._runs: List[verify_files.Run] = []
         self._names = {}
@@ -197,6 +177,7 @@ class VerifyPage(QWidget):
         kind = self.kind_combo.currentData() or ALL_KINDS
         return [run for run in self._runs if not kind or run.kind == kind]
 
+    @widgets.holding(lambda self: self.table)
     def _draw(self) -> None:
         runs = self._shown_runs()
         table = self.table
@@ -204,13 +185,11 @@ class VerifyPage(QWidget):
         table.setRowCount(0)
         self.open_btn.setEnabled(False)
         if not runs:
-            self.band.setVisible(False)
-            self.caption.setText(i18n.t("verify.none_account", account=self._account.name)
-                                 if self._account is not None else i18n.t("verify.none"))
+            self.say_empty(i18n.t("verify.none"))
             return
+        self.show_body()
         newest = max(run.latest for run in runs)
         recent = sum(1 for run in runs if newest - run.latest <= RECENT_SECONDS)
-        self.band.setVisible(True)
         self.band.caption.setText(i18n.t("verify.band.title"))
         self.band.set_value(str(len(runs)))
         self.band.sub.setText(self._account.name if self._account is not None
@@ -241,6 +220,7 @@ class VerifyPage(QWidget):
             results = QTableWidgetItem(_files_text(run.results) or i18n.t("verify.no_result"))
             results.setToolTip("\n".join(path for path, _kb, _m in run.results))
             table.setItem(row, V_RESULTS, results)
+        fit_table(table)
 
     def selected_run(self) -> Optional[verify_files.Run]:
         row = self.table.currentRow()

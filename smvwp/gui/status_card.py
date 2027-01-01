@@ -14,7 +14,6 @@ from ..qt.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QProgressBar,
-    QPushButton,
     QSizePolicy,
     QToolButton,
     QVBoxLayout,
@@ -23,6 +22,7 @@ from ..qt.QtWidgets import (
 
 from .. import i18n
 from . import icons, now_strip, theme, widgets
+from .fold_row import FoldingButton, FoldRow
 from .overview_widgets import Chip, ChipRow
 
 
@@ -49,7 +49,7 @@ class StatusCard(QFrame):
         box = QVBoxLayout(self)
         box.setContentsMargins(16, 14, 16, 12)
         box.setSpacing(4)
-        box.addLayout(self._head())
+        box.addWidget(self._head())
         box.addWidget(self._details())
 
         # 첫 읽기 동안 계정을 몇째까지 읽었나. 그다음부터는 기억해 둔 값으로 금방 끝난다 (`ScanStatusWorker`).
@@ -69,11 +69,10 @@ class StatusCard(QFrame):
         bar.setRange(0, 0)
         return bar
 
-    def _head(self) -> QHBoxLayout:
-        """지금 상태 한 줄 + 동작."""
+    def _head(self) -> FoldRow:
+        """지금 상태 한 줄 + 동작. 좁으면 덜 급한 단추부터 아이콘만 - 실행이 맨 마지막이다."""
 
-        head = QHBoxLayout()
-        head.setSpacing(8)
+        head = FoldRow(spacing=8)
         self.headline = QLabel()
         self.headline.setObjectName("sectionTitle")
         head.addWidget(self.headline)
@@ -85,9 +84,9 @@ class StatusCard(QFrame):
         head.addStretch(1)
 
         # 세기를 바꾸는 단추는 실행 단추 곁에 (2026-12-08 "실행 쪽에도 부하 설정이 보였으면 - 세팅하고 바로 실행").
-        self.speed_btn = QPushButton()
-        self.speed_btn.setIcon(icons.icon("gauge", theme.TEXT_MUTED))
-        self.progress_btn, self.run_btn, self.stop_btn = QPushButton(), QPushButton(), QPushButton()
+        self.speed_btn = FoldingButton("gauge", always_icon=True)
+        self.progress_btn, self.run_btn = FoldingButton("listcheck"), FoldingButton("play")
+        self.stop_btn = FoldingButton("stop")
         for button, role in ((self.speed_btn, "open"), (self.progress_btn, "open"), (self.run_btn, "run")):
             button.setProperty("role", role)
         # 중지는 되돌릴 수 없는 성격의 동작이라 색으로 구분해 둔다 (강제 종료는 아니지만, 실수로 누르면 진행 중인
@@ -97,6 +96,7 @@ class StatusCard(QFrame):
                                (self.run_btn, self.run_asked), (self.stop_btn, self.stop_asked)):
             button.clicked.connect(signal)
             head.addWidget(button)
+        head.fold_first(self.progress_btn, self.speed_btn, self.stop_btn, self.run_btn)
         # 표가 있는 쪽에서 펼치고 접는 작은 단추 - 현황 · 요약에서는 숨는다.
         self.toggle = QToolButton()
         self.toggle.setObjectName("statusToggle")

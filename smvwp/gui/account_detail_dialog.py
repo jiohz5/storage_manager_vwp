@@ -295,8 +295,8 @@ class AccountDetailDialog(QDialog):
         # 큰 파일·용량 변화는 상세 스캔 탭의 쪽을 그대로 쓴다 - 예전에는 같은 표를 여기
         # 따로 그려서, 한쪽을 고칠 때마다 다른 쪽도 따로 고쳐야 했다 (요약 띠·막대·추세
         # 칸은 한쪽에만 있었다).
-        self.large_page = LargeFilesPage(compact=True)
-        self.growth_page = GrowthPage(compact=True)
+        self.large_page = LargeFilesPage()
+        self.growth_page = GrowthPage()
         for page, tab_key in ((self.large_page, TAB_KEYS[TAB_LARGE]),
                               (self.growth_page, TAB_KEYS[TAB_GROWTH])):
             page.retranslate()
@@ -307,17 +307,17 @@ class AccountDetailDialog(QDialog):
         self.health_table = self._table(HEALTH_COLUMN_KEYS, TAB_KEYS[TAB_HEALTH])
         self.health_table.setItemDelegate(widgets.CellDelegate(self.health_table))
         # 사람별 - 상세 스캔 탭의 쪽을 그대로.
-        self.owners_page = OwnersPage(compact=True)
+        self.owners_page = OwnersPage()
         self.owners_page.retranslate()
         self.stack.addWidget(self.owners_page)
         self.tabs.addTab(i18n.t("scan.tab.owners"))
         # 큰 폴더 - 바로 든 파일이 많은 폴더 (상세 스캔 탭의 쪽을 그대로).
-        self.dirs_page = LargeDirsPage(compact=True)
+        self.dirs_page = LargeDirsPage()
         self.dirs_page.retranslate()
         self.stack.addWidget(self.dirs_page)
         self.tabs.addTab(i18n.t("scan.tab.dirs"))
         # run 폴더 - 과제 run 마다 합계와 지난 스캔 대비 (상세 스캔 탭의 쪽을 그대로).
-        self.runs_page = RunsPage(compact=True)
+        self.runs_page = RunsPage()
         self.runs_page.retranslate()
         self.stack.addWidget(self.runs_page)
         self.tabs.addTab(i18n.t("scan.tab.runs"))
@@ -363,9 +363,7 @@ class AccountDetailDialog(QDialog):
         self._fill_growth(detail)
         scan = detail.scan
         self.owners_page.show_owners(
-            list(getattr(scan, "owners", None) or []) if scan is not None else [],
-            detail.name, detail.measured_kb,
-        )
+            list(getattr(scan, "owners", None) or []) if scan is not None else [], detail.measured_kb)
         self.dirs_page.show_dirs(
             list(getattr(scan, "large_dirs", None) or []) if scan is not None else [],
             detail.name, detail.path, detail.measured_kb,

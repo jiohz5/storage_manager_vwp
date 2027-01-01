@@ -23,6 +23,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from smvwp import config as config_module, i18n, nightly_scan, recent_growth, scan_store  # noqa: E402
 from smvwp.scan_store import changes  # noqa: E402
+from tests.support import said  # noqa: E402
 
 GB = 1024 * 1024
 ROOT = "/vol/proj"
@@ -385,6 +386,8 @@ except Exception:  # pragma: no cover - Qt 없는 장비
 
 @unittest.skipUnless(HAVE_QT, "Qt 없음")
 class PageTests(unittest.TestCase):
+    """쪽은 화면 머리에서 고른 계정 하나의 것이다 (2026-12-17 "항상 모든 것은 선택한 계정 내에서")."""
+
     def setUp(self):
         from tests.test_loadtest_dialog import _app
 
@@ -393,32 +396,51 @@ class PageTests(unittest.TestCase):
         from smvwp.gui.recent_page import RecentPage
 
         self.page = RecentPage()
-        self.accounts = [SimpleNamespace(account_id="acc", name="proj", path=ROOT),
-                         SimpleNamespace(account_id="bk", name="pd_backup", path="/vol/bk")]
+        self.project = SimpleNamespace(account_id="acc", name="proj", path=ROOT)
+        self.backup = SimpleNamespace(account_id="bk", name="pd_backup", path="/vol/bk")
         events = [
             change(f"{ROOT}/sim", 1, 10 * GB, 110 * GB),
             change(f"{ROOT}/sim/run7", 1, 0, 92 * GB, note=changes.NOTE_NEW),
             change(f"{ROOT}/lib/big.gds", 3, 4 * GB, 24 * GB, kind=changes.KIND_FILE),
+            change(f"{ROOT}/old", 2, 30 * GB, 0, note=changes.NOTE_GONE),
             change("/vol/bk/old", 2, 30 * GB, 0, account="bk", note=changes.NOTE_GONE),
         ]
         totals = {"acc": [(iso(9), 100 * GB), (iso(1), 220 * GB)], "bk": [(iso(2), 70 * GB)]}
         self.history = recent_growth.History(changes=events, totals=totals, first_at=iso(30), loaded_at=NOW)
+        self.show(self.history, self.project)
+
+    def show(self, history, account):
         with patch("smvwp.gui.path_actions.OwnerLookup.request"):
-            self.page.show_history(self.history, self.accounts, now=NOW)
+            self.page.show_history(history, account, now=NOW)
 
     def texts(self, column):
         return [self.page.table.item(row, column).text() for row in range(self.page.table.rowCount())]
 
+    def empty_text(self):
+        """줄이 없을 때 쪽이 하는 말 - 표와 띠는 숨는다."""
+
+        self.assertTrue(self.page.table.isHidden() and self.page.band.isHidden())
+        return said(self.page)
+
     def test_a_week_of_growth_biggest_first_with_the_culprit_not_its_parent(self):
-        from smvwp.gui.recent_page import RECENT_ACCOUNT, RECENT_CHANGE, RECENT_KIND, RECENT_PATH
+        from smvwp.gui.recent_page import RECENT_CHANGE, RECENT_KIND, RECENT_PATH
 
         self.assertEqual(self.texts(RECENT_PATH), ["sim/run7", "lib/big.gds"])
-        self.assertEqual(self.texts(RECENT_ACCOUNT), ["proj", "proj"])
         self.assertEqual(self.texts(RECENT_KIND), ["폴더", "큰 파일"])
         self.assertEqual(self.texts(RECENT_CHANGE)[0], "+92.0 GB")
         self.assertIn("sim 변화의 92%", self.page.table.item(0, RECENT_PATH).toolTip())
-        self.assertIn("일주일 · 바뀐 곳 2 · 늘어난 합 +112.0 GB", self.page.caption.text())
-        self.assertIn("바깥 폴더 1개 접음", self.page.caption.text())
+        self.assertEqual(self.page.caption.text(), "바뀐 곳 2")
+        band = self.page.band
+        self.assertEqual((band.caption.text(), band.value.text()), ("일주일 사이 늘어난 합", "+112.0 GB"))
+        self.assertIn("+120.0 GB", band.sub.text())         # 계정 전체는 100 -> 220 GB
+        self.assertEqual(band.chip_texts(), ["바깥 폴더 1개 접음"])
+
+    def test_the_band_counts_each_growth_once(self):
+        events = [change(f"{ROOT}/doc", 1, 10 * GB, 30 * GB), change(f"{ROOT}/doc/a", 1, 1 * GB, 11 * GB),
+                  change(f"{ROOT}/doc/b", 1, 1 * GB, 11 * GB)]
+        self.show(recent_growth.History(changes=events, totals={}, first_at=iso(30), loaded_at=NOW), self.project)
+        self.assertEqual(self.page.caption.text(), "바뀐 곳 3")
+        self.assertEqual(self.page.band.value.text(), "+20.0 GB")
 
     def test_the_period_and_kind_buttons_are_not_cut_by_the_shrunk_check_beside_them(self):
         # 실기 '줄어든 것도 왼쪽 단추 위아래가 잘림' - 높이가 고정된 체크 상자가 줄 높이를 묶었다
@@ -452,43 +474,31 @@ class PageTests(unittest.TestCase):
         with patch("smvwp.gui.path_actions.OwnerLookup.request"):
             self.page.period.buttons[recent_growth.PERIOD_DAY].click()
             self.assertEqual(self.texts(RECENT_PATH), ["sim/run7"])
+            self.assertEqual(self.page.band.caption.text(), "하루 사이 늘어난 합")
             self.page.period.buttons[recent_growth.PERIOD_WEEK].click()
             self.page.kind.buttons["file"].click()
             self.assertEqual(self.texts(RECENT_PATH), ["lib/big.gds"])
             self.page.kind.buttons["all"].click()
             self.page.shrunk_check.setChecked(True)
         self.assertEqual(self.texts(RECENT_PATH)[-1], "old")
+        self.assertEqual(self.page.band.value.text(), "+112.0 GB", "줄어든 것을 늘어난 합에서 빼지 않는다")
 
-    def test_account_chips_say_each_accounts_change(self):
-        texts = [chip.text() for chip in self.page.account_chips]
-        self.assertIn("proj +120.0 GB", texts)
-        self.assertIn("견줄 바퀴 없음 1", texts)   # pd_backup - 첫 바퀴
-
-    def test_the_chosen_account_only_without_the_account_column(self):
+    def test_the_chosen_account_only(self):
         """2026-12-17 "항상 모든 것은 선택한 계정 내에서 - 계정 상관없이 모두 합친 값은 원하던 바가 아냐"."""
 
-        from smvwp.gui.recent_page import RECENT_ACCOUNT, RECENT_PATH
+        from smvwp.gui.recent_page import RECENT_PATH
 
         with patch("smvwp.gui.path_actions.OwnerLookup.request"):
             self.page.shrunk_check.setChecked(True)
-            self.page.show_history(self.history, self.accounts, now=NOW, account=self.accounts[1])
+        self.show(self.history, self.backup)
         self.assertEqual(self.texts(RECENT_PATH), ["old"])
-        self.assertTrue(self.page.table.isColumnHidden(RECENT_ACCOUNT))
-        self.assertTrue(self.page.caption.text().startswith("pd_backup · "))
-        texts = [chip.text() for chip in self.page.account_chips]
-        self.assertNotIn("proj +120.0 GB", texts)
+        self.assertTrue(self.page.list_title().startswith("pd_backup · "))
+        self.assertIn("/vol/bk", self.page.list_title())
+        self.assertEqual(self.page.band.value.text(), "0")
         with patch("smvwp.gui.path_actions.OwnerLookup.request"):
-            self.page.show_history(self.history, self.accounts, now=NOW, account=self.accounts[0])
+            self.page.shrunk_check.setChecked(False)
+        self.show(self.history, self.project)
         self.assertEqual(self.texts(RECENT_PATH), ["sim/run7", "lib/big.gds"])
-
-    def test_the_heading_counts_each_growth_once(self):
-        events = [change(f"{ROOT}/doc", 1, 10 * GB, 30 * GB), change(f"{ROOT}/doc/a", 1, 1 * GB, 11 * GB),
-                  change(f"{ROOT}/doc/b", 1, 1 * GB, 11 * GB)]
-        history = recent_growth.History(changes=events, totals={}, first_at=iso(30), loaded_at=NOW)
-        with patch("smvwp.gui.path_actions.OwnerLookup.request"):
-            self.page.show_history(history, self.accounts, now=NOW, account=self.accounts[0])
-        self.assertIn("바뀐 곳 3", self.page.caption.text())
-        self.assertIn("+20.0 GB", self.page.caption.text())
 
     def test_right_click_goes_to_the_accounts_growth_or_large_files(self):
         from smvwp.gui.scan_pages import TAB_GROWTH, TAB_LARGE
@@ -499,27 +509,52 @@ class PageTests(unittest.TestCase):
         self.page._open_account(1)
         self.assertEqual(chosen, [("acc", TAB_GROWTH), ("acc", TAB_LARGE)])
 
-    def test_nothing_collected_yet_says_so(self):
-        with patch("smvwp.gui.path_actions.OwnerLookup.request"):
-            self.page.show_history(recent_growth.History(loaded_at=NOW), self.accounts, now=NOW)
-        self.assertIn("아직 모은 것이 없습니다", self.page.caption.text())
-        self.assertIn("다음 스캔이 시작될 때 지난 기록으로", self.page.caption.text())
+    def test_an_empty_page_says_which_of_the_five_reasons_it_is(self):
+        """빈 표는 '아직 안 모았다 · 스캔이 없었다 · 견줄 것이 없다 · 정말 그대로다' 가 다 같아 보였다."""
+
+        self.show(recent_growth.History(loaded_at=NOW), self.project)
+        self.assertIn("아직 모은 것이 없습니다", self.empty_text())
+        self.assertIn("다음 스캔이 시작될 때 지난 기록으로", self.empty_text())
         self.assertEqual(self.page.table.rowCount(), 0)
+
+        def only(totals, events=()):
+            return recent_growth.History(changes=list(events), totals={"acc": totals}, first_at=iso(30), loaded_at=NOW)
+
+        self.show(only([(iso(20), 90 * GB), (iso(12), 100 * GB)]), self.project)
+        quiet = self.empty_text()
+        self.assertIn("끝낸 스캔이 없습니다", quiet)
+        self.show(only([(iso(2), 100 * GB)]), self.project)
+        first = self.empty_text()
+        self.assertEqual(first, i18n.t("recent.first_pass"))
+        self.show(only([(iso(9), 100 * GB), (iso(1), 100 * GB)]), self.project)
+        same = self.empty_text()
+        self.assertIn("100.0 GB", same)
+        self.show(only([(iso(9), 100 * GB), (iso(1), 70 * GB)],
+                       [change(f"{ROOT}/old", 2, 30 * GB, 0, note=changes.NOTE_GONE)]), self.project)
+        hidden = self.empty_text()
+        self.assertIn(i18n.t("recent.nothing_shown", count=1), hidden)     # '줄어든 것도' 를 켜면 보인다
+        self.show(self.history, None)
+        self.assertEqual(self.empty_text(), i18n.t("scan.select_account"))
+        self.assertEqual(len({quiet, first, same, hidden}), 4)
+        self.show(self.history, self.project)
+        self.assertTrue(self.page.empty.isHidden() and not self.page.table.isHidden())
 
     def test_older_passes_filled_from_the_folder_history_are_said_to_know_top_folders_only(self):
         self.history.changes.append(change(f"{ROOT}/doc", 5, 1 * GB, 9 * GB, note=changes.NOTE_TOP))
-        with patch("smvwp.gui.path_actions.OwnerLookup.request"):
-            self.page.show_history(self.history, self.accounts, now=NOW)
-        self.assertIn("까지는 맨 위 폴더만", self.page.caption.text())
+        self.show(self.history, self.project)
+        self.assertTrue([text for text in self.page.band.chip_texts() if "까지는 맨 위 폴더만" in text],
+                        self.page.band.chip_texts())
         from smvwp.gui.recent_page import RECENT_PATH
 
         self.assertIn("doc", self.texts(RECENT_PATH))
 
-    def test_the_report_has_one_line_per_row(self):
-        lines = self.page.report().splitlines()
-        self.assertEqual(len(lines), 3)
-        self.assertIn(f"{ROOT}/sim/run7", lines[1])
-        self.assertIn("+92.0 GB", lines[1])
+    def test_the_list_to_hand_over_has_one_line_per_row_with_the_full_path(self):
+        lines = self.page.paths.report_text().splitlines()
+        rows = [line for line in lines[1:] if f"{ROOT}/" in line]
+        self.assertEqual(len(rows), 2, lines)
+        self.assertIn(f"{ROOT}/sim/run7", rows[0])
+        self.assertIn("+92.0 GB", rows[0])
+        self.assertTrue(lines[0].startswith("proj · "), lines[0])
 
     def test_the_scan_tab_has_it_right_after_the_summary(self):
         from smvwp.gui.scan_pages import TAB_KEYS, TAB_RECENT, TAB_SUMMARY

@@ -62,6 +62,7 @@ ICONS: Dict[str, str] = {
     "shield": '<path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.2 7.5 9.5 4.4-1.3 7.5-4.9 7.5-9.5V6z"/><path d="m8.8 12.2 2.3 2.3 4.2-4.6"/>',
     "bars": '<path d="M4 20h16"/><path d="M7 16v-4"/><path d="M12 16V7"/><path d="M17 16v-7"/>',
     "noentry": '<circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/>',
+    "save": '<path d="M12 4v11"/><path d="m7.5 10.8 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/>',
     "listcheck": ('<path d="m3.5 7 1.8 1.8L8.5 5.5"/><path d="m3.5 15 1.8 1.8 3.2-3.3"/>'
                   '<path d="M12 7h8.5"/><path d="M12 15h8.5"/>'),
 }

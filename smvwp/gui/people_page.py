@@ -20,17 +20,13 @@ from typing import List, Optional
 
 from ..qt.QtCore import Qt, QTimer
 from ..qt.QtGui import QColor
-from ..qt.QtWidgets import (
-    QHBoxLayout,
-    QHeaderView,
-    QPushButton,
-    QTableWidgetItem,
-    QWidget,
-)
+from ..qt.QtWidgets import QTableWidgetItem, QVBoxLayout, QWidget
 
 from .. import formatting, i18n, people
 from . import dialogs, path_actions, theme, visuals, widgets
-from .page_parts import fit_table, page_box, page_caption, page_table, stack_parts
+from .fold_row import FoldingButton, FoldRow
+from .page_parts import TablePage, fit_table, list_title, page_caption, page_table, root_note, stack_parts
+from .table_fit import BAR, HIDE, ColumnFit
 
 PEOPLE_COLUMN_KEYS = ["owners.col.name", "people.col.total", "owners.col.delta",
                       "people.col.accounts", "people.col.old"]
@@ -47,42 +43,36 @@ PEOPLE_ROWS_SHOWN = 8
 NAME_ROLE = Qt.UserRole + 50
 
 
-class PeoplePage(QWidget):
+class PeoplePage(TablePage):
+    EMPTY_ICON = "users"
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        layout = page_box(self)
         self.stack = visuals.ShareStack()
         self.band = visuals.SummaryBand(self.stack)
-        self.band.setVisible(False)
-        layout.addWidget(self.band)
 
-        row = QHBoxLayout()
-        row.setSpacing(6)
+        row = FoldRow(keep=path_actions.CAPTION_LEAST)
         self.caption = page_caption()
         self.caption.setToolTip(i18n.t("people.tip", days=people.OLD_DAYS))
         row.addWidget(self.caption, 1)
-        self.one_btn = QPushButton(i18n.t("people.btn.one"))
+        self.one_btn = FoldingButton("user", i18n.t("people.btn.one"))
         self.one_btn.setProperty("role", "open")
         self.one_btn.setToolTip(i18n.t("people.btn.one_tip", count=people.TOP_SHOWN))
         self.one_btn.clicked.connect(lambda: self.show_report(everyone=False))
-        self.all_btn = QPushButton(i18n.t("people.btn.all"))
+        self.all_btn = FoldingButton("users", i18n.t("people.btn.all"))
         self.all_btn.setProperty("role", "open")
         self.all_btn.setToolTip(i18n.t("people.btn.all_tip", count=people.TOP_SHOWN))
         self.all_btn.clicked.connect(lambda: self.show_report(everyone=True))
         row.addWidget(self.one_btn)
         row.addWidget(self.all_btn)
-        layout.addLayout(row)
 
         table = page_table(len(PEOPLE_COLUMN_KEYS))
-        header = table.horizontalHeader()
-        header.setSectionResizeMode(PEOPLE_NAME, QHeaderView.ResizeToContents)
-        for column, width in ((PEOPLE_TOTAL, 170), (PEOPLE_DELTA, 150)):
-            header.setSectionResizeMode(column, QHeaderView.Interactive)
-            table.setColumnWidth(column, width)
-        header.setSectionResizeMode(PEOPLE_ACCOUNTS, QHeaderView.Stretch)
-        header.setSectionResizeMode(PEOPLE_OLD, QHeaderView.ResizeToContents)
         self.cells = widgets.ChangeBarDelegate(table)
         table.setItemDelegate(self.cells)
+        # 이름은 짧다 - 남는 폭은 막대가 받아야 이름과 숫자가 멀어지지 않는다.
+        ColumnFit(table, PEOPLE_NAME, folds=[
+            (PEOPLE_ACCOUNTS, 200), (PEOPLE_TOTAL, BAR), (PEOPLE_OLD, HIDE), (PEOPLE_DELTA, HIDE)],
+            grow={PEOPLE_DELTA: 260, PEOPLE_TOTAL: 2000}, most={PEOPLE_ACCOUNTS: 420})
         table.setSortingEnabled(True)
         table.currentCellChanged.connect(lambda *_: self._show_spots())
         # 계정별 몫은 앞(큰 계정)이 중요하다 - 가운데를 줄이면 숫자가 잘린다.
@@ -90,26 +80,29 @@ class PeoplePage(QWidget):
         self.table = table
         # 위에 사람, 아래에 고른 사람의 정리 대상 - 좌우로 나누면 작은 창(886px)에서 두 표
         # 모두 옆으로 밀렸다. 사람 표는 줄 수에 맞추되 `PEOPLE_ROWS_SHOWN` 줄까지.
+        tables = QWidget()
+        tables.setObjectName("subPage")
+        layout = QVBoxLayout(tables)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
         layout.addWidget(table)
         self.spots_caption = page_caption()
         layout.addWidget(self.spots_caption)
         spots = page_table(len(SPOT_COLUMN_KEYS))
-        header = spots.horizontalHeader()
-        for column in (SPOT_KIND, SPOT_ACCOUNT, SPOT_AGE):
-            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(SPOT_PATH, QHeaderView.Stretch)
-        header.setSectionResizeMode(SPOT_SIZE, QHeaderView.Interactive)
-        spots.setColumnWidth(SPOT_SIZE, 150)
         spots.setItemDelegate(widgets.ChangeBarDelegate(spots))
+        ColumnFit(spots, SPOT_PATH, folds=[(SPOT_SIZE, BAR), (SPOT_AGE, HIDE), (SPOT_ACCOUNT, HIDE), (SPOT_KIND, HIDE)],
+                  grow={SPOT_SIZE: 220})
         spots.setSortingEnabled(True)
         self.spots = spots
         layout.addWidget(spots, 1)
         layout.addStretch(0)
+        self.put(self.band, row, tables)
 
         # 아래 표 - 두 번 누르면 터미널, 오른쪽 버튼으로 경로 복사. 이미 한 사람 것이라
         # 주인 칸은 없다.
         self.spot_paths = path_actions.PathTable(
-            spots, SPOT_PATH, None, title=self.spots_caption.text,
+            spots, SPOT_PATH, None,
+            title=lambda: list_title(self.scope, self.spots_caption.text(), self._root),
             file_stem=lambda: f"smvwp_people_{self.selected_name() or ''}")
         self.lookup = path_actions.OwnerLookup(self)
         self.lookup.found.connect(self._on_found)
@@ -187,16 +180,10 @@ class PeoplePage(QWidget):
         everyone = self.people
         sized = [who for who in everyone if who.total_kb]
         if not everyone:
-            band.setVisible(False)
-            self.caption.setText(i18n.t("people.none"))
-            self.one_btn.setEnabled(False)
-            self.all_btn.setEnabled(False)
+            self.say_empty(i18n.t("people.none"))
             return
-        self.one_btn.setEnabled(True)
-        self.all_btn.setEnabled(True)
-        self.caption.setText(i18n.t("people.caption_account", account=self.scope) if self.scope
-                             else i18n.t("people.caption", count=len(self._accounts)))
-        band.setVisible(True)
+        self.show_body()
+        self.caption.setText(i18n.t("people.caption"))
         band.caption.setText(i18n.t("people.band.title"))
         total = sum(who.total_kb for who in sized)
         top = sized[0] if sized else everyone[0]
@@ -275,10 +262,9 @@ class PeoplePage(QWidget):
         if table.rowCount():
             table.setCurrentCell(chosen, PEOPLE_NAME)
         table.blockSignals(False)
-        path_actions.fit_text_column(table, PEOPLE_TOTAL, widgets.CellDelegate.BAR_MIN + 10)
-        path_actions.fit_text_column(table, PEOPLE_DELTA)
         fit_table(table, PEOPLE_ROWS_SHOWN)
 
+    @widgets.holding(lambda self: self.spots)
     def _show_spots(self) -> None:
         spots_table = self.spots
         spots_table.setSortingEnabled(False)
@@ -286,17 +272,16 @@ class PeoplePage(QWidget):
         who = self.selected_person()
         if who is None:
             self.spots_caption.setText("")
+            self.spots_caption.set_tail("")
             fit_table(spots_table)
             return
         if not who.spots:
             self.spots_caption.setText(i18n.t("people.spots.none", name=who.name))
             fit_table(spots_table)
             return
-        caption = i18n.t("people.spots.caption", name=who.name, count=len(who.spots))
         root = self._root
-        if root:
-            caption += "  ·  " + i18n.t("scan.paths_under", root=root)
-        self.spots_caption.setText(caption)
+        self.spots_caption.setText(i18n.t("people.spots.caption", name=who.name, count=len(who.spots)))
+        self.spots_caption.set_tail(root_note(root))
         biggest = who.spots[0].size_kb or 1
         spots_table.setRowCount(len(who.spots))
         for row, spot in enumerate(who.spots):
@@ -317,7 +302,6 @@ class PeoplePage(QWidget):
             spots_table.setItem(row, SPOT_SIZE, size)
             spots_table.setItem(row, SPOT_AGE, path_actions.age_item(spot.path, spot.mtime))
         widgets.sort_rows(spots_table, SPOT_SIZE)
-        path_actions.fit_text_column(spots_table, SPOT_SIZE, widgets.CellDelegate.BAR_MIN + 10)
         fit_table(spots_table)
 
     # -- 리포트 --

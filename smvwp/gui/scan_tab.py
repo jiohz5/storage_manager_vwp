@@ -833,7 +833,7 @@ class ScanTab(QFrame):
                     self._get_config().settings.detail_scan_cold_days,
                     tuple((item.account_id, item.name) for item in self._get_config().accounts))
         if index == TAB_ACCOUNTS:
-            return (snapshot, self._get_config().accounts, getattr(self, "_running", False))
+            return (snapshot, self._get_config().accounts, getattr(self, "_running", False), self.overview)
         # 요약 · 최근 늘어난 곳 - 고른 계정이 바뀌면 다시 그린다.
         return (snapshot, self._get_config().settings, self.scan_account_combo.currentData())
 
@@ -859,7 +859,7 @@ class ScanTab(QFrame):
             self._refresh_digest(self._scan_snapshot)
         elif index == TAB_ACCOUNTS:
             self.accounts_page.show_accounts(
-                self._scan_snapshot, self._get_config().accounts, getattr(self, "_running", False))
+                self._scan_snapshot, self._get_config().accounts, getattr(self, "_running", False), self.overview)
         elif index == TAB_GROWTH:
             self._refresh_growth_table()
         elif index == TAB_LARGE:
@@ -876,8 +876,7 @@ class ScanTab(QFrame):
             self.verify_page.show_runs(self._scan_snapshot, self._get_config().accounts,
                                        self._selected_account())
         elif index == TAB_RECENT:
-            self.recent_page.show_history(getattr(self._scan_snapshot, "recent", None),
-                                          self._get_config().accounts, account=self._selected_account())
+            self.recent_page.show_history(getattr(self._scan_snapshot, "recent", None), self._selected_account())
         elif index == TAB_UNREAD:
             account = self._selected_account()
             self.unread_page.show_account(

@@ -250,6 +250,17 @@ class Overview:
         return min(candidates, key=lambda item: item.last_completed_at)
 
 
+def time_by_account(overview: Optional["Overview"]) -> "tuple[List[tuple], float]":
+    """계정마다 이번 바퀴에 든 시간과 모두 다 재는 데 드는 시간 `([(계정, 초), ...], 초)` - `percent` 를 조각으로 나눈 것이다.
+    시간을 모르면 디렉터리 수로."""
+
+    visible = [item for item in (overview.accounts if overview is not None else ()) if item.state != UNSEEN]
+    whole = sum(item.full_seconds for item in visible)
+    if whole <= 0:
+        return [(item, item.done_dirs) for item in visible], sum(item.total_dirs for item in visible)
+    return [(item, item.fraction * item.full_seconds) for item in visible], whole
+
+
 def percent_text(overview: Optional["Overview"]) -> str:
     """한 바퀴 몇 % - 잴 계정이 없으면 '-'."""
 

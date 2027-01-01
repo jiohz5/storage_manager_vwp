@@ -26,7 +26,6 @@ from ..qt.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QPushButton,
     QSizePolicy,
@@ -37,10 +36,13 @@ from ..qt.QtWidgets import (
 
 from .. import access_why, formatting, i18n, partial_read, raw_names, unread
 from ..scheduler import ThreadWorker
-from . import path_actions, theme, visuals, widgets
+from . import path_actions, shell, theme, visuals, widgets
+from .empty_state import EmptyState
 from .overview_widgets import Chip
+from .page_parts import fit_table
 from .paint_guard import safe_paint
 from .shell import Segmented
+from .table_fit import HIDE, ColumnFit
 
 logger = logging.getLogger(__name__)
 
@@ -256,6 +258,7 @@ class WhyPanel(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("card")
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)     # 표가 짧을 때 남는 높이로 부풀지 않게
         box = QVBoxLayout(self)
         box.setContentsMargins(14, 10, 14, 10)
         box.setSpacing(6)
@@ -385,6 +388,8 @@ class UnreadPage(QWidget):
         self.note.setObjectName("caption")
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
+        self.empty = EmptyState("noentry", shell.SCAN)      # 아직 한 번도 안 잰 계정
+        layout.addWidget(self.empty, 1)
 
         self.body = QWidget()
         self.body.setObjectName("subPage")
@@ -400,20 +405,17 @@ class UnreadPage(QWidget):
         row.addWidget(self.groups)
         row.addStretch(1)
         table = widgets.read_only_table(len(COLUMN_KEYS), row_height=32, stretch_column=None)
-        header = table.horizontalHeader()
-        header.setSectionResizeMode(COL_PATH, QHeaderView.Stretch)
-        for column in (COL_STAGE, COL_OWNER, COL_MODE):
-            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(COL_REASON, QHeaderView.Interactive)
-        table.setColumnWidth(COL_REASON, 260)
-        header.sectionClicked.connect(self._on_header)
+        table.horizontalHeader().sectionClicked.connect(self._on_header)
         self.cells = widgets.CellDelegate(table)
         table.setItemDelegate(self.cells)
+        ColumnFit(table, COL_PATH, folds=[
+            (COL_REASON, 200), (COL_MODE, HIDE), (COL_OWNER, HIDE), (COL_REASON, HIDE), (COL_STAGE, HIDE)],
+            most={COL_REASON: 340})
         self.table = table
         self.paths = path_actions.PathTable(
             table, COL_PATH, COL_OWNER, title=self.list_title,
             file_stem=lambda: f"smvwp_{self._account.name if self._account else ''}_unread")
-        body.addLayout(self.paths.bar(lead))
+        body.addWidget(self.paths.bar(lead))
         self.folder_row = QHBoxLayout()
         self.folder_row.setSpacing(10)
         self.folder_label = QLabel()
@@ -425,6 +427,7 @@ class UnreadPage(QWidget):
         body.addWidget(table, 1)
         self.why = WhyPanel()
         body.addWidget(self.why)
+        body.addStretch(0)
         table.itemSelectionChanged.connect(self._on_row)
         layout.addWidget(self.body, 1)
         layout.addStretch(0)
@@ -537,13 +540,14 @@ class UnreadPage(QWidget):
         account, listing = self._account, self._listing
         scanned = listing is not None or getattr(self._entry, "last_completed_generation", None) is not None \
             or bool(getattr(self._entry, "baseline_total", 0) or getattr(self._entry, "unavailable_reason", None))
-        self.band.setVisible(account is not None and scanned)
+        known = account is not None and scanned
+        self.band.setVisible(known)
+        self.empty.setVisible(not known)
         found = bool(listing is not None and listing.places)
         self.body.setVisible(found)
-        if account is None or not scanned:
-            self.note.setText(i18n.t("scan.select_account") if account is None
-                              else i18n.t("scan.no_baseline", account=account.name))
-            self.note.setVisible(True)
+        if not known:
+            self.note.setVisible(False)
+            self.empty.say_line(i18n.t("scan.select_account" if account is None else "scan.no_baseline"))
             return
         self._draw_band()
         if found and not (keep_rows and self.shown):
@@ -698,6 +702,7 @@ class UnreadPage(QWidget):
         if not self._sort_touched:
             table.sortItems(COL_STAGE, Qt.AscendingOrder)      # 정렬 값이 곧 `unread.arranged` 의 차례다
         table.blockSignals(False)
+        fit_table(table)
         self._choose(chosen)
 
     def _fill_row(self, row: int, place: unread.Place, root: str) -> None:

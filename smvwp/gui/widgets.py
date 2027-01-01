@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import functools
+import heapq
 import re
 from typing import List, Optional
 
 from ..qt import sip
-from ..qt.QtCore import QEasingCurve, QEvent, QObject, QRectF, QSize, Qt, QVariantAnimation, pyqtSignal
+from ..qt.QtCore import (
+    QEasingCurve, QEvent, QModelIndex, QObject, QRectF, QSize, Qt, QVariantAnimation, pyqtSignal,
+)
 from ..qt.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter, QSyntaxHighlighter, QTextCharFormat, QTextFormat
 from ..qt.QtWidgets import (
     QApplication,
@@ -19,6 +22,7 @@ from ..qt.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QPlainTextEdit,
     QSizePolicy,
     QStyle,
     QStyledItemDelegate,
@@ -101,11 +105,13 @@ class ElidedLabel(QLabel):
     머리줄처럼 옆 단추들과 폭을 나눠 쓰는 자리에서 긴 경고 문장이 단추를 밀어내거나
     중간에서 잘려 뜻이 끊기지 않게 한다. `text()` 는 줄이기 전 전체를 돌려준다.
 
-    `whole` 이면 다 들어갈 때만 쓴다 - 있으면 좋은 짧은 말('오늘 밤 · 3번째')은 '오늘…' 로 남기지 않는다."""
+    `whole` 이면 다 들어갈 때만 쓴다 - 있으면 좋은 짧은 말('오늘 밤 · 3번째')은 '오늘…' 로 남기지 않는다.
+    `set_tail` 로 준 덧말도 다 들어갈 때만 뒤에 붙는다 (표 위 설명의 '경로는 … 기준') - 못 붙으면 툴팁이 말한다.
+    `setToolTip` 으로 준 설명은 줄인 글 뒤에 이어 보인다."""
 
     def __init__(self, text: str = "", parent=None, natural_max: int = 0, whole: bool = False):
         super().__init__(parent)
-        self._full = ""
+        self._full = self._tip = self._tail = ""
         self._whole = whole
         # 폭은 남는 만큼만 쓴다 - 글 길이가 머리줄 폭을 정하지 않게. `natural_max` 를 주면
         # 자리가 있을 때는 글 전체(그 폭까지)를 바라고, 모자라면 0 까지 줄어 먼저 양보한다.
@@ -137,6 +143,14 @@ class ElidedLabel(QLabel):
     def text(self) -> str:
         return self._full
 
+    def set_tail(self, tail: str) -> None:
+        self._tail = tail or ""
+        self._elide()
+
+    def setToolTip(self, tip: str) -> None:  # noqa: N802 - Qt 규약
+        self._tip = tip or ""
+        self._elide()
+
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._elide()
@@ -153,8 +167,11 @@ class ElidedLabel(QLabel):
         if shown != self._full and (
                 self._whole or self.width() < metrics.horizontalAdvance(self._full[:3] + "…")):
             shown = ""
-        QLabel.setText(self, shown)
-        self.setToolTip(self._full if shown != self._full else "")
+        fits = shown == self._full and metrics.horizontalAdvance(self._full + self._tail) <= self.width()
+        QLabel.setText(self, self._full + self._tail if fits else shown)
+        left_out = ((self._full if shown != self._full and self._full not in self._tip else "")
+                    + ("" if fits else self._tail)).strip(" ·")
+        QLabel.setToolTip(self, "\n\n".join(part for part in (left_out, self._tip) if part))
 
 
 class SizedLabel(QLabel):
@@ -443,7 +460,7 @@ def dress_fixed(view, size: int = 0) -> None:
     앱 스타일시트의 글꼴이 위젯 글꼴을 덮으므로 위젯에 직접 준다."""
 
     view.setReadOnly(True)
-    view.setLineWrapMode(type(view).NoWrap)
+    view.setLineWrapMode(QPlainTextEdit.NoWrap)
     view.setStyleSheet(f"font-family: {theme.FIXED_FAMILY}; font-size: {size or theme.FONT_CAPTION + 1}px;")
     view.ensurePolished()
     view.hangul = HangulCells(view)
@@ -480,6 +497,8 @@ class TableHold:
 
     def __init__(self, table: QTableWidget):
         self.table = table
+        self._outer = not getattr(table, "being_filled", False)
+        table.being_filled = True
         header = table.horizontalHeader()
         self.sorting = table.isSortingEnabled()
         self.fitted = [column for column in range(header.count())
@@ -503,6 +522,11 @@ class TableHold:
         # 정렬은 켜져 있던 것만 되살린다 - 채우는 쪽이 안에서 켰으면 그대로 둔다.
         if self.sorting and not self.table.isSortingEnabled():
             self.table.setSortingEnabled(True)
+        if self._outer:
+            self.table.being_filled = False
+            fit = getattr(self.table, "column_fit", None)
+            if fit is not None:
+                fit.now()      # 칸 폭 나누기 (`table_fit.ColumnFit`) - 다 채운 뒤에 한 번
 
     def __enter__(self) -> "TableHold":
         return self
@@ -638,19 +662,35 @@ def paint_chip(painter, left: float, middle: float, text: str, kind: str,
 # 색은 단위마다 다른 색조 (`theme.CHIPS` 의 unit_*).
 UNIT_LED = re.compile(r"^[+-]?\d[\d,.]*\s(?:KB|MB|GB|TB|PB)\b")
 UNIT_LAST = re.compile(r"\d\s(?:KB|MB|GB|TB|PB)$")
+UNIT_MIDDLE = re.compile(r" · [+-]?\d[\d,.]*\s(?:KB|MB|GB|TB|PB)\s")
 UNIT_INSIDE = re.compile(r"(?<=\d)\s(KB|MB|GB|TB|PB)\b")
 UNIT_KINDS = {"KB": "unit_kb", "MB": "unit_mb", "GB": "unit_gb", "TB": "unit_tb", "PB": "unit_pb"}
 UNIT_HEIGHT = 15
 UNIT_GAP = 4
 
 
+def text_bulk(text: str) -> int:
+    """글이 차지하는 자리의 어림 - 한글은 두 칸이다. 긴 것만 골라 정말로 재려고 쓴다 (칸마다 재면 300줄 표에 수십 ms)."""
+
+    return len(text.encode("euc-kr", "replace"))
+
+
+def chip_width(text: str, font, height: float = 20) -> float:
+    """`paint_chip` 이 그 글로 그리는 폭."""
+
+    bold = QFont(font)
+    bold.setPixelSize(theme.FONT_CAPTION if height >= 18 else theme.FONT_CAPTION - 1)
+    bold.setBold(True)
+    return QFontMetrics(bold).horizontalAdvance(text) + (18 if height >= 18 else 12)
+
+
 def unit_pieces(text) -> Optional[List[tuple]]:
     """크기 글을 `[(글, 단위), ...]` 로 - 단위마다 알약이 된다. 크기 글이 아니면 None.
 
-    크기로 시작하거나 크기로 끝나는 글이다. 뒤에 말이 붙은 칸(`'22.0 TB · 그 뒤 +40.0 GB · df 16.1 TB'`)은 전에 마지막
+    크기로 시작하거나 끝나거나, 가운뎃점 뒤에 크기가 서는 글이다 (`'drc.sum · 1.2 GB 외 2'`). 뒤에 말이 붙은 칸(`'22.0 TB · 그 뒤 +40.0 GB · df 16.1 TB'`)은 전에 마지막
     단위만 알약이 되어 앞의 큰 값이 묻혔고, 말로 끝나면(`'900 GB · 그 뒤 변화 없음'`) 알약이 없었다 (2026-12-30)."""
 
-    if not isinstance(text, str) or not (UNIT_LED.match(text) or UNIT_LAST.search(text)):
+    if not isinstance(text, str) or not (UNIT_LED.match(text) or UNIT_LAST.search(text) or UNIT_MIDDLE.search(text)):
         return None
     pieces, start = [], 0
     for match in UNIT_INSIDE.finditer(text):
@@ -743,10 +783,97 @@ class CellDelegate(QStyledItemDelegate):
     PAD = 8
     BAR_HEIGHT = 6
     BAR_MIN = 48
+    BAR_GAP = 10
+    CHIP_GAP = 8
+    SPARK_LEAST = 64
+    LONGEST = 6        # 정말로 재 보는 긴 글의 수 (`text_bulk` 로 고른다)
+    # 좁은 표에서 칸을 접는 법 (`table_fit.ColumnFit` 이 `folds` 에 적는다)
+    NO_BAR, NO_WORDS = "bar", "words"
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.scale = 0
+        self.folds = {}         # 칸 -> 접은 법
+        self._model = None      # 막대 옆 글의 폭(`_beside`)을 잰 표
+        self._beside = {}
+
+    # -- 폭 재기 (`table_fit.ColumnFit`) --
+    def natural_width(self, index, font, how: str = "") -> int:
+        """그 칸을 줄이지 않고 그리는 데 드는 폭 - `paint` 가 늘어놓는 차례대로 더한다. `how` 는 접는 법."""
+
+        text, chip = index.data(Qt.DisplayRole) or "", index.data(self.CHIP_ROLE)
+        width = 2.0 * self.PAD
+        if chip:
+            width += chip_width(chip[0], font)
+            if chip[0] == text or how == self.NO_WORDS:
+                text = ""
+            elif text:
+                width += self.CHIP_GAP
+        if text:
+            width += self._text_width(index, text, font)
+            if index.data(self.BAR_ROLE) and how != self.NO_BAR:
+                width += self.BAR_MIN + self.BAR_GAP
+        if index.data(self.SPARK_ROLE):
+            width = max(width, self.SPARK_LEAST + 2 * self.PAD)
+        return int(width) + 3
+
+    def _text_width(self, index, text: str, font) -> float:
+        if index.data(self.PATH_ROLE):
+            strong = QFont(font)
+            strong.setBold(True)
+            plain, bold = QFontMetrics(QFont(font)).horizontalAdvance, QFontMetrics(strong).horizontalAdvance
+            return path_fit.width(path_fit.fit(text, float("inf"), plain), plain, bold)
+        pieces = None if index.data(self.OWNER_ROLE) else unit_pieces(text)
+        width = sized_width(pieces, font) if pieces is not None else QFontMetrics(QFont(font)).horizontalAdvance(text)
+        if index.data(self.OWNER_ROLE) and is_person(text):
+            width += OWNER_PAD * 2 + OWNER_DOT + OWNER_GAP
+        return width
+
+    def bar_track(self, rect: QRectF, index, text: str, font) -> QRectF:
+        """막대가 깔릴 길 - 한 칸(열)에서는 어느 줄이나 같은 길이다.
+
+        줄마다 제 글이 쓰고 남은 만큼이면 길이 저마다 달라, 꽉 찬 `1.2 TB` 의 막대가 꽉 찬 `900.0 GB` 보다 짧았다 - 막대를
+        견주려고 나란히 세운 것인데 견줄 수 없었다 (2027-01)."""
+
+        room = max(self._text_width(index, text, font), self._widest_beside_bars(index, font))
+        return QRectF(rect.left(), rect.center().y() - self.BAR_HEIGHT / 2,
+                      max(0.0, rect.width() - room - self.BAR_GAP), self.BAR_HEIGHT)
+
+    def _widest_beside_bars(self, index, font) -> float:
+        """그 열에서 막대 옆에 서는 가장 긴 글의 폭. 표가 바뀔 때까지 기억한다."""
+
+        model = index.model()
+        if model is not self._model:
+            self._watch(model)
+        column = index.column()
+        if column not in self._beside:
+            longest = heapq.nlargest(self.LONGEST, self._beside_bars(model, column), key=lambda found: found[0])
+            self._beside[column] = max((self._text_width(at, text, font) for _bulk, _row, text, at in longest), default=0.0)
+        return self._beside[column]
+
+    def _beside_bars(self, model, column: int):
+        """막대가 있는 칸마다 `(글의 부피, 번호, 글, 자리)` - 나무 표는 펼쳐 읽어 둔 가지까지."""
+
+        parents, number = [QModelIndex()], 0
+        while parents:
+            parent = parents.pop()
+            for row in range(model.rowCount(parent)):
+                at = model.index(row, column, parent)
+                text = at.data(Qt.DisplayRole)
+                if text and at.data(self.BAR_ROLE):
+                    number += 1
+                    yield text_bulk(text), number, text, at
+                child = at if column == 0 else model.index(row, 0, parent)
+                if model.rowCount(child):      # `hasChildren` 은 표 모델에서 부를 수 없다 (PyQt 는 사유 메서드로 본다)
+                    parents.append(child)
+
+    def _watch(self, model) -> None:
+        self._model, self._beside = model, {}
+        for changed in (model.dataChanged, model.rowsInserted, model.rowsRemoved, model.modelReset):
+            changed.connect(self._forget_widths)
+
+    def _forget_widths(self, *_args) -> None:
+        self._beside.clear()
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt 규약
         size = super().sizeHint(option, index)
@@ -815,6 +942,9 @@ class CellDelegate(QStyledItemDelegate):
         if chip and chip[0] == text:
             # 알약이 칸의 말 전부면 알약만 그린다 (`지난번 못 잼`, `목록에 없던 파일`).
             text = ""
+        fold = self.folds.get(index.column())
+        if chip and fold == self.NO_WORDS:
+            text = ""      # 좁아서 말은 접었다 - 툴팁에 있다
         if chip:
             chip_text, kind = chip
             height = max(14.0, min(20.0, opt.rect.height() - 4.0))
@@ -826,7 +956,7 @@ class CellDelegate(QStyledItemDelegate):
                 paint_chip(painter, rect.right() - width, middle, chip_text, kind, height)
             else:
                 width = paint_chip(painter, rect.left(), middle, chip_text, kind, height)
-                rect.setLeft(rect.left() + width + 8)
+                rect.setLeft(rect.left() + width + self.CHIP_GAP)
 
         painter.setFont(opt.font)
         brush = index.data(Qt.ForegroundRole)
@@ -835,11 +965,8 @@ class CellDelegate(QStyledItemDelegate):
         bar = index.data(self.BAR_ROLE)
         if bar and text:
             fraction, kind = bar
-            pieces = unit_pieces(text)
-            text_width = metrics.horizontalAdvance(text) if pieces is None else sized_width(pieces, opt.font)
-            track = QRectF(rect.left(), middle - self.BAR_HEIGHT / 2,
-                           max(0.0, rect.width() - text_width - 10), self.BAR_HEIGHT)
-            if track.width() >= 12:
+            track = self.bar_track(rect, index, text, opt.font)
+            if track.width() >= 12 and fold != self.NO_BAR:
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(QColor(theme.BORDER))
                 painter.drawRoundedRect(track, 3, 3)
@@ -849,10 +976,10 @@ class CellDelegate(QStyledItemDelegate):
                     painter.drawRoundedRect(
                         QRectF(track.left(), track.top(), max(filled, self.BAR_HEIGHT),
                                track.height()), 3, 3)
-            rect.setLeft(rect.right() - text_width)
+            rect.setLeft(rect.right() - min(rect.width(), self._text_width(index, text, opt.font)))
             right = True
 
-        if text and index.data(self.PATH_ROLE) and "/" in text:
+        if text and index.data(self.PATH_ROLE):
             self._paint_path(painter, rect, text, opt.font, ink)
         elif text and index.data(self.OWNER_ROLE) and is_person(text):
             paint_owner(painter, rect, text, opt.font, ink, right)
@@ -1006,6 +1133,11 @@ class UnitDelegate(CellDelegate):
             return False
         return unit_pieces(index.data(Qt.DisplayRole)) is not None or any(
             index.data(role) for role in self._ROLES)
+
+    def natural_width(self, index, font, how: str = "") -> int:
+        width = CellDelegate.natural_width(self, index, font, how)
+        # Qt 가 그리는 칸은 글 양옆에 초점 여백을 더 둔다 (`PM_FocusFrameHMargin`)
+        return width if self._ours(index) else width + 8
 
     def paint(self, painter, option, index) -> None:
         if self._ours(index):

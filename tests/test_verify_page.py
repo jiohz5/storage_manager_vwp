@@ -16,6 +16,7 @@ except ImportError:  # pragma: no cover - Qt 없는 환경
     HAVE_QT = False
 
 from smvwp import i18n
+from tests.support import said
 
 _APP = None
 
@@ -83,7 +84,7 @@ class VerifyPageTests(unittest.TestCase):
         self.assertEqual(self.page.band.sub.text(), "proj")
         self.page.show_runs(snapshot(), ACCOUNTS, ACCOUNTS[2])
         self.assertEqual(table.rowCount(), 0)
-        self.assertIn("old", self.page.caption.text())
+        self.assertEqual(said(self.page), i18n.t("verify.none"))
 
     def test_the_kind_filter_narrows_the_rows(self):
         self.page.show_runs(snapshot(), ACCOUNTS)
@@ -100,7 +101,7 @@ class VerifyPageTests(unittest.TestCase):
     def test_nothing_collected_says_why(self):
         self.page.show_runs(SimpleNamespace(accounts=[]), ACCOUNTS)
         self.assertEqual(self.page.table.rowCount(), 0)
-        self.assertEqual(self.page.caption.text(), i18n.t("verify.none"))
+        self.assertEqual(said(self.page), i18n.t("verify.none"))
 
     def test_showing_a_result_reads_only_the_newest_result_file(self):
         self.page.show_runs(snapshot(), ACCOUNTS)

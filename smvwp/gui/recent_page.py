@@ -1,13 +1,13 @@
 """상세 스캔 '최근 늘어난 곳' - 하루 · 일주일 · 한 달 사이 크기를 바꾼 폴더 · 큰 파일 (2026-12-16).
 
 사용자 "며칠 새에 늘어난 용량을 추적하고 싶은데, 최근 용량 증가 요인을 1일 · 1주 · 1달 정도로
-추려서 큰 파일이건 큰 폴더건 변화를 준 항목을 따로 보게". 상세 스캔 탭에서는 화면 머리에서 고른 계정
-하나 (2026-12-17 사용자 "항상 모든 것은 선택한 계정 내에서 - 계정 상관없이 모두 합친 값은 원하던 바가
-아냐") - 계정 칸은 숨고 제목 앞에 계정 이름. 계정을 안 넘기면(시험) 받은 계정 전부.
+추려서 큰 파일이건 큰 폴더건 변화를 준 항목을 따로 보게". 화면 머리에서 고른 계정 하나의 것이다
+(2026-12-17 사용자 "항상 모든 것은 선택한 계정 내에서 - 계정 상관없이 모두 합친 값은 원하던 바가 아냐").
 
-- 위: 기간(하루 · 일주일 · 한 달) · 종류(전체 · 폴더 · 큰 파일) · '줄어든 것도'.
-- 계정 알약: 기간 안 마지막 바퀴와 기간 앞 마지막 바퀴의 잰 합 차이 (폴더 이력) - 늘어난 순.
-- 표: 종류 알약 · 계정 · 경로 · 주인 · 지금 크기 · 변화(막대, 전 -> 지금은 툴팁) · 견준 때.
+- 맨 위: 기간(하루 · 일주일 · 한 달) · 종류(전체 · 폴더 · 큰 파일) · '줄어든 것도'.
+- 띠: 그 사이 늘어난 합(안쪽 것을 두 번 세지 않는다)과 무엇이 늘렸나 막대, 계정 전체의 전 -> 지금. 알아 둘 것(접은
+  폴더, 언제부터 모았나)은 알약으로.
+- 표: 종류 알약 · 경로 · 주인 · 지금 크기 · 변화(막대, 전 -> 지금은 툴팁) · 견준 때.
   안쪽 한 곳이 바깥 폴더 변화의 대부분이면 바깥은 접는다 (`recent_growth.fold`) - 그 줄 툴팁에
   '어느 폴더 변화의 몇 %'. 두 번 누르면 그 자리에서 터미널, 오른쪽 버튼으로 그 계정의 용량
   변화 · 큰 파일 탭 (`chosen`).
@@ -16,31 +16,25 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from ..qt.QtCore import Qt, pyqtSignal
 from ..qt.QtGui import QColor
-from ..qt.QtWidgets import (
-    QCheckBox,
-    QHBoxLayout,
-    QHeaderView,
-    QLabel,
-    QTableWidgetItem,
-    QVBoxLayout,
-    QWidget,
-)
+from ..qt.QtWidgets import QCheckBox, QHBoxLayout, QTableWidgetItem
+
 from .. import formatting, i18n, recent_growth
 from ..scan_store import changes as changes_module
-from . import path_actions, theme, widgets
-from .overview_widgets import Chip
+from . import path_actions, theme, visuals, widgets
+from .page_parts import (
+    TAB_GROWTH, TAB_LARGE, TablePage, fit_table, list_title, page_caption, page_table, root_note, stack_parts,
+)
 from .shell import Segmented
+from .table_fit import HIDE, ColumnFit
 
-RECENT_COLUMN_KEYS = ["recent.col.kind", "recent.col.account", "recent.col.path", "recent.col.owner",
-                      "recent.col.size", "recent.col.change", "recent.col.span"]
-(RECENT_KIND, RECENT_ACCOUNT, RECENT_PATH, RECENT_OWNER, RECENT_SIZE, RECENT_CHANGE,
- RECENT_SPAN) = range(7)
+RECENT_COLUMN_KEYS = ["recent.col.kind", "recent.col.path", "recent.col.owner", "recent.col.size",
+                      "recent.col.change", "recent.col.span"]
+(RECENT_KIND, RECENT_PATH, RECENT_OWNER, RECENT_SIZE, RECENT_CHANGE, RECENT_SPAN) = range(6)
 RECENT_ROWS_SHOWN = 300
-ACCOUNT_CHIPS_SHOWN = 6
 
 KIND_ALL = "all"
 KIND_FILTERS = (KIND_ALL, changes_module.KIND_FOLDER, changes_module.KIND_FILE)
@@ -73,19 +67,15 @@ def span_text(since: Optional[str], at: str) -> str:
     return i18n.t("recent.span", since=formatting.local_day_minute_text(since), at=end)
 
 
-class RecentPage(QWidget):
+class RecentPage(TablePage):
     """고른 계정의 최근 늘어난 곳."""
 
+    EMPTY_ICON = "trend"
     # (계정 id, 상세 스캔 탭 번호) - 오른쪽 버튼 '이 계정 용량 변화 · 큰 파일'.
     chosen = pyqtSignal(str, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("subPage")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 12, 0, 0)
-        layout.setSpacing(8)
-
         controls = QHBoxLayout()
         controls.setSpacing(10)
         self.period = Segmented([(key, i18n.t(f"recent.period.{key}")) for key in recent_growth.PERIODS])
@@ -101,44 +91,30 @@ class RecentPage(QWidget):
         self.shrunk_check.toggled.connect(lambda _on: self._draw())
         controls.addWidget(self.shrunk_check)
         controls.addStretch(1)
-        layout.addLayout(controls)
 
-        # 계정 알약 줄 - 기간 안 잰 합의 변화, 늘어난 순.
-        self.account_row = QHBoxLayout()
-        self.account_row.setSpacing(6)
-        self.account_row.addStretch(1)
-        self.account_chips: List[Chip] = []
-        layout.addLayout(self.account_row)
-
-        self.caption = QLabel()
-        self.caption.setObjectName("muted")
-        self.caption.setWordWrap(True)
+        self.stack = visuals.ShareStack()
+        self.band = visuals.SummaryBand(self.stack, icon="trend", hue="report")
+        self.caption = page_caption()
         self.caption.setToolTip(i18n.t("recent.tip"))
 
-        table = widgets.read_only_table(len(RECENT_COLUMN_KEYS), row_height=34, stretch_column=None)
-        header = table.horizontalHeader()
-        header.setSectionResizeMode(RECENT_PATH, QHeaderView.Stretch)
-        for column in (RECENT_KIND, RECENT_ACCOUNT, RECENT_OWNER, RECENT_SIZE, RECENT_SPAN):
-            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(RECENT_CHANGE, QHeaderView.Interactive)
-        table.setColumnWidth(RECENT_CHANGE, 170)
-        self.cells = widgets.CellDelegate(table)
+        table = page_table(len(RECENT_COLUMN_KEYS))
+        self.cells = widgets.ChangeBarDelegate(table)
         table.setItemDelegate(self.cells)
+        ColumnFit(table, RECENT_PATH, folds=[
+            (RECENT_SPAN, HIDE), (RECENT_OWNER, HIDE), (RECENT_KIND, HIDE), (RECENT_SIZE, HIDE)],
+            grow={RECENT_CHANGE: 220})
         self.table = table
         self.paths = path_actions.PathTable(
-            table, RECENT_PATH, RECENT_OWNER, title=self.caption.text,
+            table, RECENT_PATH, RECENT_OWNER, title=self.list_title,
             file_stem=lambda: f"smvwp_recent_{self.period.current()}", size_column=RECENT_SIZE)
         self.paths.menu_actions.append(
             (lambda: i18n.t("recent.menu.account"), self._open_account, lambda row: self._row_item(row) is not None,
              "trend"))
-        layout.addLayout(self.paths.bar(self.caption))
-        layout.addWidget(table, 1)
+        self.put(self.band, self.paths.bar(self.caption), table, top=controls)
         self.retranslate()
 
         self._history = None
         self._account = None   # 고른 계정 (`show_history`)
-        self._names: Dict[str, str] = {}
-        self._roots: Dict[str, str] = {}
         self._shown: List[recent_growth.Item] = []
         self.recent: Optional[recent_growth.Recent] = None
         self._now = None   # 시험이 시각을 고정한다
@@ -146,100 +122,109 @@ class RecentPage(QWidget):
     def retranslate(self) -> None:
         self.table.setHorizontalHeaderLabels([i18n.t(key) for key in RECENT_COLUMN_KEYS])
 
+    def list_title(self) -> str:
+        if self._account is None:
+            return ""
+        caption = " · ".join((self.band.caption.text() + " " + self.band.value.text(), self.caption.text()))
+        return list_title(self._account.name, caption, self._account.path)
+
     # -- 그리기 ---------------------------------------------------------------
 
-    def show_history(self, history, accounts, now: Optional[datetime] = None, account=None) -> None:
-        """상태 작업자가 붙인 재료(`snapshot.recent`)와 계정 목록으로 그린다. `account` 면 그 계정 것만."""
+    def show_history(self, history, account, now: Optional[datetime] = None) -> None:
+        """상태 작업자가 붙인 재료(`snapshot.recent`)에서 그 계정 것만 그린다."""
 
-        self._history = history
-        self._account = account
-        self.table.setColumnHidden(RECENT_ACCOUNT, account is not None)
-        self._names = {account.account_id: account.name for account in accounts}
-        self._roots = {account.account_id: account.path for account in accounts}
+        self._history, self._account = history, account
+        self.caption.set_tail(root_note(account.path) if account is not None else "")
         if now is not None:
             self._now = now
         self._draw()
 
+    @widgets.holding(lambda self: self.table)
     def _draw(self) -> None:
-        now = self._now or datetime.now(timezone.utc)
-        # 설정에서 빠진 계정의 줄은 보이지 않는다. 계정을 골랐으면 그 계정 것만.
-        known = {self._account.account_id} if self._account is not None else set(self._names)
-        recent = self.recent = recent_growth.view(self._history, self.period.current(), now, known)
-        self._draw_accounts(recent)
+        account = self._account
+        recent = self.recent = recent_growth.view(
+            self._history, self.period.current(), self._now or datetime.now(timezone.utc),
+            () if account is None else (account.account_id,))
         kind = self.kind.current()
         rows = [item for item in recent.items
                 if kind_matches(kind, item) and (item.delta_kb > 0 or self.shrunk_check.isChecked())]
         self._shown = rows[:RECENT_ROWS_SHOWN]
         self._fill(self._shown)
-        heading = self._heading(recent, rows)
-        self.caption.setText(f"{self._account.name} · {heading}" if self._account is not None else heading)
-
-    def _heading(self, recent, rows) -> str:
-        period = i18n.t(f"recent.period.{recent.period}")
-        if self._history is None or recent.never_collected:
-            return i18n.t("recent.none_yet", period=period)
         if not rows:
-            return i18n.t("recent.nothing", period=period)
-        grown = sum(item.delta_kb for item in recent_growth.outermost([item for item in rows if item.delta_kb > 0]))
-        text = i18n.t("recent.heading", period=period, count=len(rows), grown=formatting.format_kb_delta(grown))
-        if recent.folded:
-            text += i18n.t("recent.heading_folded", folded=recent.folded)
-        if recent.collecting_since:
-            text += i18n.t("recent.heading_since", since=formatting.local_day_minute_text(recent.collecting_since))
-        if recent.shallow_until:
-            text += i18n.t("recent.heading_shallow", until=formatting.local_day_minute_text(recent.shallow_until))
-        return text
+            self.say_empty(self._nothing(recent))
+            return
+        self.show_body()
+        self._draw_band(recent, rows)
+        self.caption.setText(
+            i18n.t("recent.heading", count=len(rows))
+            + (" · " + i18n.t("recent.heading_cut", shown=len(self._shown)) if len(rows) > len(self._shown) else ""))
 
-    def _draw_accounts(self, recent) -> None:
-        for chip in self.account_chips:
-            self.account_row.removeWidget(chip)
-            chip.deleteLater()
-        self.account_chips = []
-        title = Chip(i18n.t("recent.accounts"), "soft")
-        title.setToolTip(i18n.t("recent.accounts_tip"))
-        chips = [title]
-        moved = [entry for entry in recent.accounts if entry.delta_kb is not None]
-        for entry in moved[:ACCOUNT_CHIPS_SHOWN]:
-            delta = entry.delta_kb
-            kind = "change_up" if delta > 0 else "change_down" if delta < 0 else "soft"
-            chip = Chip(f"{self._names.get(entry.account_id, entry.account_id)} "
-                        f"{formatting.format_kb_delta(delta)}", kind)
-            chip.setToolTip(i18n.t(
-                "recent.account_tip", before=formatting.format_kb(entry.before_kb),
-                after=formatting.format_kb(entry.after_kb), span=span_text(entry.since, entry.at),
-                passes=entry.passes))
-            chips.append(chip)
-        if len(moved) > ACCOUNT_CHIPS_SHOWN:
-            rest = moved[ACCOUNT_CHIPS_SHOWN:]
-            chip = Chip(i18n.t("recent.accounts_more", count=len(rest)), "soft")
-            chip.setToolTip("\n".join(
-                f"{self._names.get(entry.account_id, entry.account_id)}  {formatting.format_kb_delta(entry.delta_kb)}"
-                for entry in rest))
-            chips.append(chip)
-        first_pass = [entry for entry in recent.accounts if entry.delta_kb is None]
-        quiet = recent.quiet + [entry.account_id for entry in first_pass]
-        if quiet:
-            chip = Chip(i18n.t("recent.quiet", count=len(quiet)), "unseen")
-            chip.setToolTip(i18n.t("recent.quiet_tip") + "\n" + "\n".join(
-                self._names.get(account_id, account_id) for account_id in quiet))
-            chips.append(chip)
-        for at, chip in enumerate(chips):
-            self.account_row.insertWidget(at, chip)   # 끝의 늘이개 앞에
-        self.account_chips = chips
+    def _period_name(self) -> str:
+        return i18n.t(f"recent.period.{self.period.current()}")
+
+    def _nothing(self, recent) -> str:
+        """줄이 없는 까닭 - 아직 모으지 않았나, 그 사이 끝낸 스캔이 없나, 견줄 앞 스캔이 없나, 정말 그대로인가."""
+
+        if self._account is None:
+            return i18n.t("scan.select_account")
+        if self._history is None or recent.never_collected:
+            return i18n.t("recent.none_yet")
+        if recent.quiet:
+            last = self._history.totals.get(self._account.account_id) or [(None, 0)]
+            return i18n.t("recent.quiet", period=self._period_name(), at=formatting.local_day_minute_text(last[-1][0]))
+        whole = recent.accounts[0] if recent.accounts else None
+        if whole is not None and whole.delta_kb is None and not recent.items:
+            return i18n.t("recent.first_pass")
+        hint = [self._whole_text(whole)] if whole is not None and whole.delta_kb is not None else []
+        if recent.items:
+            hint.append(i18n.t("recent.nothing_shown", count=len(recent.items)))
+        return " - ".join(part for part in (i18n.t("recent.nothing", period=self._period_name()), " · ".join(hint)) if part)
+
+    @staticmethod
+    def _whole_text(whole) -> str:
+        """계정 전체의 전 -> 지금."""
+
+        return i18n.t("recent.band.whole", delta=formatting.format_kb_delta(whole.delta_kb),
+                      before=formatting.format_kb(whole.before_kb), after=formatting.format_kb(whole.after_kb))
+
+    def _draw_band(self, recent, rows) -> None:
+        band = self.band
+        grown = recent_growth.outermost([item for item in rows if item.delta_kb > 0])
+        total = sum(item.delta_kb for item in grown)
+        band.caption.setText(i18n.t("recent.band.title", period=self._period_name()))
+        band.set_value(formatting.format_kb_delta(total) if total else "0", theme.CHANGE_UP if total else "")
+        whole = recent.accounts[0] if recent.accounts else None
+        known = whole is not None and whole.delta_kb is not None
+        band.sub.setText(self._whole_text(whole) if known else "")
+        band.sub.setToolTip(i18n.t("recent.band.whole_tip", span=span_text(whole.since, whole.at),
+                                   passes=whole.passes) if known else "")
+        band.sub.setVisible(known)
+        root = self._account.path
+        self.stack.set_parts(stack_parts([
+            (item.delta_kb, "accent" if item.kind == changes_module.KIND_FILE else "scan",
+             f"{formatting.relative_path(item.path, root)}  {formatting.format_kb_delta(item.delta_kb)}")
+            for item in grown]), total)
+        chips = []
+        if recent.folded:
+            chips.append((i18n.t("recent.chip.folded", count=recent.folded), "soft", i18n.t("recent.chip.folded_tip")))
+        if recent.collecting_since:
+            chips.append((i18n.t("recent.chip.since", since=formatting.local_day_minute_text(recent.collecting_since)),
+                          "stale", i18n.t("recent.chip.since_tip")))
+        if recent.shallow_until:
+            chips.append((i18n.t("recent.chip.shallow", until=formatting.local_day_minute_text(recent.shallow_until)),
+                          "stale", i18n.t("recent.chip.shallow_tip")))
+        band.set_chips(chips)
 
     def _fill(self, rows) -> None:
         table = self.table
         table.setSortingEnabled(False)
         table.setRowCount(0)
+        table.setRowCount(len(rows))
         self.cells.scale = max((abs(item.delta_kb) for item in rows), default=0)
-        for item in rows:
-            row = table.rowCount()
-            table.insertRow(row)
+        for row, item in enumerate(rows):
             table.setItem(row, RECENT_KIND, self._kind_item(item))
-            table.setItem(row, RECENT_ACCOUNT, QTableWidgetItem(self._names.get(item.account_id, item.account_id)))
-            root = self._roots.get(item.account_id, "")
             path_cell = path_actions.path_item(
-                formatting.relative_path(item.path, root), item.path,
+                formatting.relative_path(item.path, self._account.path), item.path,
                 is_file=item.kind == changes_module.KIND_FILE)
             path_cell.setData(widgets.CellDelegate.PATH_ROLE, True)
             path_cell.setToolTip(self._path_tip(item))
@@ -253,6 +238,7 @@ class RecentPage(QWidget):
             span.setToolTip(i18n.t("recent.span_tip", passes=item.passes))
             table.setItem(row, RECENT_SPAN, span)
         self.paths.start_owners()
+        fit_table(table)
 
     def _kind_item(self, item) -> QTableWidgetItem:
         key, chip = KIND_CHIPS.get(item.kind, ("recent.kind.folder", "soft"))
@@ -281,9 +267,8 @@ class RecentPage(QWidget):
     def _path_tip(self, item) -> str:
         tip = [item.path]
         if item.explains:
-            tip.append(i18n.t(
-                "recent.explains", folder=formatting.relative_path(item.explains, self._roots.get(item.account_id, "")),
-                pct=f"{(item.share or 0) * 100:.0f}"))
+            tip.append(i18n.t("recent.explains", folder=formatting.relative_path(item.explains, self._account.path),
+                              pct=f"{(item.share or 0) * 100:.0f}"))
         return "\n".join(tip)
 
     # -- 고르기 ---------------------------------------------------------------
@@ -296,23 +281,6 @@ class RecentPage(QWidget):
         return None
 
     def _open_account(self, row: int) -> None:
-        from .page_parts import TAB_GROWTH, TAB_LARGE
-
         item = self._row_item(row)
-        if item is None:
-            return
-        self.chosen.emit(item.account_id, TAB_LARGE if item.kind == changes_module.KIND_FILE else TAB_GROWTH)
-
-    def report(self) -> str:
-        """표의 줄을 글로 (자세히 보기 · 복사) - 탭으로 가른 칸."""
-
-        lines = [self.caption.text()]
-        for item in self._shown:
-            lines.append("\t".join([
-                i18n.t(KIND_CHIPS.get(item.kind, ("recent.kind.folder", ""))[0]),
-                self._names.get(item.account_id, item.account_id), item.path,
-                formatting.format_kb(item.before_kb) if item.before_kb is not None else "?",
-                formatting.format_kb(item.after_kb), formatting.format_kb_delta(item.delta_kb),
-                span_text(item.since, item.at),
-            ]))
-        return "\n".join(lines)
+        if item is not None:
+            self.chosen.emit(item.account_id, TAB_LARGE if item.kind == changes_module.KIND_FILE else TAB_GROWTH)

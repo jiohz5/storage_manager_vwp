@@ -18,6 +18,7 @@ from unittest.mock import patch
 from smvwp import config as config_module
 from smvwp import i18n, nightly_scan, scan_status, scan_store, scan_view, walker
 from smvwp.scan_store import task_runs
+from tests.support import said
 
 GB = 1024 * 1024
 NEWEST = 1_780_000_000
@@ -388,7 +389,7 @@ class PageTests(_Case):
     def test_nothing_known_says_how_it_gets_filled(self):
         self.page.show_runs([], "proj")
         self.assertEqual(self.page.table.rowCount(), 0)
-        self.assertIn("prepare", self.page.caption.text())
+        self.assertIn("prepare", said(self.page))
         self.assertFalse(self.page.band.isVisibleTo(self.page))
 
 

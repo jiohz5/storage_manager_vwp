@@ -37,10 +37,39 @@ class _Counting(QStyledItemDelegate):
 
 
 def _fitted(table) -> int:
+    """값에 맞추는 칸의 수. 이름 칸을 지키는 표(`table_fit.ColumnFit`)는 보이는 칸을 모두 잰다."""
+
     header = table.horizontalHeader()
+    every = getattr(table, "column_fit", None) is not None
     return sum(1 for column in range(header.count())
-               if header.sectionResizeMode(column) == QHeaderView.ResizeToContents
+               if (every or header.sectionResizeMode(column) == QHeaderView.ResizeToContents)
                and not table.isColumnHidden(column))
+
+
+class _Asked:
+    """표의 칸 크기를 물은 수 - Qt 가 묻는 것(`sizeHint`)과 우리가 재는 것(`natural_width`) 모두."""
+
+    def __init__(self):
+        from smvwp.gui import widgets
+
+        self.count = 0
+        self._patches = [mock.patch.object(widgets.CellDelegate, name, self._counting(getattr(widgets.CellDelegate, name)))
+                         for name in ("sizeHint", "natural_width")]
+
+    def _counting(self, original):
+        def asked(delegate, *args):
+            self.count += 1
+            return original(delegate, *args)
+        return asked
+
+    def __enter__(self):
+        for one in self._patches:
+            one.start()
+        return self
+
+    def __exit__(self, *exc):
+        for one in self._patches:
+            one.stop()
 
 
 def _plain_table(rows=ROWS, columns=4):
@@ -168,15 +197,7 @@ class RunOwnersTests(unittest.TestCase):
         i18n.set_language("ko")
 
     def test_filling_the_owners_measures_in_proportion_to_the_rows(self):
-        from smvwp.gui import widgets
         from smvwp.gui.scan_pages import RunsPage
-
-        calls = [0]
-        original = widgets.CellDelegate.sizeHint
-
-        def counting(delegate, option, index):
-            calls[0] += 1
-            return original(delegate, option, index)
 
         page = RunsPage()
         self.addCleanup(page.deleteLater)
@@ -189,12 +210,12 @@ class RunOwnersTests(unittest.TestCase):
         self.assertEqual(table.rowCount(), ROWS)
         paths = [page.paths.path_at(row) for row in range(ROWS)]
         page.paths._owner_pending = {path: f"user{index % 5}" for index, path in enumerate(paths)}
-        with mock.patch.object(widgets.CellDelegate, "sizeHint", counting):
+        with _Asked() as asked:
             page.paths.flush_owners()
         names = {table.item(row, page.paths.owner_column).text() for row in range(ROWS)}
         self.assertEqual(names, {f"user{index}" for index in range(5)})
-        self.assertLessEqual(calls[0], 6 * ROWS * max(_fitted(table), 1),
-                             f"주인 {ROWS}개를 쓰는 데 칸 크기 묻기 {calls[0]}번")
+        self.assertTrue(0 < asked.count <= 6 * ROWS * max(_fitted(table), 1),
+                        f"주인 {ROWS}개를 쓰는 데 칸 크기 묻기 {asked.count}번")
 
 
 class PeopleRefillTests(unittest.TestCase):
@@ -206,15 +227,7 @@ class PeopleRefillTests(unittest.TestCase):
 
     def test_redrawing_the_people_measures_in_proportion_to_the_rows(self):
         from smvwp import people
-        from smvwp.gui import widgets
         from smvwp.gui.people_page import PeoplePage
-
-        calls = [0]
-        original = widgets.CellDelegate.sizeHint
-
-        def counting(delegate, option, index):
-            calls[0] += 1
-            return original(delegate, option, index)
 
         page = PeoplePage()
         self.addCleanup(page.deleteLater)
@@ -226,11 +239,11 @@ class PeopleRefillTests(unittest.TestCase):
                        for index in range(ROWS)]
         page._draw_people(None)
         _app().processEvents()
-        with mock.patch.object(widgets.CellDelegate, "sizeHint", counting):
+        with _Asked() as asked:
             page._draw_people(None)
         self.assertEqual(page.table.rowCount(), ROWS)
-        self.assertLessEqual(calls[0], 6 * ROWS * max(_fitted(page.table), 1),
-                             f"{ROWS}명을 다시 그리는 데 칸 크기 묻기 {calls[0]}번")
+        self.assertTrue(0 < asked.count <= 6 * ROWS * max(_fitted(page.table), 1),
+                        f"{ROWS}명을 다시 그리는 데 칸 크기 묻기 {asked.count}번")
 
 
 class ScanProgressRefillTests(unittest.TestCase):
@@ -282,7 +295,6 @@ class GrowthRefillTests(unittest.TestCase):
         i18n.set_language("ko")
 
     def test_showing_the_same_account_again_measures_in_proportion_to_the_rows(self):
-        from smvwp.gui import widgets
         from smvwp.gui.scan_pages import GrowthPage
         from smvwp.nightly_scan import AccountScanSnapshot, StatusSnapshot
 
@@ -305,23 +317,11 @@ class GrowthRefillTests(unittest.TestCase):
         page.show_account(snapshot, account)
         _app().processEvents()
         table = page.table
-        counting = _Counting(table)
-        table.setItemDelegate(counting)
-        calls = [0]
-        original = widgets.CellDelegate.sizeHint
-
-        def cells(delegate, option, index):
-            calls[0] += 1
-            return original(delegate, option, index)
-
-        _app().processEvents()
-        counting.calls = 0
-        with mock.patch.object(widgets.CellDelegate, "sizeHint", cells):
+        with _Asked() as asked:
             page.show_account(snapshot, account)
-        total = counting.calls + calls[0]
         self.assertEqual(table.rowCount(), ROWS)
-        self.assertLessEqual(total, 6 * ROWS * max(_fitted(table), 1),
-                             f"{ROWS}줄을 다시 그리는 데 칸 크기 묻기 {total}번")
+        self.assertTrue(0 < asked.count <= 6 * ROWS * max(_fitted(table), 1),
+                        f"{ROWS}줄을 다시 그리는 데 칸 크기 묻기 {asked.count}번")
 
 
 class OverviewRefillTests(unittest.TestCase):
