@@ -21,7 +21,7 @@ import bisect
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Collection, Dict, List, Optional
 
 from .scan_store import changes as changes_module
 
@@ -124,10 +124,6 @@ class Recent:
 
         return self.first_at is None
 
-    @property
-    def grown_kb(self) -> int:
-        return sum(item.delta_kb for item in self.items if item.delta_kb > 0)
-
 
 def period_start(period: str, now: datetime) -> datetime:
     return now - timedelta(days=PERIOD_DAYS[period]) - SLACK
@@ -185,6 +181,22 @@ def fold(items: List[Item]) -> "tuple[List[Item], int]":
     return kept, folded
 
 
+def outermost(items: List[Item]) -> List[Item]:
+    """합을 낼 때 셀 줄 (큰 변화부터) - 바깥 폴더도 줄로 서 있으면 안쪽 것은 뺀다. 바깥 폴더의 변화에 이미 들어 있다.
+
+    폴더 하나(+20 GB)와 그 안의 둘(+10 GB 씩)을 다 더해 '늘어난 합 +40 GB' 라고 했다 (2027-01-02)."""
+
+    counted, kept = set(), []
+    for item in sorted(items, key=lambda item: (item.path.count("/"), -abs(item.delta_kb))):
+        at = item.path
+        while at and (item.account_id, at) not in counted:
+            at = at.rpartition("/")[0]
+        if not at:
+            counted.add((item.account_id, item.path))
+            kept.append(item)
+    return sorted(kept, key=lambda item: -abs(item.delta_kb))
+
+
 def _accounts(totals: Dict[str, List[tuple]], start_iso: str) -> "tuple[List[AccountGrowth], List[str]]":
     grown, quiet = [], []
     for account_id, points in totals.items():
@@ -202,8 +214,10 @@ def _accounts(totals: Dict[str, List[tuple]], start_iso: str) -> "tuple[List[Acc
     return grown, quiet
 
 
-def view(history: Optional[History], period: str, now: Optional[datetime] = None) -> Recent:
-    """그 기간의 계정 합계와 바뀐 곳 (늘어난 것부터, 줄어든 것은 끝에)."""
+def view(history: Optional[History], period: str, now: Optional[datetime] = None,
+         accounts: Optional[Collection[str]] = None) -> Recent:
+    """그 기간의 계정 합계와 바뀐 곳 (늘어난 것부터, 줄어든 것은 끝에). `accounts` 를 주면 그 계정들의 것만 - 접은
+    수와 '언제까지는 맨 위만' 도 그 안에서 센다."""
 
     now = now or datetime.now(timezone.utc)
     start = period_start(period, now)
@@ -213,7 +227,7 @@ def view(history: Optional[History], period: str, now: Optional[datetime] = None
     start_iso = start.isoformat()
     groups: Dict[tuple, List[changes_module.Change]] = {}
     for change in sorted(history.changes, key=lambda change: change.at):
-        if change.at >= start_iso:
+        if change.at >= start_iso and (accounts is None or change.account_id in accounts):
             groups.setdefault((change.account_id, change.kind, change.path), []).append(change)
             if change.note == changes_module.NOTE_TOP:
                 recent.shallow_until = max(recent.shallow_until or change.at, change.at)
@@ -221,6 +235,8 @@ def view(history: Optional[History], period: str, now: Optional[datetime] = None
     items, recent.folded = fold(items)
     items.sort(key=lambda item: (-item.delta_kb, item.account_id, item.path))
     recent.items = items
-    recent.accounts, recent.quiet = _accounts(history.totals, start_iso)
+    recent.accounts, recent.quiet = _accounts(
+        {account_id: points for account_id, points in history.totals.items()
+         if accounts is None or account_id in accounts}, start_iso)
     recent.first_at = history.first_at
     return recent

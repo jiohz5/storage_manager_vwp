@@ -162,13 +162,9 @@ class RecentPage(QWidget):
 
     def _draw(self) -> None:
         now = self._now or datetime.now(timezone.utc)
-        recent = recent_growth.view(self._history, self.period.current(), now)
         # 설정에서 빠진 계정의 줄은 보이지 않는다. 계정을 골랐으면 그 계정 것만.
         known = {self._account.account_id} if self._account is not None else set(self._names)
-        recent.items = [item for item in recent.items if item.account_id in known]
-        recent.accounts = [entry for entry in recent.accounts if entry.account_id in known]
-        recent.quiet = [account_id for account_id in recent.quiet if account_id in known]
-        self.recent = recent
+        recent = self.recent = recent_growth.view(self._history, self.period.current(), now, known)
         self._draw_accounts(recent)
         kind = self.kind.current()
         rows = [item for item in recent.items
@@ -184,7 +180,7 @@ class RecentPage(QWidget):
             return i18n.t("recent.none_yet", period=period)
         if not rows:
             return i18n.t("recent.nothing", period=period)
-        grown = sum(item.delta_kb for item in rows if item.delta_kb > 0)
+        grown = sum(item.delta_kb for item in recent_growth.outermost([item for item in rows if item.delta_kb > 0]))
         text = i18n.t("recent.heading", period=period, count=len(rows), grown=formatting.format_kb_delta(grown))
         if recent.folded:
             text += i18n.t("recent.heading_folded", folded=recent.folded)

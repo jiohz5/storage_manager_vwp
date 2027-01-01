@@ -305,6 +305,30 @@ class ViewTests(unittest.TestCase):
         self.assertIsNone(first.delta_kb)
         self.assertEqual(week.quiet, ["slow"])
 
+    def test_growth_inside_a_folder_that_is_listed_too_is_counted_once(self):
+        """폴더 하나(+20 GB)와 그 안의 둘(+10 GB 씩)이 모두 줄로 서면 '늘어난 합' 이 +40 GB 였다 (2027-01-02)."""
+
+        events = [change(f"{ROOT}/doc", 1, 10 * GB, 30 * GB), change(f"{ROOT}/doc/a", 1, 1 * GB, 11 * GB),
+                  change(f"{ROOT}/doc/b", 1, 1 * GB, 11 * GB),
+                  change(f"{ROOT}/doc/b", 1, 1 * GB, 11 * GB, kind=changes.KIND_DIR),     # 같은 자리의 다른 종류
+                  change(f"{ROOT}/doc-2", 1, 0, 3 * GB), change(f"{ROOT}/doc", 1, 0, 7 * GB, account="bk")]
+        week = self.view(recent_growth.PERIOD_WEEK, events)
+        self.assertEqual(len(week.items), 6)
+        counted = recent_growth.outermost(week.items)
+        self.assertEqual([(item.account_id, item.path) for item in counted],
+                         [("acc", f"{ROOT}/doc"), ("bk", f"{ROOT}/doc"), ("acc", f"{ROOT}/doc-2")])
+        self.assertEqual(sum(item.delta_kb for item in counted), 30 * GB)
+
+    def test_the_chosen_accounts_own_folded_count(self):
+        """'바깥 폴더 N개 접음' 은 고른 계정의 것만 - 모든 계정의 수였다."""
+
+        events = [change(f"{root}{part}", 1, 0, 90 * GB, account=account, note=changes.NOTE_NEW)
+                  for account, root in (("acc", "/a"), ("bk", "/b"), ("bk", "/c")) for part in ("/x", "/x/y")]
+        history = recent_growth.History(changes=events, totals={"acc": [], "bk": []}, first_at=iso(35), loaded_at=NOW)
+        self.assertEqual(recent_growth.view(history, recent_growth.PERIOD_WEEK, NOW).folded, 3)
+        mine = recent_growth.view(history, recent_growth.PERIOD_WEEK, NOW, accounts={"acc"})
+        self.assertEqual((mine.folded, [item.path for item in mine.items], mine.quiet), (1, ["/a/x/y"], ["acc"]))
+
     def test_collecting_started_inside_the_period_is_said(self):
         self.assertEqual(self.view(recent_growth.PERIOD_MONTH, [], first_at=iso(3)).collecting_since, iso(3))
         self.assertIsNone(self.view(recent_growth.PERIOD_DAY, [], first_at=iso(3)).collecting_since)
@@ -456,6 +480,15 @@ class PageTests(unittest.TestCase):
         with patch("smvwp.gui.path_actions.OwnerLookup.request"):
             self.page.show_history(self.history, self.accounts, now=NOW, account=self.accounts[0])
         self.assertEqual(self.texts(RECENT_PATH), ["sim/run7", "lib/big.gds"])
+
+    def test_the_heading_counts_each_growth_once(self):
+        events = [change(f"{ROOT}/doc", 1, 10 * GB, 30 * GB), change(f"{ROOT}/doc/a", 1, 1 * GB, 11 * GB),
+                  change(f"{ROOT}/doc/b", 1, 1 * GB, 11 * GB)]
+        history = recent_growth.History(changes=events, totals={}, first_at=iso(30), loaded_at=NOW)
+        with patch("smvwp.gui.path_actions.OwnerLookup.request"):
+            self.page.show_history(history, self.accounts, now=NOW, account=self.accounts[0])
+        self.assertIn("바뀐 곳 3", self.page.caption.text())
+        self.assertIn("+20.0 GB", self.page.caption.text())
 
     def test_right_click_goes_to_the_accounts_growth_or_large_files(self):
         from smvwp.gui.scan_pages import TAB_GROWTH, TAB_LARGE
