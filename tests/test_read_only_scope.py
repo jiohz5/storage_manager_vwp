@@ -386,10 +386,11 @@ class GuiStartTests(_Folder):
 class ViewOnlyWindowTests(_Folder):
     def setUp(self):
         super().setUp()
-        from tests.test_gui_smoke import _BACKGROUND, _app, _top_level_addresses, drop_new_windows
+        from tests.support import drop_new_windows, top_level_windows
+        from tests.test_gui_smoke import _BACKGROUND, _app
 
         _app()
-        self.addCleanup(drop_new_windows, _top_level_addresses())
+        self.addCleanup(drop_new_windows, top_level_windows())
         for target in _BACKGROUND:
             patcher = patch(target, lambda *args, **kwargs: None)
             patcher.start()

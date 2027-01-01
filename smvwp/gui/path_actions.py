@@ -62,7 +62,7 @@ from ..qt.QtWidgets import (
 
 from .. import i18n, raw_names
 from ..scheduler import ThreadWorker, emit_safely
-from . import icons, theme, widgets
+from . import dialogs, icons, theme, widgets
 
 logger = logging.getLogger(__name__)
 
@@ -832,7 +832,7 @@ class PathTable:
             menu.addSeparator()
         terminal = menu.addAction(i18n.t("paths.menu.terminal"))
         copy = menu.addAction(i18n.t("paths.menu.copy"))
-        chosen = menu.exec(self.table.viewport().mapToGlobal(point))
+        chosen = dialogs.pop_up(menu, self.table.viewport().mapToGlobal(point))
         if chosen in extra:
             extra[chosen](row)
         elif chosen is terminal:
@@ -903,6 +903,7 @@ class PathTable:
     def _show(self, text: str, title: str, stem: str) -> "ListViewer":
         if self.viewer is not None:
             self.viewer.close()
+            dialogs.dismiss(self.viewer)
         self.viewer = ListViewer(text, title, stem, self.table.window())
         self.viewer.show()
         self.viewer.raise_()

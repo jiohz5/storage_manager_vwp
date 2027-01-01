@@ -22,6 +22,7 @@ subprocess 모듈 객체**다. 여러 경로를 각각 patch하면 나중에 적
 from __future__ import annotations
 
 import subprocess
+import sys
 from typing import Callable, Dict, List, Sequence
 
 
@@ -88,6 +89,41 @@ def df_runner(
         return completed(argv, inode_output if "-Pi" in argv else bytes_output)
 
     return CommandRunner({"df": handler})
+
+
+# -- 시험이 만든 창 치우기 ---------------------------------------------------------
+
+
+def top_level_windows():
+    """지금 살아 있는 맨 위 위젯들의 주소. Qt 를 아직 안 썼으면 None."""
+
+    widgets = sys.modules.get("smvwp.qt.QtWidgets")
+    if widgets is None or widgets.QApplication.instance() is None:
+        return None
+    from smvwp.qt import sip
+
+    return {sip.unwrapinstance(widget) for widget in widgets.QApplication.topLevelWidgets()}
+
+
+def drop_new_windows(before) -> int:
+    """시험이 만든 창(맨 위 위젯)을 **지운다** - 닫기만 하면 프로세스 끝까지 남는다.
+
+    창 안의 람다 연결이 창을 붙잡아 파이썬이 못 거둔다. 남은 창이 150개쯤 되면
+    테마를 바꾸는 `restyle` 한 번이 모든 창의 위젯 수만 개를 다시 입혀 100초를 넘겼다
+    (어두운 화면 시험 하나가 4~5분). `before` 는 시험 앞의 맨 위 위젯 주소 - 그 전부터
+    있던 것(클래스가 같이 쓰는 창)은 건드리지 않는다."""
+
+    from smvwp.qt import sip
+    from smvwp.qt.QtCore import QEvent
+    from smvwp.qt.QtWidgets import QApplication
+
+    dropped = 0
+    for widget in QApplication.topLevelWidgets():
+        if sip.unwrapinstance(widget) not in (before or ()):
+            widget.deleteLater()
+            dropped += 1
+    QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    return dropped
 
 
 # -- 스캔 DB 시험용 ------------------------------------------------------------

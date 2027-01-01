@@ -683,8 +683,6 @@ def command_prepare(args) -> int:
     기다리지 않는다. 헬스체크 대조와 스캔 탭 요약도 여기서 남긴다 - 안 그러면 다음
     야간 스캔까지 창이 열 때마다 스스로 읽는다."""
 
-    import time
-
     from smvwp import health, nightly_scan, scan_lock, scan_store, store
 
     data_dir = _resolve_or_fail(args.data_dir)

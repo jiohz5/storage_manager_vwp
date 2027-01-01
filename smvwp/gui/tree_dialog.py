@@ -51,7 +51,7 @@ from ..qt.QtWidgets import (
 from .. import config as config_module
 from .. import formatting, i18n, scan_store, tiers, tree_view, usage_log
 from ..scheduler import ThreadWorker
-from . import path_actions, theme, visuals, widgets
+from . import dialogs, path_actions, theme, visuals, widgets
 from .treemap_view import TreemapView
 
 COLUMN_KEYS = ("tree.col.path", "tree.col.size", "tree.col.share", "tree.col.change",
@@ -568,7 +568,7 @@ class TreeDialog(QDialog):
         menu = QMenu(self.tree)
         terminal = menu.addAction(i18n.t("paths.menu.terminal"))
         copy = menu.addAction(i18n.t("paths.menu.copy"))
-        chosen = menu.exec(self.tree.viewport().mapToGlobal(point))
+        chosen = dialogs.pop_up(menu, self.tree.viewport().mapToGlobal(point))
         if chosen is terminal:
             path_actions.open_terminal(place[0], place[1], self)
         elif chosen is copy:
@@ -601,8 +601,6 @@ class TreeDialog(QDialog):
                 [cell + " " * (widths[i] - path_actions.text_width(cell))
                  for i, cell in enumerate(cells[:-1])] + [cells[-1]]).rstrip()
 
-        from datetime import datetime
-
         title = f"{self.account_combo.currentText()} - {i18n.t('tree.btn.open')}"
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
         return "\n".join([title, i18n.t("paths.report.made", stamp=stamp), self.caption.text(), ""]
@@ -615,6 +613,7 @@ class TreeDialog(QDialog):
         usage_log.note(usage_log.LIST_VIEWED, "tree")
         if self.viewer is not None:
             self.viewer.close()
+            dialogs.dismiss(self.viewer)
         self.viewer = path_actions.ListViewer(
             self.list_text(), f"{self.account_combo.currentText()} - {i18n.t('tree.btn.open')}",
             self._file_stem(), self)

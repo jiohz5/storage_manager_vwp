@@ -76,6 +76,8 @@ weight를 Medium/Black으로 지정해도 렌더가 Normal/Bold와 픽셀 단위
 from __future__ import annotations
 
 import os
+import stat
+import tempfile
 import zlib
 from pathlib import Path
 from typing import Dict, Mapping, Optional, Tuple
@@ -599,6 +601,37 @@ def font_stack() -> str:
     return ", ".join(f"'{name}'" for name in families)
 
 
+# 내 것이 아닌 폴더가 이미 있을 때 대신 쓰는 폴더 (`tempfile.TemporaryDirectory`, 프로세스에 하나 - 끝날 때 지운다).
+_picture_folder = None
+
+
+def picture_folder() -> str:
+    """그려 둔 작은 그림(화살표)의 폴더 - 이 사용자의 것일 때만 쓴다.
+
+    `/tmp` 는 모두가 쓰고 폴더 이름은 짐작할 수 있다 - 남이 먼저 만들어 두면(심볼릭 링크로도) 남의 폴더에 쓰거나 남이
+    둔 그림을 읽게 된다. 진짜 폴더이고 주인이 나일 때만 쓰고, 아니면 이 프로세스만의 새 폴더를 쓴다 (2027-01-02)."""
+
+    import getpass
+
+    global _picture_folder
+    try:
+        who = getpass.getuser()
+    except Exception:  # noqa: BLE001 - 이름을 못 얻어도 폴더는 만든다
+        who = "user"
+    folder = os.path.join(tempfile.gettempdir(), f"smvwp-ui-{who}")
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        info = os.lstat(folder)
+        getuid = getattr(os, "getuid", None)      # 윈도우(개발 PC)에는 없다 - 임시 폴더가 사용자마다 따로다
+        if stat.S_ISDIR(info.st_mode) and (getuid is None or info.st_uid == getuid()):
+            return folder
+    except OSError:
+        pass
+    if _picture_folder is None:
+        _picture_folder = tempfile.TemporaryDirectory(prefix="smvwp-ui-")
+    return _picture_folder.name
+
+
 def arrow_images() -> dict:
     """콤보·숫자 칸의 화살표 그림 `{이름: 경로}` - 지금 화면 색으로 그려 임시 폴더에 둔다.
 
@@ -607,20 +640,11 @@ def arrow_images() -> dict:
     장비에 따라 그림 플러그인이 없을 수 있어, 여기서 PNG 로 그린다. 못 그리면 빈 사전
     (화살표만 빠지고 창은 뜬다)."""
 
-    import getpass
-    import os
-    import tempfile
-
     try:
         from ..qt.QtCore import QPointF, Qt
         from ..qt.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 
-        try:
-            who = getpass.getuser()
-        except Exception:  # noqa: BLE001 - 이름을 못 얻어도 폴더는 만든다
-            who = "user"
-        folder = os.path.join(tempfile.gettempdir(), f"smvwp-ui-{who}")
-        os.makedirs(folder, exist_ok=True)
+        folder = picture_folder()
         shapes = {"down": ((4, 8), (12, 16), (20, 8)), "up": ((4, 16), (12, 8), (20, 16)),
                   "check": ((5, 12.5), (10, 17.5), (19, 7))}
         made = {}
@@ -1445,7 +1469,10 @@ def apply(app, name: str = LIGHT) -> None:
     from ..qt.QtGui import QFont
 
     use(name)
-    app.setStyle("Fusion")
+    # 바탕은 한 번만 - `setStyle` 은 떠 있는 모든 위젯을 처음부터 다시 다듬는다. 색만 바꿀 때는 `restyle`.
+    if app.property("smvwpStyle") != "fusion":
+        app.setStyle("Fusion")
+        app.setProperty("smvwpStyle", "fusion")
     load_fonts()
     # QSS의 font-family만으로도 대부분 먹지만, 기본 폰트를 함께 지정해야
     # QSS가 닿지 않는 곳(네이티브 파일 대화상자 등)까지 일관되게 보인다.

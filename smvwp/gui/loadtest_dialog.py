@@ -46,7 +46,7 @@ from ..qt.QtWidgets import (
 from .. import config as config_module
 from .. import feedback, formatting, i18n, loadtest, scan_lock, server_spec
 from ..scheduler import ThreadWorker, emit_safely
-from . import icons, theme, visuals
+from . import dialogs, icons, theme, visuals
 from .overview_widgets import Chip
 
 LEVEL_CHIPS = {"ok": "tier_normal", "watch": "tier_warn", "busy": "tier_alert"}
@@ -1380,7 +1380,7 @@ class LoadTestDialog(QDialog):
 
         dialog = SpeedDialog(self._data_dir, view_only=self._view_only, parent=self,
                              suggested=self.suggested_values())
-        if dialog.exec():
+        if dialogs.run(dialog):
             self.speed_changed = True
             self._config = config_module.load_config(self._data_dir)
             self._show_picks(self.result)

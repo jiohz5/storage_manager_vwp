@@ -2490,7 +2490,9 @@ def run_nightly_scan(
     # 알림도 마찬가지다: 06:00에 나가는 알림에 22:00 시각을 찍으면 8시간 묵은
     # 것으로 보이고 cooldown 계산도 그만큼 어긋난다.
     # (주말 밤 판정이 '끝나는 아침'을 보는 것과 같은 이유다.)
-    finished_at = clock()
+    # 시계에는 시간대가 없다 - 붙여서 넘긴다. 글로 남은 시각은 UTC 로 읽혀, 그대로 넘기던 때에는 보고서와
+    # 알림의 시각이 아홉 시간 밀렸다 (2027-01-02).
+    finished_at = clock().astimezone()
     # 하나가 실패해도 나머지는 한다 - 요약 하나를 못 쓴 것으로 보고서까지 안 나오지 않게.
     _on_the_side("급증 알림", lambda: _notify_growth(data_dir, config, outcomes, finished_at))
     _on_the_side("옛 이름 목록 정리", lambda: _prune_orphan_search_indexes(data_dir, config))

@@ -31,7 +31,7 @@ from ..qt.QtWidgets import (
 from .. import admin_auth, config as config_module
 from .. import formatting, i18n, search_index
 from ..scheduler import ThreadWorker
-from . import path_actions, shell, widgets
+from . import dialogs, path_actions, shell, widgets
 from .overview_widgets import Chip
 from .pin_dialog import PinChangeDialog
 
@@ -385,7 +385,7 @@ class SearchDialog(QDialog):
 
     def _change_pin(self) -> None:
         dialog = PinChangeDialog(self._data_dir, self._config, parent=self)
-        if dialog.exec():
+        if dialogs.run(dialog):
             self.pin_warning.setVisible(
                 admin_auth.is_using_default(self._config.settings.admin_pin_hash))
 

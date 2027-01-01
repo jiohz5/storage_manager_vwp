@@ -1,13 +1,17 @@
-"""Storage Manager VWP - 재구현판(phase 1) 패키지.
+"""Storage Manager VWP - 여러 프로젝트 · 백업 계정의 용량을 모으고, 밤마다 훑고, 보여 주는 도구.
 
-이 패키지는 DESIGN.md에 정리된 설계 철학만 계승하고,
-코드는 저장소 루트의 기존 `storage_manager/` 구현과 완전히 분리해 새로 작성했다.
-기존 패키지와 이름이 겹치지 않도록 `smvwp`(Storage Manager VWP)로 명명했다 —
-혹시라도 두 코드베이스가 같은 PYTHONPATH에 함께 놓이더라도 import가 섞이지
-않게 하기 위함이다.
+어디에 무엇이 있나:
 
-Phase 1 범위 밖의 책임(야간 상세 스캔, 검색 인덱스, quota 연동, 다국어 등)은
-아직 이 패키지에 없다. DESIGN.md 2부 8~9절 참고.
+- 모으기: `collector` (15분마다 df) → `store` (표본 DB), `servermon` (서버 부하)
+- 훑기: `nightly_scan` (밤 · 낮 실행) → `walker` (폴더 순회) → `scan_store` (결과 DB). 세기와 안전장치는
+  `scan_window` · `loadguard` · `pick_scan`
+- 읽어 내기: `dashboard` · `scan_status` · `night_story` · `recent_growth` · `cleanup_guide` · `unread` … - Qt 를 모른다.
+  화면의 숫자는 모두 여기서 나온다
+- 보이기: `gui/` (그리기만), `reports` (글 보고서), `notifications` · `notifier` (알림)
+- 터미널: 저장소 맨 위의 `smvwp_cli.py`
+
+왜 이렇게 나눴는지는 DESIGN.md, 지금 상태와 결정은 NEXT.md 에 있다. 이름이 `smvwp` 인 것은 예전 `storage_manager/`
+구현과 한 PYTHONPATH 에 놓여도 섞이지 않게 하려는 것이다.
 """
 
 from __future__ import annotations

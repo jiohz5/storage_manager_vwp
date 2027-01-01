@@ -110,6 +110,14 @@ def verdict_text(access) -> str:
                   owner=access.owner or "?", group=access.group or "?", blocked=access.blocked_at)
 
 
+def do_text(reason: str) -> str:
+    """그 까닭이면 무엇을 하나 - 이 판이 모르는 까닭이면 '이름이 남은 곳부터 푸세요'."""
+
+    if reason in partial_read.REASONS:
+        return i18n.t(f"partial.do.{reason}")
+    return i18n.t(f"unread.do.{reason}" if reason in unread.OWN_REASONS else "unread.do.unknown")
+
+
 def todo_line(place, access=None, measured_by: str = "") -> str:
     """할 일 한 줄 - 권한 없음이고 주인을 알면 누구에게 무엇을 받나. `measured_by` 는 링크가 가리키는 곳을 재는 계정."""
 
@@ -120,11 +128,7 @@ def todo_line(place, access=None, measured_by: str = "") -> str:
     if place.reason == partial_read.DENIED and access is not None and access.owner and access.verdict not in (
             access_why.VERDICT_OPEN_NOW, access_why.VERDICT_GONE, access_why.VERDICT_UNKNOWN):
         return i18n.t("unread.perm.ask", owner=access.owner, group=access.group or "?", user=access.user or "?")
-    if not place.reason:
-        return i18n.t("unread.do.unknown")
-    if place.reason in partial_read.REASONS:
-        return i18n.t(f"partial.do.{place.reason}")
-    return i18n.t(f"unread.do.{place.reason}")
+    return do_text(place.reason)
 
 
 def place_tip(place) -> str:
@@ -593,8 +597,7 @@ class UnreadPage(QWidget):
                 kinds[place.stage] += 1 + place.more
             elif not place.minor and place.reason:
                 reasons[place.reason] += 1 + place.more
-        chips = [(f"{unread.reason_name(reason)} {count:,}", REASON_CHIPS.get(reason, "soft"),
-                  i18n.t(f"partial.do.{reason}" if reason in partial_read.REASONS else f"unread.do.{reason}"))
+        chips = [(f"{unread.reason_name(reason)} {count:,}", REASON_CHIPS.get(reason, "soft"), do_text(reason))
                  for reason, count in reasons.most_common(REASONS_SHOWN)]
         if loose_files:
             chips.append((i18n.t("unread.band.loose", count=f"{loose_files:,}", size=formatting.format_kb(loose_kb)),

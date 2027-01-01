@@ -60,6 +60,20 @@ def audit_dir(data_dir: Path) -> Path:
     return data_dir / "notify_audit"
 
 
+def _just_notified(last_notified_at: str, now: datetime, cooldown_minutes: int) -> bool:
+    """그때 알린 뒤로 다시 알리지 않는 시간(cooldown)이 아직 안 지났나.
+
+    예전 판의 야간 스캔은 이 시각을 시간대 없이 남겼다 (이 장비의 시각). 시간대 있는 `now` 에서 그대로 빼면
+    예외가 나고 그 밤의 급증 알림이 모두 끊긴다 - 상태도 그대로라 밤마다 (2027-01-02)."""
+
+    try:
+        last = datetime.fromisoformat(last_notified_at)
+    except (TypeError, ValueError):
+        return False
+    last, now = (moment if moment.tzinfo is not None else moment.astimezone() for moment in (last, now))
+    return now - last < timedelta(minutes=cooldown_minutes)
+
+
 def notify_state_file(data_dir: Path) -> Path:
     return data_dir / "notify_state.json"
 
@@ -362,11 +376,7 @@ def maybe_notify(
         last_notified_at = previous.get("last_notified_at")
         severity_increased = tiers.severity(tier) > tiers.severity(previous_tier)
         if not severity_increased and last_notified_at:
-            try:
-                last_dt = datetime.fromisoformat(last_notified_at)
-            except ValueError:
-                last_dt = None
-            if last_dt is not None and now - last_dt < timedelta(minutes=cooldown_minutes):
+            if _just_notified(last_notified_at, now, cooldown_minutes):
                 # cooldown 중이며 심각도 상승도 없음 -> 억제.
                 state[account.account_id] = {"tier": tier, "last_notified_at": last_notified_at}
                 return None
@@ -483,11 +493,7 @@ def maybe_notify_growth(
     if previous is not None:
         last_notified_at = previous.get("last_notified_at")
         if last_notified_at:
-            try:
-                last_dt = datetime.fromisoformat(last_notified_at)
-            except ValueError:
-                last_dt = None
-            if last_dt is not None and now - last_dt < timedelta(minutes=cooldown_minutes):
+            if _just_notified(last_notified_at, now, cooldown_minutes):
                 return None
 
     event = build_growth_event(account, path, current_kb, previous_kb, now)
@@ -578,11 +584,7 @@ def maybe_notify_forecast(
         severity_increased = tiers.severity(tier) > tiers.severity(previous.get("tier", ""))
         last_notified_at = previous.get("last_notified_at")
         if not severity_increased and last_notified_at:
-            try:
-                last_dt = datetime.fromisoformat(last_notified_at)
-            except ValueError:
-                last_dt = None
-            if last_dt is not None and now - last_dt < timedelta(minutes=cooldown_minutes):
+            if _just_notified(last_notified_at, now, cooldown_minutes):
                 return None
 
     event = build_forecast_event(accounts, filesystem, tier, message, kind, details, now)

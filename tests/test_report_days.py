@@ -71,6 +71,43 @@ class LocalTimeTests(_ReportCase):
             self.assertNotIn(reports.DAILY, reports.due_kinds(self.data_dir, self.config, MORNING_UTC))
 
 
+class WeeklyDayTests(_ReportCase):
+    """주간 보고서의 '그 요일' 도 이 장비의 날짜로 (2027-01-02).
+
+    일간은 `local_day` 로 세면서 주간만 UTC 날짜를 봤다 - 월요일 주간이면 한국 월요일 0시 ~ 9시(UTC 로는 아직 일요일)
+    에는 안 나오고, 아침 9시가 지나서야 생겼다."""
+
+    MONDAY = datetime(2027, 1, 3, 21, 10, tzinfo=timezone.utc)      # 한국 2027-01-04(월) 06:10
+
+    def setUp(self):
+        super().setUp()
+        self.config.settings.weekly_report_weekday = 0
+
+    def test_monday_morning_is_monday(self):
+        with in_korea():
+            self.assertTrue(reports.should_build_weekly(self.config, self.MONDAY))
+            self.assertFalse(reports.should_build_weekly(self.config, self.MONDAY + timedelta(days=1)))
+            self.assertEqual(reports.last_weekly_due_date(self.config, self.MONDAY), date(2027, 1, 4))
+
+    def test_it_is_due_on_monday_morning(self):
+        with in_korea():
+            reports.generate(self.data_dir, self.config, kinds=[reports.WEEKLY],
+                             now=self.MONDAY - timedelta(days=7))
+            self.assertNotIn(reports.WEEKLY, reports.due_kinds(self.data_dir, self.config,
+                                                               self.MONDAY - timedelta(days=1)))
+            self.assertIn(reports.WEEKLY, reports.due_kinds(self.data_dir, self.config, self.MONDAY))
+
+    def test_old_reports_go_by_the_same_day(self):
+        with in_korea():
+            kept = reports.report_path(self.data_dir, reports.DAILY, date(2026, 12, 5), i18n.KOREAN)
+            gone = reports.report_path(self.data_dir, reports.DAILY, date(2026, 12, 4), i18n.KOREAN)
+            for path in (kept, gone):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x", encoding="utf-8")
+            reports.prune_old_reports(self.data_dir, 30, self.MONDAY)      # 2027-01-04 의 30일 전 = 12/05
+            self.assertEqual((kept.exists(), gone.exists()), (True, False))
+
+
 class _DayCase(_ReportCase):
     """일간 보고서 셋 - 12/03 긴급, 12/02 정상, 11/30 경고 (파일 이름 날짜)."""
 

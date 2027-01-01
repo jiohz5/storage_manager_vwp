@@ -251,5 +251,59 @@ class GuiSourceTests(unittest.TestCase):
         self.assertEqual(found, [])
 
 
+class DressingTests(unittest.TestCase):
+    """앱에 꾸밈을 입히는 길 (2027-01-02)."""
+
+    def setUp(self):
+        from tests.test_gui_smoke import _app
+
+        self.app = _app()      # 이미 한 번 입힌 앱
+        self.addCleanup(theme.apply, self.app, theme.LIGHT)
+
+    def test_the_base_style_is_set_only_once(self):
+        """`setStyle` 은 앱의 모든 위젯을 처음부터 다시 다듬는다 - 창이 떠 있는 채로 부르면 색을 바꾸는 시간의 반을
+        넘었다. 바탕(Fusion)은 바뀌지 않으므로 한 번이면 된다."""
+
+        from unittest.mock import patch
+
+        with patch.object(type(self.app), "setStyle") as style:
+            theme.apply(self.app, theme.DARK)
+            theme.apply(self.app, theme.LIGHT)
+        style.assert_not_called()
+        self.assertIn("fusion", self.app.property("smvwpStyle"))
+
+    def test_pictures_never_go_into_somebody_elses_folder(self):
+        """`/tmp` 는 모두가 쓴다 - 이름을 아는 남이 먼저 만들어 둔 폴더(링크)에는 쓰지도 읽지도 않는다."""
+
+        import os
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(tempfile, "gettempdir", lambda: tmp), \
+                patch.object(theme, "_picture_folder", None):
+            mine = theme.picture_folder()
+            self.assertEqual(Path(mine).parent, Path(tmp))
+            real = os.lstat
+
+            def other(path, *args, **kwargs):
+                info = real(path, *args, **kwargs)
+                if str(path) == mine:
+                    return SimpleNamespace(st_mode=info.st_mode, st_uid=4242)
+                return info
+
+            with patch.object(theme.os, "getuid", lambda: 1000, create=True), \
+                    patch.object(theme.os, "lstat", other):
+                elsewhere = theme.picture_folder()
+                self.assertNotEqual(elsewhere, mine)
+                self.assertTrue(Path(elsewhere).is_dir())
+                self.assertEqual(theme.picture_folder(), elsewhere)      # 프로세스에 하나
+                images = theme.arrow_images()
+            self.assertTrue(images)
+            self.assertTrue(all(Path(path).parent == Path(elsewhere) for path in images.values()), images)
+            theme._picture_folder.cleanup()
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

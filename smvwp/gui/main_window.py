@@ -74,7 +74,7 @@ from .. import (
 )
 from ..scheduler import CollectorScheduler, DashboardWorker, ThreadWorker
 from . import stall_watch
-from . import icons, shell, theme, widgets
+from . import dialogs, icons, shell, theme, widgets
 from .overview_widgets import Chip, LaneChart, LaneSpan, MiniBar, ProgressLine, SegmentBar
 from .visuals import ActionDelegate, ChangeList, CollectStrip
 from .scan_tab import ScanTab
@@ -486,7 +486,7 @@ class MainWindow(QMainWindow):
         if self._config.accounts:
             return
         dialog = FirstRunDialog(self._data_dir, self._config, parent=self)
-        dialog.exec()
+        dialogs.run(dialog)
         if dialog.open_accounts:
             self._open_account_dialog()
 
@@ -1472,7 +1472,7 @@ class MainWindow(QMainWindow):
         dialog.open_scan_requested.connect(self._show_account_in_scan_tab)
         dialog.status_message.connect(self.status_bar_label.setText)
         dialog.open_requested.connect(self._open_requested)
-        dialog.exec()
+        dialogs.run(dialog)
 
     def _refresh_table_from_store(self, at_least: Optional[str] = None) -> None:
         """대시보드 데이터를 **요청만** 한다. 실제 읽기는 백그라운드에서 돈다.
@@ -2502,7 +2502,7 @@ class MainWindow(QMainWindow):
         usage_log.record_soon(self._data_dir, usage_log.ACCOUNTS_OPENED)
         dialog = AccountDialog(self._data_dir, self._config, parent=self)
         before = len(self._config.accounts)
-        if dialog.exec():
+        if dialogs.run(dialog):
             self._config = config_module.load_config(self._data_dir)
             # 계정 수가 언제 어떻게 늘었나. "몇 명이 쓰나" 와 함께 이 도구가
             # 자리를 잡는지 보여 주는 숫자다 - 이름은 정의만 되어 있고 한 번도
@@ -2521,7 +2521,7 @@ class MainWindow(QMainWindow):
 
     def _open_reports_dialog(self) -> None:
         usage_log.record_soon(self._data_dir, usage_log.REPORT_VIEWED)
-        ReportsDialog(self._data_dir, self._config, parent=self).exec()
+        dialogs.run(ReportsDialog(self._data_dir, self._config, parent=self))
 
     def _open_search_dialog(self) -> None:
         # 검색을 **했다는 사실**만 남긴다. 무엇을 찾았는지는 남기지 않는다 -
@@ -2529,7 +2529,7 @@ class MainWindow(QMainWindow):
         from .search_dialog import SearchDialog
 
         usage_log.record_soon(self._data_dir, usage_log.SEARCH_USED)
-        SearchDialog(self._data_dir, self._config, parent=self).exec()
+        dialogs.run(SearchDialog(self._data_dir, self._config, parent=self))
 
     def _spark_for(self, account_id: str, tier: str = tiers.UNKNOWN):
         """표 칸에 들어갈 작은 추세선.
@@ -2550,11 +2550,11 @@ class MainWindow(QMainWindow):
 
         from .trend_dialog import TrendDialog
 
-        TrendDialog(
+        dialogs.run(TrendDialog(
             self._data_dir, self._config,
             account_id=self._account_id_at_row(self.table.currentRow()) or "",
             parent=self,
-        ).exec()
+        ))
 
     def _open_data_dialog(self) -> None:
         """데이터 폴더 창. 읽기는 창 안의 작업 스레드가 한다."""
@@ -2562,7 +2562,7 @@ class MainWindow(QMainWindow):
         from .data_dialog import DataFolderDialog
 
         usage_log.record_soon(self._data_dir, usage_log.DATA_VIEWED)
-        DataFolderDialog(self._data_dir, self._config, parent=self).exec()
+        dialogs.run(DataFolderDialog(self._data_dir, self._config, parent=self))
 
     def _open_load_dialog(self) -> None:
         """서버 부하 이력 창 - 위쪽에 지금 스캔 세기와 '스캔 세기' 단추 (`speed_dialog`).
@@ -2572,7 +2572,7 @@ class MainWindow(QMainWindow):
         from .load_dialog import LoadDialog
 
         dialog = LoadDialog(self._data_dir, self._config, parent=self, view_only=self._view_only)
-        dialog.exec()
+        dialogs.run(dialog)
         if dialog.speed_changed:
             self._on_speed_saved()
 
@@ -2608,7 +2608,7 @@ class MainWindow(QMainWindow):
         from .report_issue import ReportIssueDialog
 
         dialog = ReportIssueDialog(self._feedback_log, self, data_dir=self._data_dir)
-        dialog.exec()
+        dialogs.run(dialog)
         return dialog
 
     def _show_report_badge(self) -> None:

@@ -12,6 +12,8 @@ import sys
 
 import pytest
 
+from tests.support import drop_new_windows, top_level_windows
+
 
 # PySide6 로 돌 때는 GC 를 시험 사이에만 (`_free_new_widgets_on_the_main_thread`). 6.9.3 은 창을 거둘 때
 # 레이아웃의 빈 간격(`QSpacerItem`)을 감싼 객체에서 세그폴트로 죽는데, 시험 **도중** 자동 GC 가 어디서
@@ -28,12 +30,6 @@ def _run_as_admin(monkeypatch):
     yield
 
 
-def _top_level_count() -> int:
-    widgets = sys.modules.get("smvwp.qt.QtWidgets")
-    app = widgets.QApplication.instance() if widgets is not None else None
-    return len(widgets.QApplication.topLevelWidgets()) if app is not None else -1
-
-
 @pytest.fixture(autouse=True)
 def _free_new_widgets_on_the_main_thread():
     """시험이 만든 부모 없는 쪽(창)을 시험 끝에 주 스레드에서 거둔다.
@@ -42,12 +38,17 @@ def _free_new_widgets_on_the_main_thread():
     수집은 아무 스레드에서나 돈다 - 작업 스레드에서 돌면 위젯이 주 스레드 밖에서 지워져 그 Qt 타이머가
     주 스레드 목록에 매달리고, 리눅스 PySide6 는 뒤 시험의 `processEvents` 에서 세그폴트로 죽는다.
     2026-12-17 CI 의 세그폴트는 작업 스레드가 탭을 **쥐고** 있던 것이라 (`scan_tab._CronRead`) 이것만으로는
-    막지 못했지만, 같은 길의 다른 갈래를 막는다. 새 부모 없는 위젯이 생긴 시험 뒤에만 거둔다 (시험 시간)."""
+    막지 못했지만, 같은 길의 다른 갈래를 막는다. 새 부모 없는 위젯이 생긴 시험 뒤에만 거둔다 (시험 시간).
 
-    before = _top_level_count()
+    람다 연결이 붙잡은 창은 GC 가 못 거두므로 지운다 (`support.drop_new_windows`). 그러지 않던 때에는 한 조각에 위젯이
+    9,190개까지 쌓여, 꾸밈을 다시 입히는 시험 하나가 혼자면 0.3초인데 전체에서는 120초를 먹었다 (2027-01-02)."""
+
+    before = top_level_windows()
     yield
-    if before >= 0 and _top_level_count() > before or before < 0 <= _top_level_count():
+    now = top_level_windows()
+    if now is not None and now - (before or set()):
         gc.collect()
+        drop_new_windows(before)
 
 
 @pytest.fixture(autouse=True)

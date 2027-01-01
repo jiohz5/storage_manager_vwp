@@ -71,12 +71,25 @@ def report_days(data_dir: Path, kind: str, language: str) -> List[Tuple[date, Pa
     return sorted(found, key=lambda pair: pair[0], reverse=True)
 
 
+def _with_zone(now: Optional[datetime]) -> datetime:
+    """보고서가 쓰는 '지금' - 시간대가 늘 붙는다. 없으면 지금, 시간대 없이 오면 이 장비의 시각.
+
+    보고서 글에 적는 시각은 읽을 때 UTC 로 본다 (`formatting.to_local`). 야간 스캔의 시계는 시간대가 없어서
+    그대로 적으면 한국에서 아홉 시간이 더 밀렸다 - 아침 06:10 보고서가 15:10 으로 보였고, 밤 11시에 끝난
+    스캔의 보고서가 다음 날 파일로 들어갔다 (2027-01-02)."""
+
+    if now is None:
+        return datetime.now(timezone.utc)
+    return now if now.tzinfo is not None else now.astimezone()
+
+
 def local_day(now: datetime) -> date:
     """보고서 파일의 날짜 - **이 장비의 날짜**.
 
     UTC 날짜를 쓰면 한국 아침 6시(UTC 전날 21시)에 만든 보고서가 전날 파일로 들어가, 아침에
     오늘 날짜를 여는 사람이 못 본다 (`formatting.to_local` 의 까닭과 같다)."""
 
+    now = _with_zone(now)
     moment = formatting.to_local(now.isoformat())
     return moment.date() if moment is not None else now.date()
 
@@ -134,7 +147,7 @@ def pad(text: str, width: int, align: str = "<") -> str:
 def build_daily_report(
     data_dir: Path, config: config_module.AppConfig, now: Optional[datetime] = None
 ) -> str:
-    now = now or datetime.now(timezone.utc)
+    now = _with_zone(now)
     with store.session(data_dir) as conn:
         latest = store.latest_samples(conn, [account.account_id for account in config.accounts])
 
@@ -368,7 +381,7 @@ def build_weekly_report(
 ) -> str:
     """주간 보고서 - 일간 현황에 더해 완료된 기준선 세대 간 증가 경로를 붙인다."""
 
-    now = now or datetime.now(timezone.utc)
+    now = _with_zone(now)
     lines = [build_daily_report(data_dir, config, now).rstrip("\n"), "", "=" * 72, ""]
     # 밤 성격별 부하 비교를 증가 경로보다 **먼저** 둔다. 주간 보고서를 여는
     # 이유가 "이번 주에 스캔이 서버를 얼마나 흔들었나"인 경우가 많고, 경로
@@ -594,7 +607,7 @@ def generate(
     보고 싶을 때 다시 계산하지 않아도 되고, 사내 공유 시에도 편하다. 반환하는
     경로는 현재 언어 기준이다."""
 
-    now = now or datetime.now(timezone.utc)
+    now = _with_zone(now)
     kinds = kinds or [DAILY, CLEANUP]
     languages = languages or i18n.available_languages()
     original_language = i18n.get_language()
@@ -627,10 +640,13 @@ def generate(
 
 
 def last_weekly_due_date(config: config_module.AppConfig, now: datetime) -> date:
-    """오늘로부터 거슬러 올라가 가장 최근의 '주간 보고서 요일' 날짜."""
+    """오늘로부터 거슬러 올라가 가장 최근의 '주간 보고서 요일' 날짜.
+
+    '오늘' 은 일간과 같은 `local_day` - UTC 날짜를 보던 때에는 월요일 주간이 한국 월요일 아침 9시가 지나야
+    나왔다 (2027-01-02)."""
 
     target = config.settings.weekly_report_weekday
-    day = now.date()
+    day = local_day(now)
     return day - timedelta(days=(day.weekday() - target) % 7)
 
 
@@ -661,7 +677,7 @@ def due_kinds(
     있었을 때 그 주 보고서가 영영 생기지 않는다 - 밀렸으면 따라잡아야 한다.
     """
 
-    now = now or datetime.now(timezone.utc)
+    now = _with_zone(now)
     language = i18n.get_language()
     kinds: List[str] = []
 
@@ -694,7 +710,7 @@ def ensure_scheduled(
 
 
 def should_build_weekly(config: config_module.AppConfig, now: datetime) -> bool:
-    return now.weekday() == config.settings.weekly_report_weekday
+    return local_day(now).weekday() == config.settings.weekly_report_weekday
 
 
 def prune_old_reports(
@@ -705,8 +721,7 @@ def prune_old_reports(
     지우는 대상은 이 앱이 만든 파생 산출물뿐이다 - 모니터링 대상 계정에는
     손대지 않는다."""
 
-    now = now or datetime.now(timezone.utc)
-    cutoff = (now - timedelta(days=retention_days)).date()
+    cutoff = local_day(_with_zone(now)) - timedelta(days=retention_days)
     removed = 0
     for kind in (DAILY, WEEKLY, CLEANUP):
         directory = reports_dir(data_dir) / kind

@@ -87,6 +87,27 @@ def _places(snap, root):
         + unread.from_samples(snap.account_id, snap.account_name, root, snap.partial_details))
 
 
+class UnknownReasonTests(unittest.TestCase):
+    """이 판이 모르는 까닭 - 더 새 판이 남겼거나 옛 기록 (2027-01-02). 예전에는 화면에 `unread.reason.xxx` 가 그대로
+    보였다."""
+
+    def setUp(self):
+        i18n.set_language("ko")
+
+    def test_it_reads_as_other_not_as_a_key(self):
+        self.assertEqual(unread.reason_name("quota"), partial_read.reason_name(partial_read.OTHER))
+        for reason in (unread.REASON_EMPTY, unread.REASON_TIMEOUT, unread.REASON_SILENT, *partial_read.REASONS):
+            self.assertNotIn(".", unread.reason_name(reason))
+
+    def test_what_to_do_about_it_is_a_sentence_too(self):
+        from smvwp.gui import unread_page
+
+        place = unread.Place("id", "acct", unread.STAGE_INNER, "/a/b", "quota")
+        self.assertEqual(unread_page.todo_line(place), i18n.t("unread.do.unknown"))
+        self.assertEqual(unread_page.do_text("quota"), i18n.t("unread.do.unknown"))
+        self.assertEqual(unread_page.do_text(unread.REASON_EMPTY), i18n.t("unread.do.empty"))
+
+
 class StageTests(unittest.TestCase):
     def setUp(self):
         i18n.set_language("ko")

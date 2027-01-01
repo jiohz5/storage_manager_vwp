@@ -23,7 +23,7 @@ from ..qt.QtWidgets import (
 )
 
 from .. import i18n
-from . import icons, theme
+from . import dialogs, icons, theme
 
 
 def _day(qdate) -> date:
@@ -214,5 +214,4 @@ class HolidayPicker(QWidget):
 
     def open_menu(self) -> None:
         menu = self.build_menu()
-        menu.exec(self.button.mapToGlobal(self.button.rect().bottomLeft()))
-        menu.deleteLater()
+        dialogs.pop_up(menu, self.button.mapToGlobal(self.button.rect().bottomLeft()))

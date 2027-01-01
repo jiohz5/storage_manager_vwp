@@ -83,7 +83,7 @@ from .scan_pages import (
 from .people_page import PeoplePage
 from .scan_progress_dialog import ScanProgressDialog
 from .overview_widgets import Chip
-from . import icons, now_strip, path_actions, stall_watch, theme
+from . import dialogs, icons, now_strip, path_actions, stall_watch, theme
 
 logger = logging.getLogger(__name__)
 
@@ -748,7 +748,7 @@ class ScanTab(QFrame):
             return
         from .tree_dialog import TreeDialog
 
-        TreeDialog(self._data_dir, self._get_config(), account_id=account_id, parent=self).exec()
+        dialogs.run(TreeDialog(self._data_dir, self._get_config(), account_id=account_id, parent=self))
 
     def _open_scan_progress(self) -> None:
         account = self._selected_account()
@@ -758,7 +758,8 @@ class ScanTab(QFrame):
             account_id=account.account_id if account else None,
             parent=self,
         )
-        dialog.exec()
+        dialogs.run(dialog)
+
     # -- 상세 스캔 영역 --------------------------------------------------
 
     def _selected_account(self) -> Optional[config_module.Account]:
@@ -1326,7 +1327,7 @@ class ScanTab(QFrame):
             pick_scan.choices(self.overview, config), config.settings,
             preselected=self.scan_account_combo.currentData() or "",
             colors=theme.account_colors(scan_overview.color_order(config)), makes_way=makes_way, parent=self)
-        return dialog.picked() if dialog.exec() == QDialog.Accepted else []
+        return dialog.picked() if dialogs.run(dialog) == QDialog.Accepted else []
 
     def _check_cron_async(self) -> None:
         """cron 상태를 백그라운드에서 다시 읽는다.
@@ -1447,7 +1448,7 @@ class ScanTab(QFrame):
         from .speed_dialog import SpeedDialog
 
         dialog = SpeedDialog(self._data_dir, view_only=self._view_only, parent=self)
-        if dialog.exec():
+        if dialogs.run(dialog):
             self.speed_saved.emit()
 
     def _maybe_start_nightly_scan(self) -> None:

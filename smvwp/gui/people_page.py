@@ -29,7 +29,7 @@ from ..qt.QtWidgets import (
 )
 
 from .. import formatting, i18n, people
-from . import path_actions, theme, visuals, widgets
+from . import dialogs, path_actions, theme, visuals, widgets
 from .scan_pages import _caption, _page_box, _table, fit_table, stack_parts
 
 PEOPLE_COLUMN_KEYS = ["owners.col.name", "people.col.total", "owners.col.delta",
@@ -339,6 +339,7 @@ class PeoplePage(QWidget):
             stem += f"_{self.selected_name()}"
         if self.viewer is not None:
             self.viewer.close()
+            dialogs.dismiss(self.viewer)
         self.viewer = path_actions.ListViewer(self.report_text(everyone), title, stem, self.window())
         self.viewer.show()
         self.viewer.raise_()

@@ -36,6 +36,7 @@ except ImportError:  # pragma: no cover - PyQt5 없는 환경
     HAVE_QT = False
 
 from smvwp import config as config_module
+from tests.support import drop_new_windows, top_level_windows
 
 _APP = None
 
@@ -75,38 +76,12 @@ _BACKGROUND = (
 )
 
 
-def _top_level_addresses():
-    from smvwp.qt import sip
-
-    return {sip.unwrapinstance(widget) for widget in QApplication.topLevelWidgets()}
-
-
-def drop_new_windows(before) -> int:
-    """시험이 만든 창(맨 위 위젯)을 **지운다** - 닫기만 하면 프로세스 끝까지 남는다.
-
-    창 안의 람다 연결이 창을 붙잡아 파이썬이 못 거둔다. 남은 창이 150개쯤 되면
-    테마를 바꾸는 `restyle` 한 번이 모든 창의 위젯 수만 개를 다시 입혀 100초를 넘겼다
-    (어두운 화면 시험 하나가 4~5분). `before` 는 시험 앞의 맨 위 위젯 주소 - 그 전부터
-    있던 것(클래스가 같이 쓰는 창)은 건드리지 않는다."""
-
-    from smvwp.qt import sip
-    from smvwp.qt.QtCore import QEvent
-
-    dropped = 0
-    for widget in QApplication.topLevelWidgets():
-        if sip.unwrapinstance(widget) not in before:
-            widget.deleteLater()
-            dropped += 1
-    QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
-    return dropped
-
-
 @unittest.skipUnless(HAVE_QT, "PyQt5 없음")
 class _GuiCase(unittest.TestCase):
     def setUp(self):
         _app()
         # 맨 먼저 거는 정리라 맨 나중에 돈다 - 시험의 `window.close` 뒤에.
-        self.addCleanup(drop_new_windows, _top_level_addresses())
+        self.addCleanup(drop_new_windows, top_level_windows())
         for target in _BACKGROUND:
             patcher = patch(target, lambda *args, **kwargs: None)
             patcher.start()

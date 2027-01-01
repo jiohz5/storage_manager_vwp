@@ -178,10 +178,11 @@ class ViewOnlyCronChipTests(unittest.TestCase):
 
 class ViewOnlyWindowCronTests(_Folder):
     def test_a_view_only_window_shows_the_admins_cron_not_its_own(self):
-        from tests.test_gui_smoke import _BACKGROUND, _app, _top_level_addresses, drop_new_windows
+        from tests.support import drop_new_windows, top_level_windows
+        from tests.test_gui_smoke import _BACKGROUND, _app
 
         _app()
-        self.addCleanup(drop_new_windows, _top_level_addresses())
+        self.addCleanup(drop_new_windows, top_level_windows())
         for target in _BACKGROUND:
             patcher = patch(target, lambda *args, **kwargs: None)
             patcher.start()

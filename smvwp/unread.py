@@ -74,6 +74,7 @@ ENTERED_BY_STAGE = {STAGE_ACCOUNT: False, STAGE_TOP: False, STAGE_INNER: False, 
 REASON_EMPTY = "empty"
 REASON_TIMEOUT = "timeout"
 REASON_SILENT = "silent"
+OWN_REASONS = (REASON_EMPTY, REASON_TIMEOUT, REASON_SILENT)
 _REASON_WORDS = ((REASON_SILENT, "답하지 않"), (REASON_TIMEOUT, "초 내에 끝나지 않"), (REASON_TIMEOUT, "timed out"),
                  (REASON_TIMEOUT, "timeout"))
 
@@ -435,9 +436,11 @@ def stage_name(stage: str) -> str:
 
 
 def reason_name(reason: str) -> str:
-    if reason in partial_read.REASONS:
-        return partial_read.reason_name(reason)
-    return i18n.t(f"unread.reason.{reason}")
+    """까닭의 이름 - 이 판이 모르는 것(더 새 판이 남겼거나 옛 기록)은 '기타'. 열쇠가 그대로 보이지 않게."""
+
+    if reason in OWN_REASONS:
+        return i18n.t(f"unread.reason.{reason}")
+    return partial_read.reason_name(reason if reason in partial_read.REASONS else partial_read.OTHER)
 
 
 def about(place: Place) -> str:

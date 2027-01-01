@@ -63,7 +63,7 @@ from .. import config as config_module
 from .. import cycle, feedback, formatting, freshness, i18n, loadreport, nightly_scan, scan_store, store, tiers
 from .. import usage_log
 from ..scheduler import ThreadWorker
-from . import icons, now_strip, theme, widgets
+from . import dialogs, icons, now_strip, theme, widgets
 from .load_days import DayChart, DayScroll, full_strength
 from .overview_widgets import Chip, SwatchChip, blend
 from .shell import Segmented
@@ -509,7 +509,7 @@ class LoadDialog(QDialog):
         from .speed_dialog import SpeedDialog
 
         dialog = SpeedDialog(self._data_dir, view_only=self._view_only, parent=self)
-        if dialog.exec():
+        if dialogs.run(dialog):
             self.speed_changed = True
             self._config = config_module.load_config(self._data_dir)
             self._show_speed()
@@ -518,7 +518,7 @@ class LoadDialog(QDialog):
         from .loadtest_dialog import LoadTestDialog
 
         dialog = LoadTestDialog(self._data_dir, self._config, view_only=self._view_only, parent=self)
-        dialog.exec()
+        dialogs.run(dialog)
         if dialog.speed_changed:
             self.speed_changed = True
             self._config = config_module.load_config(self._data_dir)
