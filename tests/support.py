@@ -116,7 +116,7 @@ def remove_when_free(folder, seconds: float = 10.0) -> None:
         try:
             folder.cleanup()
             return
-        except PermissionError:
+        except (PermissionError, NotADirectoryError):   # 3.10 은 쥔 파일을 폴더로 알고 다시 들어가 본다
             if time.monotonic() > end:
                 raise
             time.sleep(0.05)
