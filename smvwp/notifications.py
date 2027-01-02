@@ -505,7 +505,9 @@ def maybe_notify_growth(
         webhook_url=webhook_url,
         timeout_seconds=timeout_seconds,
     )
-    state[key] = {"last_notified_at": now.isoformat(), "delta_kb": delta_kb}
+    # 시간대 없이 이 장비의 시각으로 - `.31.2` 까지의 판은 시간대가 붙은 값을 만나면 예외가 나고 그 밤의 급증 알림이
+    # 모두 끊긴다. 새 판을 올렸다가 되돌려도 알림이 이어지게 그 판이 쓰던 꼴을 지킨다 (읽는 쪽은 `_just_notified`).
+    state[key] = {"last_notified_at": now.astimezone().replace(tzinfo=None).isoformat(), "delta_kb": delta_kb}
     return result
 
 
