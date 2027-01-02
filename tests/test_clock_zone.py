@@ -106,6 +106,14 @@ class GrowthAlertTests(_KoreaCase):
         old = {key: {"last_notified_at": "2027-01-04T05:10:00"}}
         self.assertIsNotNone(self.notify(now, old))
 
+    def test_the_stamp_it_leaves_can_be_read_by_the_older_release(self):
+        """되돌리기 - `.31.2` 는 시간대 없는 시각에서 그대로 뺀다. 시간대가 붙어 있으면 예외로 그 밤의 알림이 끊긴다."""
+
+        state = {}
+        self.notify(datetime(2027, 1, 5, 5, 40, tzinfo=KST), state)
+        stamp = datetime.fromisoformat(next(iter(state.values()))["last_notified_at"])
+        self.assertEqual(datetime(2027, 1, 5, 6, 0) - stamp, timedelta(minutes=20))
+
     def test_the_scan_hands_over_a_time_with_a_zone(self):
         seen = []
         with patch.object(nightly_scan, "_notify_growth",
